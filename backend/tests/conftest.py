@@ -12,18 +12,25 @@ Opt-in rather than autouse on purpose: a fixture that quietly handed every test
 a logged-in client would only move the problem, and a test that wants the
 no-credentials path (there is one) has to be able to ask for it.
 """
+import os
 from unittest.mock import patch
 
 import pytest
 
-from app.config import settings
-from app.console import events
-from app.services import audit, crm_client, doc_store, erp_client, notify, outbox
-from app.services.user_store import user_store
-from app.session_store import session_store
-from app.verticals import db as verticals_db
-from app.verticals.hotel import models as hotel_models
-from app.verticals.saas import models as saas_models
+# The suite runs as the demo instance, and this is the one place that says so
+# (CHAT-TASK-005): before `app.config` is first imported, because `settings`
+# is read once and `app.main` fixes its route table from it. Assigned rather
+# than defaulted, so a CHATBOT_ENV left in the shell cannot change what runs.
+os.environ["CHATBOT_ENV"] = "demo"
+
+from app.config import settings  # noqa: E402
+from app.console import events  # noqa: E402
+from app.services import audit, crm_client, doc_store, erp_client, notify, outbox  # noqa: E402
+from app.services.user_store import user_store  # noqa: E402
+from app.session_store import session_store  # noqa: E402
+from app.verticals import db as verticals_db  # noqa: E402
+from app.verticals.hotel import models as hotel_models  # noqa: E402
+from app.verticals.saas import models as saas_models  # noqa: E402
 
 
 def _with_credentials(name, module):

@@ -50,6 +50,13 @@ class Settings(BaseSettings):
     # new version is the one answering.
     git_sha: str = "unknown"
 
+    # Which instance this process is: "demo" or "production" (DESIGN.md
+    # section 4). No default on purpose, and a plain string rather than a
+    # Literal on purpose: an unset or wrong value has to stop the app at
+    # startup, not make `import app.main` fail. `app/instance.py` checks it
+    # and decides from it which routes are mounted.
+    chatbot_env: str = ""
+
     anthropic_api_key: str = ""
     # The model every bot answers with, unless a bot's JSON names one of its own.
     # Haiku by default (2026-09-14, the owner's call on cost): about a fifth of
