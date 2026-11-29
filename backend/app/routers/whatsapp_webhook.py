@@ -381,9 +381,7 @@ def _say_instead_of_the_form(payload: dict, fallback: Localized, refused: Except
 def dispatch_message(message: dict, contact: dict | None = None) -> list[dict]:
     """Process one raw Meta message object and return the reply payload(s) to send.
 
-    Shared by the public Meta-facing webhook above and the internal
-    /internal/whatsapp/inbound endpoint (see routers/internal_whatsapp.py) used by
-    whatsapp_gateway, so this never calls whatsapp.send_* directly.
+    Builds payloads rather than calling whatsapp.send_* itself: the caller sends them.
     """
     message_id = message.get("id")
     sender = _identify(message, contact or {})
