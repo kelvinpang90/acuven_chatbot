@@ -7,6 +7,10 @@
 services:
   backend:
     build: ./backend
+    # The image runs without --reload so that a failed start ends the container
+    # (see backend/Dockerfile); here, with the source mounted, reloading on edit
+    # is the point.
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
     ports:
       - "8000:8000"
     volumes:

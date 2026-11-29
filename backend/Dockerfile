@@ -13,4 +13,8 @@ ENV GIT_SHA=${GIT_SHA}
 
 EXPOSE 8000
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+# No --reload here: under it uvicorn runs the app in a child process, and an app
+# that fails to start leaves the reloader waiting for a file change while the
+# container stays up -- a bad setting would look like a deploy that worked. The
+# local stack adds --reload back in docker-compose.yml.
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
