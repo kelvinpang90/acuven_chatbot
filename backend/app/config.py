@@ -226,8 +226,6 @@ class Settings(BaseSettings):
     # deployment that forgets to set this should lose a feature, not leak.
     console_token: str = ""
 
-    internal_shared_secret: str = ""
-
     # The director's console. Until task 12 nothing forwarded /console/, so the
     # tool feed was protected by being unreachable; now that nginx forwards it,
     # that accident is gone and this is the only thing between the public and a

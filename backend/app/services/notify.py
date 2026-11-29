@@ -15,11 +15,6 @@ Scheduled with a plain `threading.Timer`, which is the same demo-scale bargain
 `session_store` makes: one process, no persistence, and a restart forgets
 whatever had not fired yet. A push that a restart swallowed is a phone that did
 not buzz, not an order that went missing.
-
-⚠️ On the gateway path (`routers/internal_whatsapp.py`) a push still sends
-itself, using this service's own WhatsApp credentials rather than the gateway's.
-That is correct for the demo number, which has talked to Meta directly since
-2026-08-30, and would need revisiting for any downstream demo that does not.
 """
 from __future__ import annotations
 

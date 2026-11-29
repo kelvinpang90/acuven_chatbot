@@ -54,7 +54,6 @@
 - 待登记：CHAT-022 搬入 coexistence 同步数据处理、落盘与按保留期清理
 - 待登记：CHAT-023 回调接上 coexistence
 - 待登记：CHAT-024 搬入 WhatsApp 接入脚本，改为服务层操作与运营命令
-- 待登记：删除已停用的网关入口
 - 待登记：CHAT-025 生产实例的部署，阶段 0 无公网入口（会话做）
 - 待登记：CHAT-026 仓库根说明与数据流文档按合并后更新（会话做）
 - 待登记：阶段 0 真机验收：Demo 实例抽演一段行业对话与一次 CRM 接手（Kelvin）
@@ -88,3 +87,8 @@
   - 原因：带 `--reload` 时 uvicorn 在子进程里跑应用，应用起不来只是子进程退出，重载器留着等文件变化，容器一直 Up，开关配错看起来像部署成功。
   - 本机实测（uvicorn 0.52.4，加载不存在的模块）：不带 `--reload` 立即退出、退出码 3；带 `--reload` 8 秒后仍在运行。
     生产 compose 是 `restart: unless-stopped`，所以线上表现为容器反复重启，部署的健康检查报不出新 SHA 而变红。
+- [x] **删除已停用的网关入口 `/internal/whatsapp/inbound`**（会话，杂事，未编号；Q-18 ①）
+  - 删掉 `routers/internal_whatsapp.py` 与它的测试、`main.py` 里的挂载、设置项 `internal_shared_secret` 和示例配置里的 `INTERNAL_SHARED_SECRET`；两处提到它的注释一并改掉。
+  - `whatsapp_gateway` 2026-08-31 起停用、零流量。`dispatch_message` 留着，Meta 回调照用。
+  - CHAT-TASK-005 的登记跟着改：仅 Demo 路由清单与仅 Demo 配置项清单里去掉网关入口与它的口令。
+  - VPS 上 `backend/.env` 里的旧 `INTERNAL_SHARED_SECRET` 没动：compose 以环境变量传入，设置类忽略未知变量，留着无害；不再有读它的代码，此前的轮换问题随之作废。
