@@ -93,3 +93,10 @@
   - `whatsapp_gateway` 2026-08-31 起停用、零流量。`dispatch_message` 留着，Meta 回调照用。
   - CHAT-TASK-005 的登记跟着改：仅 Demo 路由清单与仅 Demo 配置项清单里去掉网关入口与它的口令。
   - VPS 上 `backend/.env` 里的旧 `INTERNAL_SHARED_SECRET` 没动：compose 以环境变量传入，设置类忽略未知变量，留着无害；不再有读它的代码，此前的轮换问题随之作废。
+- [x] **CI 加 `integration` job，跑要真实 MySQL 的测试**（会话，杂事，未编号；为登记 CHAT-TASK-006 铺路）
+  - 照 Stock Core：`integration` job 起一个 `mysql:8.0` 服务容器（账号只在 CI 机器上），只跑标了 `integration` 的测试；`unit` 改为 `-m "not integration"`。
+    `.platform/project.yaml` 的必需检查加上 `integration`；`CLAUDE.md` / `AGENTS.md` 的登记约定同步。
+  - 连接串由 `CHATBOT_TEST_MYSQL_URL` 给出：本机没设时这些测试跳过（全量命令照跑），CI 上没设则失败，防止 job 全部跳过还亮绿。
+  - 第一条真库测试 `backend/tests/test_audit_mysql.py`：审计日志自己建三张表、写入后从另一条连接读回（utf8mb4、JSON、DECIMAL），重启后再建表不动已有数据——也就是 CHAT-006 基线迁移要接管的那种库。
+  - 本机：`lint.check` 通过；`-m "not integration"` 1471 passed；没设连接串时 3 条跳过、设 `CI` 时 3 条失败。真库上的结果只看 PR 的 CI。
+  - 合并后由 Kelvin 在分支保护里把 `integration` 设为必需检查。

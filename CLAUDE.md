@@ -87,7 +87,7 @@
   文件名含 `secret`、`key`、`token` 等词或是 `.env*` 的文件，控制面一律拒收，任务碰不了（例如 `backend/.env.example`：需要时由会话先改好）。
 - **只在 CI 跑的检查不写进 `allowed_commands`**：后端 pytest（大量用 TestClient，Worker 的 MXC 沙箱禁回环，会挂住）、
   前端 node 检查。Worker 本来就要等 PR 的必需 CI 检查全绿才进入「等待批准」，测试照样被强制；
-  验收标准依赖它们通过时，写明由哪条必需 CI 检查（`unit` 或 `frontend`）执行。目前沙箱里能跑的只有 `lint.check`。
+  验收标准依赖它们通过时，写明由哪条必需 CI 检查（`unit`、`integration` 或 `frontend`）执行；要真实 MySQL 的测试标 `integration`，只在 `integration` 跑。目前沙箱里能跑的只有 `lint.check`。
 - **共享文件清单**（登记时逐个对照，补齐 `allowed_change_paths`）：
   - 新增或改名后端路由、要经前端 nginx 转发的：`frontend/nginx.conf`、`frontend/vite.config.ts`、`backend/tests/test_console_routing.py`
     （每个导演台路径都要在前两个文件里点名，第三个文件核对这件事）。
