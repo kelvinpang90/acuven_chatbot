@@ -50,6 +50,12 @@ class Settings(BaseSettings):
     # new version is the one answering.
     git_sha: str = "unknown"
 
+    # `demo` or `production` (DESIGN.md section 4, CHAT-TASK-005). The empty
+    # default is not a third instance: `instance.check` refuses it at startup,
+    # so a production box that forgot this line cannot come up as a demo. It is
+    # not validated here because that would make importing the app fail too.
+    chatbot_env: str = ""
+
     anthropic_api_key: str = ""
     # The model every bot answers with, unless a bot's JSON names one of its own.
     # Haiku by default (2026-09-14, the owner's call on cost): about a fifth of
