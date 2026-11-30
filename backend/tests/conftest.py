@@ -32,6 +32,29 @@ from app.verticals.hotel import models as hotel_models  # noqa: E402
 from app.verticals.saas import models as saas_models  # noqa: E402
 
 
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "integration: needs a real MySQL; runs in CI's integration job, not in unit",
+    )
+
+
+@pytest.fixture
+def mysql_url():
+    """The throwaway MySQL the integration tests write to.
+
+    Skipped on a laptop without one, so the full suite still runs there. Under CI
+    a missing URL fails instead: the integration job exists to run these, and a
+    job where every test skipped would show green having checked nothing.
+    """
+    url = os.environ.get("CHATBOT_TEST_MYSQL_URL", "")
+    if url:
+        return url
+    if os.environ.get("CI"):
+        pytest.fail("CHATBOT_TEST_MYSQL_URL is not set; the integration job must set it")
+    pytest.skip("CHATBOT_TEST_MYSQL_URL is not set; this test needs a real MySQL")
+
+
 def _with_credentials(name, module):
     module.reset()
     with patch.object(settings, f"{name}_email", f"demo@{name}.test"):

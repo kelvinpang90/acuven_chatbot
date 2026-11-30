@@ -54,6 +54,7 @@ repository:
       # 与 .github/workflows/ci.yml 的 job 名一一对应；在 GitHub 分支保护里设为必需检查。
       required_status_checks:
         - unit
+        - integration
         - frontend
 
 # 合并分工照 Stock Core（docs/product/OPEN_QUESTIONS.md Q-21，Kelvin 2026-11-26 批准）：

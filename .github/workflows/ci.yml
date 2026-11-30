@@ -1,11 +1,12 @@
-# CI: runs on every PR and every push to master. The job names (unit, frontend)
-# must match .platform/project.yaml's required_status_checks and the branch
-# protection's required checks on master.
+# CI: runs on every PR and every push to master. The job names (unit,
+# integration, frontend) must match .platform/project.yaml's
+# required_status_checks and the branch protection's required checks on master.
 #
 # OpenClaw's Worker waits for this CI to be green before handing a run over for
 # approval, so this is the gate: every check in .platform/commands.yaml runs
 # here with the same arguments, and the checks the Worker sandbox cannot run
-# (the frontend build) live only here.
+# (the pytest suite, the tests against a real MySQL, the frontend build) live
+# only here.
 name: CI
 
 on:
@@ -48,9 +49,52 @@ jobs:
         run: python -I -m ruff check .
 
       # `python -m pytest`, not bare `pytest`: only the former puts backend/ on
-      # sys.path, which the tests need to import `app`.
+      # sys.path, which the tests need to import `app`. The tests that need a
+      # real MySQL run in the integration job instead.
       - name: Unit tests
-        run: python -m pytest -q -p no:cacheprovider
+        run: python -m pytest -q -p no:cacheprovider -m "not integration"
+
+  integration:
+    name: integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # A throwaway database of the same major version as the shared infra_mysql;
+    # the account exists only on this CI machine.
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: ci
+          MYSQL_DATABASE: ci
+          MYSQL_USER: ci
+          MYSQL_PASSWORD: ci
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uci -pci"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=30
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install
+        run: python -m pip install --disable-pip-version-check -r requirements-dev.txt
+
+      # Only the tests marked integration. The URL points at the service
+      # container above and nowhere else; without it these tests fail under CI
+      # rather than skip, so a broken job cannot go green on zero tests.
+      - name: Integration tests
+        env:
+          CHATBOT_TEST_MYSQL_URL: mysql://ci:ci@127.0.0.1:3306/ci
+        run: python -m pytest -q -p no:cacheprovider -m integration
 
   frontend:
     name: frontend
