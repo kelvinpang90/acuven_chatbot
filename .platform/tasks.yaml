@@ -77,7 +77,7 @@ tasks:
       Demo 实例的行为与现在完全一样（本项目分配 Worker 之前，运营者已在 Demo 部署的环境配置里设好 demo；示例配置已带这一行）。
       明确不碰：工具注册与行业机器人菜单（之后的租户任务按租户从库读时再分实例）、数据种子与清理脚本、
       数据库与库里的实例记录（CHAT-TASK-006）、前端、部署配置。已停用的网关入口已在本任务之前删除，不在清单里。
-    status: ready
+    status: done
     depends_on: []
     acceptance_criteria:
       - 实例取值只接受 demo 与 production；未设置、空或其他值时应用启动（lifespan）即报错、不提供服务，错误信息写明要设的变量名；只导入 app.main 不会因此报错
