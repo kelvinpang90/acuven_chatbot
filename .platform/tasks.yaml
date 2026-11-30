@@ -81,7 +81,7 @@ tasks:
     depends_on: []
     acceptance_criteria:
       - 实例取值只接受 demo 与 production；未设置、空或其他值时应用启动（lifespan）即报错、不提供服务，错误信息写明要设的变量名；只导入 app.main 不会因此报错
-      - production 下不挂这些路由，demo 下照旧全部挂上：网页聊天、导演台、企业微信回调、四个行业后台；两种取值各有一条测试核对实际路由表。核对不读 app.routes 各项的 path（CI 装的 FastAPI 把 include 进来的路由包成没有 path 的对象，前两次 run 都因此失败），改用 TestClient 对每条路径发 TRACE 请求：挂上的回 405、没挂的回 404，路径参数填任意值
+      - production 下不挂这些路由，demo 下照旧全部挂上：网页聊天、导演台、企业微信回调、四个行业后台；两种取值各有一条测试核对实际路由表。核对不读 app.routes 各项的 path（CI 装的 FastAPI 把 include 进来的路由包成没有 path 的对象，前两次 run 都因此失败），改用 TestClient 对每条路径发 TRACE 请求：挂上的回 405、没挂的回 404，路径参数填任意值；要探的路径取自 instance.py 里各仅 Demo 路由器自己的 routes（APIRouter 上仍能读到 path）加上共享路由，不手写子集
       - 健康检查、WhatsApp 回调与 CRM 内部接口在两种实例下都挂上，有测试
       - production 下任一仅 Demo 配置项（ERP 与 CRM 直连账号、导演台口令、企业微信、行业库连接）被设成非默认值时拒绝启动，清单只写在 instance.py 一处，有测试
       - 现有测试一条不改照样通过：测试环境的 demo 取值只在 backend/tests/conftest.py 一处设置
