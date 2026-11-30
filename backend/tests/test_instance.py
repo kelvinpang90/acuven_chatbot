@@ -1,0 +1,142 @@
+"""The demo and production instances (CHAT-TASK-005, DESIGN.md section 4).
+
+What is mounted is read off the app by asking it, not off `app.routes`: CI's
+FastAPI wraps an included route in an object with no `path`, which is what the
+first two runs of this task failed on. A TRACE to a mounted path is a 405 (the
+path matches, the method does not), to an unmounted one a 404. The paths come
+from the routers themselves -- an APIRouter still has `path` on its routes -- so
+a route added to one of them later is probed without touching this file.
+"""
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import instance
+from app.config import Settings, settings
+from app.main import create_app
+from app.routers.internal_crm import router as internal_crm_router
+from app.routers.whatsapp_webhook import router as whatsapp_webhook_router
+from app.services import crm_events
+
+BACKEND = Path(__file__).resolve().parents[1]
+
+
+def _paths(*routers) -> list[str]:
+    # Any value does for a path parameter; "1" also satisfies an int converter.
+    return sorted({re.sub(r"\{[^}]*\}", "1", route.path) for router in routers for route in router.routes})
+
+
+DEMO_ONLY_PATHS = _paths(*instance.DEMO_ONLY_ROUTERS)
+SHARED_PATHS = _paths(whatsapp_webhook_router, internal_crm_router) + ["/health"]
+
+
+def _app_for(env: str):
+    with patch.object(settings, "chatbot_env", env):
+        return create_app()
+
+
+def _mounted(app, path: str) -> bool:
+    status = TestClient(app).request("TRACE", path).status_code
+    assert status in (404, 405), f"TRACE {path} answered {status}"
+    return status == 405
+
+
+@pytest.fixture
+def no_demo_settings():
+    """Every demo-only setting at its default, whatever the environment holds."""
+    fields = Settings.model_fields
+    with patch.multiple(settings, **{name: fields[name].default for name in instance.DEMO_ONLY_SETTINGS}):
+        yield
+
+
+# --- routes ------------------------------------------------------------------
+
+
+def test_there_is_something_to_probe():
+    # Web chat, console, WeCom and the four back offices, at least one path each.
+    assert len(instance.DEMO_ONLY_ROUTERS) == 7
+    assert all(router.routes for router in instance.DEMO_ONLY_ROUTERS)
+    assert not set(DEMO_ONLY_PATHS) & set(SHARED_PATHS)
+
+
+def test_production_mounts_none_of_the_demo_only_routes():
+    app = _app_for(instance.PRODUCTION)
+    assert [path for path in DEMO_ONLY_PATHS if _mounted(app, path)] == []
+
+
+def test_demo_mounts_every_route():
+    app = _app_for(instance.DEMO)
+    assert [path for path in DEMO_ONLY_PATHS + SHARED_PATHS if not _mounted(app, path)] == []
+
+
+@pytest.mark.parametrize("env", instance.INSTANCES)
+def test_health_whatsapp_and_the_crm_inbox_are_on_both_instances(env):
+    app = _app_for(env)
+    assert [path for path in SHARED_PATHS if not _mounted(app, path)] == []
+
+
+def test_the_suite_runs_as_the_demo_instance():
+    from app.main import app
+
+    assert settings.chatbot_env == instance.DEMO
+    assert all(_mounted(app, path) for path in DEMO_ONLY_PATHS)
+
+
+# --- which instance ----------------------------------------------------------
+
+
+def test_unset_reads_as_empty(monkeypatch):
+    monkeypatch.delenv("CHATBOT_ENV", raising=False)
+    assert Settings(_env_file=None).chatbot_env == ""
+
+
+@pytest.mark.parametrize("env", ["", "Demo", "prod", "staging", " demo"])
+def test_anything_but_demo_or_production_refuses_to_start(env):
+    with patch.object(crm_events, "start") as start:
+        with pytest.raises(instance.InstanceError, match="CHATBOT_ENV"):
+            with TestClient(_app_for(env)):
+                pass
+    start.assert_not_called()
+
+
+def test_importing_the_app_does_not_need_an_instance():
+    env = {key: value for key, value in os.environ.items() if key != "CHATBOT_ENV"}
+    result = subprocess.run(
+        [sys.executable, "-c", "import app.main"], cwd=BACKEND, env=env, capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("env", instance.INSTANCES)
+def test_both_instances_start(env, no_demo_settings):
+    with TestClient(_app_for(env)) as http:
+        assert http.get("/health").status_code == 200
+
+
+# --- demo-only settings ------------------------------------------------------
+
+
+def test_every_demo_only_setting_is_a_setting_with_an_empty_default():
+    for name in instance.DEMO_ONLY_SETTINGS:
+        assert Settings.model_fields[name].default == "", name
+
+
+@pytest.mark.parametrize("name", instance.DEMO_ONLY_SETTINGS)
+def test_production_refuses_to_start_with_a_demo_only_setting(name, no_demo_settings):
+    with patch.object(settings, name, "set-on-production"):
+        with pytest.raises(instance.InstanceError, match=name.upper()):
+            with TestClient(_app_for(instance.PRODUCTION)):
+                pass
+
+
+@pytest.mark.parametrize("name", instance.DEMO_ONLY_SETTINGS)
+def test_demo_starts_with_a_demo_only_setting(name, no_demo_settings):
+    with patch.object(settings, name, "set-on-demo"):
+        with TestClient(_app_for(instance.DEMO)) as http:
+            assert http.get("/health").status_code == 200
