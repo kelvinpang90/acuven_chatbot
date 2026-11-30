@@ -82,6 +82,8 @@
     所以控制面把本项目的 Worker 从 `none` 改成 `windows-native` 之前，先由 Kelvin 在 VPS 上加这一行并核实，结果记在这里。
     现在就加是安全的：compose 以环境变量传入，设置类忽略未知的环境变量，镜像里没有 `.env` 文件。
     （本想把 005 先放进计划块的「已阻塞」，但 `onboard check` 要求当前计划第 1 项是 ready 任务，接入会因此不过。）
+  - **核实结果（2026-11-30，已满足）**：VPS 上 `/opt/ai_chatbot/backend/.env` 第 29 行是 `CHATBOT_ENV=demo`，全文件只此一处；
+    `docker-compose.prod.yml` 的 backend 以 `env_file: ./backend/.env` 传入；运行中的 `ai_chatbot_backend`（镜像 `8a99bee`）里 `printenv CHATBOT_ENV` 为 `demo`。
 - [x] **后端镜像去掉自动重载，启动失败时容器退出**（会话，杂事，未编号）
   - `backend/Dockerfile` 的 CMD 去掉 `--reload`；本地 `docker-compose.yml` 用 `command:` 加回来，挂源码改代码照样热重载。
   - 原因：带 `--reload` 时 uvicorn 在子进程里跑应用，应用起不来只是子进程退出，重载器留着等文件变化，容器一直 Up，开关配错看起来像部署成功。
