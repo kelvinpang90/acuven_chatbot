@@ -50,6 +50,13 @@ class Settings(BaseSettings):
     # new version is the one answering.
     git_sha: str = "unknown"
 
+    # Which instance this is: demo or production (CHAT-TASK-005, `instance.py`).
+    # Empty is not a third instance but a missing one: the process refuses to
+    # start until it is set. It is a plain string rather than a Literal so that
+    # importing the app still works without it -- the refusal belongs to
+    # startup, where it can name the variable.
+    chatbot_env: str = ""
+
     anthropic_api_key: str = ""
     # The model every bot answers with, unless a bot's JSON names one of its own.
     # Haiku by default (2026-09-14, the owner's call on cost): about a fifth of
