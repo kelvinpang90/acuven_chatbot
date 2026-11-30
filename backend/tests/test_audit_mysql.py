@@ -10,6 +10,7 @@ It also pins the state CHAT-006's baseline migration has to take over: a
 database where the store has already created these tables at run time.
 """
 import json
+from datetime import datetime
 from decimal import Decimal
 
 import pytest
@@ -21,6 +22,8 @@ from app.services.mysql_url import connect, dsn
 pytestmark = pytest.mark.integration
 
 TABLES = ("chat_messages", "tool_calls", "model_usage")
+# A moment with milliseconds in it, the part a plain DATETIME would drop.
+AT = 1789000000.938
 
 
 def _raw(url):
@@ -77,7 +80,7 @@ def test_a_turn_reads_back_from_a_second_connection(empty_database):
     writer = AuditStore(empty_database)
     content = "Ada stok? 有货吗 👍"
     turn.message_id = writer.record_message(
-        turn=turn, role="user", content=content, source=audit.VOICE
+        turn=turn, role="user", content=content, source=audit.VOICE, at=AT
     )
     writer.record_tool_call(
         turn=turn,
@@ -110,6 +113,9 @@ def test_a_turn_reads_back_from_a_second_connection(empty_database):
     assert [(m["content"], m["source"], m["role"]) for m in messages] == [
         (content, audit.VOICE, "user")
     ]
+    # DATETIME(3) keeps the milliseconds sql_timestamp writes.
+    assert messages[0]["created_at"] == datetime.fromisoformat(audit._timestamp(AT))
+    assert messages[0]["created_at"].microsecond == 938_000
     assert len(calls) == 1
     assert calls[0]["message_id"] == turn.message_id
     assert json.loads(calls[0]["input"]) == {"sku": "EB-01", "说明": "耳机"}

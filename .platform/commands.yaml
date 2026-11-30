@@ -47,7 +47,7 @@ default: deny
 #                    没有第三种：会改动被跟踪文件的命令一条都不许有
 #
 # ⚠️ 只在 CI 跑、不列在这里的检查（Worker 本来就要等 PR 的必需 CI 检查全绿才进入「等待批准」）：
-#    - 后端 pytest：大量测试用 TestClient（asyncio），沙箱禁回环会挂住；由 CI 的 unit job 执行。
+#    - 后端 pytest：大量测试用 TestClient（asyncio），沙箱禁回环会挂住；由 CI 的 unit job 执行，要真实 MySQL 的（标 integration）由 integration job 执行。
 #    - 前端 npm ci / build（tsc -b + vite）：MXC 里跑 node 要控制面授权；由 CI 的 frontend job 执行。
 #
 # 下面这条与 .github/workflows/ci.yml 的 unit job「Lint (lint.check)」逐字相同地运行（仓库根，`-I` 隔离模式），
