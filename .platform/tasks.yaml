@@ -98,3 +98,41 @@ tasks:
       - lint.check
     creates_branch: true
     creates_pull_request: true
+
+  - id: CHAT-TASK-006
+    title: 引入 Alembic，基线迁移接管审计表，建实例记录与阶段 0 的租户各表
+    purpose: >-
+      按已批准的表结构 docs/product/SCHEMA_PHASE0.md（个人数据设计闸门，Kelvin 2026-12-06 批准，PR 21）
+      与 docs/product/DESIGN.md 第 5 节，为租户模型建库：引入 SQLAlchemy 与 Alembic，迁移 0001 接管现有三张审计表，
+      迁移 0002 建实例记录 chatbot_instance 与 tenant、meta_app、channel、bot、config_change 五张表，并写好与之对应的模型。
+      之后的凭据加密（CHAT-TASK-008）、租户服务层（CHAT-TASK-009）都建在这些表上。
+      明确不碰：应用启动流程与 lifespan（启动时核对实例记录由会话在 CHAT-007 接上，同时让镜像带上迁移文件、部署时先跑迁移；
+      本任务合并即部署，而这时部署还不跑迁移，所以本任务的改动不能影响运行中的应用）、backend/Dockerfile、部署配置、
+      services/audit.py 的运行时建表（CHAT-017 去掉）、凭据加解密（只建存密文的列，不写入任何行）、任何业务规则与数据写入。
+    status: ready
+    depends_on:
+      - CHAT-TASK-005
+    acceptance_criteria:
+      - requirements.txt 加 SQLAlchemy 2 与 Alembic，各带上下限；alembic.ini 与 migrations 目录在 backend 下；迁移的连接串取 MYSQL_URL，经现有 app.services.mysql_url 的 dsn 解析（百分号编码的密码要解码，那里有测试守着），不另写一个解析
+      - 迁移 0002 建的六张表与模型逐列照 SCHEMA_PHASE0.md 第 2、3 节（类型、可空、默认值、唯一、CHECK、外键 RESTRICT）；有测试把迁移到最新的库与模型用 Alembic 的自动比对核对，除三张审计表与版本表外没有差异
+      - 迁移规则照 SCHEMA_PHASE0.md 第 4.1 节：CHATBOT_ENV 没设或取值不对时一版都不跑；库里已有实例记录且与 CHATBOT_ENV 不同时拒绝；两种情况库都不变，错误信息写明原因且不含连接串
+      - 迁移 0001 建出的三张审计表与 services/audit.py 运行时建出的结构相同（SHOW CREATE TABLE 比对）；表已存在时不动表也不动行；0001 的降级不删任何表
+      - SCHEMA_PHASE0.md 第 4.2 节例 1 至例 7 各有一条测试，标 integration，在真实 MySQL 上跑；例 1 的库由 services/audit.py 的 AuditStore 写入数据造出
+      - 比对库里实例记录与 CHATBOT_ENV 的核对是一个不连库也能调用的函数，有单元测试（无记录、一致、不一致），迁移用它，CHAT-007 的启动核对也将用它；本任务不把它接进应用启动
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、Dockerfile；不装依赖
+      - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
+    allowed_change_paths:
+      - backend/requirements.txt
+      - backend/alembic.ini
+      - backend/migrations/env.py
+      - backend/migrations/versions/0001_baseline.py
+      - backend/migrations/versions/0002_tenancy.py
+      - backend/app/tenancy/__init__.py
+      - backend/app/tenancy/models.py
+      - backend/app/tenancy/db.py
+      - backend/tests/test_migrations.py
+      - backend/tests/test_tenancy_db.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
