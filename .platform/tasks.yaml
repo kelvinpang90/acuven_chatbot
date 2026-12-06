@@ -112,7 +112,7 @@ tasks:
       （例外只有两处：0002 写实例记录那一行；测试为造场景自己插入的行，密文列放假字节即可）。
       实现提示：MySQL 的 CHECK 约束名在整个库内不能重复，几张表都有 status 列，约束名要带表名；
       migrations/env.py 若沿用模板的 fileConfig，要让它不关掉已有的 logger，否则同一进程里后面依赖日志的测试会红。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-005
     acceptance_criteria:
