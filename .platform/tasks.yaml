@@ -115,10 +115,10 @@ tasks:
     acceptance_criteria:
       - requirements.txt 加 SQLAlchemy 2 与 Alembic，各带上下限；alembic.ini 与 migrations 目录在 backend 下；迁移的连接串取 MYSQL_URL，经现有 app.services.mysql_url 的 dsn 解析（百分号编码的密码要解码，那里有测试守着），不另写一个解析
       - 迁移 0002 建的六张表与模型逐列照 SCHEMA_PHASE0.md 第 2、3 节（类型、可空、默认值、唯一、CHECK、外键 RESTRICT）；有测试把迁移到最新的库与模型用 Alembic 的自动比对核对，除三张审计表与版本表外没有差异
-      - 迁移规则照 SCHEMA_PHASE0.md 第 4.1 节：CHATBOT_ENV 没设或取值不对时一版都不跑；库里已有实例记录且与 CHATBOT_ENV 不同时拒绝；两种情况库都不变，错误信息写明原因且不含连接串
+      - 迁移规则照 SCHEMA_PHASE0.md 第 4.1 节：CHATBOT_ENV 没设或取值不对时一版都不跑；还没有 chatbot_instance 表时跳过核对（0002 之前的库）；表在而没有行、或行与 CHATBOT_ENV 不同时拒绝；这几种拒绝库都不变，错误信息写明原因且不含连接串。0002 写实例记录的 created_at 用执行迁移进程的本地时间，与审计表同一约定，迁移里自己算，不 import 应用代码
       - 迁移 0001 建出的三张审计表与 services/audit.py 运行时建出的结构相同（SHOW CREATE TABLE 比对）；表已存在时不动表也不动行；0001 的降级不删任何表
       - SCHEMA_PHASE0.md 第 4.2 节例 1 至例 7 各有一条测试，标 integration，在真实 MySQL 上跑；例 1 的库由 services/audit.py 的 AuditStore 写入数据造出
-      - 比对库里实例记录与 CHATBOT_ENV 的核对是一个不连库也能调用的函数，有单元测试（无记录、一致、不一致），迁移用它，CHAT-007 的启动核对也将用它；本任务不把它接进应用启动
+      - 比对库里实例记录与 CHATBOT_ENV 的核对是一个不连库也能调用的函数：传入库里的记录值（没有行时为空）与 CHATBOT_ENV，一致才返回，没有行或不一致都报错；有单元测试覆盖这三种。迁移在表已存在时调用它，CHAT-007 的启动核对也将用它（表不存在同样拒绝）；本任务不把它接进应用启动
       - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、Dockerfile；不装依赖
       - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
     allowed_change_paths:
