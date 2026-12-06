@@ -1,0 +1,239 @@
+"""The tenant models, the instance check, and the constraints autogenerate cannot see.
+
+The instance check and the shape of the metadata are unit tests. The rest is
+marked integration and runs against the migrated database: the models compared
+with it by Alembic's own autogenerate, and every CHECK -- which autogenerate
+does not compare -- shown to refuse a value outside it.
+"""
+import pymysql
+import pytest
+from alembic.autogenerate import compare_metadata
+from alembic.migration import MigrationContext
+from sqlalchemy import CheckConstraint
+
+from app import instance
+from app.tenancy import db
+from app.tenancy.models import INSTANCES, Base
+from tests.test_migrations import (
+    AUDIT_TABLES,
+    MOMENT,
+    VERSION_TABLE,
+    bot_row,
+    channel_row,
+    empty,
+    insert,
+    meta_app_row,
+    migrate,
+    raw,
+    tenant_row,
+)
+
+ER_DUP_ENTRY = 1062
+ER_CHECK_CONSTRAINT_VIOLATED = 3819
+
+# (table, column, a value its CHECK refuses). The instance record's two are
+# tested on their own below, since that table already has its one row.
+REFUSED = [
+    ("tenant", "kind", "reseller"),
+    ("tenant", "status", "deleted"),
+    ("tenant", "default_handover", "email"),
+    ("channel", "kind", "webchat"),
+    ("channel", "reply_scope", "some"),
+    ("channel", "handover", "email"),
+    ("channel", "bot_selection", "random"),
+    ("channel", "status", "suspended"),
+    ("bot", "status", "closed"),
+]
+
+
+def _checks() -> dict[str, str]:
+    """Every CHECK in the models: constraint name -> table name."""
+    return {
+        constraint.name: table.name
+        for table in Base.metadata.tables.values()
+        for constraint in table.constraints
+        if isinstance(constraint, CheckConstraint)
+    }
+
+
+# --- the instance check, without a database
+
+
+def test_a_matching_record_is_accepted():
+    assert db.check_instance("demo", "demo") == "demo"
+    assert db.check_instance("production", "production") == "production"
+
+
+def test_a_table_without_its_row_is_refused():
+    with pytest.raises(db.InstanceError, match="no row"):
+        db.check_instance(None, "demo")
+
+
+def test_the_other_instance_is_refused_naming_both():
+    with pytest.raises(db.InstanceError) as refused:
+        db.check_instance("demo", "production")
+
+    assert "demo instance" in str(refused.value)
+    assert "CHATBOT_ENV=production" in str(refused.value)
+
+
+@pytest.mark.parametrize("value", [None, "", "staging", "Demo"])
+def test_chatbot_env_must_name_an_instance(value):
+    with pytest.raises(db.InstanceError, match="CHATBOT_ENV must be set"):
+        db.require_env(value)
+
+
+def test_the_instances_are_the_ones_the_app_knows():
+    assert INSTANCES == instance.INSTANCES
+
+
+@pytest.mark.parametrize("url", [None, "", "postgres://user:s3cret%21@host/db", "mysql://user:s3cret@host"])
+def test_an_unusable_url_is_refused_without_repeating_it(url):
+    with pytest.raises(db.InstanceError, match="MYSQL_URL") as refused:
+        db.engine_from_url(url, feature="the tests")
+
+    assert "s3cret" not in str(refused.value)
+
+
+# --- the models' constraints, without a database
+
+
+def test_every_check_is_named_after_its_table():
+    """MySQL keeps CHECK names in one namespace per database; four tables have `status`."""
+    for name, table in _checks().items():
+        assert name.startswith(f"ck_{table}_"), name
+
+
+def test_every_check_is_exercised_below():
+    exercised = {f"ck_{table}_{column}" for table, column, _ in REFUSED}
+    exercised |= {"ck_chatbot_instance_singleton", "ck_chatbot_instance_env"}
+    assert set(_checks()) == exercised
+
+
+# --- against the migrated database
+
+
+@pytest.fixture
+def migrated(mysql_url, monkeypatch):
+    empty(mysql_url)
+    migrate(monkeypatch, mysql_url, "demo")
+    return mysql_url
+
+
+def _modelled(name, type_, parent_names) -> bool:
+    """Everything but the audit tables, which 0001 owns and no model describes yet, and Alembic's own."""
+    return not (type_ == "table" and name in {*AUDIT_TABLES, VERSION_TABLE})
+
+
+def _normal(default: str | None) -> str | None:
+    """A server default as text, minus the quotes and parentheses MySQL adds or drops."""
+    if default is None:
+        return None
+    text = default.strip()
+    while len(text) >= 2 and (text[0], text[-1]) in {("'", "'"), ("(", ")")}:
+        text = text[1:-1]
+    return text.lower()
+
+
+def _defaults_differ(context, inspected_column, metadata_column, inspected, metadata, rendered):
+    return _normal(inspected) != _normal(rendered)
+
+
+@pytest.mark.integration
+def test_the_models_match_the_migrated_database(migrated):
+    engine = db.engine_from_url(migrated, feature="the tests")
+    try:
+        with engine.connect() as connection:
+            context = MigrationContext.configure(
+                connection,
+                opts={
+                    "compare_type": True,
+                    "compare_server_default": _defaults_differ,
+                    "include_name": _modelled,
+                },
+            )
+            differences = compare_metadata(context, Base.metadata)
+    finally:
+        engine.dispose()
+
+    assert differences == []
+
+
+@pytest.mark.integration
+def test_the_instance_check_reads_the_record_the_migration_wrote(migrated):
+    engine = db.engine_from_url(migrated, feature="the tests")
+    try:
+        with engine.connect() as connection:
+            assert db.has_instance_table(connection)
+            assert db.recorded_env(connection) == "demo"
+    finally:
+        engine.dispose()
+
+
+def _refused(conn, table: str, values: dict):
+    with pytest.raises(pymysql.err.MySQLError) as refused:
+        insert(conn, table, values)
+    return refused.value
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(("table", "column", "value"), REFUSED)
+def test_a_value_outside_a_check_is_refused(migrated, table, column, value):
+    conn = raw(migrated)
+    try:
+        tenant = insert(conn, "tenant", tenant_row("acuven"))
+        app = insert(conn, "meta_app", meta_app_row())
+        rows = {
+            "tenant": tenant_row("other"),
+            "channel": channel_row(tenant, app, "111"),
+            "bot": bot_row(tenant),
+        }
+        # What keeps a second row clear of the first one's unique key.
+        second = {
+            "tenant": {"slug": "another"},
+            "channel": {"phone_number_id": "222"},
+            "bot": {"bot_key": "food"},
+        }
+        # The row with a value the CHECK allows goes in, so the refusal below
+        # is the CHECK's and nothing else's.
+        insert(conn, table, rows[table])
+        error = _refused(conn, table, {**rows[table], **second[table], column: value})
+    finally:
+        conn.close()
+
+    assert error.args[0] == ER_CHECK_CONSTRAINT_VIOLATED
+    assert f"ck_{table}_{column}" in str(error)
+
+
+@pytest.mark.integration
+def test_the_instance_record_takes_no_second_row(migrated):
+    conn = raw(migrated)
+    try:
+        same_key = _refused(
+            conn, "chatbot_instance", {"singleton": 1, "env": "demo", "created_at": MOMENT}
+        )
+        other_key = _refused(
+            conn, "chatbot_instance", {"singleton": 2, "env": "demo", "created_at": MOMENT}
+        )
+    finally:
+        conn.close()
+
+    assert same_key.args[0] == ER_DUP_ENTRY
+    assert other_key.args[0] == ER_CHECK_CONSTRAINT_VIOLATED
+    assert "ck_chatbot_instance_singleton" in str(other_key)
+
+
+@pytest.mark.integration
+def test_the_instance_record_names_an_instance(migrated):
+    conn = raw(migrated)
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute("DELETE FROM chatbot_instance")
+        error = _refused(
+            conn, "chatbot_instance", {"singleton": 1, "env": "staging", "created_at": MOMENT}
+        )
+    finally:
+        conn.close()
+
+    assert error.args[0] == ER_CHECK_CONSTRAINT_VIOLATED
+    assert "ck_chatbot_instance_env" in str(error)

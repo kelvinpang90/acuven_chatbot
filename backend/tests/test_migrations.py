@@ -1,0 +1,392 @@
+"""The migrations against a real MySQL: SCHEMA_PHASE0.md section 4.2, examples 1 to 7.
+
+Each test starts from a database with no tables at all and drives Alembic the
+way a deployment does -- the same alembic.ini, MYSQL_URL and CHATBOT_ENV from
+the environment -- only in-process. Structures are compared as SHOW CREATE TABLE
+prints them, which is what the design asks for and what a person would check.
+
+Runs in CI's integration job (see conftest's `mysql_url`).
+"""
+import json
+import re
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pymysql
+import pytest
+from alembic import command
+from alembic.config import Config
+
+from app.services import audit
+from app.services.audit import AuditStore, Turn
+from app.services.mysql_url import connect, dsn
+from app.tenancy.db import InstanceError
+
+pytestmark = pytest.mark.integration
+
+BACKEND = Path(__file__).resolve().parents[1]
+AUDIT_TABLES = ("chat_messages", "tool_calls", "model_usage")
+TENANCY_TABLES = ("chatbot_instance", "tenant", "meta_app", "bot", "channel", "config_change")
+VERSION_TABLE = "alembic_version"
+MOMENT = "2026-12-06 10:00:00.000"
+
+
+# Shared with test_tenancy_db.py, which imports these helpers (not fixtures).
+
+
+def raw(url):
+    return connect(dsn(url, feature="the migration tests"))
+
+
+def empty(url) -> str:
+    """Drop every table in the test database, whoever made it."""
+    conn = raw(url)
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute("SHOW TABLES")
+            tables = [row[0] for row in cursor.fetchall()]
+            cursor.execute("SET FOREIGN_KEY_CHECKS = 0")
+            for table in tables:
+                cursor.execute(f"DROP TABLE `{table}`")
+            cursor.execute("SET FOREIGN_KEY_CHECKS = 1")
+    finally:
+        conn.close()
+    return url
+
+
+def migrate(monkeypatch, url, env, action="upgrade", target="head") -> None:
+    """`alembic upgrade head` (or `action target`) as a deployment runs it.
+
+    `env` None runs it with CHATBOT_ENV unset, which conftest has set for the
+    whole suite. Logging is left alone: this is the suite's process, and
+    fileConfig would replace the root logger's handlers under every later test.
+    """
+    monkeypatch.setenv("MYSQL_URL", url)
+    if env is None:
+        monkeypatch.delenv("CHATBOT_ENV", raising=False)
+    else:
+        monkeypatch.setenv("CHATBOT_ENV", env)
+    config = Config(str(BACKEND / "alembic.ini"))
+    config.attributes["configure_logger"] = False
+    getattr(command, action)(config, target)
+
+
+def insert(conn, table: str, values: dict) -> int:
+    columns = ", ".join(values)
+    marks = ", ".join(["%s"] * len(values))
+    with conn.cursor() as cursor:
+        cursor.execute(
+            f"INSERT INTO {table} ({columns}) VALUES ({marks})", tuple(values.values())
+        )
+        return cursor.lastrowid
+
+
+def tenant_row(slug: str, **overrides) -> dict:
+    row = {
+        "slug": slug,
+        "name": f"Tenant {slug}",
+        "kind": "customer",
+        "default_handover": "crm_inbox",
+        "created_at": MOMENT,
+        "updated_at": MOMENT,
+    }
+    return {**row, **overrides}
+
+
+def meta_app_row(app_id: str = "1000000001", **overrides) -> dict:
+    # Stand-in bytes: the columns only ever hold CHAT-008's ciphertext.
+    row = {
+        "app_id": app_id,
+        "name": "Acuven",
+        "app_secret_enc": b"\x00not-a-ciphertext",
+        "verify_token_enc": b"\x00not-a-ciphertext",
+        "created_at": MOMENT,
+        "updated_at": MOMENT,
+    }
+    return {**row, **overrides}
+
+
+def bot_row(tenant_id: int, bot_key: str = "retail", **overrides) -> dict:
+    row = {
+        "tenant_id": tenant_id,
+        "bot_key": bot_key,
+        "config": json.dumps({"id": bot_key}),
+        "created_at": MOMENT,
+        "updated_at": MOMENT,
+    }
+    return {**row, **overrides}
+
+
+def channel_row(tenant_id: int, meta_app_id: int, phone_number_id: str, **overrides) -> dict:
+    row = {
+        "tenant_id": tenant_id,
+        "kind": "whatsapp",
+        "meta_app_id": meta_app_id,
+        "phone_number_id": phone_number_id,
+        "waba_id": "2000000001",
+        "display_number": "60123456789",
+        "business_token_enc": b"\x00not-a-ciphertext",
+        "created_at": MOMENT,
+        "updated_at": MOMENT,
+    }
+    return {**row, **overrides}
+
+
+# This module's own.
+
+
+@pytest.fixture
+def database(mysql_url):
+    return empty(mysql_url)
+
+
+def _tables(url) -> set[str]:
+    conn = raw(url)
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute("SHOW TABLES")
+            return {row[0] for row in cursor.fetchall()}
+    finally:
+        conn.close()
+
+
+def _structure(url, tables=None) -> dict[str, str]:
+    """SHOW CREATE TABLE of each table, without the AUTO_INCREMENT counter."""
+    conn = raw(url)
+    try:
+        with conn.cursor() as cursor:
+            if tables is None:
+                cursor.execute("SHOW TABLES")
+                tables = [row[0] for row in cursor.fetchall()]
+            found = {}
+            for table in tables:
+                cursor.execute(f"SHOW CREATE TABLE `{table}`")
+                found[table] = re.sub(r" AUTO_INCREMENT=\d+", "", cursor.fetchone()[1])
+            return found
+    finally:
+        conn.close()
+
+
+def _snapshot(url) -> dict[str, tuple[str, list]]:
+    """Every table's structure and every row in it: what "the database is unchanged" means."""
+    structure = _structure(url)
+    conn = raw(url)
+    try:
+        with conn.cursor() as cursor:
+            rows = {}
+            for table in structure:
+                cursor.execute(f"SELECT * FROM `{table}` ORDER BY 1")
+                rows[table] = list(cursor.fetchall())
+    finally:
+        conn.close()
+    return {table: (structure[table], rows[table]) for table in structure}
+
+
+def _rows(url, table: str) -> list[tuple]:
+    conn = raw(url)
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(f"SELECT * FROM `{table}` ORDER BY 1")
+            return list(cursor.fetchall())
+    finally:
+        conn.close()
+
+
+def _demo_database_today(url) -> None:
+    """The Demo database as it is before 006: the audit log made the tables, and wrote to them."""
+    store = AuditStore(url)
+    turn = Turn(
+        conversation_id=audit.new_conversation_id(),
+        key_id="whatsapp:60120000001",
+        channel=audit.WHATSAPP,
+        bot_id="retail",
+    )
+    turn.message_id = store.record_message(turn=turn, role="user", content="Ada stok? 有货吗")
+    store.record_message(turn=turn, role="assistant", content="Ada, 12 unit.")
+    store.record_tool_call(
+        turn=turn,
+        tool="erp.stock",
+        tool_use_id="toolu_01",
+        input={"sku": "EB-01"},
+        output="12 in stock",
+        duration_ms=42,
+        status="ok",
+    )
+    store.record_usage(
+        turn=turn,
+        model="claude-sonnet-5-5",
+        input_tokens=1200,
+        output_tokens=80,
+        cache_write_tokens=0,
+        cache_read_tokens=900,
+        cost_myr=0.012345,
+    )
+    for table in AUDIT_TABLES:
+        assert _rows(url, table), f"{table} should have rows"
+
+
+@pytest.fixture
+def example_1(database, monkeypatch):
+    """Example 1's result: today's Demo database, upgraded as demo."""
+    _demo_database_today(database)
+    migrate(monkeypatch, database, "demo")
+    return database
+
+
+@pytest.fixture
+def example_2(database, monkeypatch):
+    """Example 2's result: an empty database, upgraded as production."""
+    migrate(monkeypatch, database, "production")
+    return database
+
+
+def test_example_1_the_demo_database_keeps_every_audit_row(database, monkeypatch):
+    _demo_database_today(database)
+    before = _snapshot(database)
+    assert set(before) == set(AUDIT_TABLES)
+
+    migrate(monkeypatch, database, "demo")
+
+    after = _snapshot(database)
+    for table in AUDIT_TABLES:
+        assert after[table] == before[table], f"{table} changed"
+    assert after[VERSION_TABLE][1] == [("0002",)]
+    assert [(row[0], row[1]) for row in after["chatbot_instance"][1]] == [(1, "demo")]
+    for table in TENANCY_TABLES:
+        if table != "chatbot_instance":
+            assert after[table][1] == [], f"{table} should be empty"
+
+
+def test_example_2_an_empty_database_gets_the_audit_tables_as_the_app_makes_them(
+    database, monkeypatch
+):
+    started = datetime.now() - timedelta(seconds=1)
+    migrate(monkeypatch, database, "production")
+    finished = datetime.now()
+
+    assert _tables(database) == {*AUDIT_TABLES, *TENANCY_TABLES, VERSION_TABLE}
+    [(singleton, env, created_at)] = _rows(database, "chatbot_instance")
+    assert (singleton, env) == (1, "production")
+    # The migrating process's local time, to the millisecond, as the audit rows are.
+    assert started <= created_at <= finished
+    assert created_at.microsecond % 1000 == 0
+
+    migrated = _structure(database, AUDIT_TABLES)
+    conn = raw(database)
+    try:
+        with conn.cursor() as cursor:
+            for table in AUDIT_TABLES:
+                cursor.execute(f"DROP TABLE {table}")
+    finally:
+        conn.close()
+    # The audit log's own run-time CREATE TABLE, as the running app still does it.
+    AuditStore(database).query("SELECT 1")
+
+    assert _structure(database, AUDIT_TABLES) == migrated
+
+
+def test_example_3_the_other_instance_is_refused_and_nothing_changes(example_1, monkeypatch):
+    before = _snapshot(example_1)
+
+    with pytest.raises(InstanceError) as refused:
+        migrate(monkeypatch, example_1, "production")
+
+    message = str(refused.value)
+    assert "demo" in message and "production" in message
+    assert example_1 not in message
+    assert _snapshot(example_1) == before
+
+
+def test_example_4_no_chatbot_env_is_refused_and_nothing_changes(example_1, monkeypatch):
+    before = _snapshot(example_1)
+
+    with pytest.raises(InstanceError) as refused:
+        migrate(monkeypatch, example_1, None)
+
+    assert "CHATBOT_ENV" in str(refused.value)
+    assert example_1 not in str(refused.value)
+    assert _snapshot(example_1) == before
+
+
+def test_example_5_upgrading_again_changes_nothing(example_1, monkeypatch):
+    before = _snapshot(example_1)
+
+    migrate(monkeypatch, example_1, "demo")
+
+    assert _snapshot(example_1) == before
+
+
+def test_example_6_down_to_the_base_and_back_up(example_2, monkeypatch):
+    before = _structure(example_2)
+
+    migrate(monkeypatch, example_2, "production", action="downgrade", target="base")
+
+    assert _tables(example_2) == {*AUDIT_TABLES, VERSION_TABLE}
+    assert _rows(example_2, VERSION_TABLE) == []
+
+    migrate(monkeypatch, example_2, "production")
+
+    assert _structure(example_2) == before
+    assert [(row[0], row[1]) for row in _rows(example_2, "chatbot_instance")] == [
+        (1, "production")
+    ]
+
+
+def test_example_7_a_phone_number_id_belongs_to_one_channel_in_the_instance(example_2):
+    conn = raw(example_2)
+    try:
+        first = insert(conn, "tenant", tenant_row("first"))
+        second = insert(conn, "tenant", tenant_row("second"))
+        app = insert(conn, "meta_app", meta_app_row())
+        insert(conn, "channel", channel_row(first, app, "111"))
+
+        with pytest.raises(pymysql.err.IntegrityError) as refused:
+            insert(conn, "channel", channel_row(second, app, "111", waba_id="2000000002"))
+    finally:
+        conn.close()
+
+    assert refused.value.args[0] == 1062  # ER_DUP_ENTRY
+    assert "uq_channel_phone_number_id" in str(refused.value)
+
+
+def test_an_unknown_chatbot_env_runs_not_even_the_baseline(database, monkeypatch):
+    with pytest.raises(InstanceError) as refused:
+        migrate(monkeypatch, database, "staging")
+
+    assert "CHATBOT_ENV" in str(refused.value)
+    assert _tables(database) == set()
+
+
+def test_an_instance_table_without_its_row_is_refused(example_2, monkeypatch):
+    conn = raw(example_2)
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute("DELETE FROM chatbot_instance")
+    finally:
+        conn.close()
+    before = _snapshot(example_2)
+
+    with pytest.raises(InstanceError) as refused:
+        migrate(monkeypatch, example_2, "production")
+
+    assert "no row" in str(refused.value)
+    assert _snapshot(example_2) == before
+
+
+def test_a_database_before_0002_is_upgraded_without_a_record_to_check(database, monkeypatch):
+    migrate(monkeypatch, database, "demo", target="0001")
+    assert _tables(database) == {*AUDIT_TABLES, VERSION_TABLE}
+
+    migrate(monkeypatch, database, "production")
+
+    assert [(row[0], row[1]) for row in _rows(database, "chatbot_instance")] == [
+        (1, "production")
+    ]
+
+
+def test_downgrading_the_baseline_keeps_the_audit_tables_and_their_rows(example_1, monkeypatch):
+    before = {table: _rows(example_1, table) for table in AUDIT_TABLES}
+
+    migrate(monkeypatch, example_1, "demo", action="downgrade", target="base")
+
+    assert {table: _rows(example_1, table) for table in AUDIT_TABLES} == before

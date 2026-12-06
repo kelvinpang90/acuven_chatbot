@@ -9,6 +9,12 @@ redis>=5.0,<7.0
 # schema is three CREATE TABLE statements and the queries are hand-written, which
 # is not enough surface to earn an ORM and its migrations.
 PyMySQL>=1.1,<2.0
+# The tenant tables (CHAT-TASK-006, docs/product/SCHEMA_PHASE0.md) are the
+# surface that earns them: six related tables whose shape changes phase by phase.
+# The audit log keeps its hand-written queries; only its tables moved under the
+# baseline migration. Alembic 1.16 for `path_separator` in alembic.ini.
+SQLAlchemy>=2.0,<3.0
+alembic>=1.16,<2.0
 # WXBizMsgCrypt: WeCom encrypts its callback bodies (AES-256-CBC) rather than
 # only signing them, so the wecom webhook cannot read a request without this.
 cryptography>=43,<47
