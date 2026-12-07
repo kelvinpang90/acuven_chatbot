@@ -171,7 +171,7 @@
 | ⑥ | R-6.1、R-6.2 | DESIGN §12 |
 | ⑦ | R-7.1～R-7.4 | DESIGN §4 |
 | ⑧ | R-8.1～R-8.3 | DESIGN §5.4 |
-| （E-21 之外）Kelvin 2026-12-07：自带工作台的对话分配 | R-9.1～R-9.32，见 REQUIREMENTS_ASSIGNMENT.md | 待出设计 |
+| （E-21 之外）Kelvin 2026-12-07：自带工作台的对话分配 | R-9.1～R-9.32，见 REQUIREMENTS_ASSIGNMENT.md | [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md)（草案，待批准） |
 | 建议：接入契约 | R-3.1 | SUPPORT_CONTRACT_V1.md |
 | 建议：工作台不做工单 | R-4.5 | DESIGN §8.4 |
 | 建议：计费接法 | N-2 | DESIGN §10 |
