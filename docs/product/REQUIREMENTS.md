@@ -37,7 +37,7 @@
 | 不做 | 依据 |
 | --- | --- |
 | 员工侧、经营侧 AI 助手 | E-01、E-17：那是 `ai_billing_hub` 的 AI API |
-| 工单（工单编号、状态流转、SLA、工单报表） | E-21 建议、A-15 未定。把转人工的对话分给哪位同事不算工单，见 [REQUIREMENTS_ASSIGNMENT.md](REQUIREMENTS_ASSIGNMENT.md) |
+| 工单（工单编号、状态流转、SLA、工单报表） | E-21 建议、A-15 未定。原先列在这里的「分派」移进自带工作台做（R-9.x），划界见 [REQUIREMENTS_ASSIGNMENT.md](REQUIREMENTS_ASSIGNMENT.md) 的 P-36 |
 | 客户自助配置后台（开户、改知识、改能力开关） | E-21 ⑧、B-02、G-02：后续能力，阶段 4 |
 | 经 Chatbot 调用 `ai_billing_hub` 的 AI API 去调模型 | E-17：Chatbot 仍自己调模型，只上报用量 |
 | 为某个业务系统在 Chatbot 里写专门的对接代码（阶段 3 迁完以后） | E-21 建议：一律走接入契约 |
