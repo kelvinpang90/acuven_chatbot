@@ -1,8 +1,8 @@
 # 顾客侧 AI Chatbot：需求
 
-> 版本：0.2｜2026-11-26｜状态：**Kelvin 2026-11-26 批准**；待决定问题 Q-01～Q-27 同日全部按推荐答复（[OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) §3）。任务登记另行进行。
+> 版本：0.3｜2026-12-07｜状态：**Kelvin 2026-12-07 批准**。0.2 为 Kelvin 2026-11-26 批准；待决定问题 Q-01～Q-27 同日全部按推荐答复（[OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) §3）。任务登记另行进行。
 >
-> **0.3 草案，2026-12-07，待 Kelvin 批准**（随 [REQUIREMENTS_ASSIGNMENT.md](REQUIREMENTS_ASSIGNMENT.md) 一起批准）：给自带工作台增加对话分配，需求在那份文档里（R-9.x）。本文件随之改了第 2 节两行、R-4.4、R-4.5、R-8.1 与第 7 节对照表，其余不变；这几处在批准之前不生效。
+> **0.3 改了什么**（随 [REQUIREMENTS_ASSIGNMENT.md](REQUIREMENTS_ASSIGNMENT.md) 一起批准）：给自带工作台增加对话分配，需求在那份文档里（R-9.x）。本文件随之改了第 2 节两行、R-4.4、R-4.5、R-8.1 与第 7 节对照表，其余不变。
 >
 > 依据：`acuven_hub/DECISIONS.md` **E-21**（Kelvin 2026-11-26，提交 `1ab94be`）及其引用的 E-01、E-04、E-05、E-17、F-03、F-04、F-08、B-02、B-05、G-02、H-01、J-03、J-04、A-01、A-15、C-14。E-21 里 Kelvin 逐条定的 ①～⑧ 是本文件的输入；E-21 里标为「建议」的接入方式（接入契约、自带工作台不做工单、计费接法、网店做第一个样板）在本文件与 [DESIGN.md](DESIGN.md)、[SUPPORT_CONTRACT_V1.md](SUPPORT_CONTRACT_V1.md) 里展开，随本组文档一起批准。
 >

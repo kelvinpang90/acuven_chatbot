@@ -6,7 +6,7 @@
 >
 > 同组文档：[REQUIREMENTS.md](REQUIREMENTS.md)、[DESIGN.md](DESIGN.md)、[SUPPORT_CONTRACT_V1.md](SUPPORT_CONTRACT_V1.md)。
 >
-> 2026-12-07（待 Kelvin 批准）：Kelvin 关于自带工作台对话分配的 18 条答复不在本文件，记在 [REQUIREMENTS_ASSIGNMENT.md](REQUIREMENTS_ASSIGNMENT.md) 第 2 节，那份文档补的规则在它的第 8 节。Q-03（接手方式按渠道选一种）不变。
+> 2026-12-07（Kelvin 同日批准）：Kelvin 关于自带工作台对话分配的 18 条答复不在本文件，记在 [REQUIREMENTS_ASSIGNMENT.md](REQUIREMENTS_ASSIGNMENT.md) 第 2 节，那份文档补的规则在它的第 8 节。Q-03（接手方式按渠道选一种）不变。
 
 ---
 
