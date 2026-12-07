@@ -5,6 +5,8 @@
 > 需求见 [REQUIREMENTS.md](REQUIREMENTS.md)（R-x.y、N-x），接入契约见 [SUPPORT_CONTRACT_V1.md](SUPPORT_CONTRACT_V1.md)，待决定问题与答复见 [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md)（Q-nn）。文中「现状」都指 2026-11-26 `origin/master`（`af6289f`）与 `acuven_aichat` 当前代码，给出文件与行号的地方按当时核对。
 >
 > 写法约定：文中「建议」随本组文档 2026-11-26 批准生效；引用 Q-nn 的地方即指该问题的答复（全部按推荐）。
+>
+> 2026-12-07（待 Kelvin 批准）：对话分配的需求见 [REQUIREMENTS_ASSIGNMENT.md](REQUIREMENTS_ASSIGNMENT.md)。本文 §1 图、§3、§8、§12 里与它不一致的句子（每个渠道只选一种接手方式、工作台不做指派、多人分配不搬）以那份文档为准，待出分配的设计时改写。
 
 ---
 
