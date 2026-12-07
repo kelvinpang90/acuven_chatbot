@@ -2,7 +2,7 @@
 
 > 版本：0.3｜2026-12-07｜状态：**Kelvin 2026-12-07 批准**。0.2 为 Kelvin 2026-11-26 批准；待决定问题 Q-01～Q-27 同日全部按推荐答复（[OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) §3）。任务登记另行进行。
 >
-> **0.3 改了什么**（随 [REQUIREMENTS_ASSIGNMENT.md](REQUIREMENTS_ASSIGNMENT.md) 一起批准）：给自带工作台增加对话分配，需求在那份文档里（R-9.x）。本文件随之改了第 2 节两行、R-4.4、R-4.5、R-8.1 与第 7 节对照表，其余不变。
+> **0.3 改了什么**（随 [REQUIREMENTS_ASSIGNMENT.md](REQUIREMENTS_ASSIGNMENT.md) 一起批准）：给自带工作台增加对话分配，需求在那份文档里（R-9.x）。本文件随之改了第 2 节两行、R-4.4、R-4.5、R-8.1 与第 7 节对照表，其余不变。同日随 [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) 批准，R-1.3 加了一句指向（工作台首期的范围），意思不变。
 >
 > 依据：`acuven_hub/DECISIONS.md` **E-21**（Kelvin 2026-11-26，提交 `1ab94be`）及其引用的 E-01、E-04、E-05、E-17、F-03、F-04、F-08、B-02、B-05、G-02、H-01、J-03、J-04、A-01、A-15、C-14。E-21 里 Kelvin 逐条定的 ①～⑧ 是本文件的输入；E-21 里标为「建议」的接入方式（接入契约、自带工作台不做工单、计费接法、网店做第一个样板）在本文件与 [DESIGN.md](DESIGN.md)、[SUPPORT_CONTRACT_V1.md](SUPPORT_CONTRACT_V1.md) 里展开，随本组文档一起批准。
 >
@@ -75,7 +75,7 @@
 | --- | --- | --- |
 | R-1.1 | 支持 WhatsApp（Cloud API 号与 coexistence 号）和网页聊天窗口两类渠道；渠道类型可扩展（现有企业微信代码保留但不在本次范围，见 Q-18） | 两类渠道各配一个，在同一租户下收发成功 |
 | R-1.2 | 同一租户的不同渠道可以接同一个机器人：同一套人设、知识、能力，回答口径一致 | 同一问题分别在 WhatsApp 与网页窗口问，答复依据相同（允许措辞不同） |
-| R-1.3 | 所有渠道的对话写进同一个对话存储（同一张表、同一查询方式）；人工接手界面与导出都能按租户查到全部渠道的对话 | 网页与 WhatsApp 各聊一段，在工作台或导出里同一处查到两段 |
+| R-1.3 | 所有渠道的对话写进同一个对话存储（同一张表、同一查询方式）；人工接手界面与导出都能按租户查到全部渠道的对话。工作台首期只含接手方式是工作台的 WhatsApp 渠道（[DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) D-9、D-24），验收随之收窄 | 网页与 WhatsApp 各聊一段，在工作台或导出里同一处查到两段 |
 | R-1.4 | 同一顾客在不同渠道的对话**只有在核验到同一个业务系统顾客后**才归到同一顾客名下；手机号相同不自动归并（B-05）。归并后人工接手界面里显示在一起；机器人上下文不跨渠道延续（Q-04） | 未核验时两段分开；核验到同一系统顾客后显示在一起；号码相同但未核验时不归并（自动化测试） |
 
 ### ② 三种交付形态，Acuven 是其中一个租户
@@ -171,7 +171,7 @@
 | ⑥ | R-6.1、R-6.2 | DESIGN §12 |
 | ⑦ | R-7.1～R-7.4 | DESIGN §4 |
 | ⑧ | R-8.1～R-8.3 | DESIGN §5.4 |
-| （E-21 之外）Kelvin 2026-12-07：自带工作台的对话分配 | R-9.1～R-9.32，见 REQUIREMENTS_ASSIGNMENT.md | [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md)（草案，待批准） |
+| （E-21 之外）Kelvin 2026-12-07：自带工作台的对话分配 | R-9.1～R-9.32，见 REQUIREMENTS_ASSIGNMENT.md | [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md)（Kelvin 2026-12-07 批准） |
 | 建议：接入契约 | R-3.1 | SUPPORT_CONTRACT_V1.md |
 | 建议：工作台不做工单 | R-4.5 | DESIGN §8.4 |
 | 建议：计费接法 | N-2 | DESIGN §10 |
