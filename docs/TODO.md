@@ -137,6 +137,10 @@
   - **偏离设计草案第 13 节那一行的路径**：多了 `tenancy/db.py`（核对函数放在已有的连接与核对旁边，而不是 `main.py`）、`conftest.py`、`test_tenancy_db.py`、`deploy/rehearse.sh`、`ci.yml`、本地 compose、
     手动部署的 `migrate` 开关，以及 `config.py`、`.env.example`、`docker-compose.prod.yml` 里「`MYSQL_URL` 不设 = 审计日志关闭」的注释。
   - **合并前的前置条件（Kelvin 2026-12-08 在 VPS 上核实，两条都满足）**：Demo 部署的 `backend/.env` 里 `MYSQL_URL` 已设、指向 Demo 的 `ai_chatbot` 库；该账号在这个库上有建表、建索引、建外键的权限。
+  - **线上验证（2026-12-08，PR #28 合并提交 `6290129`）**：部署工作流成功。日志里迁移那一步在 Demo 库上依次执行了 `0001`、`0002`，之后两个容器才被重建；
+    公网 `/health` 报出 `6290129`，`/api/bots` 200，`/webhook/whatsapp` 不带参数 403，首页 200。新容器能起来，本身说明启动核对读到了 `demo` 这条实例记录。
+    没验：没有连库核对三张审计表的行数（会话不连生产库；迁移对已存在的表是 `CREATE TABLE IF NOT EXISTS`，演练与测试里数据都在）；没有真机抽演 WhatsApp 对话；
+    这次迁移一次成功，「失败时远端脚本停在那一行」在真实部署上仍没有发生过。
   - **冷审第 1 轮（PR #28）**：无 P1，1×P2 + 5×P3，都采纳。`engine_from_url` 因此多了三样：密码里有没编码的 `/` 时解析器的报错会带出密码前半段，改成不带原文的拒绝；
     `hide_parameters`（以后的数据迁移出错时，SQLAlchemy 不再把绑定的值附在报错后面打进公开的部署日志；MySQL 自己的报错如 `Duplicate entry '…'` 仍会带值，
     所以**搬个人数据的迁移（CHAT-017、CHAT-020）要自己接住报错、改写后再抛**，登记时写进任务）；启动核对加 5 秒读超时（MySQL 接了连接却不应答时，不再永远卡住不退出）。
