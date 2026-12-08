@@ -40,7 +40,6 @@
 - 待登记：阶段 0 真机验收：Demo 实例抽演一段行业对话与一次 CRM 接手（Kelvin）｜阻塞：要等 CHAT-005～027 全部合并部署、Demo 实例就绪；须 Kelvin 拿手机做，自动任务做不了
 
 ### 后续计划
-- 待登记：CHAT-007 镜像带上迁移、部署时先跑迁移且失败不切容器、启动时核对实例记录（会话做）
 - 待登记：CHAT-011 Demo 租户迁移，机器人与工具注册改为按租户从库读
 - 待登记：CHAT-012 渠道解析，发送与取媒体按渠道凭据
 - 待登记：CHAT-013 回调按号码找渠道并按其 App 验签，发送调用方都传渠道
@@ -123,6 +122,32 @@
   - 第一条真库测试 `backend/tests/test_audit_mysql.py`：审计日志自己建三张表、写入后从另一条连接读回（utf8mb4、JSON、DECIMAL），重启后再建表不动已有数据——也就是 CHAT-006 基线迁移要接管的那种库。
   - 本机：`lint.check` 通过；`-m "not integration"` 1471 passed；没设连接串时 3 条跳过、设 `CI` 时 3 条失败。真库上的结果只看 PR 的 CI。
   - 合并后由 Kelvin 在分支保护里把 `integration` 设为必需检查。
+- [x] **CHAT-007 镜像带上迁移、部署时先跑迁移且失败不切容器、启动时核对实例记录**（会话，未登记进 `.platform/`；方案 Kelvin 2026-12-08 确认）
+  - **镜像**：`backend/Dockerfile` 多拷贝 `alembic.ini` 与 `migrations/`。
+  - **部署**：拉完镜像之后、`up -d` 之前跑 `deploy/migrate.sh`——用新镜像起一次性容器（`compose run`，环境变量与网络和正式容器同源）跑 `alembic upgrade head`。
+    失败则远端脚本在这一行结束，走不到 `up -d`，原来的容器继续服务，工作流红。`MYSQL_URL` 没设、连不上、`CHATBOT_ENV` 与库里记录不一致，都在这一步、切换之前暴露。
+  - **启动核对**：`tenancy/db.py` 的 `check_database`，lifespan 在 `instance.check` 之后调用。没有 `chatbot_instance` 表、没有行、与 `CHATBOT_ENV` 不一致、连不上或读不到，都拒绝启动（进程退出，容器按重启策略反复重启）。
+    **Demo 的 `MYSQL_URL` 从此必填**；容器启动那一刻 MySQL 不可用时会一直重启到它可用，不再像以前那样不带审计日志先跑起来。运行中 MySQL 掉线不受影响。
+  - **回滚**：`migrate.sh` 来自被部署的提交，回滚到 007 之前的提交时没有这个文件，自动跳过迁移。回滚到比库旧的提交（有了 `0003` 之后才会遇到）时旧镜像不认识库里的版本号，迁移步骤会失败、不切容器；
+    这时手动运行 Deploy 工作流并关掉 `migrate`，旧代码跑在新表结构上（Kelvin 2026-12-08 选：这次就加这个开关）。所以**以后的迁移要让上一版代码还能跑**（只加不删、不改含义），否则跨迁移回滚不成立。
+  - **部署演练**：`deploy/rehearse.sh`，在 CI 的 `integration` job 里用提交里的 `docker-compose.prod.yml`、`deploy/migrate.sh` 与本提交构建的镜像跑四步，从「Demo 库今天的样子」（审计表有数据、没有 `alembic_version`）开始：库没迁移时镜像拒绝服务；首次部署迁移这个库、数据还在；
+    迁移被拒时 `migrate.sh` 非 0 退出、后端还是原来那个容器、仍在运行、仍报旧版本；改好后切换到新版本。机器上已有同名容器或 `proxy_net`、`data_net` 网络时拒绝运行。
+  - **测试**：单元测试自动把启动核对换掉（`conftest.py` 的 `_no_instance_database`；审查方把它改成空操作实跑，14 个文件 113 条测试变红，都靠它），核对本身的测试用 `database_check` 标记要回真的；真库上的各种拒绝情形标 `integration`。
+  - **本地开发栈**：`docker-compose.yml` 启动前先跑迁移、等 MySQL 健康；`backend/migrations` 与 `app` 一样挂进容器。
+  - **偏离设计草案第 13 节那一行的路径**：多了 `tenancy/db.py`（核对函数放在已有的连接与核对旁边，而不是 `main.py`）、`conftest.py`、`test_tenancy_db.py`、`deploy/rehearse.sh`、`ci.yml`、本地 compose、
+    手动部署的 `migrate` 开关，以及 `config.py`、`.env.example`、`docker-compose.prod.yml` 里「`MYSQL_URL` 不设 = 审计日志关闭」的注释。
+  - **合并前的前置条件（Kelvin 2026-12-08 在 VPS 上核实，两条都满足）**：Demo 部署的 `backend/.env` 里 `MYSQL_URL` 已设、指向 Demo 的 `ai_chatbot` 库；该账号在这个库上有建表、建索引、建外键的权限。
+  - **冷审第 1 轮（PR #28）**：无 P1，1×P2 + 5×P3，都采纳。`engine_from_url` 因此多了三样：密码里有没编码的 `/` 时解析器的报错会带出密码前半段，改成不带原文的拒绝；
+    `hide_parameters`（以后的数据迁移出错时，SQLAlchemy 不再把绑定的值附在报错后面打进公开的部署日志；MySQL 自己的报错如 `Duplicate entry '…'` 仍会带值，
+    所以**搬个人数据的迁移（CHAT-017、CHAT-020）要自己接住报错、改写后再抛**，登记时写进任务）；启动核对加 5 秒读超时（MySQL 接了连接却不应答时，不再永远卡住不退出）。
+    `migrate.sh` 失败时的提示改成明说「不要靠关掉 `migrate` 绕过」；演练改为从「Demo 库今天的样子」（审计表有数据、没有 `alembic_version`）开始，并核对被拒的原因。
+  - **冷审第 2 轮（只审修订）**：通过，无 P1、P2，修订没有引入回归；4×P3 都采纳（注释说过头、读超时测试在回归时是卡死而不是变红、演练日志切掉了被拒原因、本记录里一句过时的话）。
+    留下一条没做：手动部署关掉 `migrate` 时没有任何保护（只改了提示）。「`up -d` 之前无条件用新镜像先跑一遍启动核对」留到 CHAT-025 一起做，那时生产实例也走这条流程。
+  - **部署红在迁移那一步时怎么办**：原来的容器还在服务，先看日志里的原因，修好后重跑；**不要**关掉 `migrate` 重跑（那样会跳过迁移直接切，新容器在没迁移的库上拒绝启动）。
+    若是 `0002` 建表建到一半失败（例如账号权限不够）：库里会留下几张新表而没有实例记录那一行，之后每次迁移都报 `has no row`；要先手工删掉已建的六张新表里存在的那些（按建表的逆序删，否则外键会挡：`config_change`、`channel`、`bot`、`meta_app`、`tenant`、`chatbot_instance`；三张审计表不要动），再重跑。
+  - **没在演练里的**：迁移语句跑到一半失败；ssh-action 在失败那一行结束远端脚本（审查方按 drone-ssh 的规则重建脚本、打桩实跑过五种情形，不是真 SSH）；主机的 compose 版本；Demo 库账号的真实权限。
+  - **待清理**：`app/instance.py` 与 `app/tenancy/db.py` 各有一个 `InstanceError`（005、006 各自建的）；启动时两种都可能抛出，都让进程退出，行为没问题，这次没有合并。
+    `services/mysql_url.py` 的 `dsn` 在地址不可用时打一行「… is off」，对迁移与启动核对来说实际是拒绝，措辞不准，没改（审计日志也在用它）。
 - [ ] **CHAT-008 渠道凭据加密存放与主密钥轮换**（Worker，2026-12-08 登记）
   - 做法在任务里写死：AES-256-GCM，主密钥 `CHATBOT_SECRETS_KEY`，轮换期间旧密钥 `CHATBOT_SECRETS_KEY_PREVIOUS`；示例配置已由会话在登记时加好。
   - **之后的前置条件**：008 合并不需要主密钥（没配时应用照常启动）。但从第一个要读库里凭据的任务（CHAT-011、012）合并部署之前，

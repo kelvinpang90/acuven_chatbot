@@ -208,10 +208,13 @@ class Settings(BaseSettings):
 
     # The shared infra_mysql, where the audit log lives: every message, every
     # tool call, every token bill, kept past the seven days Redis gives a profile
-    # and past the 200 events the console holds in memory. Empty on purpose and
-    # for the same reason as REDIS_URL -- unset means the log is simply off, which
-    # is what the test suite and any deployment without the shared infrastructure
-    # get. Shape: mysql://user:password@infra_mysql:3306/ai_chatbot
+    # and past the 200 events the console holds in memory. Since CHAT-007 it is
+    # also the instance's own database, holding the tenant tables and the record
+    # of which instance it belongs to, and a served app needs it: the lifespan
+    # refuses to start without it (`tenancy.db.check_database`). The default
+    # stays empty so that importing the app, and the test suite, need no
+    # database; there the audit log is simply off.
+    # Shape: mysql://user:password@infra_mysql:3306/ai_chatbot
     mysql_url: str = ""
 
     # A second database on the same infra_mysql, where the property and food

@@ -27,6 +27,7 @@ from app.console import events  # noqa: E402
 from app.services import audit, crm_client, doc_store, erp_client, notify, outbox  # noqa: E402
 from app.services.user_store import user_store  # noqa: E402
 from app.session_store import session_store  # noqa: E402
+from app.tenancy import db as tenancy_db  # noqa: E402
 from app.verticals import db as verticals_db  # noqa: E402
 from app.verticals.hotel import models as hotel_models  # noqa: E402
 from app.verticals.saas import models as saas_models  # noqa: E402
@@ -37,6 +38,29 @@ def pytest_configure(config):
         "markers",
         "integration: needs a real MySQL; runs in CI's integration job, not in unit",
     )
+    config.addinivalue_line(
+        "markers",
+        "database_check: runs the app's real instance-record check (see _no_instance_database)",
+    )
+
+
+@pytest.fixture(autouse=True)
+def _no_instance_database(request):
+    """The app starts without a database, except in the tests that are about that check.
+
+    Since CHAT-007 the lifespan refuses to start unless MYSQL_URL's database
+    carries this instance's record, and MYSQL_URL is unset under pytest: every
+    test that starts the app would be asserting against that refusal instead of
+    what it is about. Autouse, unlike the credentials fixtures above, because
+    here the default is the one thing a unit test cannot have; the tests of the
+    check ask for the real one with `database_check`, and the integration tests
+    get it because they have a database to check.
+    """
+    if request.node.get_closest_marker("database_check") or request.node.get_closest_marker("integration"):
+        yield
+        return
+    with patch.object(tenancy_db, "check_database"):
+        yield
 
 
 @pytest.fixture

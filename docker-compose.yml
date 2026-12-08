@@ -9,12 +9,16 @@ services:
     build: ./backend
     # The image runs without --reload so that a failed start ends the container
     # (see backend/Dockerfile); here, with the source mounted, reloading on edit
-    # is the point.
-    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+    # is the point. The migrations run first, as the deploy runs them before it
+    # starts a container (CHAT-007): the app refuses a database without its
+    # instance record.
+    command: ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"]
     ports:
       - "8000:8000"
     volumes:
       - ./backend/app:/app/app
+      # Mounted with the code, so the two cannot be a build apart.
+      - ./backend/migrations:/app/migrations
     env_file:
       - ./backend/.env
     # Overrides whatever .env says, so a developer cannot point their laptop at
@@ -27,9 +31,12 @@ services:
       # Same clock as production, so a timestamp read here means what it will
       # mean there.
       - TZ=Asia/Kuala_Lumpur
+    # Healthy, not merely started: the migrations need it to answer.
     depends_on:
-      - redis
-      - mysql
+      redis:
+        condition: service_started
+      mysql:
+        condition: service_healthy
     # frontend/nginx.conf proxies to this name (production's container_name),
     # so the local backend answers to it as well.
     networks:
@@ -55,6 +62,13 @@ services:
       MYSQL_PASSWORD: chatbot
     volumes:
       - ./deploy/mysql-init:/docker-entrypoint-initdb.d:ro
+    # Over TCP: the image's first start runs a temporary server that listens
+    # only on its socket, before the databases above exist.
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uchatbot", "-pchatbot", "--silent"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
 
   frontend:
     build: ./frontend

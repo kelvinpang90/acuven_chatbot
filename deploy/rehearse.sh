@@ -1,0 +1,174 @@
+#!/usr/bin/env bash
+# A rehearsal of the deploy's migrate-then-switch step (CHAT-007), on this
+# machine's Docker. CI's integration job runs it; nothing on the host does.
+#
+# What is real: docker-compose.prod.yml and deploy/migrate.sh exactly as
+# committed, and the backend image built from this checkout. What stands in: a
+# throwaway MySQL on a network called data_net, and a stock nginx as the
+# frontend, which is not what is being rehearsed.
+#
+# What it shows, starting from the database as Demo had it before CHAT-007 (the
+# audit tables the app made for itself, with rows, and no alembic_version):
+# 1. the image refuses to serve on a database nobody migrated;
+# 2. a first deploy migrates that database, keeps its rows, and comes up;
+# 3. when the migrations are refused, migrate.sh exits non-zero and the backend
+#    that was serving is the same container, still running, still the old version;
+# 4. once they pass, the switch brings up the new version.
+#
+# Not shown here: a migration that fails halfway through its statements (both
+# images carry the same migrations, so step 3's failure is the instance check
+# refusing before any of them runs); and what only the real deploy has -- the
+# SSH action ending the remote script at the failed line, the host's own compose
+# version, and the real database account's privileges.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+REPO="$PWD"
+
+BACKEND=ai_chatbot_backend
+FRONTEND=ai_chatbot_frontend
+MYSQL=rehearsal_mysql
+UNMIGRATED=rehearsal_unmigrated
+OLD_IMAGE=rehearsal-backend:old
+NEW_IMAGE=rehearsal-backend:new
+NETWORKS=(proxy_net data_net)
+
+# Never on a machine that has the real thing: everything below is created here
+# and removed at the end, by name.
+for name in "$BACKEND" "$FRONTEND" "$MYSQL" "$UNMIGRATED"; do
+  if docker container inspect "$name" >/dev/null 2>&1; then
+    echo "refusing to run: a container named $name already exists on this machine"
+    exit 1
+  fi
+done
+for network in "${NETWORKS[@]}"; do
+  if docker network inspect "$network" >/dev/null 2>&1; then
+    echo "refusing to run: a network named $network already exists on this machine"
+    exit 1
+  fi
+done
+
+# The deploy directory, as the host has it: the compose file, the script, and a
+# backend/.env. A copy, so a developer's own backend/.env is never written over.
+STAGE="$(mktemp -d)"
+export COMPOSE_PROJECT_NAME=rehearsal
+
+cleanup() {
+  status=$?
+  trap - EXIT
+  cd "$REPO"
+  docker rm -f "$BACKEND" "$FRONTEND" "$MYSQL" "$UNMIGRATED" >/dev/null 2>&1 || true
+  # A one-off migration container that outlived its run, if there is one.
+  docker ps -aq --filter label=com.docker.compose.project="$COMPOSE_PROJECT_NAME" | xargs -r docker rm -f >/dev/null 2>&1 || true
+  docker network rm "${NETWORKS[@]}" "${COMPOSE_PROJECT_NAME}_default" >/dev/null 2>&1 || true
+  rm -rf "$STAGE"
+  exit "$status"
+}
+trap cleanup EXIT
+
+step() { printf '\n== %s\n' "$*"; }
+
+fail() {
+  echo "REHEARSAL FAILED: $*"
+  docker logs --tail 40 "$BACKEND" 2>&1 | sed 's/^/  backend| /' || true
+  exit 1
+}
+
+compose() { docker compose -f docker-compose.prod.yml "$@"; }
+
+sql() { docker exec -e MYSQL_PWD=rehearsal "$MYSQL" mysql -uchatbot ai_chatbot -N -s -e "$1"; }
+
+health() {
+  docker exec "$BACKEND" python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2).read().decode())" 2>/dev/null || true
+}
+
+serves() { [[ "$(health)" == *"\"commit\":\"$1\""* ]]; }
+
+wait_until_serving() {
+  for _ in $(seq 1 30); do
+    if serves "$1"; then return 0; fi
+    sleep 1
+  done
+  fail "the backend did not report commit $1 within 30s (last answer: $(health))"
+}
+
+backend_id() { docker inspect -f '{{.Id}}' "$BACKEND"; }
+
+step "the Docker this runs on"
+docker version --format 'engine {{.Server.Version}}'
+docker compose version
+
+step "build the backend image twice, as an old and a new commit"
+docker build -q --build-arg GIT_SHA=old -t "$OLD_IMAGE" backend
+docker build -q --build-arg GIT_SHA=new -t "$NEW_IMAGE" backend
+
+step "stand in for the host: the two shared networks, a MySQL, the deploy directory"
+for network in "${NETWORKS[@]}"; do docker network create "$network" >/dev/null; done
+docker run -d --name "$MYSQL" --network data_net \
+  -e MYSQL_ROOT_PASSWORD=rehearsal -e MYSQL_DATABASE=ai_chatbot \
+  -e MYSQL_USER=chatbot -e MYSQL_PASSWORD=rehearsal mysql:8.0 >/dev/null
+mkdir -p "$STAGE/backend" "$STAGE/deploy"
+cp docker-compose.prod.yml "$STAGE/"
+cp deploy/migrate.sh "$STAGE/deploy/"
+printf '%s\n' "CHATBOT_ENV=demo" "MYSQL_URL=mysql://chatbot:rehearsal@$MYSQL:3306/ai_chatbot" >"$STAGE/backend/.env"
+# Over TCP: the image's first start runs a temporary server that only listens
+# on its socket, and answering there does not mean the real one is up.
+for _ in $(seq 1 60); do
+  if docker exec "$MYSQL" mysqladmin ping -h 127.0.0.1 -uchatbot -prehearsal --silent >/dev/null 2>&1; then break; fi
+  sleep 2
+done
+docker exec "$MYSQL" mysqladmin ping -h 127.0.0.1 -uchatbot -prehearsal --silent >/dev/null 2>&1 || fail "MySQL did not come up"
+
+cd "$STAGE"
+export FRONTEND_IMAGE=nginx:1.27-alpine
+
+step "the database as Demo had it: the audit log's own tables, with a row"
+# The audit log creates its tables on first use, as the running app has always done.
+docker run --rm --network data_net --env-file backend/.env "$OLD_IMAGE" \
+  python -c "import os; from app.services.audit import AuditStore; AuditStore(os.environ['MYSQL_URL']).query('SELECT 1')"
+sql "INSERT INTO chat_messages (conversation_id, key_id, channel, bot_id, role, content, created_at) VALUES ('rehearsal', 'whatsapp:60100000000', 'whatsapp', 'retail', 'user', 'hello', NOW(3))"
+[ "$(sql 'SELECT COUNT(*) FROM chat_messages')" = "1" ] || fail "the audit row was not written"
+
+step "1. on a database nobody migrated, the image refuses to serve"
+if output="$(timeout 60 docker run --name "$UNMIGRATED" --network data_net --env-file backend/.env "$OLD_IMAGE" 2>&1)"; then
+  fail "the app ran to a clean exit on an unmigrated database"
+fi
+grep -q "migrations have not run" <<<"$output" || fail "the app did not stop for the reason expected: $(tail -5 <<<"$output")"
+docker rm -f "$UNMIGRATED" >/dev/null 2>&1 || true
+echo "refused: $(grep -o 'this database has no .*' <<<"$output" | head -1)"
+
+step "2. a first deploy: migrate that database, then start"
+export BACKEND_IMAGE="$OLD_IMAGE"
+bash deploy/migrate.sh
+[ "$(sql 'SELECT env FROM chatbot_instance')" = "demo" ] || fail "the migrations left no demo instance record"
+[ "$(sql 'SELECT content FROM chat_messages')" = "hello" ] || fail "the audit row did not survive the migrations"
+compose up -d
+wait_until_serving old
+echo "serving commit old"
+
+step "3. the next deploy's migrations are refused: nothing is switched"
+serving="$(backend_id)"
+# The record now says this is the other instance's database: what a deploy
+# pointed at the wrong database by its connection string would find.
+sql "UPDATE chatbot_instance SET env = 'production'"
+export BACKEND_IMAGE="$NEW_IMAGE"
+if output="$(bash deploy/migrate.sh 2>&1)"; then
+  fail "migrate.sh exited 0 although the migrations were refused"
+fi
+grep -m1 "belongs to the production instance" <<<"$output" | sed 's/^/  migrate| /' || fail "migrate.sh failed, but not for the reason staged: $(tail -8 <<<"$output")"
+[ "$(backend_id)" = "$serving" ] || fail "the backend container was replaced by a failed migration"
+[ "$(docker inspect -f '{{.State.Running}}' "$BACKEND")" = "true" ] || fail "the backend is no longer running"
+serves old || fail "the backend no longer reports commit old (answer: $(health))"
+leftover="$(docker ps -aq --filter label=com.docker.compose.project="$COMPOSE_PROJECT_NAME" --filter label=com.docker.compose.oneoff=True)"
+[ -z "$leftover" ] || fail "the migration's one-off container was left behind"
+echo "migrate.sh exited non-zero; the same container still serves commit old"
+
+step "4. the migrations pass: the switch brings up the new version"
+sql "UPDATE chatbot_instance SET env = 'demo'"
+bash deploy/migrate.sh
+compose up -d
+wait_until_serving new
+[ "$(backend_id)" != "$serving" ] || fail "the backend container was not replaced by the switch"
+echo "serving commit new"
+
+step "rehearsal passed"

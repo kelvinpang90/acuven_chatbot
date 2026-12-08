@@ -6,6 +6,11 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
+# The migrations travel in the image of the code they belong to: the deploy runs
+# `alembic upgrade head` from this image before it starts a container from it
+# (CHAT-007, deploy/migrate.sh).
+COPY alembic.ini .
+COPY migrations ./migrations
 
 # Set by the deploy workflow; /health reports it (see app/config.py git_sha).
 ARG GIT_SHA=unknown

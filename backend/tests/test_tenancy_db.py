@@ -5,6 +5,11 @@ marked integration and runs against the migrated database: the models compared
 with it by Alembic's own autogenerate, and every CHECK -- which autogenerate
 does not compare -- shown to refuse a value outside it.
 """
+import socket
+import threading
+import traceback
+from unittest.mock import patch
+
 import pymysql
 import pytest
 from alembic.autogenerate import compare_metadata
@@ -93,6 +98,43 @@ def test_an_unusable_url_is_refused_without_repeating_it(url):
         db.engine_from_url(url, feature="the tests")
 
     assert "s3cret" not in str(refused.value)
+
+
+def test_a_password_with_a_raw_slash_is_refused_without_quoting_it():
+    """urlparse reads `s3cret` as the port, and its error says so in full."""
+    url = "mysql://app:s3cret/tail9@dbhost:3306/chatbot"
+
+    with pytest.raises(db.InstanceError, match="percent-encoded") as refused:
+        db.engine_from_url(url, feature="the tests")
+
+    # As the deploy's log would show it: the message and anything chained to it.
+    assert "s3cret" not in "".join(traceback.format_exception(refused.value))
+
+
+def test_a_failed_statement_is_reported_without_its_values():
+    engine = db.engine_from_url("mysql://app:pw@dbhost:3306/chatbot", feature="the tests")
+
+    assert engine.hide_parameters is True
+
+
+def _connect_kwargs(engine) -> dict:
+    """What the driver is asked to connect with, without connecting."""
+    with patch.object(pymysql, "connect", side_effect=RuntimeError("not connecting")) as connect:
+        with pytest.raises(RuntimeError, match="not connecting"):
+            engine.connect()
+    return connect.call_args.kwargs
+
+
+def test_only_a_caller_that_asks_gets_a_read_timeout():
+    """The migrations do not ask: a migration may rightly take longer than any check."""
+    url = "mysql://app:p%40ss@dbhost:3306/chatbot"
+
+    plain = _connect_kwargs(db.engine_from_url(url, feature="the tests"))
+    bounded = _connect_kwargs(db.engine_from_url(url, feature="the tests", read_timeout=5.0))
+
+    assert "read_timeout" not in plain
+    assert bounded == {**plain, "read_timeout": 5.0}
+    assert plain["password"] == "p@ss"
 
 
 # --- the models' constraints, without a database
@@ -237,3 +279,102 @@ def test_the_instance_record_names_an_instance(migrated):
 
     assert error.args[0] == ER_CHECK_CONSTRAINT_VIOLATED
     assert "ck_chatbot_instance_env" in str(error)
+
+
+# --- the app's startup check (CHAT-007)
+
+
+@pytest.mark.database_check
+def test_a_database_that_cannot_be_reached_is_refused_without_its_password():
+    # A port nothing listens on: taken from the system, then given back.
+    with socket.socket() as placeholder:
+        placeholder.bind(("127.0.0.1", 0))
+        port = placeholder.getsockname()[1]
+
+    with pytest.raises(db.InstanceError, match="cannot read the instance record") as refused:
+        db.check_database(f"mysql://app:s3cret%21@127.0.0.1:{port}/chatbot", "demo")
+
+    assert "MYSQL_URL" in str(refused.value)
+    for shown in (str(refused.value), str(refused.value.__cause__)):
+        assert "s3cret" not in shown
+
+
+@pytest.mark.database_check
+def test_a_server_that_takes_the_connection_and_says_nothing_is_refused(monkeypatch):
+    """Not waited on for ever: a process stuck there is up, serves nothing and is never restarted."""
+    monkeypatch.setattr(db, "CHECK_READ_TIMEOUT_SECONDS", 0.5)
+    outcome = []
+
+    def check(url):
+        try:
+            db.check_database(url, "demo")
+        except Exception as error:  # handed to the assertions below
+            outcome.append(error)
+
+    with socket.socket() as silent:
+        silent.bind(("127.0.0.1", 0))
+        silent.listen(1)
+        url = f"mysql://app:pw@127.0.0.1:{silent.getsockname()[1]}/chatbot"
+        # On a thread, so that a check that does wait for ever fails this test
+        # instead of hanging the suite.
+        thread = threading.Thread(target=check, args=(url,), daemon=True)
+        thread.start()
+        thread.join(timeout=10)
+        assert not thread.is_alive(), "the check is still waiting on a server that says nothing"
+
+    [error] = outcome
+    assert isinstance(error, db.InstanceError)
+    assert "cannot read the instance record" in str(error)
+    # The read timing out, not the connection: the server did take it.
+    assert "2013" in str(error.__cause__)
+
+
+@pytest.mark.database_check
+@pytest.mark.parametrize("url", [None, "", "mysql://user:s3cret@host", "mysql://app:s3cret/tail9@host:3306/db"])
+def test_the_startup_check_refuses_an_unusable_url(url):
+    with pytest.raises(db.InstanceError, match="MYSQL_URL") as refused:
+        db.check_database(url, "demo")
+
+    assert "s3cret" not in str(refused.value)
+
+
+@pytest.mark.integration
+def test_the_startup_check_accepts_the_database_the_migrations_wrote(migrated):
+    assert db.check_database(migrated, "demo") == "demo"
+
+
+@pytest.mark.integration
+def test_the_startup_check_refuses_the_other_instance(migrated):
+    with pytest.raises(db.InstanceError) as refused:
+        db.check_database(migrated, "production")
+
+    assert "demo instance" in str(refused.value)
+    assert "CHATBOT_ENV=production" in str(refused.value)
+    assert migrated not in str(refused.value)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("target", [None, "0001"])
+def test_the_startup_check_refuses_a_database_without_the_instance_table(
+    mysql_url, monkeypatch, target
+):
+    """Unlike the migrations, which take it for a database from before 0002."""
+    empty(mysql_url)
+    if target:
+        migrate(monkeypatch, mysql_url, "demo", target=target)
+
+    with pytest.raises(db.InstanceError, match="migrations have not run"):
+        db.check_database(mysql_url, "demo")
+
+
+@pytest.mark.integration
+def test_the_startup_check_refuses_a_table_without_its_row(migrated):
+    conn = raw(migrated)
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute("DELETE FROM chatbot_instance")
+    finally:
+        conn.close()
+
+    with pytest.raises(db.InstanceError, match="no row"):
+        db.check_database(migrated, "demo")

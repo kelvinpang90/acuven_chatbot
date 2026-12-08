@@ -24,6 +24,15 @@ on:
         # and before bea749a its nginx could reach other projects' backends.
         description: "Full 40-character commit SHA to deploy (for a rollback, the last good one; no older than CHAT-003)"
         required: true
+      migrate:
+        # Migrations only ever go forward. An image older than the database's
+        # schema does not know the revision recorded there, so its
+        # `alembic upgrade head` fails and the deploy stops before switching;
+        # for that rollback, turn this off. The older code then runs on the
+        # newer schema, which is what a rollback across a migration is.
+        description: "Run the database migrations before switching containers (turn off only to roll back to a commit older than the database's schema)"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -130,6 +139,13 @@ jobs:
             # cannot be what gets started.
             export BACKEND_IMAGE="${{ env.BACKEND_IMAGE }}:${{ steps.resolve.outputs.sha }}" FRONTEND_IMAGE="${{ env.FRONTEND_IMAGE }}:${{ steps.resolve.outputs.sha }}"
             docker compose -f docker-compose.prod.yml pull
+            # Migrate before anything is switched (CHAT-007): the new image runs
+            # `alembic upgrade head` in a one-off container. If that fails this
+            # script ends here, before `up -d`, and the containers that were serving
+            # keep serving. The script comes from the commit being deployed, like
+            # the compose file: a commit from before CHAT-007 has neither it nor
+            # migrations in its image, so a rollback to one skips this step.
+            if [ "${{ inputs.migrate }}" = "false" ]; then echo "migrations are switched off for this run; not migrating"; elif [ -f deploy/migrate.sh ]; then bash deploy/migrate.sh; else echo "this commit has no deploy/migrate.sh (it predates CHAT-007); not migrating"; fi
             docker compose -f docker-compose.prod.yml up -d
             # Only once the new containers are up: point .env at the same images, so a
             # compose command run by hand here later starts this version, not whatever
