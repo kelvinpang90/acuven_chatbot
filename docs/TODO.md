@@ -136,7 +136,14 @@
   - **本地开发栈**：`docker-compose.yml` 启动前先跑迁移、等 MySQL 健康；`backend/migrations` 与 `app` 一样挂进容器。
   - **偏离设计草案第 13 节那一行的路径**：多了 `tenancy/db.py`（核对函数放在已有的连接与核对旁边，而不是 `main.py`）、`conftest.py`、`test_tenancy_db.py`、`deploy/rehearse.sh`、`ci.yml`、本地 compose、
     手动部署的 `migrate` 开关，以及 `config.py`、`.env.example`、`docker-compose.prod.yml` 里「`MYSQL_URL` 不设 = 审计日志关闭」的注释。
+  - **冷审第 1 轮（PR #28）**：无 P1，1×P2 + 5×P3，都采纳。`engine_from_url` 因此多了三样：密码里有没编码的 `/` 时解析器的报错会带出密码前半段，改成不带原文的拒绝；
+    `hide_parameters`（以后的数据迁移出错时不把绑定的号码打进公开的部署日志）；启动核对加 5 秒读超时（MySQL 接了连接却不应答时，不再永远卡住不退出）。
+    `migrate.sh` 失败时的提示改成明说「不要靠关掉 `migrate` 绕过」；演练改为从「Demo 库今天的样子」（审计表有数据、没有 `alembic_version`）开始，并核对被拒的原因。
+  - **部署红在迁移那一步时怎么办**：原来的容器还在服务，先看日志里的原因，修好后重跑；**不要**关掉 `migrate` 重跑（那样会跳过迁移直接切，新容器在没迁移的库上拒绝启动）。
+    若是 `0002` 建表建到一半失败（例如账号权限不够）：库里会留下几张新表而没有实例记录那一行，之后每次迁移都报 `has no row`；要先手工删掉已建的六张新表里存在的那些（三张审计表不要动），再重跑。
+  - **没在演练里的**：迁移语句跑到一半失败；ssh-action 在失败那一行结束远端脚本（审查方按 drone-ssh 的规则重建脚本、打桩实跑过五种情形，不是真 SSH）；主机的 compose 版本；Demo 库账号的真实权限。
   - **待清理**：`app/instance.py` 与 `app/tenancy/db.py` 各有一个 `InstanceError`（005、006 各自建的）；启动时两种都可能抛出，都让进程退出，行为没问题，这次没有合并。
+    `services/mysql_url.py` 的 `dsn` 在地址不可用时打一行「… is off」，对迁移与启动核对来说实际是拒绝，措辞不准，没改（审计日志也在用它）。
 - [ ] **CHAT-008 渠道凭据加密存放与主密钥轮换**（Worker，2026-12-08 登记）
   - 做法在任务里写死：AES-256-GCM，主密钥 `CHATBOT_SECRETS_KEY`，轮换期间旧密钥 `CHATBOT_SECRETS_KEY_PREVIOUS`；示例配置已由会话在登记时加好。
   - **之后的前置条件**：008 合并不需要主密钥（没配时应用照常启动）。但从第一个要读库里凭据的任务（CHAT-011、012）合并部署之前，

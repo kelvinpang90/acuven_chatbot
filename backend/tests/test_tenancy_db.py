@@ -6,6 +6,8 @@ with it by Alembic's own autogenerate, and every CHECK -- which autogenerate
 does not compare -- shown to refuse a value outside it.
 """
 import socket
+import time
+import traceback
 
 import pymysql
 import pytest
@@ -95,6 +97,23 @@ def test_an_unusable_url_is_refused_without_repeating_it(url):
         db.engine_from_url(url, feature="the tests")
 
     assert "s3cret" not in str(refused.value)
+
+
+def test_a_password_with_a_raw_slash_is_refused_without_quoting_it():
+    """urlparse reads `s3cret` as the port, and its error says so in full."""
+    url = "mysql://app:s3cret/tail9@dbhost:3306/chatbot"
+
+    with pytest.raises(db.InstanceError, match="percent-encoded") as refused:
+        db.engine_from_url(url, feature="the tests")
+
+    # As the deploy's log would show it: the message and anything chained to it.
+    assert "s3cret" not in "".join(traceback.format_exception(refused.value))
+
+
+def test_a_failed_statement_is_reported_without_its_values():
+    engine = db.engine_from_url("mysql://app:pw@dbhost:3306/chatbot", feature="the tests")
+
+    assert engine.hide_parameters is True
 
 
 # --- the models' constraints, without a database
@@ -260,7 +279,23 @@ def test_a_database_that_cannot_be_reached_is_refused_without_its_password():
 
 
 @pytest.mark.database_check
-@pytest.mark.parametrize("url", [None, "", "mysql://user:s3cret@host"])
+def test_a_server_that_takes_the_connection_and_says_nothing_is_refused(monkeypatch):
+    """Not waited on for ever: a process stuck there is up, serves nothing and is never restarted."""
+    monkeypatch.setattr(db, "CHECK_READ_TIMEOUT_SECONDS", 0.5)
+    with socket.socket() as silent:
+        silent.bind(("127.0.0.1", 0))
+        silent.listen(1)
+        port = silent.getsockname()[1]
+        started = time.monotonic()
+
+        with pytest.raises(db.InstanceError, match="cannot read the instance record"):
+            db.check_database(f"mysql://app:pw@127.0.0.1:{port}/chatbot", "demo")
+
+    assert time.monotonic() - started < 5
+
+
+@pytest.mark.database_check
+@pytest.mark.parametrize("url", [None, "", "mysql://user:s3cret@host", "mysql://app:s3cret/tail9@host:3306/db"])
 def test_the_startup_check_refuses_an_unusable_url(url):
     with pytest.raises(db.InstanceError, match="MYSQL_URL") as refused:
         db.check_database(url, "demo")

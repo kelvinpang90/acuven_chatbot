@@ -7,16 +7,19 @@
 # throwaway MySQL on a network called data_net, and a stock nginx as the
 # frontend, which is not what is being rehearsed.
 #
-# What it shows:
+# What it shows, starting from the database as Demo had it before CHAT-007 (the
+# audit tables the app made for itself, with rows, and no alembic_version):
 # 1. the image refuses to serve on a database nobody migrated;
-# 2. a first deploy migrates an empty database and comes up;
-# 3. when the migrations fail, migrate.sh exits non-zero and the backend that
-#    was serving is the same container, still running, still the old version;
+# 2. a first deploy migrates that database, keeps its rows, and comes up;
+# 3. when the migrations are refused, migrate.sh exits non-zero and the backend
+#    that was serving is the same container, still running, still the old version;
 # 4. once they pass, the switch brings up the new version.
 #
-# Not shown here, because only the real deploy has them: the SSH action ending
-# the remote script at the failed line, the host's own compose version, and the
-# real database account's privileges.
+# Not shown here: a migration that fails halfway through its statements (both
+# images carry the same migrations, so step 3's failure is the instance check
+# refusing before any of them runs); and what only the real deploy has -- the
+# SSH action ending the remote script at the failed line, the host's own compose
+# version, and the real database account's privileges.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -91,6 +94,10 @@ wait_until_serving() {
 
 backend_id() { docker inspect -f '{{.Id}}' "$BACKEND"; }
 
+step "the Docker this runs on"
+docker version --format 'engine {{.Server.Version}}'
+docker compose version
+
 step "build the backend image twice, as an old and a new commit"
 docker build -q --build-arg GIT_SHA=old -t "$OLD_IMAGE" backend
 docker build -q --build-arg GIT_SHA=new -t "$NEW_IMAGE" backend
@@ -115,6 +122,13 @@ docker exec "$MYSQL" mysqladmin ping -h 127.0.0.1 -uchatbot -prehearsal --silent
 cd "$STAGE"
 export FRONTEND_IMAGE=nginx:1.27-alpine
 
+step "the database as Demo had it: the audit log's own tables, with a row"
+# The audit log creates its tables on first use, as the running app has always done.
+docker run --rm --network data_net --env-file backend/.env "$OLD_IMAGE" \
+  python -c "import os; from app.services.audit import AuditStore; AuditStore(os.environ['MYSQL_URL']).query('SELECT 1')"
+sql "INSERT INTO chat_messages (conversation_id, key_id, channel, bot_id, role, content, created_at) VALUES ('rehearsal', 'whatsapp:60100000000', 'whatsapp', 'retail', 'user', 'hello', NOW(3))"
+[ "$(sql 'SELECT COUNT(*) FROM chat_messages')" = "1" ] || fail "the audit row was not written"
+
 step "1. on a database nobody migrated, the image refuses to serve"
 if output="$(timeout 60 docker run --name "$UNMIGRATED" --network data_net --env-file backend/.env "$OLD_IMAGE" 2>&1)"; then
   fail "the app ran to a clean exit on an unmigrated database"
@@ -123,23 +137,26 @@ grep -q "migrations have not run" <<<"$output" || fail "the app did not stop for
 docker rm -f "$UNMIGRATED" >/dev/null 2>&1 || true
 echo "refused: $(grep -o 'this database has no .*' <<<"$output" | head -1)"
 
-step "2. a first deploy: migrate the empty database, then start"
+step "2. a first deploy: migrate that database, then start"
 export BACKEND_IMAGE="$OLD_IMAGE"
 bash deploy/migrate.sh
 [ "$(sql 'SELECT env FROM chatbot_instance')" = "demo" ] || fail "the migrations left no demo instance record"
+[ "$(sql 'SELECT content FROM chat_messages')" = "hello" ] || fail "the audit row did not survive the migrations"
 compose up -d
 wait_until_serving old
 echo "serving commit old"
 
-step "3. the next deploy's migrations fail: nothing is switched"
+step "3. the next deploy's migrations are refused: nothing is switched"
 serving="$(backend_id)"
 # The record now says this is the other instance's database: what a deploy
 # pointed at the wrong database by its connection string would find.
 sql "UPDATE chatbot_instance SET env = 'production'"
 export BACKEND_IMAGE="$NEW_IMAGE"
-if bash deploy/migrate.sh; then
+if output="$(bash deploy/migrate.sh 2>&1)"; then
   fail "migrate.sh exited 0 although the migrations were refused"
 fi
+tail -4 <<<"$output" | sed 's/^/  migrate| /'
+grep -q "belongs to the production instance" <<<"$output" || fail "migrate.sh failed, but not for the reason staged"
 [ "$(backend_id)" = "$serving" ] || fail "the backend container was replaced by a failed migration"
 [ "$(docker inspect -f '{{.State.Running}}' "$BACKEND")" = "true" ] || fail "the backend is no longer running"
 serves old || fail "the backend no longer reports commit old (answer: $(health))"

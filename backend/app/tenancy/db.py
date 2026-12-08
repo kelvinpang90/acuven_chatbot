@@ -22,6 +22,9 @@ from app.tenancy.models import INSTANCES, ChatbotInstance
 ENV_VAR = "CHATBOT_ENV"
 URL_VAR = "MYSQL_URL"
 INSTANCE_TABLE = ChatbotInstance.__tablename__
+# How long the startup check waits for each answer: two small reads on the same
+# docker network.
+CHECK_READ_TIMEOUT_SECONDS = 5.0
 
 
 class InstanceError(RuntimeError):
@@ -57,24 +60,39 @@ def check_instance(recorded: str | None, env: str) -> str:
     return env
 
 
-def engine_from_url(url: str | None, *, feature: str) -> Engine:
+def engine_from_url(
+    url: str | None, *, feature: str, read_timeout: float | None = None
+) -> Engine:
     """An engine for a `mysql://` URL, parsed by the same `dsn` as the audit log.
 
     `dsn` is what decodes a percent-encoded password, so the URL never goes to
     SQLAlchemy's own parser. NullPool because the callers connect once or
-    twice and exit.
+    twice and exit. `read_timeout` bounds every answer from the server; the
+    migrations leave it off, because a migration may rightly take long.
     """
+    unusable = f"{URL_VAR} is not a usable mysql://user:password@host:port/database url"
     if not url:
         raise InstanceError(f"{URL_VAR} must be set to the instance's database")
-    kwargs = dsn(url, feature=feature)
+    try:
+        kwargs = dsn(url, feature=feature)
+    except ValueError:
+        # A password with a raw `/` in it puts its first half where the port
+        # belongs, and the parser's error quotes it. `from None`: the cause
+        # would be printed with this one.
+        raise InstanceError(f"{unusable} (is the password percent-encoded?)") from None
     if kwargs is None:
-        raise InstanceError(
-            f"{URL_VAR} is not a usable mysql://user:password@host:port/database url"
-        )
+        raise InstanceError(unusable)
     # SQLAlchemy runs its own transactions; `dsn`'s autocommit suits the
     # hand-written stores, not this.
     kwargs["autocommit"] = False
-    return sa.create_engine("mysql+pymysql://", connect_args=kwargs, poolclass=NullPool)
+    if read_timeout is not None:
+        kwargs["read_timeout"] = read_timeout
+    # hide_parameters: a statement that fails is reported without the values
+    # bound to it. A later data migration binds customers' numbers, and the
+    # deploy's log is public.
+    return sa.create_engine(
+        "mysql+pymysql://", connect_args=kwargs, poolclass=NullPool, hide_parameters=True
+    )
 
 
 def has_instance_table(connection: Connection) -> bool:
@@ -93,8 +111,13 @@ def check_database(url: str | None, env: str) -> str:
     The deploy migrates before it starts a container, so to the app a database
     without the table is one the migrations never ran against, and is refused.
     So is one that cannot be reached or read: nothing then says whose it is.
+    That includes a server that takes the connection and then says nothing --
+    without a read timeout the process would wait on it for ever, up but not
+    serving, where a refusal lets the container's restart policy try again.
     """
-    engine = engine_from_url(url, feature="the instance check")
+    engine = engine_from_url(
+        url, feature="the instance check", read_timeout=CHECK_READ_TIMEOUT_SECONDS
+    )
     try:
         with engine.connect() as connection:
             if not has_instance_table(connection):
