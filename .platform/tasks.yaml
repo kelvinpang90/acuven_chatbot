@@ -139,3 +139,134 @@ tasks:
       - lint.check
     creates_branch: true
     creates_pull_request: true
+
+  - id: CHAT-TASK-008
+    title: 渠道凭据在库里加密存放，主密钥来自环境变量并支持轮换
+    purpose: >-
+      按已批准设计 docs/product/DESIGN.md 第 5.3 节与 docs/product/SCHEMA_PHASE0.md 第 2 节的密文列约定，
+      新增 backend/app/tenancy/vault.py：把 Meta App 的 App 密钥、回调握手口令、渠道的业务令牌这类要读回原文的凭据
+      加密成放进各 _enc 列的字节，并能在换主密钥时把旧密钥加密的行重新加密；backend/app/config.py 加两项配置。
+      之后的租户配置服务层（CHAT-TASK-009、CHAT-TASK-027）只经它加解密。
+      做法在这里写死，实现时不另选：AES-256-GCM（requirements 里已有的 cryptography 库），每次加密取新的 12 字节随机数；
+      主密钥是 32 字节，以 base64 写在 CHATBOT_SECRETS_KEY；轮换期间旧密钥写在 CHATBOT_SECRETS_KEY_PREVIOUS，
+      与现有 crm_send_secret 及其 previous 的做法一致。
+      明确不碰：应用启动流程（本任务合并即部署，而 Demo 部署还没有配主密钥，所以没配主密钥时应用照常启动，
+      只有真正加解密时才报错）、数据库结构、迁移与模型、任何写入租户各表的业务规则与配置变更记录（009）、
+      命令行（010）、示例配置文件（会话已在登记时改好）。
+      实现提示：测试里的假凭据用短的、一看就是示例的值；看起来像真令牌的长字符串会被控制面的凭据扫描拦下，run 因此失败。
+    status: ready
+    depends_on:
+      - CHAT-TASK-006
+    acceptance_criteria:
+      - 存放格式是一个版本字节（值 1）、12 字节随机数、密文与 16 字节认证标签依次相接；附加认证数据是表名加点加列名的 ASCII 字节，所以密文挪到别的列解不开；同一明文加密两次结果不同；各有测试
+      - 明文按 UTF-8 编码；空明文拒绝；加密结果超过 2048 字节（密文列的宽度）时拒绝而不是截断；这两种拒绝是同一种说明原因的错，与密钥配置错、解不开都不同；另公开一个常量给出明文最多多少字节，供服务层事先校验；各有测试
+      - 配置两项 chatbot_secrets_key 与 chatbot_secrets_key_previous，默认都为空，不设默认密钥；加密一律用当前密钥；解密先试当前密钥再试旧密钥，并能告诉调用方是哪一把解开的；有测试覆盖只配当前、两把都配且当前能解、只有旧密钥能解三种
+      - 出错的种类与信息固定：没配当前密钥、当前密钥或旧密钥不是合法 base64 或解出来不是 32 字节（旧密钥配了但格式不对同样报错，不当作没配），报错写明是哪个变量；解不开（密钥不对、数据被改、版本字节不认识、长度不够）统一报同一种错，不区分原因；所有报错、日志与密钥对象的 repr 里都不出现明文、密钥与密文，有测试断言
+      - 没配主密钥时导入 vault 模块、导入并启动应用都不报错，只有调用加解密才报错，有测试；应用其他代码本任务不引用 vault
+      - 重新加密是一个函数，接受调用方给的数据库连接，在调用方的事务里按模型元数据找出所有列名以 _enc 结尾的列（不写死表名，以后新增的密文列自动包括），加行锁读出；旧密钥解开的行用当前密钥重新加密并写回，当前密钥已能解开的行不动，所以再执行一次不改任何行；重新加密不改该行的 updated_at（凭据本身没变，只是换了加密它的密钥）；返回每个表名加点加列名各有几行被重新加密、几行本来就是当前密钥，另有一个不必先跑重新加密就能问到旧密钥配了没有的办法；任何一行两把密钥都解不开时报错，指出表名、列名与该行主键，由调用方回滚。测试标 integration、在真实 MySQL 上跑，库由迁移建出，造数据可导入 tests/test_migrations.py 里现成的辅助函数（只导入不修改）
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖
+      - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
+    allowed_change_paths:
+      - backend/app/tenancy/vault.py
+      - backend/app/config.py
+      - backend/tests/test_tenancy_vault.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+
+  - id: CHAT-TASK-009
+    title: 租户配置服务层之一：租户与 Meta App 的各项操作，每项写配置变更记录
+    purpose: >-
+      按 docs/product/DESIGN.md 第 5 节、docs/product/SCHEMA_PHASE0.md 第 2、3 节（个人数据设计闸门，Kelvin 2026-12-06 批准，PR 21）
+      与需求 R-3.5、R-8.1，新增 backend/app/tenancy/service.py：Acuven 人员配置租户用的操作。
+      以后的运营命令（CHAT-TASK-010）、Demo 租户迁移（011）、接入脚本（024）与客户自助后台都只调用它，不另写一套规则。
+      设计草案里的 CHAT-009 预审估计超过 1500 行，登记时拆成两个任务：本任务做公共部分（操作人、统一的拒绝异常、
+      写配置变更记录）与租户、Meta App、重新加密凭据；机器人与渠道在 CHAT-TASK-027，建在本任务的公共部分上。
+      凭据一律经 CHAT-TASK-008 的 vault 加密后写入密文列。
+      明确不碰：机器人与渠道的操作（027）、命令行与任何路由（010）、应用启动流程与现有运行时代码
+      （本任务的模块不被应用其他代码引用）、数据库结构、迁移与模型、vault 本身、租户状态在运行时怎么生效（012 及之后的任务）。
+      实现提示：测试里的假凭据用短的、一看就是示例的值；看起来像真令牌的长字符串会被控制面的凭据扫描拦下，run 因此失败。
+    status: ready
+    depends_on:
+      - CHAT-TASK-008
+    acceptance_criteria:
+      - 提供这些操作，各是一个函数：建租户（给 slug、名称、kind、默认接手方式，保留月数可不给、默认 12；状态固定为 active，不是参数；这些列都由服务层明写，不靠列的默认值）、改租户状态、改租户默认接手方式、改租户保留月数；新增 Meta App、换 Meta App 的 App 密钥、换 Meta App 的握手口令；用当前主密钥重新加密全部凭据（调用 vault 的重新加密）。都要求传入操作人 actor（非空、最长 64 个字符，否则拒绝）与调用方给的 SQLAlchemy Connection；事务归调用方，服务层自己不提交也不回滚。改已有的行之前先加行锁读出（SELECT 加 FOR UPDATE）再改。操作按人用的标识找行：租户用 slug，Meta App 用 app_id；每个写操作的返回值至少说明受影响那一行的主键与这次有没有改动（重新加密例外：返回各密文列重新加密了几行、几行本来就是当前密钥）。要改的行在本操作里用加锁读读出，不依赖调用方事务里更早的快照；slug、app_id 是否已存在靠唯一约束判定，撞了翻译成已存在的校验错误，不为它做加锁读；实例记录迁移之后不再变，用 app.tenancy.db 现成的读法即可
+      - 每个操作的改动与它的 config_change 记录写在调用方的同一个事务里：有测试断言操作之后、调用方提交之前另一条连接看不到改动与记录，调用方回滚后两者都不在。本模块对 config_change 只插入，没有更新或删除它的代码
+      - 记录的内容固定：action 是目标加点加操作的小写名（如 tenant.create），target_type 是表名，target_id 是该行主键，tenant_id 是所属租户（Meta App 的操作与重新加密为空）；changes 只含值确实变了的列，每列记 from 与 to；新建时含本操作写入的每一列、from 为空；created_at 与 updated_at 不记进 changes；密文列在 changes 里的值就是字符串 changed，不记值，换凭据一律算改了，不解密出来与旧值比较；什么都没变的操作不写记录并如实告诉调用方。重新加密记一条 target_type 为 chatbot_instance、target_id 为 1 的记录，changes 照同一格式：键是表名加点加列名，值是字符串 changed，只列有行被重新加密的列，一行都没改时不写记录；各列改了几行不进记录，只作为返回值交给调用方；没配旧密钥时重新加密按校验错误拒绝，说明要先配好旧密钥变量并重建容器（否则配置没生效时它会空转一遍，看起来和轮换完了一样）。各表的 created_at、updated_at 与记录的 created_at 写进程本地时间，与审计表同一约定（app.services.clock）；除重新加密外，每个改动都更新该行的 updated_at（重新加密照 008 的规则不动它）
+      - 校验不符或违反规则即拒绝、不写库，统一抛本模块定义的同一个异常基类（010 靠它区分校验错误与意外错误），报错说明哪一项不对，不把数据库的错误原样抛出。slug 只含小写字母、数字与连字符，1 到 32 个字符，首字符是字母或数字，重复时报已存在；租户与 Meta App 的名称去掉首尾空白后 1 到 128 个字符，存去掉空白后的；Meta 的 app_id 只含数字、1 到 32 位，重复时报已存在；保留月数 1 到 65535（列能存的范围，本任务不另设上限）；取值有限的列只收模型里列出的值；凭据为空、含空白或控制字符、或超过 vault 公开的明文上限，都在调用 vault 之前按校验错误拒绝。vault 自己的报错（没配主密钥、凭据解不开）不属于校验错误，原样向上抛，不包成本模块的异常。校验函数不连库，有单元测试
+      - 租户规则有测试：kind 为 demo 的租户只能建在 Demo 实例，实例以库里 chatbot_instance 的记录为准，不读进程环境变量，实例表或它的那一行不存在时同样拒绝；状态在 active、suspended、closed 三者之间都可以改；租户的状态不限制对它的配置操作（状态在运行时怎么生效不归本任务）
+      - 凭据明文只作为参数进入，经 vault 以所在表名与列名加密后写入，不出现在 config_change、报错、日志与返回值里；有测试直接读库里的原始字节断言不含明文，并用 vault 解开得到原文。另提供读取函数：核对凭据（数出每个密文列有几行当前密钥能解开、几行只有旧密钥能解开、几行两把都解不开，不返回明文，不改库，不写记录）、列出全部租户、按 slug 取一个租户、列出全部 Meta App（不返回密文列的内容，只说明有没有）、列出最近的配置变更（给租户则只看该租户的，不给则只看不属于任何租户的；按主键从新到旧，条数默认 50、最多 500）
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移、模型与 vault；不装依赖。写库的测试标 integration、在真实 MySQL 上跑，库由迁移建出，造数据可导入 tests/test_migrations.py 里现成的辅助函数（只导入不修改）
+      - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
+    allowed_change_paths:
+      - backend/app/tenancy/service.py
+      - backend/tests/test_tenancy_service.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+
+  - id: CHAT-TASK-027
+    title: 租户配置服务层之二：机器人与渠道的各项操作，每项写配置变更记录
+    purpose: >-
+      接着 CHAT-TASK-009，在 backend/app/tenancy/service.py 里加上机器人与渠道的操作（设计草案里 CHAT-009 的后一半；
+      依据同 009：docs/product/SCHEMA_PHASE0.md 第 2、3 节，个人数据设计闸门，Kelvin 2026-12-06 批准，PR 21）。
+      回复名单与管理号码是个人数据：只按设计存数字，写进 config_change 的也只是设计规定的 from 与 to。
+      操作人、拒绝异常、写配置变更记录、事务归调用方这些公共部分一律用 009 已有的，不另写一份；
+      009 定下的记录内容规则（什么都没变不写记录、密文列只记 changed、新建时记写入的每一列）同样适用于本任务的每个操作。
+      明确不碰：009 已有操作的行为、命令行与任何路由（010）、应用启动流程与现有运行时代码、数据库结构、迁移与模型、vault、
+      渠道的 verification 列（阶段 0 没有业务系统，恒为空，不提供设置它的操作）、渠道与机器人的状态在运行时怎么生效
+      （012 及之后的任务）、机器人配置里的工具名是否存在（011 核对）、接手方式与渠道其他属性的搭配是否合理
+      （例如不是 coexistence 的渠道选了手机 App、阶段 2 之前选了工作台；本任务只核对取值在三种之内，搭配由哪个任务管待运营者定）。
+      实现提示：测试里的假凭据用短的、一看就是示例的值；看起来像真令牌的长字符串会被控制面的凭据扫描拦下，run 因此失败。
+    status: ready
+    depends_on:
+      - CHAT-TASK-009
+    acceptance_criteria:
+      - 提供这些操作，各是一个函数，签名习惯与 009 的一致（actor、调用方的 Connection、不提交不回滚、先加行锁再改）：导入机器人（新建与替换用同一个 action 名；新建时状态明写为 active）、改机器人状态；新增渠道（必给租户、Meta App、phone_number_id、waba_id、显示号码、业务令牌、机器人选择方式；kind 固定为 whatsapp；coexistence、接手方式、每日限额可不给，默认分别是否、空、100；状态固定为 active；这些列都由服务层明写，不靠列的默认值）、换渠道的业务令牌、设回复范围与回复名单、设管理号码、设渠道接手方式（空表示跟随租户默认）、设机器人选择方式与所接机器人、设每日限额、设 coexistence、改渠道状态。操作按人用的标识找行：租户用 slug，机器人用租户 slug 加 bot_key，渠道用 phone_number_id，Meta App 用 app_id；返回值的约定同 009。每个操作写一条 config_change，有测试核对 action、target 与 changes
+      - 校验不符即拒绝并抛 009 的异常基类。号码（显示号码、回复名单、管理号码）先去掉空格、加号、连字符与括号，余下必须全是数字、8 到 15 位、不以 0 开头，名单去重并保持顺序；phone_number_id 与 waba_id 只含数字、1 到 32 位；每日限额 1 到 4294967295（列能存的范围，本任务不另设上限）；业务令牌的校验同 009 对凭据的校验。号码不写进日志。校验函数不连库，有单元测试
+      - 渠道规则有测试：新增渠道时必须给出机器人选择方式（single 时连同机器人）；所属租户与 Meta App 必须存在；phone_number_id 全实例唯一，重复时报已存在；选择方式为 single 时必须给出同一租户里状态为 active 的机器人，为 menu 时不能给机器人且只允许 kind 为 demo 的租户；把渠道状态改回 active 时，它以 single 方式所接的机器人必须是 active，否则拒绝
+      - 回复规则有测试：新建渠道的回复范围固定为 nobody（R-6.2），要回复谁必须另做一次设回复范围的操作；设回复范围时不给名单则保留已存的名单，给了名单则整份替换；范围为 listed 而名单为空是允许的（等于谁都不回）；范围改成 nobody 或 everyone 时已存的名单保留不清空
+      - 机器人规则有测试：导入的配置用 app.bots.registry 的 BotConfig 校验，bot_key 取配置里的 id，只含小写字母、数字、下划线与连字符、1 到 32 个字符；存入库的是校验后模型的全部字段；同一租户同一 bot_key 已存在时只整份替换配置，不改它的状态；把机器人改成 disabled 时，若有状态为 active 的渠道以 single 方式接着它则拒绝并指出是哪个渠道。本任务的每个写操作都先锁所属租户那一行（SELECT 加 FOR UPDATE；机器人与渠道的所属租户不会变，所以可以先不加锁读出租户再去锁它），再锁自己要改的行；拿到租户锁之后，凡用来判断规则的读（机器人的状态、有没有 active 的渠道接着某个机器人、Meta App 是否存在）一律用加锁读（FOR UPDATE 或 FOR SHARE），不用普通 SELECT，因为 MySQL 默认隔离级别下普通读走事务里第一次读表时的快照，看不到别的连接之后提交的行；phone_number_id 是否已存在靠唯一约束判定，撞了翻译成已存在的校验错误，不为它做加锁读。有一条不用线程的测试照这个时序：连接乙先开事务并读过一次库里的表（例如实例记录，只执行不读表的语句不会建立快照），连接甲新增一个以 single 方式接机器人 X 的渠道并提交，连接乙再停用机器人 X，必须被拒
+      - 业务令牌明文只作为参数进入，经 vault 以所在表名与列名加密后写入，不出现在 config_change、报错、日志与返回值里；有测试直接读库里的原始字节断言不含明文，并用 vault 解开得到原文。另提供读取函数：列出某租户的渠道、列出某租户的机器人；不返回密文列的内容，只说明有没有
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移、模型与 vault；不装依赖。写库的测试标 integration、在真实 MySQL 上跑，库由迁移建出，造数据可导入 tests/test_migrations.py 里现成的辅助函数（只导入不修改）；009 已有的测试一条不删、照样通过
+      - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
+    allowed_change_paths:
+      - backend/app/tenancy/service.py
+      - backend/tests/test_tenancy_service.py
+      - backend/tests/test_tenancy_channels.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+
+  - id: CHAT-TASK-010
+    title: 容器内运营命令：配置租户、Meta App、机器人与渠道，只调用租户服务层
+    purpose: >-
+      按 docs/product/DESIGN.md 第 5.4 节与需求 R-8.1，新增 backend/app/tenancy/cli.py：Acuven 人员在容器里执行的命令行
+      （python -m app.tenancy.cli），把 CHAT-TASK-009 与 CHAT-TASK-027 服务层的每个操作各做成一条命令，另加只读的查看命令。
+      命令行自己不含业务规则，不直接读写任何表。之后的接入脚本（024）与工作台的运营命令在它上面加子命令。
+      查看类命令会显示回复名单与管理号码，这是个人数据，依据同 009、027（docs/product/SCHEMA_PHASE0.md，Kelvin 2026-12-06 批准）；号码与凭据都不写进日志。
+      明确不碰：服务层、vault、模型与迁移；任何路由与应用启动流程（应用其他代码不引用本模块）；镜像与部署配置；
+      不新增依赖，参数解析用标准库 argparse。
+      实现提示：测试里的假凭据用短的、一看就是示例的值；看起来像真令牌的长字符串会被控制面的凭据扫描拦下，run 因此失败。
+    status: ready
+    depends_on:
+      - CHAT-TASK-027
+    acceptance_criteria:
+      - 入口是 python -m app.tenancy.cli，子命令按对象分组为 tenant、meta-app、bot、channel、credentials（重新加密与核对）；009 与 027 的每个操作恰有一条命令与之对应；另有只读命令核对凭据、列出全部租户、查看一个租户连同它的渠道与机器人、列出全部 Meta App、列出最近的配置变更（可按租户，不给租户则看不属于任何租户的）；不带参数或带 --help 时打印用法
+      - 每条会改动数据的命令都必须带 --actor，缺了按用法错误处理；命令行只做参数解析、读入凭据与文件、调用服务层、提交或回滚、打印结果，校验与业务规则全在服务层，本模块不执行任何 SQL、不直接读写任何表
+      - 凭据（App 密钥、握手口令、业务令牌）不接受命令行参数。标准输入是终端时用不回显的提示读入，不是终端时从标准输入逐行读入，一行一个，新增 Meta App 时先 App 密钥后握手口令；读入后去掉首尾空白（含行尾的回车）再交给服务层，去掉后为空则拒绝；任何输出与报错都不含凭据。机器人配置从 --file 指的 JSON 文件读入（仓库外的文件，R-8.3），文件不存在或不是合法 JSON 时报错
+      - 数据库连接取 MYSQL_URL，经 app.tenancy.db 的 engine_from_url。执行任何命令之前用 app.tenancy.db 的 require_env 与 check_instance 核对 CHATBOT_ENV 与库里的实例记录；没设、取值不对、实例表或它的行不存在、两者不一致，都拒绝且不做任何改动，报错不含连接串
+      - 一条命令一个事务，服务层成功则提交，报错则回滚。退出码 0 表示成功，用法错误退出码 2，其余失败一律退出码 1 且不打印调用栈：服务层的校验错误、实例核对不过、没设连接串或主密钥、凭据解不开，只打印各自的说明；其他意料之外的异常只打印异常的类型名与一句通用说明，不打印异常正文（数据库驱动与 SQLAlchemy 的报错正文会带上语句参数）。成功时打印改了什么或什么都没变；重新加密命令打印每个密文列重新加密了几行、几行本来就是当前密钥；核对凭据的命令打印每个密文列当前密钥能解开、只有旧密钥能解开、都解不开的各有几行，只要有一行当前密钥解不开就退出码 1；查看类命令的输出不含密文列，只显示凭据有没有
+      - 全流程测试标 integration、在真实 MySQL 上跑，以进程内调用入口函数并替换标准输入的方式执行：建租户、加 Meta App、导入机器人、加渠道、设回复范围与名单、设管理号码、查看，核对库里的行、每一步的 config_change 记录与其中的操作人；另测缺 --actor、校验错误的退出码、实例记录不一致时拒绝、凭据不出现在输出里；库由迁移建出，造数据可导入 tests/test_migrations.py 里现成的辅助函数（只导入不修改）
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移、模型、vault 与服务层；不装依赖
+      - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
+    allowed_change_paths:
+      - backend/app/tenancy/cli.py
+      - backend/tests/test_tenancy_cli.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
