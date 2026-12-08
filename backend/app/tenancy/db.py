@@ -87,9 +87,11 @@ def engine_from_url(
     kwargs["autocommit"] = False
     if read_timeout is not None:
         kwargs["read_timeout"] = read_timeout
-    # hide_parameters: a statement that fails is reported without the values
+    # hide_parameters: SQLAlchemy reports a failed statement without the values
     # bound to it. A later data migration binds customers' numbers, and the
-    # deploy's log is public.
+    # deploy's log is public. It does not cover MySQL's own message, which can
+    # quote a value ("Duplicate entry '...'"): a migration that moves personal
+    # data has to catch and reword its own errors.
     return sa.create_engine(
         "mysql+pymysql://", connect_args=kwargs, poolclass=NullPool, hide_parameters=True
     )

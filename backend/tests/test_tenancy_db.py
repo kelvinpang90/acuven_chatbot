@@ -6,8 +6,9 @@ with it by Alembic's own autogenerate, and every CHECK -- which autogenerate
 does not compare -- shown to refuse a value outside it.
 """
 import socket
-import time
+import threading
 import traceback
+from unittest.mock import patch
 
 import pymysql
 import pytest
@@ -114,6 +115,26 @@ def test_a_failed_statement_is_reported_without_its_values():
     engine = db.engine_from_url("mysql://app:pw@dbhost:3306/chatbot", feature="the tests")
 
     assert engine.hide_parameters is True
+
+
+def _connect_kwargs(engine) -> dict:
+    """What the driver is asked to connect with, without connecting."""
+    with patch.object(pymysql, "connect", side_effect=RuntimeError("not connecting")) as connect:
+        with pytest.raises(RuntimeError, match="not connecting"):
+            engine.connect()
+    return connect.call_args.kwargs
+
+
+def test_only_a_caller_that_asks_gets_a_read_timeout():
+    """The migrations do not ask: a migration may rightly take longer than any check."""
+    url = "mysql://app:p%40ss@dbhost:3306/chatbot"
+
+    plain = _connect_kwargs(db.engine_from_url(url, feature="the tests"))
+    bounded = _connect_kwargs(db.engine_from_url(url, feature="the tests", read_timeout=5.0))
+
+    assert "read_timeout" not in plain
+    assert bounded == {**plain, "read_timeout": 5.0}
+    assert plain["password"] == "p@ss"
 
 
 # --- the models' constraints, without a database
@@ -282,16 +303,30 @@ def test_a_database_that_cannot_be_reached_is_refused_without_its_password():
 def test_a_server_that_takes_the_connection_and_says_nothing_is_refused(monkeypatch):
     """Not waited on for ever: a process stuck there is up, serves nothing and is never restarted."""
     monkeypatch.setattr(db, "CHECK_READ_TIMEOUT_SECONDS", 0.5)
+    outcome = []
+
+    def check(url):
+        try:
+            db.check_database(url, "demo")
+        except Exception as error:  # handed to the assertions below
+            outcome.append(error)
+
     with socket.socket() as silent:
         silent.bind(("127.0.0.1", 0))
         silent.listen(1)
-        port = silent.getsockname()[1]
-        started = time.monotonic()
+        url = f"mysql://app:pw@127.0.0.1:{silent.getsockname()[1]}/chatbot"
+        # On a thread, so that a check that does wait for ever fails this test
+        # instead of hanging the suite.
+        thread = threading.Thread(target=check, args=(url,), daemon=True)
+        thread.start()
+        thread.join(timeout=10)
+        assert not thread.is_alive(), "the check is still waiting on a server that says nothing"
 
-        with pytest.raises(db.InstanceError, match="cannot read the instance record"):
-            db.check_database(f"mysql://app:pw@127.0.0.1:{port}/chatbot", "demo")
-
-    assert time.monotonic() - started < 5
+    [error] = outcome
+    assert isinstance(error, db.InstanceError)
+    assert "cannot read the instance record" in str(error)
+    # The read timing out, not the connection: the server did take it.
+    assert "2013" in str(error.__cause__)
 
 
 @pytest.mark.database_check

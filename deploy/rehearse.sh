@@ -155,8 +155,7 @@ export BACKEND_IMAGE="$NEW_IMAGE"
 if output="$(bash deploy/migrate.sh 2>&1)"; then
   fail "migrate.sh exited 0 although the migrations were refused"
 fi
-tail -4 <<<"$output" | sed 's/^/  migrate| /'
-grep -q "belongs to the production instance" <<<"$output" || fail "migrate.sh failed, but not for the reason staged"
+grep -m1 "belongs to the production instance" <<<"$output" | sed 's/^/  migrate| /' || fail "migrate.sh failed, but not for the reason staged: $(tail -8 <<<"$output")"
 [ "$(backend_id)" = "$serving" ] || fail "the backend container was replaced by a failed migration"
 [ "$(docker inspect -f '{{.State.Running}}' "$BACKEND")" = "true" ] || fail "the backend is no longer running"
 serves old || fail "the backend no longer reports commit old (answer: $(health))"
