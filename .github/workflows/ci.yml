@@ -5,8 +5,8 @@
 # OpenClaw's Worker waits for this CI to be green before handing a run over for
 # approval, so this is the gate: every check in .platform/commands.yaml runs
 # here with the same arguments, and the checks the Worker sandbox cannot run
-# (the pytest suite, the tests against a real MySQL, the frontend build) live
-# only here.
+# (the pytest suite, the tests against a real MySQL, the deploy rehearsal, the
+# frontend build) live only here.
 name: CI
 
 on:
@@ -95,6 +95,15 @@ jobs:
         env:
           CHATBOT_TEST_MYSQL_URL: mysql://ci:ci@127.0.0.1:3306/ci
         run: python -m pytest -q -p no:cacheprovider -m integration
+
+      # The deploy's migrate-then-switch step (CHAT-007), run for real on this
+      # machine's Docker: the committed docker-compose.prod.yml and
+      # deploy/migrate.sh, the backend image built from this commit, and a MySQL
+      # of the rehearsal's own. In this job because it is a required check: a PR
+      # that adds a migration, or changes the image, is held to it.
+      - name: Deploy rehearsal
+        working-directory: .
+        run: bash deploy/rehearse.sh
 
   frontend:
     name: frontend

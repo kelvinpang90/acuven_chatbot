@@ -26,9 +26,10 @@ services:
     #
     # MYSQL_URL is not here and cannot be: it carries the audit database's
     # password, and this file is in a public repository. It comes from
-    # backend/.env instead. Unset there means the audit log is off, which is a
-    # quiet failure by design -- `docker logs ai_chatbot_backend | grep "audit
-    # log"` is what says so.
+    # backend/.env instead. Required since CHAT-007: the deploy migrates that
+    # database before it switches containers, and the app refuses to start
+    # unless the database carries this instance's record. Unset there, the
+    # deploy stops at the migrations and the running containers stay.
     #
     # VERTICALS_MYSQL_URL (task 22) is absent for the same reason and lives in
     # the same file. It needs no network change: data_net below is what task 31

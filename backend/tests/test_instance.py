@@ -23,6 +23,8 @@ from app.main import create_app
 from app.routers.internal_crm import router as internal_crm_router
 from app.routers.whatsapp_webhook import router as whatsapp_webhook_router
 from app.services import crm_events
+from app.tenancy import db as tenancy_db
+from tests.test_migrations import empty, migrate
 
 BACKEND = Path(__file__).resolve().parents[1]
 
@@ -140,3 +142,74 @@ def test_demo_starts_with_a_demo_only_setting(name, no_demo_settings):
     with patch.object(settings, name, "set-on-demo"):
         with TestClient(_app_for(instance.DEMO)) as http:
             assert http.get("/health").status_code == 200
+
+
+# --- the database's instance record (CHAT-007) -------------------------------
+
+
+def test_the_lifespan_checks_the_database_named_by_mysql_url():
+    with patch.object(settings, "mysql_url", "mysql://app:pw@db.test:3306/chatbot"):
+        with patch.object(tenancy_db, "check_database") as check:
+            with TestClient(_app_for(instance.DEMO)):
+                pass
+    check.assert_called_once_with("mysql://app:pw@db.test:3306/chatbot", instance.DEMO)
+
+
+def test_a_refused_database_starts_nothing():
+    refusal = tenancy_db.InstanceError("this database belongs to the production instance")
+    with patch.object(tenancy_db, "check_database", side_effect=refusal):
+        with patch.object(crm_events, "start") as start:
+            with pytest.raises(tenancy_db.InstanceError, match="production instance"):
+                with TestClient(_app_for(instance.DEMO)):
+                    pass
+    start.assert_not_called()
+
+
+def test_an_instance_that_is_not_one_is_refused_before_the_database_is_asked():
+    with patch.object(tenancy_db, "check_database") as check:
+        with pytest.raises(instance.InstanceError, match="CHATBOT_ENV"):
+            with TestClient(_app_for("staging")):
+                pass
+    check.assert_not_called()
+
+
+@pytest.mark.database_check
+def test_without_mysql_url_the_app_refuses_to_start():
+    with patch.object(settings, "mysql_url", ""):
+        with pytest.raises(tenancy_db.InstanceError, match="MYSQL_URL must be set"):
+            with TestClient(_app_for(instance.DEMO)):
+                pass
+
+
+@pytest.fixture
+def migrated_as_demo(mysql_url, monkeypatch):
+    """A database the deploy's migrations ran against as the demo instance."""
+    empty(mysql_url)
+    migrate(monkeypatch, mysql_url, instance.DEMO)
+    with patch.object(settings, "mysql_url", mysql_url):
+        yield mysql_url
+
+
+@pytest.mark.integration
+def test_the_app_starts_on_the_database_its_migrations_wrote(migrated_as_demo):
+    with TestClient(_app_for(instance.DEMO)) as http:
+        assert http.get("/health").status_code == 200
+
+
+@pytest.mark.integration
+def test_the_app_refuses_the_other_instances_database(migrated_as_demo, no_demo_settings):
+    with pytest.raises(tenancy_db.InstanceError) as refused:
+        with TestClient(_app_for(instance.PRODUCTION)):
+            pass
+
+    assert "demo instance" in str(refused.value)
+    assert "CHATBOT_ENV=production" in str(refused.value)
+
+
+@pytest.mark.integration
+def test_the_app_refuses_a_database_nobody_migrated(mysql_url):
+    empty(mysql_url)
+    with patch.object(settings, "mysql_url", mysql_url):
+        with pytest.raises(tenancy_db.InstanceError, match="migrations have not run"):
+            with TestClient(_app_for(instance.DEMO)):
+                pass

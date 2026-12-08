@@ -5,3 +5,4 @@
 tasks/review/*.sh text eol=lf
 tasks/review/*.py text eol=lf
 tasks/review/*.cmd text eol=crlf
+deploy/*.sh text eol=lf

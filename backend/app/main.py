@@ -8,6 +8,7 @@ from app.config import settings
 from app.routers.internal_crm import router as internal_crm_router
 from app.routers.whatsapp_webhook import router as whatsapp_webhook_router
 from app.services import crm_events
+from app.tenancy import db as tenancy_db
 
 logging.basicConfig(level=logging.INFO)
 
@@ -17,13 +18,17 @@ def create_app() -> FastAPI:
 
     Building it never fails, so importing app.main works without an instance;
     serving it does: the lifespan refuses no instance, or production with
-    demo-only settings (CHAT-TASK-005).
+    demo-only settings (CHAT-TASK-005), or a database that is not recorded as
+    this instance's (CHAT-007).
     """
     env = settings.chatbot_env
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         instance.check(env, settings)
+        # MYSQL_URL's database has to carry this instance's record, which the
+        # deploy's migrations wrote before this container was started.
+        tenancy_db.check_database(settings.mysql_url, env)
         # Does nothing unless CRM_EVENTS_ENABLED is on (task 40.1).
         crm_events.start()
         yield

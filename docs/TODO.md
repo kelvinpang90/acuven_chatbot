@@ -40,7 +40,6 @@
 - 待登记：阶段 0 真机验收：Demo 实例抽演一段行业对话与一次 CRM 接手（Kelvin）｜阻塞：要等 CHAT-005～027 全部合并部署、Demo 实例就绪；须 Kelvin 拿手机做，自动任务做不了
 
 ### 后续计划
-- 待登记：CHAT-007 镜像带上迁移、部署时先跑迁移且失败不切容器、启动时核对实例记录（会话做）
 - 待登记：CHAT-011 Demo 租户迁移，机器人与工具注册改为按租户从库读
 - 待登记：CHAT-012 渠道解析，发送与取媒体按渠道凭据
 - 待登记：CHAT-013 回调按号码找渠道并按其 App 验签，发送调用方都传渠道
@@ -123,6 +122,21 @@
   - 第一条真库测试 `backend/tests/test_audit_mysql.py`：审计日志自己建三张表、写入后从另一条连接读回（utf8mb4、JSON、DECIMAL），重启后再建表不动已有数据——也就是 CHAT-006 基线迁移要接管的那种库。
   - 本机：`lint.check` 通过；`-m "not integration"` 1471 passed；没设连接串时 3 条跳过、设 `CI` 时 3 条失败。真库上的结果只看 PR 的 CI。
   - 合并后由 Kelvin 在分支保护里把 `integration` 设为必需检查。
+- [x] **CHAT-007 镜像带上迁移、部署时先跑迁移且失败不切容器、启动时核对实例记录**（会话，未登记进 `.platform/`；方案 Kelvin 2026-12-08 确认）
+  - **镜像**：`backend/Dockerfile` 多拷贝 `alembic.ini` 与 `migrations/`。
+  - **部署**：拉完镜像之后、`up -d` 之前跑 `deploy/migrate.sh`——用新镜像起一次性容器（`compose run`，环境变量与网络和正式容器同源）跑 `alembic upgrade head`。
+    失败则远端脚本在这一行结束，走不到 `up -d`，原来的容器继续服务，工作流红。`MYSQL_URL` 没设、连不上、`CHATBOT_ENV` 与库里记录不一致，都在这一步、切换之前暴露。
+  - **启动核对**：`tenancy/db.py` 的 `check_database`，lifespan 在 `instance.check` 之后调用。没有 `chatbot_instance` 表、没有行、与 `CHATBOT_ENV` 不一致、连不上或读不到，都拒绝启动（进程退出，容器按重启策略反复重启）。
+    **Demo 的 `MYSQL_URL` 从此必填**；容器启动那一刻 MySQL 不可用时会一直重启到它可用，不再像以前那样不带审计日志先跑起来。运行中 MySQL 掉线不受影响。
+  - **回滚**：`migrate.sh` 来自被部署的提交，回滚到 007 之前的提交时没有这个文件，自动跳过迁移。回滚到比库旧的提交（有了 `0003` 之后才会遇到）时旧镜像不认识库里的版本号，迁移步骤会失败、不切容器；
+    这时手动运行 Deploy 工作流并关掉 `migrate`，旧代码跑在新表结构上（Kelvin 2026-12-08 选：这次就加这个开关）。所以**以后的迁移要让上一版代码还能跑**（只加不删、不改含义），否则跨迁移回滚不成立。
+  - **部署演练**：`deploy/rehearse.sh`，在 CI 的 `integration` job 里用提交里的 `docker-compose.prod.yml`、`deploy/migrate.sh` 与本提交构建的镜像跑四步：库没迁移时镜像拒绝服务；空库首次部署；
+    迁移被拒时 `migrate.sh` 非 0 退出、后端还是原来那个容器、仍在运行、仍报旧版本；改好后切换到新版本。机器上已有同名容器或 `proxy_net`、`data_net` 网络时拒绝运行。
+  - **测试**：单元测试自动把启动核对换掉（`conftest.py` 的 `_no_instance_database`，现有 32 处带 lifespan 的测试靠它），核对本身的测试用 `database_check` 标记要回真的；真库上的各种拒绝情形标 `integration`。
+  - **本地开发栈**：`docker-compose.yml` 启动前先跑迁移、等 MySQL 健康；`backend/migrations` 与 `app` 一样挂进容器。
+  - **偏离设计草案第 13 节那一行的路径**：多了 `tenancy/db.py`（核对函数放在已有的连接与核对旁边，而不是 `main.py`）、`conftest.py`、`test_tenancy_db.py`、`deploy/rehearse.sh`、`ci.yml`、本地 compose、
+    手动部署的 `migrate` 开关，以及 `config.py`、`.env.example`、`docker-compose.prod.yml` 里「`MYSQL_URL` 不设 = 审计日志关闭」的注释。
+  - **待清理**：`app/instance.py` 与 `app/tenancy/db.py` 各有一个 `InstanceError`（005、006 各自建的）；启动时两种都可能抛出，都让进程退出，行为没问题，这次没有合并。
 - [ ] **CHAT-008 渠道凭据加密存放与主密钥轮换**（Worker，2026-12-08 登记）
   - 做法在任务里写死：AES-256-GCM，主密钥 `CHATBOT_SECRETS_KEY`，轮换期间旧密钥 `CHATBOT_SECRETS_KEY_PREVIOUS`；示例配置已由会话在登记时加好。
   - **之后的前置条件**：008 合并不需要主密钥（没配时应用照常启动）。但从第一个要读库里凭据的任务（CHAT-011、012）合并部署之前，

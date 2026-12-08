@@ -2,10 +2,10 @@
 
 `check_instance` is the rule of SCHEMA_PHASE0.md section 4.1 point 2, kept apart
 from any connection so it can be tested without a database and shared: the
-migrations call it before running anything, and CHAT-007's startup check is to
-call the same function. The two callers differ only in what a missing table
-means -- a database from before migration 0002 to the migrations, a refusal to
-the app -- so that decision stays with them.
+migrations call it before running anything, and the app's startup check,
+`check_database`, calls the same function. The two callers differ only in what
+a missing table means -- a database from before migration 0002 to the
+migrations, a refusal to the app.
 
 Every error here names what to fix and never the URL: it carries the password,
 and these messages end up in CI and deploy logs.
@@ -84,3 +84,29 @@ def has_instance_table(connection: Connection) -> bool:
 def recorded_env(connection: Connection) -> str | None:
     """The `env` of the instance record, or None when the table has no row."""
     return connection.execute(sa.select(ChatbotInstance.env)).scalars().first()
+
+
+def check_database(url: str | None, env: str) -> str:
+    """`env`, if the database at `url` is recorded as this instance's; else InstanceError.
+
+    The app's startup check (CHAT-007): one read, before anything is served.
+    The deploy migrates before it starts a container, so to the app a database
+    without the table is one the migrations never ran against, and is refused.
+    So is one that cannot be reached or read: nothing then says whose it is.
+    """
+    engine = engine_from_url(url, feature="the instance check")
+    try:
+        with engine.connect() as connection:
+            if not has_instance_table(connection):
+                raise InstanceError(
+                    f"this database has no {INSTANCE_TABLE} table: the migrations have not run "
+                    "against it (alembic upgrade head); refusing to start"
+                )
+            return check_instance(recorded_env(connection), env)
+    except sa.exc.SQLAlchemyError as error:
+        raise InstanceError(
+            f"cannot read the instance record from the database {URL_VAR} names "
+            f"({type(error).__name__}); refusing to start"
+        ) from error
+    finally:
+        engine.dispose()

@@ -5,6 +5,8 @@ marked integration and runs against the migrated database: the models compared
 with it by Alembic's own autogenerate, and every CHECK -- which autogenerate
 does not compare -- shown to refuse a value outside it.
 """
+import socket
+
 import pymysql
 import pytest
 from alembic.autogenerate import compare_metadata
@@ -237,3 +239,72 @@ def test_the_instance_record_names_an_instance(migrated):
 
     assert error.args[0] == ER_CHECK_CONSTRAINT_VIOLATED
     assert "ck_chatbot_instance_env" in str(error)
+
+
+# --- the app's startup check (CHAT-007)
+
+
+@pytest.mark.database_check
+def test_a_database_that_cannot_be_reached_is_refused_without_its_password():
+    # A port nothing listens on: taken from the system, then given back.
+    with socket.socket() as placeholder:
+        placeholder.bind(("127.0.0.1", 0))
+        port = placeholder.getsockname()[1]
+
+    with pytest.raises(db.InstanceError, match="cannot read the instance record") as refused:
+        db.check_database(f"mysql://app:s3cret%21@127.0.0.1:{port}/chatbot", "demo")
+
+    assert "MYSQL_URL" in str(refused.value)
+    for shown in (str(refused.value), str(refused.value.__cause__)):
+        assert "s3cret" not in shown
+
+
+@pytest.mark.database_check
+@pytest.mark.parametrize("url", [None, "", "mysql://user:s3cret@host"])
+def test_the_startup_check_refuses_an_unusable_url(url):
+    with pytest.raises(db.InstanceError, match="MYSQL_URL") as refused:
+        db.check_database(url, "demo")
+
+    assert "s3cret" not in str(refused.value)
+
+
+@pytest.mark.integration
+def test_the_startup_check_accepts_the_database_the_migrations_wrote(migrated):
+    assert db.check_database(migrated, "demo") == "demo"
+
+
+@pytest.mark.integration
+def test_the_startup_check_refuses_the_other_instance(migrated):
+    with pytest.raises(db.InstanceError) as refused:
+        db.check_database(migrated, "production")
+
+    assert "demo instance" in str(refused.value)
+    assert "CHATBOT_ENV=production" in str(refused.value)
+    assert migrated not in str(refused.value)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("target", [None, "0001"])
+def test_the_startup_check_refuses_a_database_without_the_instance_table(
+    mysql_url, monkeypatch, target
+):
+    """Unlike the migrations, which take it for a database from before 0002."""
+    empty(mysql_url)
+    if target:
+        migrate(monkeypatch, mysql_url, "demo", target=target)
+
+    with pytest.raises(db.InstanceError, match="migrations have not run"):
+        db.check_database(mysql_url, "demo")
+
+
+@pytest.mark.integration
+def test_the_startup_check_refuses_a_table_without_its_row(migrated):
+    conn = raw(migrated)
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute("DELETE FROM chatbot_instance")
+    finally:
+        conn.close()
+
+    with pytest.raises(db.InstanceError, match="no row"):
+        db.check_database(migrated, "demo")

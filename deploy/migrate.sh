@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# The database migrations of a deploy (CHAT-007).
+#
+# Run on the host by .github/workflows/deploy.yml, from the deploy directory,
+# once the new images are pulled and before any container is switched, with
+# BACKEND_IMAGE and FRONTEND_IMAGE exported. deploy/rehearse.sh runs it the same
+# way in CI.
+#
+# A non-zero exit is what stops the deploy before `up -d`: the containers that
+# were serving keep serving, and the workflow goes red.
+#
+# The migrations run from the new image, in a container of their own:
+# - `compose run` rather than `docker run`, so the env_file and the networks are
+#   the service's own and the migrations cannot be reading a different MYSQL_URL
+#   or CHATBOT_ENV from the app that starts next;
+# - a one-off container has a generated name and none of the service's network
+#   aliases, so nothing is proxied to it and the running backend is not touched;
+# - -T because the deploy's SSH session has no terminal; --no-deps because the
+#   backend service depends on nothing here, and must never start anything.
+set -euo pipefail
+
+if ! docker compose -f docker-compose.prod.yml run --rm -T --no-deps backend alembic upgrade head; then
+  echo "the migrations failed; no container has been switched"
+  echo "(a rollback to a commit older than the database's schema cannot migrate: run the Deploy workflow by hand with migrate off)"
+  exit 1
+fi
