@@ -394,15 +394,16 @@ def test_the_app_starts_without_a_key():
             vault.decrypt(_sealed(), **WHERE)
 
 
-def test_only_the_tenant_service_uses_the_vault():
-    """CHAT-009's service layer is the one user; elsewhere a comment may name it, no import may."""
+def test_only_the_tenant_service_and_cli_use_the_vault():
+    """CHAT-009's service layer encrypts; CHAT-010's command line only names its key variables
+    and reports its errors. Elsewhere a comment may name it, no import may."""
     imports = re.compile(r"^\s*(from|import)\s.*\bvault\b", re.MULTILINE)
     users = [
         path.relative_to(BACKEND).as_posix()
         for path in (BACKEND / "app").rglob("*.py")
         if path.name != "vault.py" and imports.search(path.read_text(encoding="utf-8"))
     ]
-    assert users == ["app/tenancy/service.py"]
+    assert sorted(users) == ["app/tenancy/cli.py", "app/tenancy/service.py"]
 
 
 # --- which columns rotation covers
