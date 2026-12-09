@@ -31,7 +31,6 @@
 
 <!-- openclaw:planning-v1:begin -->
 ### 当前计划
-1. `CHAT-TASK-010` 容器内运营命令：配置租户、Meta App、机器人与渠道，只调用租户服务层
 
 ### 已阻塞
 - 待登记：阶段 0 真机验收：Demo 实例抽演一段行业对话与一次 CRM 接手（Kelvin）｜阻塞：要等 CHAT-005～027 全部合并部署、Demo 实例就绪；须 Kelvin 拿手机做，自动任务做不了
