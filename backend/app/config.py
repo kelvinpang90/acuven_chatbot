@@ -227,6 +227,16 @@ class Settings(BaseSettings):
     # Shape: mysql://user:password@infra_mysql:3306/ai_chatbot_verticals
     verticals_mysql_url: str = ""
 
+    # The key the tenant credentials are encrypted with in the database
+    # (CHAT-TASK-008, `tenancy/vault.py`): 32 random bytes, base64. This
+    # repository is public: never give it a default. Empty is not checked at
+    # startup -- the demo deployment has none yet -- only encrypting or
+    # decrypting refuses. The previous key is only for rotating, as with
+    # crm_send_secret: values it opens are still read, and `vault.reencrypt`
+    # moves them onto the current one.
+    chatbot_secrets_key: str = ""
+    chatbot_secrets_key_previous: str = ""
+
     # Guards everything under /console: the live tool feed, and from task 37.1
     # the audit log behind it. Empty means the console is closed rather than
     # open -- the opposite of how the chat routes read an empty password, and
