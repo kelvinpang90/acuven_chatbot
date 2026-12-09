@@ -306,9 +306,9 @@ tasks:
   - id: CHAT-TASK-028
     title: 机器人与工具改为按租户从库里读，旧的读法指向行业演示租户，启动时核对工具名
     purpose: >-
-      设计草案 CHAT-011 的后一半（docs/product/DESIGN.md 第 5.1、5.3、5.5 节与第 4 节「生产实例不注册工具」）：
+      设计草案 CHAT-011 的后一半（docs/product/DESIGN.md 第 5.1、5.3、5.5 节、第 4 节「生产实例不注册仅 Demo 的工具」与第 8.1 节）：
       backend/app/bots/registry.py 不再在导入时读 JSON，改为按租户读库里 bot 表中状态为 active 的机器人，进程内缓存最多 5 秒；
-      backend/app/tools/registry.py 不再在导入时按机器人建工具表，改为按传入的机器人配置当场解析，生产实例上工具目录为空。
+      backend/app/tools/registry.py 不再在导入时按机器人建工具表，改为按传入的机器人配置当场解析；生产实例上的工具目录只有转人工工具（DESIGN 第 4 节说生产实例不注册工具，指的是仅 Demo 的那些；转人工按第 8.1 节两个实例都要）。
       现有的 get_bot 与 list_bots 保留原签名作为过渡，含义改成行业演示租户（CHAT-TASK-011 定义的 slug）的机器人；
       按渠道找租户再找机器人由 013 及之后的任务接上，那时再改调用方。
       前置条件（运营者做，本任务合并之前）：Demo 部署已配好 CHATBOT_SECRETS_KEY 并重建容器，并已在 Demo 容器里跑过 CHAT-TASK-011 的 demo seed、核对过库里的数据；
