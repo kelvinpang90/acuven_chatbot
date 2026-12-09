@@ -364,10 +364,10 @@ tasks:
       - CHAT-TASK-028
     acceptance_criteria:
       - resolve 提供按 phone_number_id 取渠道的函数，返回一个不可变对象：渠道主键、phone_number_id、渠道状态、租户主键与 slug、租户状态、Meta App 的 app_id、解密后的业务令牌与 App 密钥；没有这个号码时返回空。经 CHAT-TASK-028 的运行时连接读库；结果（含查无此号）缓存不超过 5 秒，提供清缓存的函数。resolve 定义一个异常 ChannelUnavailable：读库失败、vault 没配主密钥或解不开，都抛它（保留原异常为 cause，信息里不含凭据与连接串），不当作查无此号
-      - 这个对象的 repr 与 str 不含业务令牌与 App 密钥，日志与报错里也不出现；有测试断言
-      - whatsapp.py 的 send_raw、send_text_message、send_interactive_list、send_quick_reply_buttons、send_typing_indicator，与 whatsapp_media.py 的 fetch_media、upload_media、send_message，都加一个可选的渠道参数（上面的对象）；传了就用它的 phone_number_id 拼地址、用它的业务令牌做认证；不传时按 settings 的 whatsapp_phone_number_id 解析出渠道再照样用；不传而库里没有这个号码的渠道时抛 ChannelUnavailable，说明 demo 号渠道没配置、要先运行 demo seed，不回退到 settings 的令牌。解析在发出任何请求之前完成，所以 ChannelUnavailable 一定表示什么都没发出：whatsapp.py 的发送函数原样抛出它（不包成 WhatsAppSendError，那个异常留给 Meta 的答复）；send_typing_indicator 照现有做法连它一起吞掉并记警告；whatsapp_media.py 的 fetch_media 与 upload_media 把它包成 MediaError 抛出（cause 是它），这样已有的 MediaError 处理照常兜底，send_message 与 whatsapp.py 的发送函数一样原样抛出
+      - 这个对象的 repr 与 str 不含业务令牌与 App 密钥，日志与报错里也不出现；有测试断言。test_tenancy_resolve.py 里对这个对象按字段断言，不拿整个对象比相等（后续任务会往对象末尾加字段）
+      - whatsapp.py 的 send_raw、send_text_message、send_interactive_list、send_quick_reply_buttons、send_typing_indicator，与 whatsapp_media.py 的 fetch_media、upload_media、send_message，都加一个可选的渠道参数（上面的对象）；传了就用它的 phone_number_id 拼地址、用它的业务令牌做认证；不传时按 settings 的 whatsapp_phone_number_id 解析出渠道再照样用；不传而库里没有这个号码的渠道时抛 ChannelUnavailable，说明 demo 号渠道没配置、要先运行 demo seed，不回退到 settings 的令牌；测过渡用法的用例只放在 test_whatsapp.py 与 test_whatsapp_media.py（CHAT-TASK-029 删过渡用法时改的就是这两个文件）。send_text_message 等封装函数与 send_message 在没收到渠道时照旧以 send_raw(payload) 调用、不加 channel 关键字（路径外的测试里有只收一个参数的 send_raw 替身），收到时才传。解析在发出任何请求之前完成，所以 ChannelUnavailable 一定表示什么都没发出：whatsapp.py 的发送函数原样抛出它（不包成 WhatsAppSendError，那个异常留给 Meta 的答复）；send_typing_indicator 照现有做法连它一起吞掉并记警告；whatsapp_media.py 的 fetch_media 与 upload_media 把它包成 MediaError 抛出（cause 是它），这样已有的 MediaError 处理照常兜底，send_message 与 whatsapp.py 的发送函数一样原样抛出
       - 这两个模块里不再读 settings 的 whatsapp_access_token；whatsapp_phone_number_id 只在过渡用法里用来找渠道。有测试：两个不同渠道各自用自己的号码编号与令牌发送、取媒体与上传，请求里不会出现另一个渠道的令牌
-      - services/crm_send.py 只改一处：whatsapp.send_raw 抛 ChannelUnavailable 时按「什么都没发出」处理，与构建消息失败同样释放幂等键、返回 500 与 result error，而不是落进现有的「不知道发没发出」的 504 分支；test_crm_send.py 加一条测试覆盖它，原有测试不改。其他调用方（回调、notify、outbox、erp 工具）不改
+      - services/crm_send.py 只改一处：whatsapp.send_raw 抛 ChannelUnavailable 时按「什么都没发出」处理，释放幂等键、返回 503 与 result unavailable（与现有「顾客存储离线」同一种回答；DESIGN_CRM_LINK 第 7 节：CRM 只把 401、422、503 与 rejected 的 502 当作明确没发出），而不是落进现有的「不知道发没发出」的 504 分支；test_crm_send.py 加一条测试覆盖它，原有测试不改。其他调用方（回调、notify、outbox、erp 工具）不改
       - 单元测试不连库：backend/tests/conftest.py 一处自动替换 resolve 的库读取，返回一个由 settings 当时的 whatsapp_phone_number_id 与 whatsapp_access_token 构成的 demo 号渠道（只在测试里这样做）（标 integration 与 database_check 的测试不替换），所以 test_whatsapp.py、test_whatsapp_media.py 以外的现有测试一条不改照样通过（例外：test_tenancy_vault.py 里核对「只有服务层与 cli 引用 vault」的那条测试，名单加上 resolve.py，该文件别的测试不动）；真库上的解析、解密、缓存与查无此号标 integration
       - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移、模型、vault、服务层，发送的调用方除上面 crm_send 那一处外都不改；不装依赖
       - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
@@ -436,7 +436,7 @@ tasks:
       渠道生效的接手方式（渠道自己设了就用它，没设跟随租户的默认）是 crm_inbox。CRM 的回复与交还用本实例唯一一个这样的渠道（Demo 上就是 demo 号）；
       没有或不止一个时拒绝，不猜。推给 CRM 的事件只来自这样的渠道的对话；DESIGN_CRM_LINK 的 L-T4 再加上 crm_linked 的渠道，并把这个判断移进「CRM 订阅者」。
       本任务的规则只撑到 DESIGN_CRM_LINK 第 9 节第 5 步（L-T8 删掉 /internal/crm/send 等接口）为止。
-      导演台的两处发送（演示小结、人工回复）在 CHAT-TASK-015 让导演台按对话自己的渠道之前，也从这个渠道发出（Demo 第 9 节第 4 步切换远在 015 之后）。
+      导演台的两处发送（演示小结、人工回复）在 CHAT-TASK-015 把导演台整体放进行业演示渠道之前，也从这个渠道发出（Demo 上是同一个号码）。
       然后删掉 CHAT-TASK-012 的过渡用法：发送与媒体函数既没收到渠道、也不在本轮渠道里时抛 ChannelUnavailable，不再按 settings 的 whatsapp_phone_number_id 找渠道。
       这是设计草案 CHAT-013 的后一半（登记时拆出）。不加新的配置项，部署不需要改环境配置。
       登记为 blocked，CHAT-TASK-013 合并部署后由运营者的 PR 改成 ready。
@@ -448,11 +448,11 @@ tasks:
       - CHAT-TASK-013
     acceptance_criteria:
       - resolve 返回的渠道对象加上生效的接手方式（渠道的 handover，为空时取租户的 default_handover），这个字段放在最后、默认为空，CHAT-TASK-012 与 013 的测试里不带它构造的对象照样能建。resolve 加一个取 CRM 收件箱渠道的函数：本实例里渠道与租户都是 active、生效接手方式为 crm_inbox 的 WhatsApp 渠道恰好一个时返回它，没有时返回空，不止一个时抛 ChannelUnavailable（信息列出是哪些号码编号）；读库失败照 CHAT-TASK-012 抛 ChannelUnavailable。缓存不超过 5 秒，只缓存查到的渠道与「没有」，不止一个与读库失败都不缓存
-      - crm_send 的发送（文本与模板）先取 CRM 收件箱渠道，发送与其后的记录都在它的本轮渠道里做；取不到（空、不止一个、读库失败）都按 CHAT-TASK-012 定的「什么都没发出」处理（释放幂等键、500 与 result error），日志说明原因；hand_back 同样在这个渠道里做（它不发消息，但会推事件），取不到时照旧交还、只记警告
-      - crm_events 的 enqueue 与 outbound：当前有本轮渠道且它的生效接手方式不是 crm_inbox 时不入队，没有本轮渠道时照旧入队；有测试
+      - crm_send 的发送（文本与模板）在现有的幂等键检查之后（已发过的请求照旧回已记下的结果，不受渠道影响）、构建与发送之前取 CRM 收件箱渠道，发送与其后的记录都在它的本轮渠道里做；取不到（空、不止一个、读库失败）都按 CHAT-TASK-012 定的「什么都没发出」处理（释放幂等键、503 与 result unavailable），日志说明原因；hand_back 同样在这个渠道里做（它不发消息，但会推事件），取不到时回 503 与 result unavailable、不交还，与现有「顾客存储离线」同一种回答
+      - crm_events 的 enqueue 与 outbound：当前有本轮渠道且它的生效接手方式已知、不是 crm_inbox 时不入队；没有本轮渠道，或本轮渠道的接手方式为空（不带这个字段构造的对象），照旧入队；有测试，其中「没有本轮渠道照旧入队」只用 enqueue 测，不用 outbound（outbound 要读顾客记录，CHAT-TASK-015 之后没有渠道就读不了）
       - routers/console.py 的演示小结与人工回复：在现有的 400、404、409 检查都过了之后、发送之前取 CRM 收件箱渠道，在它的本轮渠道里调用 notify.send_now（send_now 签名不变）；取不到（与 crm_send 同样的几种情况）时回 503 并说明原因，什么都不发
       - whatsapp.py 与 whatsapp_media.py 删掉过渡用法：既没传渠道也没有本轮渠道时抛 ChannelUnavailable（信息说明调用方没给渠道），包装规则照 CHAT-TASK-012（typing 吞掉、媒体包成 MediaError、发送原样抛）；这两个模块不再读 settings 的 whatsapp_phone_number_id。有测试
-      - conftest.py：CHAT-TASK-012 的假 demo 号渠道生效接手方式为 crm_inbox，取 CRM 收件箱渠道的查询同样替换成返回它；加自动 fixture（标 integration 与 database_check 的测试除外）让每个测试默认在这个假渠道的本轮渠道里跑；测「没有本轮渠道」的测试用 resolve 的上下文管理器传空来去掉它；所以本任务路径以外的现有测试一条不改照样通过。新测试放 backend/tests/test_inbox_channel.py：CRM 回复从 CRM 收件箱渠道发出；没有或不止一个时 500 且什么都没发；导演台从它发出、取不到时 503；接手方式是别的渠道的对话不推给 CRM；真库上的查询（恰好一个、没有、两个、停用的不算）标 integration
+      - conftest.py：CHAT-TASK-012 的假 demo 号渠道生效接手方式为 crm_inbox，取 CRM 收件箱渠道的查询同样替换成返回它；加自动 fixture（标 integration 与 database_check 的测试除外）让每个测试默认在这个假渠道的本轮渠道里跑；测「没有本轮渠道」的测试用 resolve 的上下文管理器传空来去掉它；所以本任务路径以外的现有测试一条不改照样通过。新测试放 backend/tests/test_inbox_channel.py：CRM 回复从 CRM 收件箱渠道发出；没有或不止一个时 503 且什么都没发；导演台从它发出、取不到时 503；接手方式是别的渠道的对话不推给 CRM；真库上的查询（恰好一个、没有、两个、停用的不算）标 integration
       - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移、模型、vault、服务层、回调；不装依赖
       - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
     allowed_change_paths:
@@ -467,6 +467,87 @@ tasks:
       - backend/tests/test_whatsapp_media.py
       - backend/tests/test_crm_send.py
       - backend/tests/test_crm_events.py
+      - backend/tests/test_inbox_channel.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-014
+    title: 顾客记录、去重、每日限额与文件按渠道分开，去重与限额移进 Redis，附旧键迁移命令
+    purpose: >-
+      按 docs/product/DESIGN.md 第 9 节与 R-2.3：同一个号码在两个渠道是两位顾客，互相看不到。顾客记录、去重、每日限额、顾客发来的文件都按渠道分开。
+      渠道取 CHAT-TASK-013 的「本轮渠道」，所以调用方不改签名：回调的一轮、CRM 发送、延时推送都已在各自的渠道里跑。
+      没有本轮渠道的入口（网页聊天、导演台、自动演示、演示数据）由 CHAT-TASK-015 设好行业演示租户的渠道；在那之前本任务留一个过渡用法：
+      没有本轮渠道时用行业演示租户的渠道（015 删）。Demo 的网页聊天与 demo 号本来就共用顾客记录（同一个号码在电脑上能接着手机上的对话），这一点不变。
+      去重与每日限额从进程内存移到 Redis，多个进程之间也去重；每日限额改用渠道自己的上限。现有 chat:user 键由一条一次性命令迁到行业演示租户的渠道下。
+      这是登记时对设计草案的调整：草案的 CHAT-016（服务一侧的存储调用方改传渠道）因为渠道走上下文已不需要，剩下的文件按渠道分开并入本任务。
+      登记为 blocked，CHAT-TASK-029 合并部署后由运营者的 PR 改成 ready。本任务部署后要由运营者在 Demo 容器里跑一次迁移命令；跑之前 Demo 的访客会像新访客一样从菜单开始。
+      明确不碰：审计表（017）；导演台的查询；网页聊天、导演台等入口（015）；数据库结构、vault、服务层；部署配置。
+      实现提示：状态的取值用 backend/app/tenancy/models.py 里的常量或字面量，不从 tenancy 的 service 导入（有守卫测试只许 cli 与 seed_demo 导入它）；
+      新模块不导入 vault，import 行（含行尾注释）里也不写 vault 这个词（守卫测试按行匹配），凭据只经 resolve 取。
+      测试里的假凭据用短的、一看就是示例的值；看起来像真令牌的长字符串会被控制面的凭据扫描拦下，run 因此失败。
+    status: blocked
+    depends_on:
+      - CHAT-TASK-029
+    acceptance_criteria:
+      - resolve 的渠道对象加上渠道的每日上限（放在最后、默认为空，已有测试里不带它构造的对象照样能建）。resolve 加一个取行业演示渠道的函数：slug 为 CHAT-TASK-011 seed_demo 常量的租户名下、渠道与租户都是 active 的 WhatsApp 渠道恰好一个时返回它，没有或不止一个时抛 ChannelUnavailable（常量在函数里导入，避免循环导入）；缓存不超过 5 秒，只缓存查到的结果，错误不缓存
+      - user_store 的键改成 chat:user:{渠道主键}:{identity}，渠道取本轮渠道，没有本轮渠道时用行业演示渠道（过渡用法，CHAT-TASK-015 删；取行业演示渠道失败时原样抛 ChannelUnavailable，三个存储都一样）；get、get_or_create、save、delete 只读写这个渠道下的键，everyone 只扫这个渠道下的键；进程内存的降级同样按渠道分开，_memory 仍是「完整键 → 值」的平铺字典，_url、_client_factory、_offline_until 这些名字不改，Redis 调用只用 get、set（带 ex）、delete、scan_iter（路径外的测试直接用到它们）。有测试：同一个号码在两个渠道各存一份，互相读不到，everyone 只列出本渠道的
+      - session_store 的去重与每日计数改存 Redis：导入时取 settings 的 redis_url，用自己的客户端工厂（不从 user_store 导入，会循环），连接与操作超时 1 秒，失败后 30 秒内直接走进程内存，与 user_store 同一做法（test_crm_events_wiring.py 断言 Redis 不可达时一轮不超过 1.5 秒）；没配时用进程内存（保留现有的 _daily_counts、_seen_message_ids 两个名字作降级用，现有断言照样成立），键带实例名与渠道主键（DESIGN 第 4 节表格：去重键加实例前缀）：去重键 chat:seen:{settings 的 chatbot_env}:{渠道主键}:{message_id}，SET NX 带两天过期；计数键 chat:daily:{chatbot_env}:{渠道主键}:{调用方传来的值，原样}:{本地日期 YYYY-MM-DD}（回调传的是已经规整过的顾客键），INCR，首次写入时设两天过期；渠道取法与过渡用法同 user_store；上限取渠道的每日上限，渠道上没有时取构造参数 daily_msg_limit（模块单例照旧用 settings 的 whatsapp_daily_msg_limit 构造）。函数签名与构造参数不变。有测试：两个 SessionStore 实例共用一个假 Redis 时第二个认出重复；两个渠道各算各的限额
+      - doc_store 的键加上本轮渠道（规则同 user_store，含过渡用法）；有测试：同一个号码在两个渠道的文件互不可见。三个存储里断言过渡用法的测试都只写在 test_user_store.py（CHAT-TASK-015 删过渡用法时只改这一个文件）
+      - 新增 backend/app/tasks/migrate_redis_layout.py（python -m app.tasks.migrate_redis_layout）：照 CHAT-TASK-010 运营命令的做法核对库里的实例记录，不是 demo 就拒绝；把冒号后只有一段的旧键 chat:user:{identity} 搬到 chat:user:{行业演示渠道主键}:{identity}，保留剩余过期时间（旧键没有过期时间的，新键也不设），目标已存在时不覆盖并保留旧键、计入报告，搬的过程中旧键刚好过期的跳过、计入报告；搬完删旧键；重复运行不改任何东西；最后报告搬了几个、跳过几个；REDIS_URL 为空、连不上 Redis 或取不到行业演示渠道时非零退出、什么都不改。有测试（用假 Redis）
+      - conftest.py：CHAT-TASK-012 的假 demo 号渠道的每日上限为空（所以 SessionStore 用构造参数，test_session_store.py 里按构造参数断言的现有用例照样成立），取行业演示渠道的查询同样替换成返回它，每个测试前后清掉行业演示渠道的缓存（标 integration 与 database_check 的测试不替换）；所以本任务路径以外的现有测试一条不改照样通过。真库上取行业演示渠道的几种情况标 integration
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移、模型、vault、服务层、回调与各个路由；不装依赖
+      - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
+    allowed_change_paths:
+      - backend/app/tenancy/resolve.py
+      - backend/app/services/user_store.py
+      - backend/app/session_store.py
+      - backend/app/services/doc_store.py
+      - backend/app/tasks/migrate_redis_layout.py
+      - backend/tests/conftest.py
+      - backend/tests/test_tenancy_resolve.py
+      - backend/tests/test_user_store.py
+      - backend/tests/test_session_store.py
+      - backend/tests/test_doc_store.py
+      - backend/tests/test_migrate_redis_layout.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-015
+    title: 网页聊天、导演台、自动演示与演示数据都在行业演示渠道里运行，删掉存储的过渡用法
+    purpose: >-
+      CHAT-TASK-014 把顾客记录等按本轮渠道分开后，没有本轮渠道的入口靠过渡用法落到行业演示渠道。本任务让这些入口自己设好它，然后删掉过渡用法：
+      网页聊天的各个接口、导演台的各个接口、自动演示的线程、演示数据（seed_console）都在行业演示渠道的本轮渠道里运行。
+      导演台的两处发送原先（CHAT-TASK-029）从 CRM 收件箱渠道发出，改为同样用行业演示渠道，导演台读写与发送用同一个渠道；Demo 上两者本来是同一个号码。
+      这是设计草案的 CHAT-015（路由与导演台一侧），加上草案 CHAT-016 的删过渡封装。导演台按对话各自的渠道展示，等审计表有渠道列（CHAT-017）之后再说，本任务不做。
+      登记为 blocked，CHAT-TASK-014 合并部署、且运营者跑过迁移命令后由运营者的 PR 改成 ready。
+      明确不碰：审计表与导演台的查询（017）；回调、CRM 接口；数据库结构、vault、服务层；部署配置。
+      实现提示：测试里的假凭据用短的、一看就是示例的值；看起来像真令牌的长字符串会被控制面的凭据扫描拦下，run 因此失败。
+    status: blocked
+    depends_on:
+      - CHAT-TASK-014
+    acceptance_criteria:
+      - routers/chat.py 里除了列机器人与读单个机器人（/api/bots 与 /api/bots/{bot_id}，都不碰顾客数据）之外的每个接口，在路由现有的校验之后、读写顾客数据之前进入 CHAT-TASK-014 的行业演示渠道的本轮渠道；取不到时回 503、不读写任何顾客数据（那两个接口照旧 200）
+      - routers/console.py 的每个接口（不分读写，规则简单）在现有的鉴权之后同样进入行业演示渠道，取不到时回 503；演示小结与人工回复改为从行业演示渠道发出（不再取 CRM 收件箱渠道），原有的 400、404、409 检查顺序不变；test_inbox_channel.py 里 CHAT-TASK-029 关于导演台的用例改成断言从行业演示渠道发出、取不到时 503，CRM 回复与交还的用例不动
+      - console/autoplay.py 的演示线程整段在行业演示渠道里运行，取不到时记警告、本次不演示，状态改回未运行、error 写明取不到行业演示渠道（与现有出错时的做法一致）；tasks/seed_console.py 在命令行入口进入它，覆盖所有模式（含 --clear），取不到时非零退出、什么都不清也不写；backend/scripts/image_probe.py 与 document_probe.py 读写顾客记录前同样进入它
+      - user_store、session_store、doc_store 删掉过渡用法：没有本轮渠道时抛 ChannelUnavailable（信息说明调用方没给渠道），不再落到行业演示渠道；CHAT-TASK-014 里断言过渡用法的测试（都在 test_user_store.py）改成断言这个异常；三个存储的新断言写在 test_demo_surfaces.py
+      - 有测试（新文件 backend/tests/test_demo_surfaces.py）：网页聊天写下的顾客记录在行业演示渠道下、在别的渠道的本轮渠道里读不到；导演台从行业演示渠道读与发；自动演示线程里的读写落在行业演示渠道；取不到行业演示渠道时网页聊天与导演台回 503
+      - 现有测试一条不改照样通过（conftest 已让每个测试默认在假 demo 号渠道里跑，取行业演示渠道的替身返回同一个渠道）；需要「没有本轮渠道」的测试用 resolve 的上下文管理器传空
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移、模型、vault、服务层、回调、CRM 接口；不装依赖
+      - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
+    allowed_change_paths:
+      - backend/app/routers/chat.py
+      - backend/app/routers/console.py
+      - backend/app/console/autoplay.py
+      - backend/app/tasks/seed_console.py
+      - backend/app/services/user_store.py
+      - backend/app/session_store.py
+      - backend/app/services/doc_store.py
+      - backend/scripts/image_probe.py
+      - backend/scripts/document_probe.py
+      - backend/tests/test_user_store.py
+      - backend/tests/test_demo_surfaces.py
       - backend/tests/test_inbox_channel.py
     allowed_commands:
       - lint.check
