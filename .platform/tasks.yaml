@@ -404,10 +404,10 @@ tasks:
       - CHAT-TASK-012
     acceptance_criteria:
       - 回调 POST 先读原始 body 并解析（不是 JSON 回 400），收集各 change 的 metadata.phone_number_id，经 CHAT-TASK-012 的 resolve 找渠道；渠道或其租户的状态不是 active 的按找不到处理。找不到的号码对应的 change 跳过并记警告日志（只记号码编号，不记 body）；一个已知渠道都没有时回 200、什么都不处理。已知渠道分属不止一个 Meta App 时整批回 401。否则用那个 App 的密钥校验 X-Hub-Signature-256（沿用 whatsapp.verify_signature，密钥为空一律拒绝），不过回 401。解析抛 ChannelUnavailable 时回 503（让 Meta 重投）。验签通过前不排任何后台任务、不写 Redis、不发事件
-      - 验签通过后，每条消息与每条状态都按它自己那个 change 的渠道处理；找不到渠道的 change 里的消息与状态都不处理。消息照旧交给后台任务，处理函数多收一个渠道参数，整轮在 resolve 的「本轮渠道」里跑；状态照旧转给 CRM 事件
+      - 验签通过后，每条消息与每条状态都按它自己那个 change 的渠道处理；找不到渠道的 change 里的消息与状态都不处理。消息照旧交给后台任务，处理函数多收一个渠道参数，整轮在 resolve 的「本轮渠道」里跑；状态照旧转给 CRM 事件，转发也在它那个渠道的本轮渠道里做（CHAT-TASK-029 按本轮渠道决定推不推给 CRM）
       - resolve 提供设置本轮渠道的上下文管理器与读取它的函数（没设时返回空）。whatsapp.py 与 whatsapp_media.py 的发送与媒体函数取渠道的先后：显式传的参数、本轮渠道、CHAT-TASK-012 的过渡用法（029 删）。有测试：在本轮渠道里不传参数时用它的号码编号与令牌；出了上下文就不再生效
       - notify.dispatch 排程时记下当时的本轮渠道，计时器线程发送时在这个渠道里发；有测试：在渠道 A 的一轮里排的推送，到点时从 A 发出，即使此时没有本轮渠道
-      - 回调 GET 校验：hub.mode 为 subscribe 且 hub.verify_token 与本实例任一 Meta App 的 verify token 相等（常量时间比较）时回 challenge，否则 403。resolve 加一个读全部 Meta App 并解密 verify token 的函数，缓存不超过 5 秒，读库或解密失败抛 ChannelUnavailable，此时回 503。回调不再读 settings 的 whatsapp_app_secret 与 whatsapp_verify_token
+      - 回调 GET 校验：hub.mode 为 subscribe 且 hub.verify_token 与本实例任一 Meta App 的 verify token 相等（常量时间比较）时回 challenge，否则 403；空的 verify token 一律不匹配（与验签的空密钥同一规则），所以 test_whatsapp_webhook.py 里现有的 GET 测试改为先设一个非空的 verify token，断言不放宽。resolve 加一个读全部 Meta App 并解密 verify token 的函数，缓存不超过 5 秒，读库或解密失败抛 ChannelUnavailable，此时回 503。回调不再读 settings 的 whatsapp_app_secret 与 whatsapp_verify_token
       - 新测试放 backend/tests/test_webhook_channels.py：两个渠道分属两个 App，各自的签名只在自己那里通过；分属两个 App 的一批回 401；未知号码 200 且不处理；停用的渠道与停用租户的渠道不处理；回复从收到消息的渠道发出（请求地址是它的号码编号、认证是它的令牌）；GET 对两个 App 的 verify token 都通过、对别的值 403；解析失败 503
       - conftest.py 里 CHAT-TASK-012 的假 demo 号渠道，其 App 密钥与 verify token 取 settings 当时的 whatsapp_app_secret 与 whatsapp_verify_token，verify token 的查询同样替换（integration 与 database_check 的测试不替换）；经过回调路由的现有测试（test_whatsapp_webhook.py、test_end_to_end.py、test_crm_events_wiring.py）在构造的 payload 里加上 demo 号的 metadata，断言不放宽；其余现有测试一条不改照样通过。改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移、模型、vault、服务层、crm_send、导演台；不装依赖
       - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
@@ -450,7 +450,7 @@ tasks:
       - crm_events 的 enqueue 与 outbound：当前有本轮渠道且它的 phone_number_id 不等于 crm_phone_number_id 时不入队（别的号码的对话不推给 CRM），没有本轮渠道时照旧入队；有测试
       - routers/console.py 的演示小结与人工回复：发送前按 crm_phone_number_id 解析渠道，在它的本轮渠道里调用 notify.send_now（send_now 签名不变）；解析不出时回 503 并说明 CRM_PHONE_NUMBER_ID 没配好，什么都不发
       - whatsapp.py 与 whatsapp_media.py 删掉过渡用法：既没传渠道也没有本轮渠道时抛 ChannelUnavailable（信息说明调用方没给渠道），包装规则照 CHAT-TASK-012（typing 吞掉、媒体包成 MediaError、发送原样抛）；这两个模块不再读 settings 的 whatsapp_phone_number_id。有测试
-      - conftest.py 加自动 fixture：每个测试默认在 CHAT-TASK-012 的假 demo 号渠道的本轮渠道里跑，并把 settings 的 crm_phone_number_id 设成 settings 的 whatsapp_phone_number_id；所以本任务路径以外的现有测试一条不改照样通过。新测试放 backend/tests/test_inbox_channel.py：CRM 回复从配置的号码发出；配置为空或查无此号时 500 且什么都没发；导演台从配置的号码发出、配置不对时 503；别的渠道的对话不推给 CRM
+      - conftest.py 加自动 fixture：settings 的 whatsapp_phone_number_id 为空时（CI 里就是空的）先设成一个短的示例号码编号，再把 crm_phone_number_id 设成同一个值，每个测试默认在 CHAT-TASK-012 的假 demo 号渠道（号码编号即这个值）的本轮渠道里跑；所以本任务路径以外的现有测试一条不改照样通过。新测试放 backend/tests/test_inbox_channel.py：CRM 回复从配置的号码发出；配置为空或查无此号时 500 且什么都没发；导演台从配置的号码发出、配置不对时 503；别的渠道的对话不推给 CRM
       - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移、模型、vault、服务层、回调；不装依赖
       - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
     allowed_change_paths:
