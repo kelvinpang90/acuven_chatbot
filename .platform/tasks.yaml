@@ -354,7 +354,7 @@ tasks:
       按 docs/product/DESIGN.md 第 5.2 节第 4 条：发送与取媒体用渠道自己的 phone_number_id 与业务令牌，不再读全局 settings 的 whatsapp 凭据。
       新增 backend/app/tenancy/resolve.py，按 phone_number_id 读出渠道、所属租户与 Meta App，业务令牌与 App 密钥经 vault 解密，进程内缓存最多 5 秒。
       backend/app/services/whatsapp.py 与 whatsapp_media.py 的发送与媒体函数加一个可选的渠道参数；不传时是过渡用法，指向 settings 的
-      whatsapp_phone_number_id 对应的那个渠道（即 demo 号渠道），由 CHAT-TASK-013 改成必传并删掉这个过渡用法。
+      whatsapp_phone_number_id 对应的那个渠道（即 demo 号渠道）；CHAT-TASK-013 在它前面加上「本轮渠道」，CHAT-TASK-029 删掉这个过渡用法。
       登记为 blocked，CHAT-TASK-028 合并部署后由运营者的 PR 改成 ready（前置条件同 028：Demo 库里已有 demo 号渠道且 CHATBOT_SECRETS_KEY 已生效）。
       明确不碰：回调的验签与路由（013）；发送的调用方（notify、outbox、erp 工具、回调都不改，靠过渡用法照常工作；crm_send 只改验收标准里写的那一处）；
       Redis 键（014）；渠道与租户的状态在运行时怎么生效（013 处理入站时定，本任务的解析只如实带出状态）；数据库结构、vault、服务层；部署配置。
@@ -382,6 +382,92 @@ tasks:
       - backend/app/services/crm_send.py
       - backend/tests/test_crm_send.py
       - backend/tests/test_tenancy_vault.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-013
+    title: 回调按号码找渠道并按其 App 验签，一轮对话里的发送都用收到消息的渠道
+    purpose: >-
+      按 docs/product/DESIGN.md 第 5.2 节第 1 条：入站按 entry[].changes[].value.metadata.phone_number_id 找渠道，
+      用该渠道所属 Meta App 的密钥验签；找不到的号码回 200、不处理、记日志（N-5）。
+      渠道在一轮对话里怎么传：resolve 加一个「本轮服务的渠道」（上下文变量，与 outbox、notify 已有的按轮上下文同一做法），
+      回调处理每条消息时在它里面跑，发送与媒体函数没收到渠道参数时先用它，所以回调里的回复、工具里的上传（erp 发票）
+      不改签名就用收到消息的那个渠道。notify 的延时推送在别的线程里发，排程时记下本轮渠道、发送时带上它。
+      这是登记时对设计草案的拆分：草案的 CHAT-013 还包括其余发送方与删掉 CHAT-TASK-012 的过渡用法，挪到 CHAT-TASK-029。
+      登记为 blocked，CHAT-TASK-012 合并部署后由运营者的 PR 改成 ready。
+      明确不碰：CRM 发送、导演台发送与过渡用法（029）；Redis 键与去重、每日限额（014）；白名单、管理指令、回音（018 起）；
+      数据库结构、vault、服务层；部署配置。
+      实现提示：状态的取值用 backend/app/tenancy/models.py 里的常量或字面量，不从 tenancy 的 service 导入（有守卫测试只许 cli 与 seed_demo 导入它）。
+      测试里的假凭据用短的、一看就是示例的值；看起来像真令牌的长字符串会被控制面的凭据扫描拦下，run 因此失败。
+    status: blocked
+    depends_on:
+      - CHAT-TASK-012
+    acceptance_criteria:
+      - 回调 POST 先读原始 body 并解析（不是 JSON 回 400；是 JSON 但不是对象，或 entry、changes 等的形状不对，都按一个已知渠道都没有处理），收集各 change 的 metadata.phone_number_id，经 CHAT-TASK-012 的 resolve 找渠道；metadata 或其中的号码编号缺失、为空，以及渠道或其租户的状态不是 active 的，都按找不到处理。找不到的号码对应的 change 跳过并记警告日志（只记号码编号，不记 body）；一个已知渠道都没有时回 200、什么都不处理。已知渠道分属不止一个 Meta App 时整批回 401。否则用那个 App 的密钥校验 X-Hub-Signature-256（沿用 whatsapp.verify_signature，密钥为空一律拒绝），不过回 401。解析抛 ChannelUnavailable 时回 503（让 Meta 重投）。验签通过前不排任何后台任务、不写 Redis、不发事件
+      - 验签通过后，每条消息与每条状态都按它自己那个 change 的渠道处理；找不到渠道的 change 里的消息与状态都不处理。消息照旧交给后台任务，处理函数多收一个渠道参数，整轮在 resolve 的「本轮渠道」里跑；状态照旧转给 CRM 事件，转发也在它那个渠道的本轮渠道里做（CHAT-TASK-029 按本轮渠道决定推不推给 CRM）
+      - resolve 提供设置本轮渠道的上下文管理器与读取它的函数（没设时返回空）；上下文管理器传空表示这段里没有本轮渠道，测「没有本轮渠道」的测试一律用它包起来，不依赖测试外面恰好没设（CHAT-TASK-029 会给每个测试默认设一个）。whatsapp.py 与 whatsapp_media.py 的发送与媒体函数取渠道的先后：显式传的参数、本轮渠道、CHAT-TASK-012 的过渡用法（029 删）。有测试：在本轮渠道里不传参数时用它的号码编号与令牌；出了上下文，读取函数恢复成进入之前的值（测试写成在传空的上下文里再进渠道 A，出来后断言为空；不依赖测试外面恰好没设，CHAT-TASK-029 会给每个测试默认设一个）。依赖过渡用法的断言不写进本任务的测试（CHAT-TASK-029 删掉过渡用法，而本任务的测试文件不在它的路径里）
+      - notify.dispatch 排程时记下当时的本轮渠道，由计时器线程的目标函数包一层进入这个渠道再调发送；notify 的 _send 与 send_now 自己不进出本轮渠道、不加必填参数（CHAT-TASK-029 的导演台会在本轮渠道里调用 send_now，test_handover.py 用三个位置参数调 _send）；有测试：在渠道 A 的一轮里排的推送，到点时从 A 发出，即使此时没有本轮渠道
+      - 回调 GET 校验：hub.mode 为 subscribe 且 hub.verify_token 与本实例任一 Meta App 的 verify token 相等（常量时间比较）时回 challenge，否则 403；空的 verify token 一律不匹配（与验签的空密钥同一规则），所以 test_whatsapp_webhook.py 里现有的 GET 测试改为先设一个非空的 verify token，断言不放宽。resolve 加一个读全部 Meta App 并解密 verify token 的函数，缓存不超过 5 秒，读库或解密失败抛 ChannelUnavailable，此时回 503。回调不再读 settings 的 whatsapp_app_secret 与 whatsapp_verify_token
+      - 新测试放 backend/tests/test_webhook_channels.py：两个渠道分属两个 App，各自的签名只在自己那里通过；分属两个 App 的一批回 401；未知号码 200 且不处理；停用的渠道与停用租户的渠道不处理；断言状态转给 CRM 时替换 crm_events 的入队、只记下调用时的本轮渠道，不断言真的入了队（029 会按接手方式过滤）；回复从收到消息的渠道发出（请求地址是它的号码编号、认证是它的令牌）；GET 对两个 App 的 verify token 都通过、对别的值 403；解析失败 503
+      - conftest.py 加自动 fixture（标 integration 与 database_check 的测试除外）：settings 的 whatsapp_phone_number_id 为空时（CI 里就是空的）设成一个短的示例号码编号，让经过路由的测试有号码可填；每个测试前后清掉 resolve 的缓存（按号码查的与 verify token 的），替身在被调用时才读 settings；CHAT-TASK-012 的假 demo 号渠道，其 App 密钥与 verify token 取 settings 当时的 whatsapp_app_secret 与 whatsapp_verify_token，verify token 的查询同样替换（integration 与 database_check 的测试不替换）；经过回调路由的现有测试（test_whatsapp_webhook.py、test_end_to_end.py、test_crm_events_wiring.py）在构造的 payload 里加上 demo 号的 metadata，断言不放宽；其余现有测试一条不改照样通过。改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移、模型、vault、服务层、crm_send、导演台；不装依赖
+      - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
+    allowed_change_paths:
+      - backend/app/tenancy/resolve.py
+      - backend/app/services/whatsapp.py
+      - backend/app/services/whatsapp_media.py
+      - backend/app/routers/whatsapp_webhook.py
+      - backend/app/services/notify.py
+      - backend/tests/conftest.py
+      - backend/tests/test_tenancy_resolve.py
+      - backend/tests/test_webhook_channels.py
+      - backend/tests/test_whatsapp_webhook.py
+      - backend/tests/test_end_to_end.py
+      - backend/tests/test_crm_events_wiring.py
+      - backend/tests/test_notify.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-029
+    title: CRM 的回复与推送只走接手方式为 CRM 收件箱的渠道；删掉发送时回退到 demo 号的过渡用法
+    purpose: >-
+      CRM 的请求里不带渠道，由 chatbot 自己决定从哪个号码发出（Kelvin 2026-12-10）。判据与 docs/product/DESIGN_CRM_LINK.md 第 6.4 节的推送范围同一个：
+      渠道生效的接手方式（渠道自己设了就用它，没设跟随租户的默认）是 crm_inbox。CRM 的回复与交还用本实例唯一一个这样的渠道（Demo 上就是 demo 号）；
+      没有或不止一个时拒绝，不猜。推给 CRM 的事件只来自这样的渠道的对话；DESIGN_CRM_LINK 的 L-T4 再加上 crm_linked 的渠道，并把这个判断移进「CRM 订阅者」。
+      本任务的规则只撑到 DESIGN_CRM_LINK 第 9 节第 5 步（L-T8 删掉 /internal/crm/send 等接口）为止。
+      导演台的两处发送（演示小结、人工回复）在 CHAT-TASK-015 让导演台按对话自己的渠道之前，也从这个渠道发出（Demo 第 9 节第 4 步切换远在 015 之后）。
+      然后删掉 CHAT-TASK-012 的过渡用法：发送与媒体函数既没收到渠道、也不在本轮渠道里时抛 ChannelUnavailable，不再按 settings 的 whatsapp_phone_number_id 找渠道。
+      这是设计草案 CHAT-013 的后一半（登记时拆出）。不加新的配置项，部署不需要改环境配置。
+      登记为 blocked，CHAT-TASK-013 合并部署后由运营者的 PR 改成 ready。
+      明确不碰：CRM 的接口与签名；回调（013 已做）；Redis 键（014）；导演台按对话取渠道（015）；crm_linked 与 CRM 订阅者（L-T 系列）；数据库结构、vault、服务层；部署配置。
+      实现提示：状态与接手方式的取值用 backend/app/tenancy/models.py 里的常量或字面量，不从 tenancy 的 service 导入（有守卫测试只许 cli 与 seed_demo 导入它）。
+      测试里的假凭据用短的、一看就是示例的值；看起来像真令牌的长字符串会被控制面的凭据扫描拦下，run 因此失败。
+    status: blocked
+    depends_on:
+      - CHAT-TASK-013
+    acceptance_criteria:
+      - resolve 返回的渠道对象加上生效的接手方式（渠道的 handover，为空时取租户的 default_handover），这个字段放在最后、默认为空，CHAT-TASK-012 与 013 的测试里不带它构造的对象照样能建。resolve 加一个取 CRM 收件箱渠道的函数：本实例里渠道与租户都是 active、生效接手方式为 crm_inbox 的 WhatsApp 渠道恰好一个时返回它，没有时返回空，不止一个时抛 ChannelUnavailable（信息列出是哪些号码编号）；读库失败照 CHAT-TASK-012 抛 ChannelUnavailable。缓存不超过 5 秒，只缓存查到的渠道与「没有」，不止一个与读库失败都不缓存
+      - crm_send 的发送（文本与模板）先取 CRM 收件箱渠道，发送与其后的记录都在它的本轮渠道里做；取不到（空、不止一个、读库失败）都按 CHAT-TASK-012 定的「什么都没发出」处理（释放幂等键、500 与 result error），日志说明原因；hand_back 同样在这个渠道里做（它不发消息，但会推事件），取不到时照旧交还、只记警告
+      - crm_events 的 enqueue 与 outbound：当前有本轮渠道且它的生效接手方式不是 crm_inbox 时不入队，没有本轮渠道时照旧入队；有测试
+      - routers/console.py 的演示小结与人工回复：在现有的 400、404、409 检查都过了之后、发送之前取 CRM 收件箱渠道，在它的本轮渠道里调用 notify.send_now（send_now 签名不变）；取不到（与 crm_send 同样的几种情况）时回 503 并说明原因，什么都不发
+      - whatsapp.py 与 whatsapp_media.py 删掉过渡用法：既没传渠道也没有本轮渠道时抛 ChannelUnavailable（信息说明调用方没给渠道），包装规则照 CHAT-TASK-012（typing 吞掉、媒体包成 MediaError、发送原样抛）；这两个模块不再读 settings 的 whatsapp_phone_number_id。有测试
+      - conftest.py：CHAT-TASK-012 的假 demo 号渠道生效接手方式为 crm_inbox，取 CRM 收件箱渠道的查询同样替换成返回它；加自动 fixture（标 integration 与 database_check 的测试除外）让每个测试默认在这个假渠道的本轮渠道里跑；测「没有本轮渠道」的测试用 resolve 的上下文管理器传空来去掉它；所以本任务路径以外的现有测试一条不改照样通过。新测试放 backend/tests/test_inbox_channel.py：CRM 回复从 CRM 收件箱渠道发出；没有或不止一个时 500 且什么都没发；导演台从它发出、取不到时 503；接手方式是别的渠道的对话不推给 CRM；真库上的查询（恰好一个、没有、两个、停用的不算）标 integration
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移、模型、vault、服务层、回调；不装依赖
+      - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
+    allowed_change_paths:
+      - backend/app/tenancy/resolve.py
+      - backend/app/services/whatsapp.py
+      - backend/app/services/whatsapp_media.py
+      - backend/app/services/crm_send.py
+      - backend/app/services/crm_events.py
+      - backend/app/routers/console.py
+      - backend/tests/conftest.py
+      - backend/tests/test_whatsapp.py
+      - backend/tests/test_whatsapp_media.py
+      - backend/tests/test_crm_send.py
+      - backend/tests/test_crm_events.py
+      - backend/tests/test_inbox_channel.py
     allowed_commands:
       - lint.check
     creates_branch: true
