@@ -447,7 +447,7 @@ tasks:
     depends_on:
       - CHAT-TASK-013
     acceptance_criteria:
-      - resolve 返回的渠道对象加上生效的接手方式（渠道的 handover，为空时取租户的 default_handover）。resolve 加一个取 CRM 收件箱渠道的函数：本实例里渠道与租户都是 active、生效接手方式为 crm_inbox 的 WhatsApp 渠道恰好一个时返回它，没有时返回空，不止一个时抛 ChannelUnavailable（信息列出是哪些号码编号）；读库失败照 CHAT-TASK-012 抛 ChannelUnavailable。缓存不超过 5 秒，只缓存查到的渠道与「没有」，不止一个与读库失败都不缓存
+      - resolve 返回的渠道对象加上生效的接手方式（渠道的 handover，为空时取租户的 default_handover），这个字段放在最后、默认为空，CHAT-TASK-012 与 013 的测试里不带它构造的对象照样能建。resolve 加一个取 CRM 收件箱渠道的函数：本实例里渠道与租户都是 active、生效接手方式为 crm_inbox 的 WhatsApp 渠道恰好一个时返回它，没有时返回空，不止一个时抛 ChannelUnavailable（信息列出是哪些号码编号）；读库失败照 CHAT-TASK-012 抛 ChannelUnavailable。缓存不超过 5 秒，只缓存查到的渠道与「没有」，不止一个与读库失败都不缓存
       - crm_send 的发送（文本与模板）先取 CRM 收件箱渠道，发送与其后的记录都在它的本轮渠道里做；取不到（空、不止一个、读库失败）都按 CHAT-TASK-012 定的「什么都没发出」处理（释放幂等键、500 与 result error），日志说明原因；hand_back 同样在这个渠道里做（它不发消息，但会推事件），取不到时照旧交还、只记警告
       - crm_events 的 enqueue 与 outbound：当前有本轮渠道且它的生效接手方式不是 crm_inbox 时不入队，没有本轮渠道时照旧入队；有测试
       - routers/console.py 的演示小结与人工回复：在现有的 400、404、409 检查都过了之后、发送之前取 CRM 收件箱渠道，在它的本轮渠道里调用 notify.send_now（send_now 签名不变）；取不到（与 crm_send 同样的几种情况）时回 503 并说明原因，什么都不发
