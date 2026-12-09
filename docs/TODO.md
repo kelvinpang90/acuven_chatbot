@@ -31,13 +31,14 @@
 
 <!-- openclaw:planning-v1:begin -->
 ### 当前计划
+1. `CHAT-TASK-011` 运营命令生成 Demo 租户：行业演示租户、Meta App、demo 号渠道与五个行业机器人
+2. `CHAT-TASK-028` 机器人与工具改为按租户从库里读，旧的读法指向行业演示租户，启动时核对工具名
+3. `CHAT-TASK-012` 渠道解析：按号码编号从库里读渠道凭据，发送与取媒体改用渠道自己的令牌
 
 ### 已阻塞
 - 待登记：阶段 0 真机验收：Demo 实例抽演一段行业对话与一次 CRM 接手（Kelvin）｜阻塞：要等 CHAT-005～027 全部合并部署、Demo 实例就绪；须 Kelvin 拿手机做，自动任务做不了
 
 ### 后续计划
-- 待登记：CHAT-011 Demo 租户迁移，机器人与工具注册改为按租户从库读
-- 待登记：CHAT-012 渠道解析，发送与取媒体按渠道凭据
 - 待登记：CHAT-013 回调按号码找渠道并按其 App 验签，发送调用方都传渠道
 - 待登记：CHAT-014 Redis 键加渠道维度，去重与每日限额移到 Redis
 - 待登记：CHAT-015 路由与导演台一侧的存储调用方改传渠道
@@ -160,3 +161,14 @@
   - 改渠道接手方式的操作在这一项里：工作台设计第 14 节的 W-15 写的是依赖 CHAT-009，登记 W-15 时改为依赖 027。
   - 接手方式与渠道其他属性的搭配（不是 coexistence 的渠道选手机 App、阶段 2 之前选工作台）这一项不校验，待 Kelvin 定由哪个任务管。
 - [ ] **CHAT-010 容器内运营命令**（Worker，2026-12-08 登记）
+- [ ] **CHAT-011 运营命令生成 Demo 租户**（Worker，2026-12-09 登记）
+  - 设计草案里的 CHAT-011 登记时拆成两个任务：011 只往库里写 Demo 租户（运营命令 `demo seed`），机器人与工具改为从库里读是 CHAT-TASK-028。
+    原因：机器人从库里读的代码一上线，库里就必须已经有行业演示租户；拆开后运营者可以先在线上跑 `demo seed`、核对，再合并 028。
+  - **合并部署之后、CHAT-TASK-028 合并之前，运营者（Kelvin）要做三步，结果记在这里**：
+    1. VPS 的 Demo 环境配置里加 `CHATBOT_SECRETS_KEY`（32 字节随机值的 base64），重建 backend 容器（只 restart 读不到新值）。主密钥丢了，库里的凭据都要重新录入，要另外备份。
+    2. 在 backend 容器里运行 `python -m app.tenancy.cli demo seed --actor <你的名字> --app-id <Acuven Connect 的 App 编号> --app-name "Acuven Connect" --waba-id <demo 号的 WABA 编号> --display-number <demo 号>`。
+    3. 运行 `python -m app.tenancy.cli tenant show --slug industry-demo` 与 `python -m app.tenancy.cli credentials check`，核对五个机器人、demo 号渠道（回复范围 everyone）与凭据全部能用当前密钥解开。
+- [ ] **CHAT-028 机器人与工具改为按租户从库里读**（Worker，2026-12-09 登记；设计草案 CHAT-011 的后一半）
+  - 前置条件：上面 011 的三步做完。没有行业演示租户时 Demo 实例拒绝启动（故意的：部署变红，而不是悄悄没有机器人）。
+- [ ] **CHAT-012 渠道解析，发送与取媒体按渠道凭据**（Worker，2026-12-09 登记）
+  - 前置条件同 028。发送不再读 `WHATSAPP_ACCESS_TOKEN`，改读库里 demo 号渠道的业务令牌；该环境变量在 013 之后才删。

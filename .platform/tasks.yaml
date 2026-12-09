@@ -270,3 +270,111 @@ tasks:
       - lint.check
     creates_branch: true
     creates_pull_request: true
+
+  - id: CHAT-TASK-011
+    title: 运营命令生成 Demo 租户：行业演示租户、Meta App、demo 号渠道与五个行业机器人
+    purpose: >-
+      按 docs/product/DESIGN.md 第 5.5 节，新增 backend/app/tenancy/seed_demo.py 与运营命令 demo seed：
+      在 Demo 实例的库里生成租户行业演示、它的 Meta App、demo 号渠道，并从 backend/app/bots/data 下的 JSON 导入五个行业机器人。
+      设计草案里的 CHAT-011 登记时拆成两个任务：本任务只往库里写 Demo 租户；机器人与工具改为从库里读是 CHAT-TASK-028。
+      这样 028 合并之前，运营者已能在线上跑本命令、核对库里的数据，028 上线时库里已有它要读的东西。
+      本命令由运营者在 Demo 容器里手动执行，应用其他代码不引用本模块（只有 CHAT-TASK-028 会读这里定义的租户标识常量）。
+      明确不碰：服务层、vault、模型与迁移；机器人与工具注册的读取（028）；发送与回调（012、013）；部署配置与应用启动流程；
+      机器人的 JSON 文件本身。
+      实现提示：测试里的假凭据用短的、一看就是示例的值；看起来像真令牌的长字符串会被控制面的凭据扫描拦下，run 因此失败。
+    status: ready
+    depends_on:
+      - CHAT-TASK-010
+    acceptance_criteria:
+      - seed_demo 提供一个函数，在调用方给的 Connection 与事务里只经 CHAT-TASK-009、027 的服务层函数写库，本模块不执行任何 SQL；结果写死：租户 slug 为 industry-demo（模块里的公开常量，028 会引用）、名称为行业演示、kind 为 demo、默认接手方式 crm_inbox、保留月数用服务层的默认；Meta App 的编号与名称取调用方传入的值；渠道 bot_selection 为 menu、接手方式不单独设（跟随租户的 crm_inbox）、不是 coexistence、每日限额取 settings 的 whatsapp_daily_msg_limit，建好后把回复范围设为 everyone（DESIGN 5.5 的白名单为星号）
+      - 机器人是 backend/app/bots/data 下的每一个 JSON 文件，按文件名排序逐个经服务层的导入机器人操作导入；有测试把库里每个机器人的配置还原成 BotConfig，与直接读同名 JSON 得到的 BotConfig 逐字段相等，并且库里机器人的集合与 JSON 文件的集合一致
+      - 凭据（App 密钥、握手口令、业务令牌）与 phone_number_id 取进程里已有的 settings 四项 whatsapp_app_secret、whatsapp_verify_token、whatsapp_access_token、whatsapp_phone_number_id，不接受命令行参数；Meta App 编号、App 名称、waba_id、显示号码由命令行参数给出。只有要新建 Meta App 或渠道时才要求对应的值非空，缺了按服务层的校验错误拒绝并说明是哪个变量或参数，报错与输出都不含凭据
+      - 幂等：租户、Meta App、渠道已存在时一律不改它们（包括凭据、回复范围、接手方式、每日限额），只核对归属：已存在的租户 kind 不是 demo、已存在的渠道不属于这个租户或这个 Meta App，都拒绝且整个事务不写任何东西；机器人每次都按 JSON 导入，没变的由服务层判为未改动、不写记录。有测试：第二次执行时库里各表与 config_change 都没有新行；改动一个 JSON 字段后再执行，只有那个机器人被替换、只多一条记录
+      - 运营命令是 python -m app.tenancy.cli demo seed，带 --actor、--app-id、--app-name、--waba-id、--display-number；按 CHAT-TASK-010 已有的约定执行（缺 --actor 是用法错误、实例核对、一个事务、退出码、不打印调用栈与异常正文）；在 production 实例上拒绝（服务层本来就不许在生产实例建 demo 租户，测试核对这条拒绝经命令行原样报出）；成功时逐项打印新建了什么、哪些已存在未动、哪些机器人被导入或替换，不打印凭据
+      - 写库的测试标 integration、在真实 MySQL 上跑，库由迁移建出，造数据可导入 tests/test_migrations.py 里现成的辅助函数（只导入不修改）；CHAT-TASK-010 已有的测试一条不删、照样通过
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移、模型、vault、服务层与机器人的 JSON；不装依赖
+      - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
+    allowed_change_paths:
+      - backend/app/tenancy/seed_demo.py
+      - backend/app/tenancy/cli.py
+      - backend/tests/test_seed_demo.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+
+  - id: CHAT-TASK-028
+    title: 机器人与工具改为按租户从库里读，旧的读法指向行业演示租户，启动时核对工具名
+    purpose: >-
+      设计草案 CHAT-011 的后一半（docs/product/DESIGN.md 第 5.1、5.3、5.5 节与第 4 节「生产实例不注册工具」）：
+      backend/app/bots/registry.py 不再在导入时读 JSON，改为按租户读库里 bot 表中状态为 active 的机器人，进程内缓存最多 5 秒；
+      backend/app/tools/registry.py 不再在导入时按机器人建工具表，改为按传入的机器人配置当场解析，生产实例上工具目录为空。
+      现有的 get_bot 与 list_bots 保留原签名作为过渡，含义改成行业演示租户（CHAT-TASK-011 定义的 slug）的机器人；
+      按渠道找租户再找机器人由 013 及之后的任务接上，那时再改调用方。
+      前置条件（运营者做，本任务合并之前）：Demo 部署已配好 CHATBOT_SECRETS_KEY 并重建容器，并已在 Demo 容器里跑过 CHAT-TASK-011 的 demo seed、核对过库里的数据；
+      否则本任务部署后 Demo 实例会因没有行业演示租户而拒绝启动。
+      明确不碰：数据库结构、迁移与模型；vault；渠道解析与发送（012）；回调、导演台、网页聊天、种子脚本等调用 get_bot 与 list_bots 的地方（签名不变，不改它们）；
+      导演台的工具总开关（保持现有行为）；部署配置；机器人的 JSON 文件。
+    status: ready
+    depends_on:
+      - CHAT-TASK-011
+    acceptance_criteria:
+      - backend/app/tenancy/db.py 加一个取应用运行时连接的函数：从 settings 的 mysql_url 经已有的 engine_from_url 建一次引擎并复用，带 5 秒读超时；registry 只经它读库。读库失败时向调用方抛出，不当作没有机器人
+      - bots 注册表按租户提供两项读取：某租户全部 active 机器人（按 bot_key 排序）与某租户按 bot_key 取一个 active 机器人（不存在或不是 active 时为空）；结果从库里 config 列还原成 BotConfig；同一租户的结果缓存不超过 5 秒，并提供清缓存的函数供测试用。get_bot 与 list_bots 签名不变，读行业演示租户；production 实例上它们返回空且不查库
+      - 工具注册表的 get_tools 改为接收机器人配置（BotConfig）而不是机器人编号，llm 的调用处随之改；导入时不再读任何机器人；工具总开关关闭时仍返回空；production 实例上工具目录为空，所以任何声明了工具的机器人在生产实例上都解析失败。另提供一个函数，对一份机器人配置核对它声明的工具在本实例的目录里都存在，不存在时报错并列出未知的工具名与已知的工具名
+      - 应用启动（lifespan，在已有的实例与库核对之后）读出库里所有租户的 active 机器人逐个核对工具名，有未知的拒绝启动并指出租户与机器人；Demo 实例上没有行业演示租户或它没有 active 机器人时同样拒绝启动，错误信息写明要先运行 demo seed。只导入 app.main 不会因此读库
+      - CHAT-TASK-027 的导入机器人操作在写库之前用上面的核对函数核对工具名，本实例以库里 chatbot_instance 的记录为准（服务层已有读法），未知工具按服务层的校验错误拒绝、不写库；有测试
+      - 单元测试不连库：backend/tests/conftest.py 一处自动替换注册表的库读取，让行业演示租户的机器人来自 backend/app/bots/data 下的 JSON（同 _no_instance_database 的做法，标 integration 与 database_check 的测试不替换）；现有单元测试除签名改动涉及的两个文件外一条不改照样通过。真库上的读取、缓存、状态过滤、启动核对的各种拒绝标 integration
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移、模型、vault 与机器人的 JSON；不装依赖
+      - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
+    allowed_change_paths:
+      - backend/app/bots/registry.py
+      - backend/app/tools/registry.py
+      - backend/app/tenancy/db.py
+      - backend/app/tenancy/service.py
+      - backend/app/main.py
+      - backend/app/services/llm.py
+      - backend/tests/conftest.py
+      - backend/tests/test_registry.py
+      - backend/tests/test_console_tool_switch.py
+      - backend/tests/test_food_ordering.py
+      - backend/tests/test_tenancy_registry.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+
+  - id: CHAT-TASK-012
+    title: 渠道解析：按号码编号从库里读渠道凭据，发送与取媒体改用渠道自己的令牌
+    purpose: >-
+      按 docs/product/DESIGN.md 第 5.2 节第 4 条：发送与取媒体用渠道自己的 phone_number_id 与业务令牌，不再读全局 settings 的 whatsapp 凭据。
+      新增 backend/app/tenancy/resolve.py，按 phone_number_id 读出渠道、所属租户与 Meta App，业务令牌与 App 密钥经 vault 解密，进程内缓存最多 5 秒。
+      backend/app/services/whatsapp.py 与 whatsapp_media.py 的发送与媒体函数加一个可选的渠道参数；不传时是过渡用法，指向 settings 的
+      whatsapp_phone_number_id 对应的那个渠道（即 demo 号渠道），由 CHAT-TASK-013 改成必传并删掉这个过渡用法。
+      前置条件（运营者做，本任务合并之前）：同 CHAT-TASK-028，Demo 库里已有 demo 号渠道且 CHATBOT_SECRETS_KEY 已生效。
+      明确不碰：回调的验签与路由（013）；发送的调用方（crm_send、notify、outbox、erp 工具、回调都不改，靠过渡用法照常工作）；
+      Redis 键（014）；渠道与租户的状态在运行时怎么生效（013 处理入站时定，本任务的解析只如实带出状态）；数据库结构、vault、服务层；部署配置。
+      实现提示：测试里的假凭据用短的、一看就是示例的值；看起来像真令牌的长字符串会被控制面的凭据扫描拦下，run 因此失败。
+    status: ready
+    depends_on:
+      - CHAT-TASK-028
+    acceptance_criteria:
+      - resolve 提供按 phone_number_id 取渠道的函数，返回一个不可变对象：渠道主键、phone_number_id、渠道状态、租户主键与 slug、租户状态、Meta App 的 app_id、解密后的业务令牌与 App 密钥；没有这个号码时返回空。经 CHAT-TASK-028 的运行时连接读库；结果（含查无此号）缓存不超过 5 秒，提供清缓存的函数；读库失败、vault 没配主密钥或解不开都向调用方抛出，不当作查无此号
+      - 这个对象的 repr 与 str 不含业务令牌与 App 密钥，日志与报错里也不出现；有测试断言
+      - whatsapp.py 的 send_raw、send_text_message、send_interactive_list、send_quick_reply_buttons、send_typing_indicator，与 whatsapp_media.py 的 fetch_media、upload_media、send_message，都加一个可选的渠道参数（上面的对象）；传了就用它的 phone_number_id 拼地址、用它的业务令牌做认证；不传时按 settings 的 whatsapp_phone_number_id 解析出渠道再照样用；不传而库里没有这个号码的渠道时报错，说明 demo 号渠道没配置、要先运行 demo seed，不回退到 settings 的令牌。send_typing_indicator 吞掉失败的现有行为不变
+      - 这两个模块里不再读 settings 的 whatsapp_access_token；whatsapp_phone_number_id 只在过渡用法里用来找渠道。有测试：两个不同渠道各自用自己的号码编号与令牌发送、取媒体与上传，请求里不会出现另一个渠道的令牌
+      - 单元测试不连库：backend/tests/conftest.py 一处自动替换 resolve 的库读取，返回一个由 settings 当时的 whatsapp_phone_number_id 与 whatsapp_access_token 构成的 demo 号渠道（只在测试里这样做）（标 integration 与 database_check 的测试不替换），所以 test_whatsapp.py、test_whatsapp_media.py 以外的现有测试一条不改照样通过；真库上的解析、解密、缓存与查无此号标 integration
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移、模型、vault、服务层与任何发送的调用方；不装依赖
+      - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
+    allowed_change_paths:
+      - backend/app/tenancy/resolve.py
+      - backend/app/services/whatsapp.py
+      - backend/app/services/whatsapp_media.py
+      - backend/tests/conftest.py
+      - backend/tests/test_tenancy_resolve.py
+      - backend/tests/test_whatsapp.py
+      - backend/tests/test_whatsapp_media.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
