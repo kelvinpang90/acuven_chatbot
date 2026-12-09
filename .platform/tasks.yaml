@@ -321,10 +321,10 @@ tasks:
     acceptance_criteria:
       - backend/app/tenancy/db.py 加一个取应用运行时连接的函数：从 settings 的 mysql_url 经已有的 engine_from_url 建一次引擎并复用，带 5 秒读超时；registry 只经它读库。读库失败时向调用方抛出，不当作没有机器人
       - bots 注册表按租户提供两项读取：某租户全部 active 机器人（按 bot_key 排序）与某租户按 bot_key 取一个 active 机器人（不存在或不是 active 时为空）；结果从库里 config 列还原成 BotConfig；同一租户的结果缓存不超过 5 秒，并提供清缓存的函数供测试用。get_bot 与 list_bots 签名不变，读行业演示租户；production 实例上它们返回空且不查库
-      - 工具注册表的 get_tools 改为接收机器人配置（BotConfig）而不是机器人编号，llm 的调用处随之改；导入时不再读任何机器人；工具总开关关闭时仍返回空；production 实例上工具目录为空，所以任何声明了工具的机器人在生产实例上都解析失败。另提供一个函数，对一份机器人配置核对它声明的工具在本实例的目录里都存在，不存在时报错并列出未知的工具名与已知的工具名
+      - 工具注册表的 get_tools 改为接收机器人配置（BotConfig）而不是机器人编号，llm 的调用处与 test_llm.py、test_realestate_flow.py、test_console_tool_switch.py、test_food_ordering.py 里按编号调用 get_tools 的地方随之改（只改这一处调用形式，不改断言的意思）；导入时不再读任何机器人；工具总开关关闭时仍返回空；production 实例上工具目录为空，所以任何声明了工具的机器人在生产实例上都解析失败。另提供一个函数，对一份机器人配置核对它声明的工具在本实例的目录里都存在，不存在时报错并列出未知的工具名与已知的工具名
       - 应用启动（lifespan，在已有的实例与库核对之后）读出库里所有租户的 active 机器人逐个核对工具名，有未知的拒绝启动并指出租户与机器人；Demo 实例上没有行业演示租户或它没有 active 机器人时同样拒绝启动，错误信息写明要先运行 demo seed。只导入 app.main 不会因此读库
       - CHAT-TASK-027 的导入机器人操作在写库之前用上面的核对函数核对工具名，本实例以库里 chatbot_instance 的记录为准（服务层已有读法），未知工具按服务层的校验错误拒绝、不写库；有测试
-      - 单元测试不连库：backend/tests/conftest.py 一处自动替换注册表的库读取，让行业演示租户的机器人来自 backend/app/bots/data 下的 JSON（同 _no_instance_database 的做法，标 integration 与 database_check 的测试不替换）；现有单元测试除签名改动涉及的两个文件外一条不改照样通过。真库上的读取、缓存、状态过滤、启动核对的各种拒绝标 integration
+      - 注册表读库只经一个模块级的读取函数（按租户读、读全部租户都经它），启动核对也只经注册表的函数读，不另写查询。单元测试不连库：backend/tests/conftest.py 在模块导入时（早于收集测试文件，因为 test_erp_tools.py、test_crm_tools.py、test_local_tools.py、test_crm_handback.py 在模块顶层就调用 get_bot）把这个读取函数换成读 backend/app/bots/data 下 JSON 的版本，让行业演示租户的机器人来自这些文件，启动核对因此也不连库；标 integration 与 database_check 的测试由一个自动的 fixture 在测试期间换回真的读取函数。现有单元测试除上一条列出的 get_tools 调用形式外一条不改照样通过。真库上的读取、缓存、状态过滤、启动核对的各种拒绝标 integration，写在 test_registry.py 里
       - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移、模型、vault 与机器人的 JSON；不装依赖
       - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
     allowed_change_paths:
@@ -338,7 +338,8 @@ tasks:
       - backend/tests/test_registry.py
       - backend/tests/test_console_tool_switch.py
       - backend/tests/test_food_ordering.py
-      - backend/tests/test_tenancy_registry.py
+      - backend/tests/test_llm.py
+      - backend/tests/test_realestate_flow.py
     allowed_commands:
       - lint.check
     creates_branch: true
@@ -352,19 +353,20 @@ tasks:
       backend/app/services/whatsapp.py 与 whatsapp_media.py 的发送与媒体函数加一个可选的渠道参数；不传时是过渡用法，指向 settings 的
       whatsapp_phone_number_id 对应的那个渠道（即 demo 号渠道），由 CHAT-TASK-013 改成必传并删掉这个过渡用法。
       前置条件（运营者做，本任务合并之前）：同 CHAT-TASK-028，Demo 库里已有 demo 号渠道且 CHATBOT_SECRETS_KEY 已生效。
-      明确不碰：回调的验签与路由（013）；发送的调用方（crm_send、notify、outbox、erp 工具、回调都不改，靠过渡用法照常工作）；
+      明确不碰：回调的验签与路由（013）；发送的调用方（notify、outbox、erp 工具、回调都不改，靠过渡用法照常工作；crm_send 只改验收标准里写的那一处）；
       Redis 键（014）；渠道与租户的状态在运行时怎么生效（013 处理入站时定，本任务的解析只如实带出状态）；数据库结构、vault、服务层；部署配置。
       实现提示：测试里的假凭据用短的、一看就是示例的值；看起来像真令牌的长字符串会被控制面的凭据扫描拦下，run 因此失败。
     status: ready
     depends_on:
       - CHAT-TASK-028
     acceptance_criteria:
-      - resolve 提供按 phone_number_id 取渠道的函数，返回一个不可变对象：渠道主键、phone_number_id、渠道状态、租户主键与 slug、租户状态、Meta App 的 app_id、解密后的业务令牌与 App 密钥；没有这个号码时返回空。经 CHAT-TASK-028 的运行时连接读库；结果（含查无此号）缓存不超过 5 秒，提供清缓存的函数；读库失败、vault 没配主密钥或解不开都向调用方抛出，不当作查无此号
+      - resolve 提供按 phone_number_id 取渠道的函数，返回一个不可变对象：渠道主键、phone_number_id、渠道状态、租户主键与 slug、租户状态、Meta App 的 app_id、解密后的业务令牌与 App 密钥；没有这个号码时返回空。经 CHAT-TASK-028 的运行时连接读库；结果（含查无此号）缓存不超过 5 秒，提供清缓存的函数。resolve 定义一个异常 ChannelUnavailable：读库失败、vault 没配主密钥或解不开，都抛它（保留原异常为 cause，信息里不含凭据与连接串），不当作查无此号
       - 这个对象的 repr 与 str 不含业务令牌与 App 密钥，日志与报错里也不出现；有测试断言
-      - whatsapp.py 的 send_raw、send_text_message、send_interactive_list、send_quick_reply_buttons、send_typing_indicator，与 whatsapp_media.py 的 fetch_media、upload_media、send_message，都加一个可选的渠道参数（上面的对象）；传了就用它的 phone_number_id 拼地址、用它的业务令牌做认证；不传时按 settings 的 whatsapp_phone_number_id 解析出渠道再照样用；不传而库里没有这个号码的渠道时报错，说明 demo 号渠道没配置、要先运行 demo seed，不回退到 settings 的令牌。send_typing_indicator 吞掉失败的现有行为不变
+      - whatsapp.py 的 send_raw、send_text_message、send_interactive_list、send_quick_reply_buttons、send_typing_indicator，与 whatsapp_media.py 的 fetch_media、upload_media、send_message，都加一个可选的渠道参数（上面的对象）；传了就用它的 phone_number_id 拼地址、用它的业务令牌做认证；不传时按 settings 的 whatsapp_phone_number_id 解析出渠道再照样用；不传而库里没有这个号码的渠道时抛 ChannelUnavailable，说明 demo 号渠道没配置、要先运行 demo seed，不回退到 settings 的令牌。解析在发出任何请求之前完成，所以 ChannelUnavailable 一定表示什么都没发出：whatsapp.py 的发送函数原样抛出它（不包成 WhatsAppSendError，那个异常留给 Meta 的答复）；send_typing_indicator 照现有做法连它一起吞掉并记警告；whatsapp_media.py 的 fetch_media 与 upload_media 把它包成 MediaError 抛出（cause 是它），这样已有的 MediaError 处理照常兜底，send_message 与 whatsapp.py 的发送函数一样原样抛出
       - 这两个模块里不再读 settings 的 whatsapp_access_token；whatsapp_phone_number_id 只在过渡用法里用来找渠道。有测试：两个不同渠道各自用自己的号码编号与令牌发送、取媒体与上传，请求里不会出现另一个渠道的令牌
+      - services/crm_send.py 只改一处：whatsapp.send_raw 抛 ChannelUnavailable 时按「什么都没发出」处理，与构建消息失败同样释放幂等键、返回 500 与 result error，而不是落进现有的「不知道发没发出」的 504 分支；test_crm_send.py 加一条测试覆盖它，原有测试不改。其他调用方（回调、notify、outbox、erp 工具）不改
       - 单元测试不连库：backend/tests/conftest.py 一处自动替换 resolve 的库读取，返回一个由 settings 当时的 whatsapp_phone_number_id 与 whatsapp_access_token 构成的 demo 号渠道（只在测试里这样做）（标 integration 与 database_check 的测试不替换），所以 test_whatsapp.py、test_whatsapp_media.py 以外的现有测试一条不改照样通过；真库上的解析、解密、缓存与查无此号标 integration
-      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移、模型、vault、服务层与任何发送的调用方；不装依赖
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移、模型、vault、服务层，发送的调用方除上面 crm_send 那一处外都不改；不装依赖
       - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
     allowed_change_paths:
       - backend/app/tenancy/resolve.py
@@ -374,6 +376,8 @@ tasks:
       - backend/tests/test_tenancy_resolve.py
       - backend/tests/test_whatsapp.py
       - backend/tests/test_whatsapp_media.py
+      - backend/app/services/crm_send.py
+      - backend/tests/test_crm_send.py
     allowed_commands:
       - lint.check
     creates_branch: true
