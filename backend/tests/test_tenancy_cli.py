@@ -336,7 +336,7 @@ CREATE_CHANNEL = (
 def test_configuring_a_tenant_from_nothing(migrated, run, tmp_path):
     assert "created tenant 'acuven'" in _tenant(run)
     assert "created Meta App" in _meta_app(run)
-    assert "created" in _bot(run, tmp_path, actor=OTHER_ACTOR)
+    assert "recorded in config_change" in _bot(run, tmp_path, actor=OTHER_ACTOR)
 
     code, out, err = run(*CREATE_CHANNEL, stdin=f"{TOKEN}\n")
     assert (code, err) == (cli.OK, ""), err

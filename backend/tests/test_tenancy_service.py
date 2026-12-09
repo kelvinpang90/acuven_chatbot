@@ -243,8 +243,8 @@ def test_a_malformed_previous_key_is_the_vaults_error_not_a_refusal():
 # --- the module's place in the app
 
 
-def test_nothing_else_in_the_app_uses_the_service_yet():
-    """CHAT-010 is the first caller; until then a comment may name it, no import may."""
+def test_only_the_cli_uses_the_service():
+    """CHAT-010's command line is the one caller; elsewhere a comment may name it, no import may."""
     imports = re.compile(
         r"^\s*(from\s+app\.tenancy\s+import\s.*\bservice\b|(from|import)\s+app\.tenancy\.service\b)",
         re.MULTILINE,
@@ -254,7 +254,7 @@ def test_nothing_else_in_the_app_uses_the_service_yet():
         for path in (BACKEND / "app").rglob("*.py")
         if imports.search(path.read_text(encoding="utf-8"))
     ]
-    assert users == []
+    assert users == ["app/tenancy/cli.py"]
 
 
 def test_config_change_is_only_ever_inserted_into():
