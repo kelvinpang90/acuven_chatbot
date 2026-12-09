@@ -1,10 +1,10 @@
 # 顾客侧 AI Chatbot：需求
 
-> 版本：0.4｜2026-12-10｜状态：**0.4 为草稿，待 Kelvin 批准**；0.3 为 Kelvin 2026-12-07 批准。0.2 为 Kelvin 2026-11-26 批准；待决定问题 Q-01～Q-27 同日全部按推荐答复（[OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) §3）。任务登记另行进行。
+> 版本：0.4｜2026-12-10｜状态：**0.4 为 Kelvin 2026-12-10 批准**（随 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md)）；0.3 为 Kelvin 2026-12-07 批准。0.2 为 Kelvin 2026-11-26 批准；待决定问题 Q-01～Q-27 同日全部按推荐答复（[OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) §3）。任务登记另行进行。
 >
 > **0.3 改了什么**（随 [REQUIREMENTS_ASSIGNMENT.md](REQUIREMENTS_ASSIGNMENT.md) 一起批准）：给自带工作台增加对话分配，需求在那份文档里（R-9.x）。本文件随之改了第 2 节两行、R-4.4、R-4.5、R-8.1 与第 7 节对照表，其余不变。同日随 [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) 批准，R-1.3 加了一句指向（工作台首期的范围），意思不变。
 >
-> **0.4 改了什么**（草稿，随 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) 待 Kelvin 批准）：第 2 节一行、④ 的说明、R-4.1、R-4.6：CRM 收件箱改为「关联 CRM」，回复只在工作台（Kelvin 2026-12-09 定），其余不变。
+> **0.4 改了什么**（随 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) 2026-12-10 批准）：第 2 节一行、④ 的说明、R-4.1、R-4.6：CRM 收件箱改为「关联 CRM」，回复只在工作台（Kelvin 2026-12-09 定），其余不变。
 >
 > 依据：`acuven_hub/DECISIONS.md` **E-21**（Kelvin 2026-11-26，提交 `1ab94be`）及其引用的 E-01、E-04、E-05、E-17、F-03、F-04、F-08、B-02、B-05、G-02、H-01、J-03、J-04、A-01、A-15、C-14。E-21 里 Kelvin 逐条定的 ①～⑧ 是本文件的输入；E-21 里标为「建议」的接入方式（接入契约、自带工作台不做工单、计费接法、网店做第一个样板）在本文件与 [DESIGN.md](DESIGN.md)、[SUPPORT_CONTRACT_V1.md](SUPPORT_CONTRACT_V1.md) 里展开，随本组文档一起批准。
 >

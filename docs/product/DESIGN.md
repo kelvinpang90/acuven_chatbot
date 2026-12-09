@@ -1,6 +1,6 @@
 # 顾客侧 AI Chatbot：设计
 
-> 版本：0.4｜2026-12-10｜状态：**0.4 为草稿，待 Kelvin 批准**；0.3 为 Kelvin 2026-12-07 批准（随 [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) 一起）。0.2 为 Kelvin 2026-11-26 批准；待决定问题 Q-01～Q-27 同日全部按推荐答复（[OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) §3）。任务登记另行进行。
+> 版本：0.4｜2026-12-10｜状态：**0.4 为 Kelvin 2026-12-10 批准**（随 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md)）；0.3 为 Kelvin 2026-12-07 批准（随 [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) 一起）。0.2 为 Kelvin 2026-11-26 批准；待决定问题 Q-01～Q-27 同日全部按推荐答复（[OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) §3）。任务登记另行进行。
 >
 > 需求见 [REQUIREMENTS.md](REQUIREMENTS.md)（R-x.y、N-x），接入契约见 [SUPPORT_CONTRACT_V1.md](SUPPORT_CONTRACT_V1.md)，待决定问题与答复见 [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md)（Q-nn）。文中「现状」都指 2026-11-26 `origin/master`（`af6289f`）与 `acuven_aichat` 当前代码，给出文件与行号的地方按当时核对。
 >
@@ -8,7 +8,7 @@
 >
 > **0.3 改了什么**：自带工作台的对话分配，需求见 [REQUIREMENTS_ASSIGNMENT.md](REQUIREMENTS_ASSIGNMENT.md)，设计见 [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md)（都是 Kelvin 2026-12-07 批准）。本文按那份设计第 13 节改了 §3、§5.1、§5.4、§8.1～§8.4、§11、§12 的阶段 2 一行与 §13 的 CHAT-020、CHAT-021 两行，其余不变；每个渠道选一种接手方式不变。
 >
-> **0.4 改了什么**（草稿，随 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) 待 Kelvin 批准）：CRM 不再是接手方式，改为渠道上的「关联 CRM」，回复只在工作台（Kelvin 2026-12-09 定）。本文按那份设计第 10 节改了 §2、§4 表里的 CRM 一行、§5.5、§8.1、§8.2、§8.3、§8.4 与 §12 的阶段 2、3 两行，其余不变（§1 的图与 §13 照旧：切换前 CRM 收件箱通道仍在）。
+> **0.4 改了什么**（随 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) 2026-12-10 批准）：CRM 不再是接手方式，改为渠道上的「关联 CRM」，回复只在工作台（Kelvin 2026-12-09 定）。本文按那份设计第 10 节改了 §2、§4 表里的 CRM 一行、§5.5、§8.1、§8.2、§8.3、§8.4 与 §12 的阶段 2、3 两行，其余不变（§1 的图与 §13 照旧：切换前 CRM 收件箱通道仍在）。
 
 ---
 
