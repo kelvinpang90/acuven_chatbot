@@ -251,7 +251,7 @@ tasks:
       明确不碰：服务层、vault、模型与迁移；任何路由与应用启动流程（应用其他代码不引用本模块）；镜像与部署配置；
       不新增依赖，参数解析用标准库 argparse。
       实现提示：测试里的假凭据用短的、一看就是示例的值；看起来像真令牌的长字符串会被控制面的凭据扫描拦下，run 因此失败。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-027
     acceptance_criteria:
