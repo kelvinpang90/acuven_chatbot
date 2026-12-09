@@ -404,9 +404,9 @@ tasks:
     depends_on:
       - CHAT-TASK-012
     acceptance_criteria:
-      - 回调 POST 先读原始 body 并解析（不是 JSON 回 400），收集各 change 的 metadata.phone_number_id，经 CHAT-TASK-012 的 resolve 找渠道；metadata 或其中的号码编号缺失、为空，以及渠道或其租户的状态不是 active 的，都按找不到处理。找不到的号码对应的 change 跳过并记警告日志（只记号码编号，不记 body）；一个已知渠道都没有时回 200、什么都不处理。已知渠道分属不止一个 Meta App 时整批回 401。否则用那个 App 的密钥校验 X-Hub-Signature-256（沿用 whatsapp.verify_signature，密钥为空一律拒绝），不过回 401。解析抛 ChannelUnavailable 时回 503（让 Meta 重投）。验签通过前不排任何后台任务、不写 Redis、不发事件
+      - 回调 POST 先读原始 body 并解析（不是 JSON 回 400；是 JSON 但不是对象，或 entry、changes 等的形状不对，都按一个已知渠道都没有处理），收集各 change 的 metadata.phone_number_id，经 CHAT-TASK-012 的 resolve 找渠道；metadata 或其中的号码编号缺失、为空，以及渠道或其租户的状态不是 active 的，都按找不到处理。找不到的号码对应的 change 跳过并记警告日志（只记号码编号，不记 body）；一个已知渠道都没有时回 200、什么都不处理。已知渠道分属不止一个 Meta App 时整批回 401。否则用那个 App 的密钥校验 X-Hub-Signature-256（沿用 whatsapp.verify_signature，密钥为空一律拒绝），不过回 401。解析抛 ChannelUnavailable 时回 503（让 Meta 重投）。验签通过前不排任何后台任务、不写 Redis、不发事件
       - 验签通过后，每条消息与每条状态都按它自己那个 change 的渠道处理；找不到渠道的 change 里的消息与状态都不处理。消息照旧交给后台任务，处理函数多收一个渠道参数，整轮在 resolve 的「本轮渠道」里跑；状态照旧转给 CRM 事件，转发也在它那个渠道的本轮渠道里做（CHAT-TASK-029 按本轮渠道决定推不推给 CRM）
-      - resolve 提供设置本轮渠道的上下文管理器与读取它的函数（没设时返回空）；上下文管理器传空表示这段里没有本轮渠道，测「没有本轮渠道」的测试一律用它包起来，不依赖测试外面恰好没设（CHAT-TASK-029 会给每个测试默认设一个）。whatsapp.py 与 whatsapp_media.py 的发送与媒体函数取渠道的先后：显式传的参数、本轮渠道、CHAT-TASK-012 的过渡用法（029 删）。有测试：在本轮渠道里不传参数时用它的号码编号与令牌；出了上下文读取函数不再返回它。依赖过渡用法的断言不写进本任务的测试（CHAT-TASK-029 删掉过渡用法，而本任务的测试文件不在它的路径里）
+      - resolve 提供设置本轮渠道的上下文管理器与读取它的函数（没设时返回空）；上下文管理器传空表示这段里没有本轮渠道，测「没有本轮渠道」的测试一律用它包起来，不依赖测试外面恰好没设（CHAT-TASK-029 会给每个测试默认设一个）。whatsapp.py 与 whatsapp_media.py 的发送与媒体函数取渠道的先后：显式传的参数、本轮渠道、CHAT-TASK-012 的过渡用法（029 删）。有测试：在本轮渠道里不传参数时用它的号码编号与令牌；出了上下文，读取函数恢复成进入之前的值（测试写成在传空的上下文里再进渠道 A，出来后断言为空；不依赖测试外面恰好没设，CHAT-TASK-029 会给每个测试默认设一个）。依赖过渡用法的断言不写进本任务的测试（CHAT-TASK-029 删掉过渡用法，而本任务的测试文件不在它的路径里）
       - notify.dispatch 排程时记下当时的本轮渠道，由计时器线程的目标函数包一层进入这个渠道再调发送；notify 的 _send 与 send_now 自己不进出本轮渠道、不加必填参数（CHAT-TASK-029 的导演台会在本轮渠道里调用 send_now，test_handover.py 用三个位置参数调 _send）；有测试：在渠道 A 的一轮里排的推送，到点时从 A 发出，即使此时没有本轮渠道
       - 回调 GET 校验：hub.mode 为 subscribe 且 hub.verify_token 与本实例任一 Meta App 的 verify token 相等（常量时间比较）时回 challenge，否则 403；空的 verify token 一律不匹配（与验签的空密钥同一规则），所以 test_whatsapp_webhook.py 里现有的 GET 测试改为先设一个非空的 verify token，断言不放宽。resolve 加一个读全部 Meta App 并解密 verify token 的函数，缓存不超过 5 秒，读库或解密失败抛 ChannelUnavailable，此时回 503。回调不再读 settings 的 whatsapp_app_secret 与 whatsapp_verify_token
       - 新测试放 backend/tests/test_webhook_channels.py：两个渠道分属两个 App，各自的签名只在自己那里通过；分属两个 App 的一批回 401；未知号码 200 且不处理；停用的渠道与停用租户的渠道不处理；断言状态转给 CRM 时替换 crm_events 的入队、只记下调用时的本轮渠道，不断言真的入了队（029 会按接手方式过滤）；回复从收到消息的渠道发出（请求地址是它的号码编号、认证是它的令牌）；GET 对两个 App 的 verify token 都通过、对别的值 403；解析失败 503
@@ -447,7 +447,7 @@ tasks:
     depends_on:
       - CHAT-TASK-013
     acceptance_criteria:
-      - resolve 返回的渠道对象加上生效的接手方式（渠道的 handover，为空时取租户的 default_handover）。resolve 加一个取 CRM 收件箱渠道的函数：本实例里渠道与租户都是 active、生效接手方式为 crm_inbox 的 WhatsApp 渠道恰好一个时返回它，没有时返回空，不止一个时抛 ChannelUnavailable（信息列出是哪些号码编号）；缓存与读库失败的处理照 CHAT-TASK-012
+      - resolve 返回的渠道对象加上生效的接手方式（渠道的 handover，为空时取租户的 default_handover）。resolve 加一个取 CRM 收件箱渠道的函数：本实例里渠道与租户都是 active、生效接手方式为 crm_inbox 的 WhatsApp 渠道恰好一个时返回它，没有时返回空，不止一个时抛 ChannelUnavailable（信息列出是哪些号码编号）；读库失败照 CHAT-TASK-012 抛 ChannelUnavailable。缓存不超过 5 秒，只缓存查到的渠道与「没有」，不止一个与读库失败都不缓存
       - crm_send 的发送（文本与模板）先取 CRM 收件箱渠道，发送与其后的记录都在它的本轮渠道里做；取不到（空、不止一个、读库失败）都按 CHAT-TASK-012 定的「什么都没发出」处理（释放幂等键、500 与 result error），日志说明原因；hand_back 同样在这个渠道里做（它不发消息，但会推事件），取不到时照旧交还、只记警告
       - crm_events 的 enqueue 与 outbound：当前有本轮渠道且它的生效接手方式不是 crm_inbox 时不入队，没有本轮渠道时照旧入队；有测试
       - routers/console.py 的演示小结与人工回复：在现有的 400、404、409 检查都过了之后、发送之前取 CRM 收件箱渠道，在它的本轮渠道里调用 notify.send_now（send_now 签名不变）；取不到（与 crm_send 同样的几种情况）时回 503 并说明原因，什么都不发
