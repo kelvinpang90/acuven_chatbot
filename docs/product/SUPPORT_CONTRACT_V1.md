@@ -1,6 +1,6 @@
 # 客服接入契约 v1
 
-> 版本：0.2（契约 `1.0`）｜2026-11-26｜状态：**Kelvin 2026-11-26 批准**；相关待决定问题同日全部按推荐答复。
+> 版本：0.3（契约 `1.0`）｜2026-12-10｜状态：**0.3 为草稿，待 Kelvin 批准**（只改 §10 末段，随 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md)）；0.2 为 Kelvin 2026-11-26 批准，相关待决定问题同日全部按推荐答复。
 >
 > 这是业务系统（网店、CRM、ERP、Stock Core 及以后的项目）把能力开放给顾客侧 AI Chatbot 的约定。E-21 建议「客服侧不为单个系统写专门代码」，本契约就是那条唯一的接法。需求见 [REQUIREMENTS.md](REQUIREMENTS.md) R-3、R-5，设计见 [DESIGN.md](DESIGN.md) §7，待决定问题与答复见 [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md)。
 >
@@ -276,7 +276,7 @@ Chatbot 检查 `invocation_id` 属于一次未过期、未用过的登录链接�
 2. **Chatbot 切换**：Demo 租户为零售机器人接上这两个系统的 integration，机器人配置从本地工具名换成契约能力名；跑完零售剧本的真机演示。Demo 的「手机号即身份」在这一步改为核验后才能查（Q-09）。
 3. **删除**：删掉 `tools/erp.py`、`tools/crm.py`、`services/erp_client.py`、`services/crm_client.py` 及其配置项与测试。
 
-CRM 收件箱（J-04）：事件推送与回复接口在第 1 步之后改为按本契约 §2 的签名格式、挂在 `/acuven-support/v1/` 下的「接手」扩展（契约 `1.x` 增加），两边同时切换；切换前现有 `/internal/crm/*` 与 `/internal/chatbot/events` 原样保留。
+CRM 关联（原 CRM 收件箱，J-04；按 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) 切换后 CRM 只收只读副本、提供负责人与登录令牌，不再发回复）：在第 1 步之后改为按本契约 §2 的签名格式、挂在 `/acuven-support/v1/` 下的「CRM 关联」扩展（契约 `1.x` 增加），范围以那份设计第 7 节为准，两边同时切换；切换前现有 `/internal/crm/*` 与 `/internal/chatbot/events` 原样保留。
 
 Stock Core（含原 Inventory 的平台渠道能力）的接法等它深度融合（C-21）后期再定；它只按本契约开放能力（如查库存、查平台订单状态），不新增平台聊天渠道（Q-24）。
 

@@ -1,12 +1,14 @@
 # 顾客侧 AI Chatbot：设计
 
-> 版本：0.3｜2026-12-07｜状态：**Kelvin 2026-12-07 批准**（随 [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) 一起）。0.2 为 Kelvin 2026-11-26 批准；待决定问题 Q-01～Q-27 同日全部按推荐答复（[OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) §3）。任务登记另行进行。
+> 版本：0.4｜2026-12-10｜状态：**0.4 为草稿，待 Kelvin 批准**；0.3 为 Kelvin 2026-12-07 批准（随 [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) 一起）。0.2 为 Kelvin 2026-11-26 批准；待决定问题 Q-01～Q-27 同日全部按推荐答复（[OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) §3）。任务登记另行进行。
 >
 > 需求见 [REQUIREMENTS.md](REQUIREMENTS.md)（R-x.y、N-x），接入契约见 [SUPPORT_CONTRACT_V1.md](SUPPORT_CONTRACT_V1.md)，待决定问题与答复见 [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md)（Q-nn）。文中「现状」都指 2026-11-26 `origin/master`（`af6289f`）与 `acuven_aichat` 当前代码，给出文件与行号的地方按当时核对。
 >
 > 写法约定：文中「建议」随本组文档 2026-11-26 批准生效；引用 Q-nn 的地方即指该问题的答复（全部按推荐）。
 >
 > **0.3 改了什么**：自带工作台的对话分配，需求见 [REQUIREMENTS_ASSIGNMENT.md](REQUIREMENTS_ASSIGNMENT.md)，设计见 [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md)（都是 Kelvin 2026-12-07 批准）。本文按那份设计第 13 节改了 §3、§5.1、§5.4、§8.1～§8.4、§11、§12 的阶段 2 一行与 §13 的 CHAT-020、CHAT-021 两行，其余不变；每个渠道选一种接手方式不变。
+>
+> **0.4 改了什么**（草稿，随 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) 待 Kelvin 批准）：CRM 不再是接手方式，改为渠道上的「关联 CRM」，回复只在工作台（Kelvin 2026-12-09 定）。本文按那份设计第 10 节改了 §2、§4 表里的 CRM 一行、§5.5、§8.1、§8.2、§8.3、§8.4 与 §12 的阶段 2、3 两行，其余不变（§1 的图与 §13 照旧：切换前 CRM 收件箱通道仍在）。
 
 ---
 
@@ -53,7 +55,7 @@
 | 管理指令 | 无（导演台是网页） | `ADMIN_PHONES` 发 `#list`/`#hold`/`#bot` | 搬入，按渠道配管理号码 |
 | 白名单 | 无（demo 对所有人开放） | `AI_REPLY_ALLOWLIST`：空=不回，`*`=所有人 | 搬入，按渠道配；Demo 渠道配 `*` |
 | 原始数据落盘 | 无 | `{field}-{日期}.jsonl`，无保留期 | 搬入，加保留期（§11） |
-| CRM 对接 | J-04：签名事件推送、CRM 回复、模板（`crm_events.py`、`internal_crm.py`） | 无 | 保留，作为「CRM 收件箱」接手通道（§8） |
+| CRM 对接 | J-04：签名事件推送、CRM 回复、模板（`crm_events.py`、`internal_crm.py`） | 无 | 过渡期保留，作为「CRM 收件箱」接手通道（§8）；切换后改为「关联 CRM」，CRM 回复与模板的部分删除（[DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md)） |
 | 导演台、演示数据重置、行业后台 | 有 | 无 | 只在 Demo 实例（§4） |
 | 网页聊天 | 只给运营者：要导演台令牌、按手机号冒充顾客（`routers/chat.py`） | 无 | 新增可嵌入聊天窗口（契约 §8）；运营者网页聊天只在 Demo |
 | 计费 | 本地按硬编码美元单价估算，不上报 | 无 | 上报 `ai_billing_hub`（§10） |
@@ -92,7 +94,7 @@
 | 现有前端：导演台、行业后台 `/admin`、运营者聊天页 | `frontend/src/pages/` | 仅 Demo；生产实例不部署现有前端容器，网页聊天窗口在 1b 另做 |
 | 演示数据种子与每晚重置 | `tasks/seed_*.py`、`tasks/cleanup.py` | 仅 Demo（H-01） |
 | 零售机器人「手机号即身份」查 ERP | `tools/erp.py:363-412` | 仅 Demo，与 B-05 的冲突见 Q-09 |
-| CRM 收件箱（J-04） | `crm_events.py`、`internal_crm.py`、`crm_send.py`、`crm_templates.py` | 两个实例都有：它是接手通道之一（§8），Demo 里接 `acuven_crm_demo` |
+| CRM 收件箱（J-04） | `crm_events.py`、`internal_crm.py`、`crm_send.py`、`crm_templates.py` | 两个实例都有：它是接手通道之一（§8），Demo 里接 `acuven_crm_demo`。切换后 `crm_send.py`、`crm_templates.py` 删除，`crm_events.py` 留作「关联 CRM」的推送；阶段 3 前「关联 CRM」只在 Demo 实例（[DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) L-2） |
 | 企业微信渠道、已停用网关入口 `/internal/whatsapp/inbound` | `routers/wecom_webhook.py`、`routers/internal_whatsapp.py` | 网关入口删除；企业微信代码保留、仅 Demo（Q-18） |
 | Coexistence、回音接管、管理指令、白名单、落盘 | 从 aichat 搬入 | 两个实例都有，按渠道配置 |
 | 网页聊天窗口、接入契约、工作台、计费上报 | 新增 | 两个实例都有 |
@@ -158,7 +160,7 @@ tenant ─┬─ meta_app_link ── meta_app（Meta App：app_id、app_secret�
 
 ### 5.5 Demo 租户
 
-Demo 实例迁移时生成：一个 `demo` 租户「行业演示」（demo 号渠道，`bot_selection=menu`，五个行业机器人从 `bots/data/*.json` 导入，白名单 `*`，接手方式 CRM 收件箱 + 导演台）；阶段 1b 再加一个 `demo` 租户「网店样板」。Demo 机器人的 JSON 继续留在仓库（本来就公开、是虚构业务）。
+Demo 实例迁移时生成：一个 `demo` 租户「行业演示」（demo 号渠道，`bot_selection=menu`，五个行业机器人从 `bots/data/*.json` 导入，白名单 `*`，接手方式 CRM 收件箱 + 导演台；切换到工作台并关联 CRM 后改为工作台 + 导演台，见 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) 第 9 节）；阶段 1b 再加一个 `demo` 租户「网店样板」。Demo 机器人的 JSON 继续留在仓库（本来就公开、是虚构业务）。
 
 ## 6. 三种交付形态
 
@@ -191,7 +193,7 @@ Demo 实例迁移时生成：一个 `demo` 租户「行业演示」（demo 号�
 - **进入**：顾客要人工（现有关键词与 `request_human_help` 工具）→ `requested`；同事任何一次回复（App 回音、CRM、工作台、导演台）→ `human`，`last_human_at` 更新。
 - **计时**：`human` 状态下空闲（距最后一次同事动作）超过 24 小时自动回到 `ai`（现状 `HANDOVER_IDLE_SECONDS`，J-04 D2；aichat 也是 24 小时滑动）。`hold`（管理指令 `#hold`）把期限设为 30 天且不被新回音缩短（aichat `HANDOVER_HOLD_TTL_SECONDS`）。`requested` 的超时沿用现有 `services/handover.py` 的规则，阶段 0 不改行为。
 - **退出**：超时；同事交还（CRM handback、工作台「交还」、对话里发 `#bot`、管理指令 `#bot`）；Demo 里访客发 `menu`。
-- 状态从现在的用户档案字段（`handover_since`、`handover_active_at`）与 aichat 的 `aichat:handover:{pnid}:{号}` 合成一份，放在 MySQL 的 `customer_conversation` 表里，一段对话一行（[DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) D-1、第 5.8 节）；读不到这一行时不回答这条消息；每次变化发一个内部事件，各通道按需订阅（CRM 通道转成现有的 `handover_changed` 推送）。
+- 状态从现在的用户档案字段（`handover_since`、`handover_active_at`）与 aichat 的 `aichat:handover:{pnid}:{号}` 合成一份，放在 MySQL 的 `customer_conversation` 表里，一段对话一行（[DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) D-1、第 5.8 节）；读不到这一行时不回答这条消息；每次变化发一个内部事件，各通道按需订阅（CRM 通道转成现有的 `handover_changed` 推送；切换后改由「CRM 订阅者」推，它看渠道是否关联 CRM，不看接手方式，[DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) 6.4）。
 - **开了分配的工作台渠道**（R-9.x）：排队时 AI 继续回答；要人工后多久没人接按 R-9.27；接手中也识别顾客要人工。见 [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) 第 6、7 节。
 
 ### 8.2 接手通道接口
@@ -200,7 +202,7 @@ Demo 实例迁移时生成：一个 `demo` 租户「行业演示」（demo 号�
 
 | 操作 | 说明 |
 | --- | --- |
-| `on_requested(conv)` | 顾客要人工时通知该通道（CRM：推事件；工作台：列表里置顶，开了分配的渠道是定组、选人（[DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) 第 7 节）；手机 App：可选给管理号码发提醒） |
+| `on_requested(conv)` | 顾客要人工时通知该通道（CRM：推事件，切换后由与接手方式无关的「CRM 订阅者」推，见 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) 6.4；工作台：列表里置顶，开了分配的渠道是定组、选人（[DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) 第 7 节）；手机 App：可选给管理号码发提醒） |
 | `on_customer_message(conv, msg)` | 接手期间顾客的消息送到该通道 |
 | `on_state_changed(conv)` | 状态变化通知 |
 | 入站：同事回复 | 通道把同事的回复交给统一的发送路径（带同事标识与幂等键），发送即进入 `human`（J-04 已是这个语义） |
@@ -210,14 +212,14 @@ Demo 实例迁移时生成：一个 `demo` 租户「行业演示」（demo 号�
 | 通道 | 来源 | 说明 |
 | --- | --- | --- |
 | 手机 App 回音 | aichat | 只对 coexistence 号存在。同事在手机 App 发的消息以回音（`smb_message_echoes`，顾客号码在 `to`）到达，记为同事回复、进入 `human`；自己发出的消息靠 `wamid` 记录排除。回音无条件生效，即使该渠道选的是别的接手方式（Q-27，R-4.3） |
-| CRM 收件箱 | 现有 J-04 | 现有签名事件推送与 `/internal/crm/*` 原样保留。阶段 3 起 CRM 按契约接入后，收件箱接口改按契约 §7 的回调规范（同一套签名），见契约 §10 |
+| CRM 收件箱 | 现有 J-04 | **过渡期保留，切换后删除**：现有签名事件推送与 `/internal/crm/*` 在切换前原样保留；切换后 CRM 不再是接手方式，改为渠道上的「关联 CRM」（只读副本与负责人），回复只在工作台，CRM 发回复的四个接口删除。见 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) |
 | 自带工作台 | 新增（阶段 2） | 见 §8.4 |
 
 导演台的接管与回复（`/console/handover`、`/console/reply`）在 Demo 实例里保留，实现上改为调用同一状态机与发送路径；对开了分配的渠道，导演台只读（R-9.16）。
 
 ### 8.4 自带工作台的范围
 
-**做**：按租户登录；对话列表（筛选：要人工、接手中、全部）；看完整对话（只含接手方式是工作台的渠道，首期只有 WhatsApp，[DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) D-9、D-24）；接手、回复（文本，WhatsApp 24 小时窗口外按模板白名单）、交还；对话分配（组、类别、自动与手动分配，R-9.x）。核验状态、能力调用记录摘要、需人确认单的状态（只读，确认在业务系统里做，Q-07）等接入契约落地后加。
+**做**：按租户登录；对话列表（筛选：要人工、接手中、全部）；看完整对话（只含接手方式是工作台的渠道，首期只有 WhatsApp，[DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) D-9、D-24；关联 CRM 的渠道按 CRM 的负责人收窄，[DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) L-4）；接手、回复（文本，WhatsApp 24 小时窗口外按模板白名单）、交还；对话分配（组、类别、自动与手动分配，R-9.x）。核验状态、能力调用记录摘要、需人确认单的状态（只读，确认在业务系统里做，Q-07）等接入契约落地后加。
 
 **不做**（R-4.5，避开 A-15）：工单、状态流转、优先级、SLA、报表、内部备注流转。若以后要做，归属先按 A-15 定。
 
@@ -258,8 +260,8 @@ Demo 实例迁移时生成：一个 `demo` 租户「行业演示」（demo 号�
 | **0 合并** | 改名；按模板补 `.platform/`、CI、按 SHA 部署、健康检查报 SHA；OpenClaw 登记；实例开关；租户数据模型；按渠道路由；搬 aichat 五项；统一接手状态机与通道接口（含手机 App 回音、CRM 收件箱两个通道）；生产实例空跑 | 已满足：本组文档 2026-11-26 批准，相关问题（Q-01、Q-03、Q-04、Q-09、Q-12～Q-16、Q-18、Q-21、Q-22、Q-25、Q-27）同日答复 | Demo 实例行为不变（R-7.4）；生产实例在线（阶段 0 无公网入口，只在容器网络内健康检查，见 Q-14）、白名单为空不回任何人（R-6.2）；健康检查报 SHA；`onboard check` 为 ready |
 | **1a Acuven 客服上线** | Acuven 租户与机器人配置（aichat 知识 + 需求里缺的 6 类）；停 aichat 容器、`aicustomer.acuventech.com` 切到生产实例；用 Embedded Signup 接入客服号；回音接管真机验收；白名单从测试号放到 `*`；生产实例隐私文档 | aichat 的 Meta 手续：App Review 结果、Access Verification、设置备用号（以 `acuven_aichat/tasks/todo.md` 为准） | 真机验收通过，客服号对所有人回复 |
 | **1b 网店嵌入样板**（与 1a 并行） | Chatbot：网页渠道、可嵌入聊天窗口、身份令牌、契约客户端（清单校验、调用、签名、核验、需人确认回调）；Demo 实例上建「网店样板」租户。网店侧（在 `acuven-shop` 另登任务）：能力清单与调用接口、身份令牌签发、嵌入脚本、渠道核验能力 | 网店需求文档按本契约修订并经 Kelvin 重新批准（网店规则：改需求即须重批），再登记网店侧任务 | 网店 Demo 上：匿名问商品、会员查自己的订单、申请退款经后台批准（R-3.4、R-5.1） |
-| **2 工作台、计费** | 自带工作台（账号、登录、对话分配，见 [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md)），作为第三个接手通道按 §8.2 接口接入；用量上报 `ai_billing_hub` | [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) 批准（已满足，2026-12-07）；billing 侧建项目、开通内部计量、发凭据 | 三种接手各自验收；对话分配需求第 5 节的例 1～11 通过（REQUIREMENTS_ASSIGNMENT.md）；billing 里能看到 Chatbot 各项目用量 |
-| **3 业务系统接入、多租户开户、自托管** | 服务状态同步（F-05，§10）；CRM、ERP 按契约提供能力，Demo 零售机器人切过去并删旧客户端；CRM 收件箱改按契约回调；客户号码经 Embedded Signup 开户；托管专属与自托管打包。Stock Core 等它深度融合（C-21）后期再接，只作为按契约开放能力的业务系统，不新增平台聊天渠道（Q-24） | 各系统侧任务 | 至少一个外部客户租户上线 |
+| **2 工作台、计费** | 自带工作台（账号、登录、对话分配，见 [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md)），作为第三个接手通道按 §8.2 接口接入（切换到「关联 CRM」后剩两个接手通道，见 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md)）；用量上报 `ai_billing_hub` | [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) 批准（已满足，2026-12-07）；billing 侧建项目、开通内部计量、发凭据 | 三种接手各自验收（CRM 收件箱一种在切换后改为关联 CRM 的验收）；对话分配需求第 5 节的例 1～11 通过（REQUIREMENTS_ASSIGNMENT.md）；billing 里能看到 Chatbot 各项目用量 |
+| **3 业务系统接入、多租户开户、自托管** | 服务状态同步（F-05，§10）；CRM、ERP 按契约提供能力，Demo 零售机器人切过去并删旧客户端；CRM 关联（[DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md)）迁到契约；客户号码经 Embedded Signup 开户；托管专属与自托管打包。Stock Core 等它深度融合（C-21）后期再接，只作为按契约开放能力的业务系统，不新增平台聊天渠道（Q-24） | 各系统侧任务 | 至少一个外部客户租户上线 |
 | **4 客户自助后台** | 客户自己改知识、开关能力、管理工作台账号 | 自助范围另行设计、批准（B-02、G-02） | — |
 
 1a 与 1b 都依赖阶段 0，彼此不依赖（R-6.1）：1a 只用 WhatsApp 渠道与回音接管；1b 只用 Demo 实例。Acuven 官网的网页聊天窗口（匿名、只答知识）在 1b 做出聊天窗口后可以随时加，不算 1a 的出口。
