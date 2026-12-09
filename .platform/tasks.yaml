@@ -290,14 +290,15 @@ tasks:
       - 机器人是 backend/app/bots/data 下的每一个 JSON 文件，按文件名排序逐个经服务层的导入机器人操作导入；有测试把库里每个机器人的配置还原成 BotConfig，与直接读同名 JSON 得到的 BotConfig 逐字段相等，并且库里机器人的集合与 JSON 文件的集合一致
       - 凭据（App 密钥、握手口令、业务令牌）与 phone_number_id 取进程里已有的 settings 四项 whatsapp_app_secret、whatsapp_verify_token、whatsapp_access_token、whatsapp_phone_number_id，不接受命令行参数；Meta App 编号、App 名称、waba_id、显示号码由命令行参数给出。只有要新建 Meta App 或渠道时才要求对应的值非空，缺了按服务层的校验错误拒绝并说明是哪个变量或参数，报错与输出都不含凭据
       - 幂等：租户、Meta App、渠道已存在时一律不改它们（包括凭据、回复范围、接手方式、每日限额），只核对归属：已存在的租户 kind 不是 demo、已存在的渠道不属于这个租户或这个 Meta App，都拒绝且整个事务不写任何东西；机器人每次都按 JSON 导入，没变的由服务层判为未改动、不写记录。有测试：第二次执行时库里各表与 config_change 都没有新行；改动一个 JSON 字段后再执行，只有那个机器人被替换、只多一条记录
-      - 运营命令是 python -m app.tenancy.cli demo seed，带 --actor、--app-id、--app-name、--waba-id、--display-number；按 CHAT-TASK-010 已有的约定执行（缺 --actor 是用法错误、实例核对、一个事务、退出码、不打印调用栈与异常正文）；在 production 实例上拒绝（服务层本来就不许在生产实例建 demo 租户，测试核对这条拒绝经命令行原样报出）；成功时逐项打印新建了什么、哪些已存在未动、哪些机器人被导入或替换，不打印凭据
-      - 写库的测试标 integration、在真实 MySQL 上跑，库由迁移建出，造数据可导入 tests/test_migrations.py 里现成的辅助函数（只导入不修改）；CHAT-TASK-010 已有的测试一条不删、照样通过
+      - 运营命令是 python -m app.tenancy.cli demo seed，带 --actor、--app-id、--app-name、--waba-id、--display-number；这条命令不是服务层的一个操作：它在 Command 里不设 operation，--actor 由它自己的参数函数加上，所以 CHAT-TASK-010 核对「服务层每个写操作恰有一条命令」的测试照样通过；按 CHAT-TASK-010 已有的约定执行（缺 --actor 是用法错误、实例核对、一个事务、退出码、不打印调用栈与异常正文）；在 production 实例上拒绝（服务层本来就不许在生产实例建 demo 租户，测试核对这条拒绝经命令行原样报出）；成功时逐项打印新建了什么、哪些已存在未动、哪些机器人被导入或替换，不打印凭据
+      - 写库的测试标 integration、在真实 MySQL 上跑，库由迁移建出，造数据可导入 tests/test_migrations.py 里现成的辅助函数（只导入不修改）；CHAT-TASK-010 已有的测试一条不删、照样通过；test_tenancy_service.py 里核对「app 里只有 cli.py 引用服务层」的那条测试，名单改成 cli.py 与 seed_demo.py，该文件别的测试不动
       - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移、模型、vault、服务层与机器人的 JSON；不装依赖
       - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
     allowed_change_paths:
       - backend/app/tenancy/seed_demo.py
       - backend/app/tenancy/cli.py
       - backend/tests/test_seed_demo.py
+      - backend/tests/test_tenancy_service.py
     allowed_commands:
       - lint.check
     creates_branch: true
@@ -311,21 +312,22 @@ tasks:
       backend/app/tools/registry.py 不再在导入时按机器人建工具表，改为按传入的机器人配置当场解析；生产实例上的工具目录只有转人工工具（DESIGN 第 4 节说生产实例不注册工具，指的是仅 Demo 的那些；转人工按第 8.1 节两个实例都要）。
       现有的 get_bot 与 list_bots 保留原签名作为过渡，含义改成行业演示租户（CHAT-TASK-011 定义的 slug）的机器人；
       按渠道找租户再找机器人由 013 及之后的任务接上，那时再改调用方。
-      前置条件（运营者做，本任务合并之前）：Demo 部署已配好 CHATBOT_SECRETS_KEY 并重建容器，并已在 Demo 容器里跑过 CHAT-TASK-011 的 demo seed、核对过库里的数据；
-      否则本任务部署后 Demo 实例会因没有行业演示租户而拒绝启动。
+      登记为 blocked，满足两个前置条件后由运营者的 PR 改成 ready：一是运营者已在 Demo 部署配好 CHATBOT_SECRETS_KEY 并重建容器，
+      并已在 Demo 容器里跑过 CHAT-TASK-011 的 demo seed、核对过库里的数据（否则本任务部署后 Demo 实例会因没有行业演示租户而拒绝启动）；
+      二是会话已让 CI 的部署演练（deploy/rehearse.sh）在迁移之后用一次性容器跑 demo seed（否则演练里的应用同样拒绝启动，integration 必红）。
       导入机器人时就核对工具名（CHAT-TASK-027 留给 011 的那一项）不在本任务：改服务层会牵动它已有的测试，
       本任务只在启动时与调用工具时核对，导入时的核对另行登记。
       明确不碰：服务层；数据库结构、迁移与模型；vault；渠道解析与发送（012）；回调、导演台、网页聊天、种子脚本等调用 get_bot 与 list_bots 的地方（签名不变，不改它们）；
       导演台的工具总开关（保持现有行为）；部署配置；机器人的 JSON 文件。
-    status: ready
+    status: blocked
     depends_on:
       - CHAT-TASK-011
     acceptance_criteria:
       - backend/app/tenancy/db.py 加一个取应用运行时引擎的函数：第一次调用时从 settings 的 mysql_url 经已有的 engine_from_url 建引擎（带 5 秒读超时）并复用；建失败不缓存，下次调用再建；另有一个丢掉已建引擎的函数供测试用。registry 只经它读库。读库失败时向调用方抛出，不当作没有机器人
-      - bots 注册表按租户提供两项读取：某租户全部 active 机器人（按 bot_key 排序）与某租户按 bot_key 取一个 active 机器人（不存在或不是 active 时为空）；结果从库里 config 列还原成 BotConfig；同一租户的结果缓存不超过 5 秒，并提供清缓存的函数供测试用。get_bot 与 list_bots 签名不变，读行业演示租户；production 实例上它们返回空且不查库
+      - bots 注册表按租户提供两项读取：某租户全部 active 机器人（按 bot_key 排序）与某租户按 bot_key 取一个 active 机器人（不存在或不是 active 时为空）；结果从库里 config 列还原成 BotConfig；同一租户的结果缓存不超过 5 秒，并提供清缓存的函数供测试用。get_bot 与 list_bots 签名不变，读行业演示租户，它的 slug 用 CHAT-TASK-011 在 seed_demo 里定义的常量，在函数里导入（seed_demo 经服务层导入了本模块，顶层导入会循环）；production 实例上它们返回空且不查库
       - 工具注册表：导入时不再读任何机器人。模块级的 CATALOGUE 字典保留、内容不变（seed_console 等仍按名字取工具）；另加一个按实例取值的工具目录函数，参数是实例名：demo 时就是 CATALOGUE，production 时只有 tools/human.py 的转人工工具（DESIGN 8.1：顾客要人工在两个实例上都经它进入），其余工具都是仅 Demo 的。get_tools 改为接收机器人配置（BotConfig）而不是机器人编号，实例取运行时的 settings.chatbot_env（进程里启动后不变）；工具总开关关闭时仍返回空；声明的工具不在目录里时报错。另提供一个核对函数，参数是机器人配置与实例名，有不在该实例目录里的工具时报错，列出未知的与已知的工具名。llm 的调用处，与 test_llm.py、test_realestate_flow.py、test_console_tool_switch.py、test_food_ordering.py 里按编号调用 get_tools 的地方随之改，只改调用形式，不改断言的意思；test_registry.py 里关于 get_tools 与内部解析函数的测试按新接口改写，意思保留（原来「未知的机器人返回空」改为「未知的工具名报错」）
       - 应用启动（lifespan，在已有的实例与库核对之后）用 create_app 时取到的实例名（不是启动那一刻的 settings，测试会在建好应用之后把 settings 换回去）直接读库（不经 5 秒缓存）读出所有租户的 active 机器人，逐个用上面的核对函数核对，有未知的拒绝启动并指出租户与机器人；Demo 实例上没有行业演示租户或它没有 active 机器人时同样拒绝启动，错误信息写明要先运行 demo seed。只导入 app.main 不会因此读库。机器人只按自己的状态过滤，不看租户的状态（租户与渠道的状态在运行时怎么生效由 013 定）
-      - 注册表读库只经一个模块级的读取函数（按租户读、读全部租户都经它），启动核对也只经注册表的函数读，不另写查询。单元测试不连库：backend/tests/conftest.py 在模块导入时（早于收集测试文件，因为 test_erp_tools.py、test_crm_tools.py、test_local_tools.py、test_crm_handback.py 在模块顶层就调用 get_bot）把这个读取函数换成读 backend/app/bots/data 下 JSON 的版本，按行业演示租户读时给出这些机器人，读全部租户时只在传入的实例名是 demo 时给出它们、production 时什么都不给（所以 production 的应用在单元测试里照样能启动）；标 integration 与 database_check 的测试由一个自动的 fixture 在测试期间换回真的读取函数。除上一条说的调用形式外，现有单元测试一条不改照样通过。test_instance.py 里在刚迁移好的 Demo 库上启动应用的 integration 测试，改为先用 CHAT-TASK-011 的 seed 函数生成行业演示租户再启动，另加一条没有它时拒绝启动的测试；真库上的读取、缓存、状态过滤、工具名不对时拒绝启动标 integration，写在 test_registry.py 里
+      - 注册表读库只经一个模块级的读取函数（按租户读、读全部租户都经它），启动核对也只经注册表的函数读，不另写查询。单元测试不连库：backend/tests/conftest.py 在模块导入时（早于收集测试文件，因为 test_erp_tools.py、test_crm_tools.py、test_local_tools.py、test_crm_handback.py 在模块顶层就调用 get_bot）把这个读取函数换成读 backend/app/bots/data 下 JSON 的版本，按行业演示租户读时给出这些机器人，读全部租户时只在传入的实例名是 demo 时给出它们、production 时什么都不给（所以 production 的应用在单元测试里照样能启动）；标 integration 与 database_check 的测试由一个自动的 fixture 在测试期间换回真的读取函数，换进换出时都清掉注册表的缓存并丢掉已建的运行时引擎（收集阶段已用 JSON 填过缓存）。除上一条说的调用形式外，现有单元测试一条不改照样通过。test_instance.py 里在刚迁移好的 Demo 库上启动应用的 integration 测试，改为先用 CHAT-TASK-011 的 seed 函数生成行业演示租户再启动，另加一条没有它时拒绝启动的测试；真库上的读取、缓存、状态过滤、工具名不对时拒绝启动标 integration，写在 test_registry.py 里
       - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移、模型、vault 与机器人的 JSON；不装依赖
       - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
     allowed_change_paths:
@@ -353,11 +355,11 @@ tasks:
       新增 backend/app/tenancy/resolve.py，按 phone_number_id 读出渠道、所属租户与 Meta App，业务令牌与 App 密钥经 vault 解密，进程内缓存最多 5 秒。
       backend/app/services/whatsapp.py 与 whatsapp_media.py 的发送与媒体函数加一个可选的渠道参数；不传时是过渡用法，指向 settings 的
       whatsapp_phone_number_id 对应的那个渠道（即 demo 号渠道），由 CHAT-TASK-013 改成必传并删掉这个过渡用法。
-      前置条件（运营者做，本任务合并之前）：同 CHAT-TASK-028，Demo 库里已有 demo 号渠道且 CHATBOT_SECRETS_KEY 已生效。
+      登记为 blocked，CHAT-TASK-028 合并部署后由运营者的 PR 改成 ready（前置条件同 028：Demo 库里已有 demo 号渠道且 CHATBOT_SECRETS_KEY 已生效）。
       明确不碰：回调的验签与路由（013）；发送的调用方（notify、outbox、erp 工具、回调都不改，靠过渡用法照常工作；crm_send 只改验收标准里写的那一处）；
       Redis 键（014）；渠道与租户的状态在运行时怎么生效（013 处理入站时定，本任务的解析只如实带出状态）；数据库结构、vault、服务层；部署配置。
       实现提示：测试里的假凭据用短的、一看就是示例的值；看起来像真令牌的长字符串会被控制面的凭据扫描拦下，run 因此失败。
-    status: ready
+    status: blocked
     depends_on:
       - CHAT-TASK-028
     acceptance_criteria:
@@ -366,7 +368,7 @@ tasks:
       - whatsapp.py 的 send_raw、send_text_message、send_interactive_list、send_quick_reply_buttons、send_typing_indicator，与 whatsapp_media.py 的 fetch_media、upload_media、send_message，都加一个可选的渠道参数（上面的对象）；传了就用它的 phone_number_id 拼地址、用它的业务令牌做认证；不传时按 settings 的 whatsapp_phone_number_id 解析出渠道再照样用；不传而库里没有这个号码的渠道时抛 ChannelUnavailable，说明 demo 号渠道没配置、要先运行 demo seed，不回退到 settings 的令牌。解析在发出任何请求之前完成，所以 ChannelUnavailable 一定表示什么都没发出：whatsapp.py 的发送函数原样抛出它（不包成 WhatsAppSendError，那个异常留给 Meta 的答复）；send_typing_indicator 照现有做法连它一起吞掉并记警告；whatsapp_media.py 的 fetch_media 与 upload_media 把它包成 MediaError 抛出（cause 是它），这样已有的 MediaError 处理照常兜底，send_message 与 whatsapp.py 的发送函数一样原样抛出
       - 这两个模块里不再读 settings 的 whatsapp_access_token；whatsapp_phone_number_id 只在过渡用法里用来找渠道。有测试：两个不同渠道各自用自己的号码编号与令牌发送、取媒体与上传，请求里不会出现另一个渠道的令牌
       - services/crm_send.py 只改一处：whatsapp.send_raw 抛 ChannelUnavailable 时按「什么都没发出」处理，与构建消息失败同样释放幂等键、返回 500 与 result error，而不是落进现有的「不知道发没发出」的 504 分支；test_crm_send.py 加一条测试覆盖它，原有测试不改。其他调用方（回调、notify、outbox、erp 工具）不改
-      - 单元测试不连库：backend/tests/conftest.py 一处自动替换 resolve 的库读取，返回一个由 settings 当时的 whatsapp_phone_number_id 与 whatsapp_access_token 构成的 demo 号渠道（只在测试里这样做）（标 integration 与 database_check 的测试不替换），所以 test_whatsapp.py、test_whatsapp_media.py 以外的现有测试一条不改照样通过；真库上的解析、解密、缓存与查无此号标 integration
+      - 单元测试不连库：backend/tests/conftest.py 一处自动替换 resolve 的库读取，返回一个由 settings 当时的 whatsapp_phone_number_id 与 whatsapp_access_token 构成的 demo 号渠道（只在测试里这样做）（标 integration 与 database_check 的测试不替换），所以 test_whatsapp.py、test_whatsapp_media.py 以外的现有测试一条不改照样通过（例外：test_tenancy_vault.py 里核对「只有服务层与 cli 引用 vault」的那条测试，名单加上 resolve.py，该文件别的测试不动）；真库上的解析、解密、缓存与查无此号标 integration
       - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移、模型、vault、服务层，发送的调用方除上面 crm_send 那一处外都不改；不装依赖
       - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
     allowed_change_paths:
@@ -379,6 +381,7 @@ tasks:
       - backend/tests/test_whatsapp_media.py
       - backend/app/services/crm_send.py
       - backend/tests/test_crm_send.py
+      - backend/tests/test_tenancy_vault.py
     allowed_commands:
       - lint.check
     creates_branch: true
