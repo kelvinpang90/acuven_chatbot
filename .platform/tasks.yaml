@@ -442,7 +442,7 @@ tasks:
       明确不碰：CRM 的接口与签名；回调（013 已做）；Redis 键（014）；导演台按对话取渠道（015）；crm_linked 与 CRM 订阅者（L-T 系列）；数据库结构、vault、服务层；部署配置。
       实现提示：状态与接手方式的取值用 backend/app/tenancy/models.py 里的常量或字面量，不从 tenancy 的 service 导入（有守卫测试只许 cli 与 seed_demo 导入它）。
       测试里的假凭据用短的、一看就是示例的值；看起来像真令牌的长字符串会被控制面的凭据扫描拦下，run 因此失败。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-013
     acceptance_criteria:
