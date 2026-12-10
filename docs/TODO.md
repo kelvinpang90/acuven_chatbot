@@ -168,6 +168,13 @@
     1. VPS 的 Demo 环境配置里加 `CHATBOT_SECRETS_KEY`（32 字节随机值的 base64），重建 backend 容器（只 restart 读不到新值）。主密钥丢了，库里的凭据都要重新录入，要另外备份。
     2. 在 backend 容器里运行 `python -m app.tenancy.cli demo seed --actor <你的名字> --app-id <Acuven Connect 的 App 编号> --app-name "Acuven Connect" --waba-id <demo 号的 WABA 编号> --display-number <demo 号>`。
     3. 运行 `python -m app.tenancy.cli tenant show --slug industry-demo` 与 `python -m app.tenancy.cli credentials check`，核对五个机器人、demo 号渠道（回复范围 everyone）与凭据全部能用当前密钥解开。
+  - **2026-12-10 三步已做**（Kelvin 让会话代做）：
+    - 第 1 步：先备份 `backend/.env`，再追加主密钥。主密钥在 VPS 上生成，没有打印。然后只用 prod compose 文件重建 backend，镜像沿用已部署的那个。
+      **主密钥目前只存在 VPS 的 `backend/.env` 里，另外的备份还没做（Kelvin）。**
+    - 第 2 步：App 编号、WABA 编号、显示号码先用渠道自己的令牌调 Graph API 核对过，App 名称按 Meta 上现在的名字填 `Acuven Connect Chatbot Demo`。
+      结果：租户 `industry-demo`（id 1）、Meta App（id 1）、demo 号渠道（id 1，menu，everyone，每日限额 500）、五个机器人（food、hotel、realestate、retail、saas）。
+    - 第 3 步：`tenant show` 与上面一致；`credentials check` 三列都能用当前密钥解开。再跑一次 `demo seed`，什么都没写。
+    - 之后 `/health`、`/api/bots`（200）、`/webhook/whatsapp`（不带参数 403）都正常。
 - [ ] **CHAT-028 机器人与工具改为按租户从库里读**（Worker，2026-12-09 登记为 blocked；设计草案 CHAT-011 的后一半）
   - 没有行业演示租户时 Demo 实例拒绝启动（故意的：部署变红，而不是悄悄没有机器人）。所以登记为 blocked，两个前置条件都满足后由运营者的 PR 改成 ready、移进当前计划：
     1. 上面 011 的三步做完（Kelvin）。
