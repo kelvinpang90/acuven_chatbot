@@ -294,7 +294,7 @@ def test_what_is_there_is_left_as_it_is_whatever_the_settings_now_say(engine, mi
     with _configured(
         whatsapp_app_secret="demo-app-secret-2",
         whatsapp_verify_token="demo-verify-token-2",
-        whatsapp_access_token="demo-business-token-2",
+        whatsapp_access_token="demo-token-2",
         whatsapp_daily_msg_limit=7,
     ):
         _seed(engine, app_name="Another name", waba_id="2000000009", display_number="+65 9123 4567")
