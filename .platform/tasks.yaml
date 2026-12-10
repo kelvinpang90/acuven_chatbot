@@ -358,7 +358,7 @@ tasks:
       明确不碰：回调的验签与路由（013）；发送的调用方（notify、outbox、erp 工具、回调都不改，靠过渡用法照常工作；crm_send 只改验收标准里写的那一处）；
       Redis 键（014）；渠道与租户的状态在运行时怎么生效（013 处理入站时定，本任务的解析只如实带出状态）；数据库结构、vault、服务层；部署配置。
       实现提示：测试里的假凭据用短的、一看就是示例的值；看起来像真令牌的长字符串会被控制面的凭据扫描拦下，run 因此失败。渠道对象的令牌字段叫 business_token（与列名一致），不叫 access_token（赋给 access_token 一类名字的长字符串更容易被拦）。resolve 不从 app.tenancy 的 service 与 seed_demo 导入（test_tenancy_service.py、test_seed_demo.py 的源码扫描守卫不在本任务路径里）。真库测试照 test_registry.py 的 database fixture 用 patch 改 settings 的 mysql_url（运行时引擎读的是 settings，不是环境变量 MYSQL_URL）；带密文的渠道用 seed_demo.seed 加 test_seed_demo.py 的 _configured 与常量生成（只导入不改）。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-028
     acceptance_criteria:
