@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import hmac
+import json
 import logging
 import re
 import time
 from dataclasses import dataclass
 
 from fastapi import APIRouter, BackgroundTasks, Request, Response
+from fastapi.concurrency import run_in_threadpool
 
 from app.bots.registry import BotConfig, get_bot, list_bots
 from app.config import settings
@@ -26,6 +29,7 @@ from app.services import language
 from app.services.language import Localized
 from app.services.user_store import user_store
 from app.session_store import session_store
+from app.tenancy import resolve
 from app.tools import erp, realestate
 
 router = APIRouter(prefix="/webhook/whatsapp")
@@ -139,34 +143,167 @@ HUMAN_REQUEST = re.compile(
 
 
 @router.get("")
-def verify_webhook(request: Request) -> Response:
+async def verify_webhook(request: Request) -> Response:
+    """Meta's subscription check: the verify token has to be one of our Meta Apps'.
+
+    Compared in constant time against every app's, and an empty one -- ours or
+    theirs -- never matches. The tokens are read from the database, so off the
+    event loop; one that cannot be read is a 503, which Meta tries again.
+    """
     mode = request.query_params.get("hub.mode")
-    token = request.query_params.get("hub.verify_token")
+    token = request.query_params.get("hub.verify_token") or ""
     challenge = request.query_params.get("hub.challenge", "")
 
-    if mode == "subscribe" and token == settings.whatsapp_verify_token:
+    try:
+        known = await run_in_threadpool(resolve.verify_tokens)
+    except resolve.ChannelUnavailable:
+        logger.exception("Could not read the Meta Apps' verify tokens")
+        return Response(status_code=503)
+
+    if mode == "subscribe" and _matches_any(token, known):
         return Response(content=challenge, media_type="text/plain")
     return Response(status_code=403)
 
 
+def _matches_any(token: str, known: tuple[str, ...]) -> bool:
+    """Whether `token` is one of `known`, every one compared, none of them empty."""
+    given = token.encode("utf-8")
+    matched = False
+    for candidate in known:
+        if candidate and given and hmac.compare_digest(given, candidate.encode("utf-8")):
+            matched = True
+    return matched
+
+
+# More different numbers than this in one call is refused before any is looked
+# up: until the signature is checked anyone can send this, and each number is a
+# read of the database.
+MAX_NUMBERS_PER_CALL = 10
+
+
+@dataclass(frozen=True)
+class _Change:
+    """One change of a webhook call: the number it came in on and what it carries."""
+
+    phone_number_id: str
+    messages: list[tuple[dict, dict]]
+    statuses: list[dict]
+
+
 @router.post("")
 async def receive_webhook(request: Request, background_tasks: BackgroundTasks) -> Response:
-    raw_body = await request.body()
-    signature = request.headers.get("X-Hub-Signature-256")
+    """One call from Meta, each change handled on the channel it came in on.
 
-    if not whatsapp.verify_signature(raw_body, signature, settings.whatsapp_app_secret):
+    DESIGN.md section 5.2 point 1: the channel is found by each change's
+    `metadata.phone_number_id`, and the signature is checked with the secret of
+    that channel's Meta App. A number with no channel -- or one that is not
+    active, or whose tenant is not -- is skipped with a warning (N-5), and a
+    call with no known channel at all is a 200 with nothing done, so Meta stops
+    retrying it. Nothing is queued, written or emitted before the signature
+    holds.
+    """
+    raw_body = await request.body()
+    try:
+        payload = json.loads(raw_body)
+    except ValueError:
+        logger.warning("Rejected a WhatsApp webhook call whose body is not JSON")
+        return Response(status_code=400)
+
+    changes = _changes(payload)
+    numbers = {change.phone_number_id for change in changes if change.phone_number_id}
+    if len(numbers) > MAX_NUMBERS_PER_CALL:
+        logger.warning("Rejected a WhatsApp webhook call naming %d numbers", len(numbers))
+        return Response(status_code=401)
+
+    try:
+        found = await run_in_threadpool(_channels_for, numbers)
+    except resolve.ChannelUnavailable:
+        logger.exception("Could not read the channels of a WhatsApp webhook call")
+        return Response(status_code=503)
+
+    for change in changes:
+        if change.phone_number_id not in found:
+            logger.warning("WhatsApp webhook for a number with no active channel: %r", change.phone_number_id)
+    channels = list(found.values())
+    if not channels:
+        return Response(status_code=200)
+
+    app_ids = {channel.app_id for channel in channels}
+    if len(app_ids) > 1:
+        logger.warning("Rejected a WhatsApp webhook call for the channels of %d Meta Apps", len(app_ids))
+        return Response(status_code=401)
+    # verify_signature takes an empty secret as any other, so it is refused here.
+    app_secret = channels[0].app_secret
+    signature = request.headers.get("X-Hub-Signature-256")
+    if not app_secret or not whatsapp.verify_signature(raw_body, signature, app_secret):
         logger.warning("Rejected WhatsApp webhook call with invalid signature")
         return Response(status_code=401)
 
-    payload = await request.json()
-    for message, contact in _extract_messages(payload):
-        background_tasks.add_task(_handle_incoming_message, message, contact)
-    # Off the request like the messages are, so a slow Redis never holds up
-    # Meta's callback (task 40.2).
-    for status in _extract_statuses(payload):
-        background_tasks.add_task(_forward_status, status)
+    for change in changes:
+        channel = found.get(change.phone_number_id)
+        if channel is None:
+            continue
+        for message, contact in change.messages:
+            background_tasks.add_task(_handle_incoming_message, message, contact, channel)
+        # Off the request like the messages are, so a slow Redis never holds up
+        # Meta's callback (task 40.2).
+        for status in change.statuses:
+            background_tasks.add_task(_forward_status, status, channel)
 
     return Response(status_code=200)
+
+
+def _channels_for(numbers: set[str]) -> dict[str, resolve.ResolvedChannel]:
+    """The active channel of each of `numbers` whose tenant is active too; the rest left out."""
+    found = {}
+    for number in sorted(numbers):
+        channel = resolve.find_channel(number)
+        if channel is not None and channel.status == "active" and channel.tenant_status == "active":
+            found[number] = channel
+    return found
+
+
+def _changes(payload) -> list[_Change]:
+    """Every change in a webhook call, or none when the call is not shaped like Meta's.
+
+    A change whose value or metadata is missing or misshapen keeps an empty
+    number, which no channel has.
+    """
+    if not isinstance(payload, dict):
+        return []
+    entries = payload.get("entry", [])
+    if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
+        return []
+    found: list[_Change] = []
+    for entry in entries:
+        changes = entry.get("changes", [])
+        if not isinstance(changes, list) or not all(isinstance(change, dict) for change in changes):
+            return []
+        for change in changes:
+            value = change.get("value")
+            if not isinstance(value, dict):
+                value = {}
+            metadata = value.get("metadata")
+            number = metadata.get("phone_number_id") if isinstance(metadata, dict) else None
+            found.append(
+                _Change(
+                    phone_number_id=number if isinstance(number, str) else "",
+                    messages=_messages_of(value),
+                    statuses=_dicts(value.get("statuses")),
+                )
+            )
+    return found
+
+
+def _dicts(items) -> list[dict]:
+    """The objects in a list Meta sent; anything else in it, or a list that is not one, is none."""
+    return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+
+
+def _messages_of(value: dict) -> list[tuple[dict, dict]]:
+    """Each inbound message of one change, paired with the contact block describing its sender."""
+    contacts = _dicts(value.get("contacts"))
+    return [(message, _contact_for(message, contacts)) for message in _dicts(value.get("messages"))]
 
 
 # What Meta reports about a message we sent that the CRM shows. Anything else
@@ -174,18 +311,8 @@ async def receive_webhook(request: Request, background_tasks: BackgroundTasks) -
 FORWARDED_STATUSES = {"sent", "delivered", "read", "failed"}
 
 
-def _extract_statuses(payload: dict) -> list[dict]:
-    """Every delivery receipt in a webhook call. Until task 40.2 these were ignored."""
-    return [
-        status
-        for entry in payload.get("entry", [])
-        for change in entry.get("changes", [])
-        for status in (change.get("value") or {}).get("statuses") or []
-    ]
-
-
-def _forward_status(status: dict) -> None:
-    """Pass one delivery receipt to the CRM.
+def _forward_status(status: dict, channel: resolve.ResolvedChannel | None = None) -> None:
+    """Pass one delivery receipt to the CRM, as a turn on the channel it came in on.
 
     Every one, without asking whether it is about a message the CRM has: a
     receipt for one it never saw comes back `ignored`, which is how the contract
@@ -197,17 +324,18 @@ def _forward_status(status: dict) -> None:
     if state not in FORWARDED_STATUSES:
         return
     error = (status.get("errors") or [{}])[0] if state == "failed" else {}
-    crm_events.enqueue(
-        "delivery_status",
-        crm_events.visitor(status.get("recipient_id"), status.get("recipient_user_id"), None),
-        occurred_at=_meta_time(status),
-        status={
-            "wa_message_id": status.get("id"),
-            "status": state,
-            "error_code": error.get("code"),
-            "error_title": error.get("title"),
-        },
-    )
+    with resolve.serving(channel or resolve.turn_channel()):
+        crm_events.enqueue(
+            "delivery_status",
+            crm_events.visitor(status.get("recipient_id"), status.get("recipient_user_id"), None),
+            occurred_at=_meta_time(status),
+            status={
+                "wa_message_id": status.get("id"),
+                "status": state,
+                "error_code": error.get("code"),
+                "error_title": error.get("title"),
+            },
+        )
 
 
 def _meta_time(block: dict) -> float | None:
@@ -225,15 +353,10 @@ def _extract_messages(payload: dict) -> list[tuple[dict, dict]]:
     hidden their phone number is known by -- `user_id` and `profile.username` --
     and neither appears on the message itself, so throwing it away left nothing
     to identify such a sender with.
+
+    Whatever number each came in on; the webhook itself goes change by change.
     """
-    pairs: list[tuple[dict, dict]] = []
-    for entry in payload.get("entry", []):
-        for change in entry.get("changes", []):
-            value = change.get("value", {})
-            contacts = value.get("contacts") or []
-            for message in value.get("messages", []):
-                pairs.append((message, _contact_for(message, contacts)))
-    return pairs
+    return [pair for change in _changes(payload) for pair in change.messages]
 
 
 def _contact_for(message: dict, contacts: list[dict]) -> dict:
@@ -294,7 +417,20 @@ def _identify(message: dict, contact: dict) -> Sender | None:
     return None
 
 
-def _handle_incoming_message(message: dict, contact: dict | None = None) -> None:
+def _handle_incoming_message(
+    message: dict, contact: dict | None = None, channel: resolve.ResolvedChannel | None = None
+) -> None:
+    """Answer one inbound message, the whole turn on `channel` (CHAT-TASK-013).
+
+    Every send and upload in the turn that is given no channel -- the reply
+    here, a file a tool puts up -- uses it through `resolve.turn_channel`.
+    Without one the turn keeps whichever channel is already being served.
+    """
+    with resolve.serving(channel or resolve.turn_channel()):
+        _answer(message, contact)
+
+
+def _answer(message: dict, contact: dict | None) -> None:
     try:
         # Before the work, not after it: a reply that strings together several
         # real ERP calls takes long enough that a silent chat reads as a hung

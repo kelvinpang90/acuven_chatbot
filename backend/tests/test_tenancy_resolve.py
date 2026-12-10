@@ -29,6 +29,7 @@ from tests.test_seed_demo import (
     NUMBER,
     PNID,
     TOKEN,
+    VERIFY_TOKEN,
     WABA_ID,
     _configured,
 )
@@ -160,6 +161,55 @@ def test_an_empty_number_is_no_channel_and_reads_nothing():
         assert resolve.find_channel("") is None
 
     read.assert_not_called()
+
+
+def test_writing_an_answer_drops_the_expired_ones(clock):
+    with patch.object(resolve, "read_channel", Mock(return_value=None)):
+        resolve.find_channel(PNID)
+        clock.now += resolve.CACHE_SECONDS
+        resolve.find_channel(OTHER_PNID)
+
+    assert list(resolve._cache) == [OTHER_PNID]
+
+
+# --- the verify tokens and the turn's channel (CHAT-TASK-013), without a database
+
+
+def test_the_verify_tokens_are_read_again_after_five_seconds(clock):
+    with patch.object(resolve, "read_verify_tokens", Mock(return_value=("demo-verify",))) as read:
+        assert resolve.verify_tokens() == ("demo-verify",)
+        clock.now += resolve.CACHE_SECONDS - 0.1
+        resolve.verify_tokens()
+        assert read.call_count == 1
+        clock.now += 0.1
+        resolve.verify_tokens()
+        assert read.call_count == 2
+
+
+def test_clearing_the_cache_forgets_the_verify_tokens(clock):
+    with patch.object(resolve, "read_verify_tokens", Mock(return_value=("demo-verify",))) as read:
+        resolve.verify_tokens()
+        resolve.clear_cache()
+        resolve.verify_tokens()
+
+    assert read.call_count == 2
+
+
+def test_verify_tokens_that_cannot_be_read_are_raised_and_not_remembered(clock):
+    with patch.object(resolve, "read_verify_tokens", Mock(side_effect=resolve.ChannelUnavailable("cannot read"))):
+        with pytest.raises(resolve.ChannelUnavailable):
+            resolve.verify_tokens()
+
+    with patch.object(resolve, "read_verify_tokens", Mock(return_value=("demo-verify",))):
+        assert resolve.verify_tokens() == ("demo-verify",)
+
+
+def test_the_turn_channel_is_the_one_served_and_none_again_after():
+    with resolve.serving(None):
+        assert resolve.turn_channel() is None
+        with resolve.serving(_channel()) as served:
+            assert resolve.turn_channel() is served
+        assert resolve.turn_channel() is None
 
 
 # --- a database that cannot be read (the real read, in the unit job)
@@ -310,3 +360,25 @@ def test_credentials_that_cannot_be_opened_are_unavailable_and_not_shown(seeded,
         assert credential not in shown
     # Not remembered: with the key back, the channel is there.
     assert resolve.find_channel(PNID).business_token == TOKEN
+
+
+@pytest.mark.integration
+def test_every_meta_apps_verify_token_is_read_and_opened(seeded, caplog):
+    caplog.set_level(logging.DEBUG)
+
+    assert resolve.verify_tokens() == (VERIFY_TOKEN,)
+    assert VERIFY_TOKEN not in caplog.text
+
+
+@pytest.mark.integration
+def test_verify_tokens_that_cannot_be_opened_are_unavailable_and_not_shown(seeded, caplog):
+    caplog.set_level(logging.DEBUG)
+    with patch.object(settings, "chatbot_secrets_key", WRONG_KEY):
+        with pytest.raises(resolve.ChannelUnavailable) as refused:
+            resolve.verify_tokens()
+
+    assert isinstance(refused.value.__cause__, vault.CannotDecrypt)
+    shown = _shown(refused.value) + caplog.text
+    for credential in (VERIFY_TOKEN, seeded):
+        assert credential not in shown
+    assert resolve.verify_tokens() == (VERIFY_TOKEN,)

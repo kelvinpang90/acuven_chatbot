@@ -150,15 +150,24 @@ def _demo_channel_from_the_settings(phone_number_id):
     )
 
 
+def _verify_token_from_the_settings():
+    """`resolve.read_verify_tokens` as if the demo seed's one Meta App were all there is.
+
+    Its verify token is WHATSAPP_VERIFY_TOKEN as the settings have it now.
+    """
+    return (settings.whatsapp_verify_token,)
+
+
 @pytest.fixture(autouse=True)
 def _channels_from_the_settings(request):
     """The demo number's channel from the settings in a unit test; the database's elsewhere.
 
-    The senders resolve their channel through `app.tenancy.resolve`, which reads
-    the database (CHAT-TASK-012), and a unit test has none. The same markers as
-    `_no_instance_database` keep the real read. The cache is emptied on the way
-    in and out for every test, or a channel read under one test's settings would
-    be answered to the next for up to five seconds.
+    The senders and the webhook resolve their channel, and the webhook its
+    verify tokens, through `app.tenancy.resolve`, which reads the database
+    (CHAT-TASK-012, CHAT-TASK-013), and a unit test has none. The same markers
+    as `_no_instance_database` keep the real reads. The caches are emptied on
+    the way in and out for every test, or a channel read under one test's
+    settings would be answered to the next for up to five seconds.
     """
     tenancy_resolve.clear_cache()
     try:
@@ -167,7 +176,8 @@ def _channels_from_the_settings(request):
             return
         number = settings.whatsapp_phone_number_id or EXAMPLE_PHONE_NUMBER_ID
         with patch.object(settings, "whatsapp_phone_number_id", number), \
-                patch.object(tenancy_resolve, "read_channel", _demo_channel_from_the_settings):
+                patch.object(tenancy_resolve, "read_channel", _demo_channel_from_the_settings), \
+                patch.object(tenancy_resolve, "read_verify_tokens", _verify_token_from_the_settings):
             yield
     finally:
         tenancy_resolve.clear_cache()

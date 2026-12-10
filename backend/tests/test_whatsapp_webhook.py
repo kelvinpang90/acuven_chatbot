@@ -130,24 +130,30 @@ def test_a_row_that_is_not_a_product_is_left_to_whoever_owns_it():
     assert _resolve_product_choice("qq:0", "Do you deliver?") is None
 
 
+# An empty verify token matches nothing (CHAT-TASK-013), so one is set first.
+VERIFY_TOKEN = "demo-verify-token"
+
+
 def test_verify_webhook_get_returns_challenge_when_token_matches():
-    response = client.get(
-        "/webhook/whatsapp",
-        params={
-            "hub.mode": "subscribe",
-            "hub.verify_token": settings.whatsapp_verify_token,
-            "hub.challenge": "abc123",
-        },
-    )
+    with patch.object(settings, "whatsapp_verify_token", VERIFY_TOKEN):
+        response = client.get(
+            "/webhook/whatsapp",
+            params={
+                "hub.mode": "subscribe",
+                "hub.verify_token": settings.whatsapp_verify_token,
+                "hub.challenge": "abc123",
+            },
+        )
     assert response.status_code == 200
     assert response.text == "abc123"
 
 
 def test_verify_webhook_get_rejects_wrong_token():
-    response = client.get(
-        "/webhook/whatsapp",
-        params={"hub.mode": "subscribe", "hub.verify_token": "definitely-wrong", "hub.challenge": "abc123"},
-    )
+    with patch.object(settings, "whatsapp_verify_token", VERIFY_TOKEN):
+        response = client.get(
+            "/webhook/whatsapp",
+            params={"hub.mode": "subscribe", "hub.verify_token": "definitely-wrong", "hub.challenge": "abc123"},
+        )
     assert response.status_code == 403
 
 

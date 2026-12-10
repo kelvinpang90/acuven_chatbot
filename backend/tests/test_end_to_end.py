@@ -138,7 +138,10 @@ class Customer:
     def _deliver(self, message: dict) -> None:
         """Hand Meta's webhook one message, signed the way Meta signs it."""
         message = {"id": f"wamid.{self.phone}.{next(self._ids)}", "from": self.phone, **message}
-        body = json.dumps({"entry": [{"changes": [{"value": {"messages": [message]}}]}]}).encode()
+        # On the demo number, whose channel conftest makes from the settings (CHAT-TASK-013).
+        metadata = {"phone_number_id": settings.whatsapp_phone_number_id}
+        value = {"metadata": metadata, "messages": [message]}
+        body = json.dumps({"entry": [{"changes": [{"value": value}]}]}).encode()
         digest = hmac.new(APP_SECRET.encode(), body, hashlib.sha256).hexdigest()
         response = self.client.post(
             "/webhook/whatsapp",

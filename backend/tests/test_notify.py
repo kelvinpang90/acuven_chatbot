@@ -8,11 +8,13 @@ what happens when it fails, and what the console is told either way.
 import time
 from unittest.mock import patch
 
+import httpx
 import pytest
 
 from app.console import events
 from app.services import audit, notify, whatsapp, whatsapp_media
 from app.services.user_store import user_store
+from app.tenancy import resolve
 
 PHONE = "60123456789"
 TEXT = "您的订单 SO-1 已确认。 / Your order SO-1 is confirmed. / Pesanan SO-1 disahkan."
@@ -218,6 +220,36 @@ def test_the_clock_really_does_reach_the_send(_queue, _sent):
     payload = _sent.call_args.args[0]
     assert payload["to"] == PHONE
     assert payload["text"]["body"] == TEXT
+
+
+def test_a_push_leaves_from_the_channel_of_the_turn_that_queued_it(_queue):
+    """CHAT-TASK-013: the timer thread starts with no context, so the turn's
+    channel is noted when the clock starts and the push goes out on it -- even
+    with no turn channel around when it fires. Example credentials only."""
+    acme = resolve.ResolvedChannel(
+        id=11,
+        phone_number_id="3000000011",
+        status="active",
+        tenant_id=1,
+        tenant_slug="acme",
+        tenant_status="active",
+        app_id="1000000001",
+        business_token="demo-token-acme",
+        app_secret="demo-app-secret",
+    )
+    accepted = httpx.Response(200, json={"messages": [{"id": "wamid.out.1"}]})
+    with resolve.serving(None), patch.object(whatsapp.httpx, "post", return_value=accepted) as post:
+        notify.add(_push(delay=0.05))
+        with resolve.serving(acme):
+            timer = notify.dispatch(PHONE)[0]
+        assert resolve.turn_channel() is None
+        timer.join(timeout=5)
+
+    assert timer.is_alive() is False
+    post.assert_called_once()
+    assert post.call_args.args[0] == f"{whatsapp.GRAPH_API_BASE}/3000000011/messages"
+    assert post.call_args.kwargs["headers"]["Authorization"] == "Bearer demo-token-acme"
+    assert post.call_args.kwargs["json"]["text"]["body"] == TEXT
 
 
 def test_send_now_goes_out_with_no_clock_in_between(_sent):

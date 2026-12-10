@@ -101,6 +101,8 @@ def _of(events, kind):
 
 
 def _post_webhook(value: dict) -> None:
+    # On the demo number, whose channel conftest makes from the settings (CHAT-TASK-013).
+    value = {"metadata": {"phone_number_id": settings.whatsapp_phone_number_id}, **value}
     body = json.dumps({"entry": [{"changes": [{"value": value}]}]}).encode()
     digest = hmac.new(APP_SECRET.encode(), body, hashlib.sha256).hexdigest()
     with patch.object(settings, "whatsapp_app_secret", APP_SECRET):
