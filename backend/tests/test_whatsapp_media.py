@@ -178,24 +178,7 @@ def test_send_message_passes_a_channel_on_only_when_it_has_one():
     assert (with_.args, with_.kwargs) == ((PAYLOAD,), {"channel": ACME})
 
 
-# -- without a channel: the demo number's, from the database (until CHAT-TASK-029)
-
-
-def test_without_a_channel_the_demo_numbers_token_is_used_for_media():
-    demo = _channel("3000000033", "demo-token-from-the-database")
-    meta = _json_response({"url": DOWNLOAD_URL, "mime_type": "image/jpeg", "file_size": 10})
-    with patch.object(settings, "whatsapp_phone_number_id", demo.phone_number_id), \
-            patch.object(settings, "whatsapp_access_token", "demo-token-in-the-settings"), \
-            patch.object(resolve, "read_channel", Mock(return_value=demo)), \
-            patch.object(whatsapp_media.httpx, "get", side_effect=[meta, _binary_response(b"jpeg")]) as mock_get, \
-            patch.object(whatsapp_media.httpx, "post", return_value=_json_response({"id": "uploaded-42"})) as mock_post:
-        whatsapp_media.fetch_media(MEDIA_ID)
-        whatsapp_media.upload_media(b"%PDF-1.7", "application/pdf", "invoice.pdf")
-
-    for call in [*mock_get.call_args_list, mock_post.call_args]:
-        assert call.kwargs["headers"]["Authorization"] == f"Bearer {demo.business_token}"
-        assert "demo-token-in-the-settings" not in str(call)
-    assert mock_post.call_args.args[0] == f"{whatsapp_media.GRAPH_API_BASE}/{demo.phone_number_id}/media"
+# -- without a channel and outside a turn on one: nothing (CHAT-TASK-029) --------
 
 
 @pytest.mark.parametrize(
@@ -205,8 +188,11 @@ def test_without_a_channel_the_demo_numbers_token_is_used_for_media():
         pytest.param(lambda: whatsapp_media.upload_media(b"%PDF-1.7", "application/pdf", "a.pdf"), id="upload_media"),
     ],
 )
-def test_without_a_demo_channel_media_is_a_media_error_and_nothing_is_requested(move):
-    with patch.object(resolve, "read_channel", Mock(return_value=None)), \
+def test_without_a_channel_or_a_turn_channel_media_is_a_media_error_and_nothing_is_requested(move):
+    demo = _channel("3000000033", "demo-token-from-the-database")
+    with resolve.serving(None), \
+            patch.object(settings, "whatsapp_phone_number_id", demo.phone_number_id), \
+            patch.object(resolve, "read_channel", Mock(return_value=demo)) as read, \
             patch.object(whatsapp_media.httpx, "get") as mock_get, \
             patch.object(whatsapp_media.httpx, "post") as mock_post:
         with pytest.raises(whatsapp_media.MediaError) as refused:
@@ -214,18 +200,19 @@ def test_without_a_demo_channel_media_is_a_media_error_and_nothing_is_requested(
 
     mock_get.assert_not_called()
     mock_post.assert_not_called()
+    read.assert_not_called()
     assert isinstance(refused.value.__cause__, resolve.ChannelUnavailable)
-    assert "demo seed" in str(refused.value)
+    assert "gave none" in str(refused.value)
 
 
-def test_without_a_demo_channel_send_message_raises_it_as_it_is():
-    with patch.object(resolve, "read_channel", Mock(return_value=None)), \
-            patch.object(whatsapp_media.httpx, "post") as mock_post:
+def test_without_a_channel_or_a_turn_channel_send_message_raises_it_as_it_is():
+    with resolve.serving(None), patch.object(whatsapp_media.httpx, "post") as mock_post:
         with pytest.raises(resolve.ChannelUnavailable) as refused:
             whatsapp_media.send_message(PAYLOAD)
 
     mock_post.assert_not_called()
     assert not isinstance(refused.value, (whatsapp_media.MediaError, whatsapp.WhatsAppSendError))
+    assert "gave none" in str(refused.value)
 
 
 def test_the_settings_token_is_no_longer_read_here():

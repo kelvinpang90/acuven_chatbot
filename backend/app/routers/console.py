@@ -33,6 +33,7 @@ from app.models import (
 from app.services import audit, erp_client, handover, notify
 from app.services.audit import audit_store
 from app.services.user_store import identity, user_store
+from app.tenancy import resolve
 from app.tools import registry as tool_registry
 
 router = APIRouter(prefix="/console")
@@ -557,7 +558,8 @@ def send_demo_summary(request: DemoSummaryRequest) -> DemoSummaryResult:
         )
 
     text = summary.compose(counted, profile.language)
-    notify.send_now(profile.phone, text)
+    with resolve.serving(_inbox_channel()):
+        notify.send_now(profile.phone, text)
     return DemoSummaryResult(
         key_id=key_id,
         display_name=profile.display_name,
@@ -664,14 +666,33 @@ def reply_as_human(request: HandoverReplyRequest) -> HandoverReplyResult:
     # task 32. Requiring a phone here was a hole a cold review walked through: a
     # customer who hides their number could be silenced by the keyword path and
     # then never answered by anybody, bot or human.
-    notify.send_now(
-        profile.phone or profile.key_id, text, label=notify.HUMAN_TOOL, source=audit.HUMAN
-    )
+    with resolve.serving(_inbox_channel()):
+        notify.send_now(
+            profile.phone or profile.key_id, text, label=notify.HUMAN_TOOL, source=audit.HUMAN
+        )
     # They are still here, so the takeover does not lapse under them. Only this
     # counts: a customer typing into the silence is not evidence anybody is
     # reading it.
     handover.touch(user_store.get(key_id))
     return HandoverReplyResult(key_id=key_id, display_name=profile.display_name, text=text)
+
+
+def _inbox_channel() -> resolve.ResolvedChannel:
+    """The channel the console sends from: the one that hands over to the CRM inbox.
+
+    Until CHAT-TASK-015 puts the console in the industry demo's channel, which
+    on the demo instance is the same number (CHAT-TASK-029). Not exactly one is
+    a 503 saying why, and nothing is sent.
+    """
+    try:
+        channel = resolve.inbox_channel()
+    except resolve.ChannelUnavailable as error:
+        raise HTTPException(status_code=503, detail=f"No channel to send from: {error}") from None
+    if channel is None:
+        raise HTTPException(
+            status_code=503, detail="No channel to send from: no active channel hands over to the CRM inbox"
+        )
+    return channel
 
 
 def _known_key(key: str) -> str:

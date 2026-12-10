@@ -133,7 +133,8 @@ def _demo_channel_from_the_settings(phone_number_id):
 
     The one channel is the demo number's, its token WHATSAPP_ACCESS_TOKEN: what
     the senders used before CHAT-TASK-012, so a test that patches either setting
-    still sees its value go out.
+    still sees its value go out. It hands over to the CRM inbox, as the demo
+    seed's tenant does (CHAT-TASK-029).
     """
     if phone_number_id != settings.whatsapp_phone_number_id:
         return None
@@ -147,7 +148,13 @@ def _demo_channel_from_the_settings(phone_number_id):
         app_id="1000000001",
         business_token=settings.whatsapp_access_token,
         app_secret=settings.whatsapp_app_secret,
+        handover="crm_inbox",
     )
+
+
+def _inbox_channel_from_the_settings():
+    """`resolve.read_inbox_channel` as if the demo seed's channel were the only one: the demo number's."""
+    return _demo_channel_from_the_settings(settings.whatsapp_phone_number_id)
 
 
 def _verify_token_from_the_settings():
@@ -164,10 +171,11 @@ def _channels_from_the_settings(request):
 
     The senders and the webhook resolve their channel, and the webhook its
     verify tokens, through `app.tenancy.resolve`, which reads the database
-    (CHAT-TASK-012, CHAT-TASK-013), and a unit test has none. The same markers
-    as `_no_instance_database` keep the real reads. The caches are emptied on
-    the way in and out for every test, or a channel read under one test's
-    settings would be answered to the next for up to five seconds.
+    (CHAT-TASK-012, CHAT-TASK-013), and a unit test has none; so does the CRM
+    inbox channel the CRM's requests and the console send on (CHAT-TASK-029).
+    The same markers as `_no_instance_database` keep the real reads. The caches
+    are emptied on the way in and out for every test, or a channel read under
+    one test's settings would be answered to the next for up to five seconds.
     """
     tenancy_resolve.clear_cache()
     try:
@@ -177,10 +185,27 @@ def _channels_from_the_settings(request):
         number = settings.whatsapp_phone_number_id or EXAMPLE_PHONE_NUMBER_ID
         with patch.object(settings, "whatsapp_phone_number_id", number), \
                 patch.object(tenancy_resolve, "read_channel", _demo_channel_from_the_settings), \
+                patch.object(tenancy_resolve, "read_inbox_channel", _inbox_channel_from_the_settings), \
                 patch.object(tenancy_resolve, "read_verify_tokens", _verify_token_from_the_settings):
             yield
     finally:
         tenancy_resolve.clear_cache()
+
+
+@pytest.fixture(autouse=True)
+def _served_on_the_demo_channel(request, _channels_from_the_settings):
+    """Every unit test runs as a turn on the demo number's channel, as the sends before CHAT-TASK-029 assumed.
+
+    Since then a send given no channel, outside a turn on one, is
+    ChannelUnavailable; before, it fell back to the demo number. A test about
+    having no turn channel takes it away with `resolve.serving(None)`. Not in
+    the tests with a database, which read their channels for real.
+    """
+    if request.node.get_closest_marker("database_check") or request.node.get_closest_marker("integration"):
+        yield
+        return
+    with tenancy_resolve.serving(_demo_channel_from_the_settings(settings.whatsapp_phone_number_id)):
+        yield
 
 
 @pytest.fixture

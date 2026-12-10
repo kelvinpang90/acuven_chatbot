@@ -386,56 +386,49 @@ def test_a_wrapper_passes_a_channel_on_only_when_it_has_one(send):
     assert len(with_.args) == 1 and with_.kwargs == {"channel": ACME}
 
 
-# -- without a channel: the demo number's, from the database (until CHAT-TASK-029)
-
-
-def test_without_a_channel_the_demo_numbers_is_read_and_its_token_used():
-    demo = _channel("3000000033", "demo-token-from-the-database")
-    with patch.object(settings, "whatsapp_phone_number_id", demo.phone_number_id), \
-            patch.object(settings, "whatsapp_access_token", "demo-token-in-the-settings"), \
-            patch.object(resolve, "read_channel", Mock(return_value=demo)) as read, \
-            _ok() as mock_post:
-        whatsapp.send_text_message("60123456789", "hi")
-
-    read.assert_called_once_with(demo.phone_number_id)
-    assert mock_post.call_args.args[0] == f"{whatsapp.GRAPH_API_BASE}/{demo.phone_number_id}/messages"
-    assert mock_post.call_args.kwargs["headers"]["Authorization"] == f"Bearer {demo.business_token}"
-    assert "demo-token-in-the-settings" not in str(mock_post.call_args)
+# -- without a channel and outside a turn on one: nothing (CHAT-TASK-029) --------
+#
+# The demo number is no longer what a send given no channel falls back on.
 
 
 @pytest.mark.parametrize("send", list(SENDS.values()), ids=list(SENDS))
-def test_without_a_channel_and_no_demo_channel_nothing_is_sent_and_the_seed_is_named(send):
-    with patch.object(resolve, "read_channel", Mock(return_value=None)), _ok() as mock_post:
+def test_without_a_channel_or_a_turn_channel_nothing_is_sent_and_nothing_is_read(send):
+    with resolve.serving(None), \
+            patch.object(resolve, "read_channel") as read, \
+            patch.object(resolve, "read_inbox_channel") as inbox, \
+            _ok() as mock_post:
         with pytest.raises(whatsapp.ChannelUnavailable) as refused:
             send()
 
     mock_post.assert_not_called()
+    read.assert_not_called()
+    inbox.assert_not_called()
     assert not isinstance(refused.value, whatsapp.WhatsAppSendError)
-    assert "demo seed" in str(refused.value)
-    assert "WHATSAPP_PHONE_NUMBER_ID" in str(refused.value)
+    assert "gave none" in str(refused.value)
 
 
-def test_without_a_channel_a_database_that_cannot_be_read_is_raised_as_it_is():
-    failure = resolve.ChannelUnavailable("cannot read the channel")
-    with patch.object(resolve, "read_channel", Mock(side_effect=failure)), _ok() as mock_post:
-        with pytest.raises(resolve.ChannelUnavailable) as refused:
+def test_the_demo_number_is_not_fallen_back_on():
+    demo = _channel("3000000033", "demo-token-from-the-database")
+    with resolve.serving(None), \
+            patch.object(settings, "whatsapp_phone_number_id", demo.phone_number_id), \
+            patch.object(resolve, "read_channel", Mock(return_value=demo)), \
+            _ok() as mock_post:
+        with pytest.raises(whatsapp.ChannelUnavailable):
             whatsapp.send_text_message("60123456789", "hi")
 
-    assert refused.value is failure
     mock_post.assert_not_called()
 
 
 def test_a_typing_indicator_without_a_channel_to_send_on_is_logged_and_swallowed(caplog):
-    with patch.object(resolve, "read_channel", Mock(return_value=None)), _ok() as mock_post:
+    with resolve.serving(None), _ok() as mock_post:
         assert whatsapp.send_typing_indicator("wamid.abc") is None
 
     mock_post.assert_not_called()
     assert any(record.levelno == logging.WARNING and "wamid.abc" in record.getMessage() for record in caplog.records)
 
 
-def test_the_settings_token_is_no_longer_read_here():
+def test_the_settings_number_and_token_are_no_longer_read_here():
     source = Path(whatsapp.__file__).read_text(encoding="utf-8")
 
     assert "whatsapp_access_token" not in source
-    # Only to find the demo number's channel without one.
-    assert source.count("settings.whatsapp_phone_number_id") == 1
+    assert "whatsapp_phone_number_id" not in source
