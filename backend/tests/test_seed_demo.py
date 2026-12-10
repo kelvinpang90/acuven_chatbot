@@ -125,6 +125,7 @@ def test_the_module_runs_no_sql_of_its_own():
 
 
 def test_only_the_cli_uses_the_demo_seed():
+    """The command line runs it; CHAT-028's bots registry may read its SLUG, inside a function."""
     imports = re.compile(
         r"^\s*(from\s+app\.tenancy\s+import\s.*\bseed_demo\b|(from|import)\s+app\.tenancy\.seed_demo\b)",
         re.MULTILINE,
@@ -134,7 +135,8 @@ def test_only_the_cli_uses_the_demo_seed():
         for path in (BACKEND / "app").rglob("*.py")
         if imports.search(path.read_text(encoding="utf-8"))
     ]
-    assert users == ["app/tenancy/cli.py"]
+    assert "app/tenancy/cli.py" in users
+    assert set(users) <= {"app/tenancy/cli.py", "app/bots/registry.py"}
 
 
 # --- against the migrated database

@@ -312,14 +312,13 @@ tasks:
       backend/app/tools/registry.py 不再在导入时按机器人建工具表，改为按传入的机器人配置当场解析；生产实例上的工具目录只有转人工工具（DESIGN 第 4 节说生产实例不注册工具，指的是仅 Demo 的那些；转人工按第 8.1 节两个实例都要）。
       现有的 get_bot 与 list_bots 保留原签名作为过渡，含义改成行业演示租户（CHAT-TASK-011 定义的 slug）的机器人；
       按渠道找租户再找机器人由 013 及之后的任务接上，那时再改调用方。
-      登记为 blocked，满足两个前置条件后由运营者的 PR 改成 ready：一是运营者已在 Demo 部署配好 CHATBOT_SECRETS_KEY 并重建容器，
-      并已在 Demo 容器里跑过 CHAT-TASK-011 的 demo seed、核对过库里的数据（否则本任务部署后 Demo 实例会因没有行业演示租户而拒绝启动）；
-      二是会话已让 CI 的部署演练（deploy/rehearse.sh）在迁移之后用一次性容器跑 demo seed（否则演练里的应用同样拒绝启动，integration 必红）。
+      两个前置条件已于 2026-12-10 满足（登记时为 blocked）：Demo 部署已配好 CHATBOT_SECRETS_KEY，Demo 库里已由 CHAT-TASK-011 的 demo seed 生成行业演示租户并核对过；
+      CI 的部署演练（deploy/rehearse.sh）已在迁移之后用一次性容器跑 demo seed。
       导入机器人时就核对工具名（CHAT-TASK-027 留给 011 的那一项）不在本任务：改服务层会牵动它已有的测试，
       本任务只在启动时与调用工具时核对，导入时的核对另行登记。
       明确不碰：服务层；数据库结构、迁移与模型；vault；渠道解析与发送（012）；回调、导演台、网页聊天、种子脚本等调用 get_bot 与 list_bots 的地方（签名不变，不改它们）；
       导演台的工具总开关（保持现有行为）；部署配置；机器人的 JSON 文件。
-    status: blocked
+    status: ready
     depends_on:
       - CHAT-TASK-011
     acceptance_criteria:
@@ -327,7 +326,7 @@ tasks:
       - bots 注册表按租户提供两项读取：某租户全部 active 机器人（按 bot_key 排序）与某租户按 bot_key 取一个 active 机器人（不存在或不是 active 时为空）；结果从库里 config 列还原成 BotConfig；同一租户的结果缓存不超过 5 秒，并提供清缓存的函数供测试用。get_bot 与 list_bots 签名不变，读行业演示租户，它的 slug 用 CHAT-TASK-011 在 seed_demo 里定义的常量，在函数里导入（seed_demo 经服务层导入了本模块，顶层导入会循环）；production 实例上它们返回空且不查库
       - 工具注册表：导入时不再读任何机器人。模块级的 CATALOGUE 字典保留、内容不变（seed_console 等仍按名字取工具）；另加一个按实例取值的工具目录函数，参数是实例名：demo 时就是 CATALOGUE，production 时只有 tools/human.py 的转人工工具（DESIGN 8.1：顾客要人工在两个实例上都经它进入），其余工具都是仅 Demo 的。get_tools 改为接收机器人配置（BotConfig）而不是机器人编号，实例取运行时的 settings.chatbot_env（进程里启动后不变）；工具总开关关闭时仍返回空；声明的工具不在目录里时报错。另提供一个核对函数，参数是机器人配置与实例名，有不在该实例目录里的工具时报错，列出未知的与已知的工具名。llm 的调用处，与 test_llm.py、test_realestate_flow.py、test_console_tool_switch.py、test_food_ordering.py 里按编号调用 get_tools 的地方随之改，只改调用形式，不改断言的意思；test_registry.py 里关于 get_tools 与内部解析函数的测试按新接口改写，意思保留（原来「未知的机器人返回空」改为「未知的工具名报错」）
       - 应用启动（lifespan，在已有的实例与库核对之后）用 create_app 时取到的实例名（不是启动那一刻的 settings，测试会在建好应用之后把 settings 换回去）直接读库（不经 5 秒缓存）读出所有租户的 active 机器人，逐个用上面的核对函数核对，有未知的拒绝启动并指出租户与机器人；Demo 实例上没有行业演示租户或它没有 active 机器人时同样拒绝启动，错误信息写明要先运行 demo seed。只导入 app.main 不会因此读库。机器人只按自己的状态过滤，不看租户的状态（租户与渠道的状态在运行时怎么生效由 013 定）
-      - 注册表读库只经一个模块级的读取函数（按租户读、读全部租户都经它），启动核对也只经注册表的函数读，不另写查询。单元测试不连库：backend/tests/conftest.py 在模块导入时（早于收集测试文件，因为 test_erp_tools.py、test_crm_tools.py、test_local_tools.py、test_crm_handback.py 在模块顶层就调用 get_bot）把这个读取函数换成读 backend/app/bots/data 下 JSON 的版本，按行业演示租户读时给出这些机器人，读全部租户时只在传入的实例名是 demo 时给出它们、production 时什么都不给（所以 production 的应用在单元测试里照样能启动）；标 integration 与 database_check 的测试由一个自动的 fixture 在测试期间换回真的读取函数，换进换出时都清掉注册表的缓存并丢掉已建的运行时引擎（收集阶段已用 JSON 填过缓存）。除上一条说的调用形式外，现有单元测试一条不改照样通过。test_instance.py 里在刚迁移好的 Demo 库上启动应用的 integration 测试，改为先用 CHAT-TASK-011 的 seed 函数生成行业演示租户再启动，另加一条没有它时拒绝启动的测试；真库上的读取、缓存、状态过滤、工具名不对时拒绝启动标 integration，写在 test_registry.py 里
+      - 注册表读库只经一个模块级的读取函数（按租户读、读全部租户都经它），启动核对也只经注册表的函数读，不另写查询。读取函数的参数只有租户 slug（读全部租户时是实例名），自己经上面 db.py 的运行时引擎取连接，调用方不传连接；按租户读返回该租户 active 机器人的 BotConfig 列表（按 bot_key 排序），读全部租户返回租户 slug 到这种列表的字典（没有 active 机器人的租户不出现）；查询用 app.tenancy.models 的表自己写，不导入 app.tenancy.service 与 vault（test_tenancy_service.py、test_tenancy_vault.py 的源码扫描守卫只许 cli 与 seed_demo 导入它们，这两个文件不在本任务路径里）；行业演示租户的 slug 在函数里从 app.tenancy.seed_demo 导入 SLUG（test_seed_demo.py 的守卫已允许 app/bots/registry.py 这样导入）。单元测试不连库：backend/tests/conftest.py 在模块导入时（早于收集测试文件，因为 test_erp_tools.py、test_crm_tools.py、test_local_tools.py、test_crm_handback.py 在模块顶层就调用 get_bot）把这个读取函数换成读 backend/app/bots/data 下 JSON 的版本，按行业演示租户读时给出这些机器人，读全部租户时只在传入的实例名是 demo 时给出它们、production 时什么都不给（所以 production 的应用在单元测试里照样能启动）；标 integration 与 database_check 的测试由一个自动的 fixture 在测试期间换回真的读取函数，换进换出时都清掉注册表的缓存并丢掉已建的运行时引擎（收集阶段已用 JSON 填过缓存）。除上一条说的调用形式外，现有单元测试一条不改照样通过。test_instance.py 里在刚迁移好的 Demo 库上启动应用的 integration 测试，改为先用 CHAT-TASK-011 的 seed 函数生成行业演示租户再启动（seed 从 settings 读主密钥与四项 whatsapp 设置：从 tests/test_seed_demo.py 导入 _configured 与 ACTOR、APP_ID、APP_NAME、WABA_ID、NUMBER 这些常量来用，只导入不改，不自己编假凭据——赋给 access_token 一类名字、20 字符以上的引号字符串会被控制面的凭据扫描拦下，run 因此失败），另加一条没有它时拒绝启动的测试；真库上的读取、缓存、状态过滤、工具名不对时拒绝启动标 integration，写在 test_registry.py 里
       - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移、模型、vault 与机器人的 JSON；不装依赖
       - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
     allowed_change_paths:
