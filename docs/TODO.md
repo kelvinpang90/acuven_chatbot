@@ -192,10 +192,11 @@
   - **028 上线之后，改机器人的 JSON 不会自己生效**：Demo 从库里读机器人，合并改 JSON 的 PR、部署变绿之后，要在 Demo 容器里再跑一次 `demo seed`（它只替换有改动的机器人）。CI 看不出这个差别。
   - **待登记**：导入机器人时就核对工具名（027 留给 011 的那一项）。028 只在启动时与调用时核对；放进服务层会牵动 027 已有的测试（那里导入的机器人声明了不存在的工具），另登一个小任务。
     在那之前，用运营命令导入声明了未知工具的机器人，下次重启时应用会拒绝启动。
-- [ ] **CHAT-012 渠道解析，发送与取媒体按渠道凭据**（Worker，2026-12-09 登记为 blocked）
+- [x] **CHAT-012 渠道解析，发送与取媒体按渠道凭据**（Worker，2026-12-09 登记为 blocked）
   - 028 合并部署后由运营者的 PR 改成 ready（另一个前置条件「主密钥已另外备份」2026-12-10 已满足，见上面 011 的记录）。发送不再读 `WHATSAPP_ACCESS_TOKEN`，改读库里 demo 号渠道的业务令牌，从那时起主密钥丢了 Demo 就发不出消息；该环境变量在 013 之后才删。
   - **2026-12-10 改成 ready**：按当时的 master（028 已上线）重跑设计预审 READY、无发现；冷审 7 条（3×P2 跑出来的）都补进了条目：CI 里号码编号为空时假渠道用示例值、每个测试前后清 resolve 的缓存、令牌字段叫 business_token、resolve 不导入 service 与 seed_demo、真库测试改 settings 的 mysql_url、db.InstanceError 也算读库失败、断言 ChannelUnavailable 时没有发出请求、test_crm_send.py 的辅助函数不改签名；014 的 slug 改经 registry 的 demo_tenant() 取。
   - **012 上线之后**：① 用真手机核对一次——给 demo 号发一条看到回复，再从 CRM 回一条（CI 与部署演练都不发消息，验不到解密出的令牌真能发出）。② 发送改读库里的令牌，`.env` 里的 `WHATSAPP_ACCESS_TOKEN` 换了也不会跟着变，要另外用 `channel set-business-token` 改库里那份。
+  - **2026-12-10 已上线并核对**：Worker 的 PR #53 合并（`f78bda3`），自动收尾 #54。部署变绿，`/health` 报出该提交，`/api/bots` 200，`/webhook/whatsapp` 403，后端日志近 70 分钟没有 ChannelUnavailable 与报错。Kelvin 用真手机核对：给 demo 号发消息收到回复、从 CRM 回复手机收到，收发都正常——库里解密出的令牌能发出。
 - [ ] **CHAT-013 回调按号码找渠道并按其 App 验签**（Worker，2026-12-10 登记为 blocked；设计草案 CHAT-013 的前一半）
   - 012 合并部署后由运营者的 PR 改成 ready。
   - 登记时定的做法：渠道在一轮对话里不靠每个函数传参，而是放进 resolve 的「本轮渠道」（上下文变量，与 outbox、notify 已有的按轮上下文同一做法）；
