@@ -78,18 +78,25 @@ class WhatsAppSendError(RuntimeError):
 
 
 def sending_channel(channel: ResolvedChannel | None) -> ResolvedChannel:
-    """`channel`, or when none was given the demo number's (DESIGN.md section 5.2 point 4).
+    """The channel to send on (DESIGN.md section 5.2 points 1 and 4).
 
-    The fallback is a stopgap for the callers that do not yet know which
-    channel they answer on: the one whose phone_number_id is
-    WHATSAPP_PHONE_NUMBER_ID, read from the database like any other. Never the
-    settings' own token -- a demo number with no channel is ChannelUnavailable.
-    Resolved before any request is made, so that error always means nothing
-    was sent. CHAT-TASK-013 passes the turn's channel; CHAT-TASK-029 removes
-    the fallback.
+    In this order: `channel` when one was given; else the channel the turn in
+    progress serves (`resolve.turn_channel`, CHAT-TASK-013), which is how a
+    reply, and a file a tool uploads, go out on the number the message came in
+    on without every caller passing it along; else the demo number's.
+
+    The last is a stopgap for the callers that do not yet know which channel
+    they answer on: the one whose phone_number_id is WHATSAPP_PHONE_NUMBER_ID,
+    read from the database like any other. Never the settings' own token -- a
+    demo number with no channel is ChannelUnavailable. Resolved before any
+    request is made, so that error always means nothing was sent.
+    CHAT-TASK-029 removes it.
     """
     if channel is not None:
         return channel
+    serving = resolve.turn_channel()
+    if serving is not None:
+        return serving
     found = resolve.find_channel(settings.whatsapp_phone_number_id)
     if found is None:
         raise ChannelUnavailable(

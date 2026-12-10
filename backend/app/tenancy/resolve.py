@@ -8,8 +8,15 @@ with the vault, and keeps the answer -- "no such number" included -- for at
 most `CACHE_SECONDS`, so a token changed through the tenant services is used
 within that long without a restart.
 
-The statuses are carried as they are and decide nothing here: how a disabled
-channel or a suspended tenant takes effect is CHAT-TASK-013's.
+The statuses are carried as they are and decide nothing here: the webhook
+treats a channel that is not active, or whose tenant is not, as no channel
+(CHAT-TASK-013).
+
+The channel a turn serves (CHAT-TASK-013, DESIGN.md section 5.2 point 1): the
+webhook runs each inbound message inside `serving(channel)`, and a sender given
+no channel uses `turn_channel()` -- per turn, a context variable, the way the
+outbox and notify keep theirs. `verify_tokens` is every Meta App's verify
+token, for the webhook's subscription check; it is not on the channel.
 
 A read that fails, or a credential that cannot be opened, raises
 ChannelUnavailable and is not remembered: a database that cannot be read is not
@@ -19,6 +26,9 @@ database's URL.
 from __future__ import annotations
 
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 
 import sqlalchemy as sa
@@ -59,12 +69,13 @@ class ResolvedChannel:
     app_secret: str = field(repr=False)
 
 
-def _opened(data: bytes, table: str, column: str, phone_number_id: str) -> str:
+def _opened(data: bytes, table: str, column: str, owner: str) -> str:
+    """The plaintext of one credential; `owner` names its row for the error, as "the channel '...'"."""
     try:
         return vault.decrypt(data, table=table, column=column).plaintext
     except vault.VaultError as error:
         raise ChannelUnavailable(
-            f"cannot open {table}.{column} of the channel {phone_number_id!r} ({type(error).__name__})"
+            f"cannot open {table}.{column} of {owner} ({type(error).__name__})"
         ) from error
 
 
@@ -95,6 +106,7 @@ def read_channel(phone_number_id: str) -> ResolvedChannel | None:
         ) from error
     if row is None:
         return None
+    owner = f"the channel {phone_number_id!r}"
     return ResolvedChannel(
         id=row.id,
         phone_number_id=row.phone_number_id,
@@ -103,24 +115,46 @@ def read_channel(phone_number_id: str) -> ResolvedChannel | None:
         tenant_slug=row.slug,
         tenant_status=row.tenant_status,
         app_id=row.app_id,
-        business_token=_opened(row.business_token_enc, "channel", "business_token_enc", phone_number_id),
-        app_secret=_opened(row.app_secret_enc, "meta_app", "app_secret_enc", phone_number_id),
+        business_token=_opened(row.business_token_enc, "channel", "business_token_enc", owner),
+        app_secret=_opened(row.app_secret_enc, "meta_app", "app_secret_enc", owner),
+    )
+
+
+def read_verify_tokens() -> tuple[str, ...]:
+    """Every Meta App's verify token, read now, in the order the apps were added."""
+    query = sa.select(MetaApp.app_id, MetaApp.verify_token_enc).order_by(MetaApp.id)
+    try:
+        with tenancy_db.runtime_engine().connect() as connection:
+            rows = connection.execute(query).all()
+    except (tenancy_db.InstanceError, sa.exc.SQLAlchemyError) as error:
+        raise ChannelUnavailable(
+            f"cannot read the Meta Apps from the database ({type(error).__name__})"
+        ) from error
+    return tuple(
+        _opened(row.verify_token_enc, "meta_app", "verify_token_enc", f"the Meta App {row.app_id!r}")
+        for row in rows
     )
 
 
 # A phone_number_id -> when its channel was read (time.monotonic) and what it was.
 _cache: dict[str, tuple[float, ResolvedChannel | None]] = {}
+# When the verify tokens were read, and what they were; None until they are.
+_verify_tokens_cache: tuple[float, tuple[str, ...]] | None = None
 
 
 def clear_cache() -> None:
-    """Forget every channel, so the next lookup reads it again (for tests)."""
+    """Forget every channel and the verify tokens, so the next lookup reads them again (for tests)."""
+    global _verify_tokens_cache
     _cache.clear()
+    _verify_tokens_cache = None
 
 
 def find_channel(phone_number_id: str) -> ResolvedChannel | None:
     """The channel with `phone_number_id`, read at most `CACHE_SECONDS` ago; None when none has it.
 
-    An empty phone_number_id is no channel's, and is not looked up.
+    An empty phone_number_id is no channel's, and is not looked up. Writing an
+    answer also drops every expired one, so numbers nobody has, asked for once
+    each, do not pile up.
     """
     if not phone_number_id:
         return None
@@ -128,5 +162,42 @@ def find_channel(phone_number_id: str) -> ResolvedChannel | None:
     cached = _cache.get(phone_number_id)
     if cached is None or now - cached[0] >= CACHE_SECONDS:
         cached = (now, read_channel(phone_number_id))
+        # Copied first: the senders and the webhook call this from several threads.
+        for number, (read_at, _) in list(_cache.items()):
+            if now - read_at >= CACHE_SECONDS:
+                _cache.pop(number, None)
         _cache[phone_number_id] = cached
     return cached[1]
+
+
+def verify_tokens() -> tuple[str, ...]:
+    """Every Meta App's verify token, read at most `CACHE_SECONDS` ago."""
+    global _verify_tokens_cache
+    now = time.monotonic()
+    cached = _verify_tokens_cache
+    if cached is None or now - cached[0] >= CACHE_SECONDS:
+        cached = (now, read_verify_tokens())
+        _verify_tokens_cache = cached
+    return cached[1]
+
+
+# The channel the turn in progress serves; None outside one.
+_turn_channel: ContextVar[ResolvedChannel | None] = ContextVar("tenancy_turn_channel", default=None)
+
+
+@contextmanager
+def serving(channel: ResolvedChannel | None) -> Iterator[ResolvedChannel | None]:
+    """Run the block as a turn on `channel`; None means no turn channel inside it.
+
+    What was set before is back on the way out, however the block ends.
+    """
+    token = _turn_channel.set(channel)
+    try:
+        yield channel
+    finally:
+        _turn_channel.reset(token)
+
+
+def turn_channel() -> ResolvedChannel | None:
+    """The channel the turn in progress serves, or None outside one."""
+    return _turn_channel.get()

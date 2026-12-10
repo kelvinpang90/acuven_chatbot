@@ -27,6 +27,7 @@ from typing import NamedTuple
 from app.console import events
 from app.services import audit, crm_events, handover, whatsapp, whatsapp_media
 from app.services.user_store import identity, user_store
+from app.tenancy import resolve
 
 logger = logging.getLogger(__name__)
 
@@ -132,6 +133,10 @@ def dispatch(to: str) -> list[threading.Timer]:
     anything that happens afterwards: a customer who writes again only widens the
     window, so the worst this can do is send a template where a free-form message
     would have been allowed, which still arrives.
+
+    The channel is taken the same way: the turn's (`resolve.turn_channel`),
+    noted now, because the timer thread starts with no context of its own and
+    the push has to leave from the number the customer wrote to (CHAT-TASK-013).
     """
     pending = _pending.get()
     if not pending:
@@ -139,14 +144,23 @@ def dispatch(to: str) -> list[threading.Timer]:
     _pending.set([])
 
     window_opened_at = time.time()
+    channel = resolve.turn_channel()
     timers = []
     for push in pending:
-        timer = threading.Timer(push.delay_seconds, _send, args=(to, push, window_opened_at))
+        timer = threading.Timer(
+            push.delay_seconds, _send_serving, args=(channel, to, push, window_opened_at)
+        )
         # So a shutdown is not held open by a follow-up nobody is waiting for.
         timer.daemon = True
         timer.start()
         timers.append(timer)
     return timers
+
+
+def _send_serving(channel: resolve.ResolvedChannel | None, to: str, push: Push, window_opened_at: float) -> None:
+    """`_send`, on the timer thread, as a turn on the channel the push was queued on."""
+    with resolve.serving(channel):
+        _send(to, push, window_opened_at)
 
 
 def send_now(to: str, text: str, *, label: str = PUSH_TOOL, source: str = audit.TEXT) -> None:
