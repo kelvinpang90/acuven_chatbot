@@ -4,6 +4,8 @@ DESIGN.md section 5.4 and R-8.1: `python -m app.tenancy.cli <group> <command>`.
 Each operation of the tenant services (CHAT-009, CHAT-027) is one command here,
 and a few read-only ones look at what is configured. The onboarding script
 (024) and the workbench's operator commands add their subcommands to this one.
+`demo seed` (CHAT-011) is not one operation but several: it writes the Demo
+instance's own tenant through `app.tenancy.seed_demo`, and takes --actor itself.
 
 This module keeps no rules of its own and runs no SQL: it parses the arguments,
 reads the credentials and files, calls the service layer in one transaction,
@@ -37,7 +39,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
-from app.tenancy import db, service, vault
+from app.tenancy import db, seed_demo, service, vault
 
 PROG = "python -m app.tenancy.cli"
 FEATURE = "the operator commands"
@@ -59,6 +61,7 @@ GROUPS = {
     "bot": "a tenant's bots",
     "channel": "a tenant's WhatsApp channels",
     "credentials": "the encrypted credentials: re-encrypting and checking them",
+    "demo": "the Demo instance's own industry demo tenant",
 }
 
 
@@ -396,6 +399,45 @@ def _nothing(parser: argparse.ArgumentParser) -> None:
     pass
 
 
+# --- the demo tenant
+
+
+def _demo_seed_arguments(parser: argparse.ArgumentParser) -> None:
+    # Not a service operation, so build_parser adds no --actor: it is added here.
+    parser.add_argument("--actor", required=True, help="who is making this change, as config_change records it")
+    _app_id(parser)
+    parser.add_argument("--app-name", default=None, help="the Meta App's name; needed only to create it")
+    parser.add_argument(
+        "--waba-id", default=None, help="the demo number's WhatsApp Business Account id; needed only to create its channel"
+    )
+    parser.add_argument(
+        "--display-number", default=None,
+        help="the demo number as customers see it, country code first; needed only to create its channel",
+    )
+
+
+def _seeded_line(done: seed_demo.Done) -> str:
+    return {
+        seed_demo.CREATED: f"created {done.what} (id {done.id}); recorded in config_change",
+        seed_demo.KEPT: f"already there, left as it was: {done.what} (id {done.id}); nothing recorded",
+        seed_demo.IMPORTED: f"imported {done.what} (id {done.id}); recorded in config_change",
+        seed_demo.REPLACED: f"replaced {done.what} (id {done.id}); recorded in config_change",
+        seed_demo.UNCHANGED: f"nothing changed: {done.what} as its file says already (id {done.id}); nothing recorded",
+    }[done.state]
+
+
+def _demo_seed(connection: Connection, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
+    seeded = seed_demo.seed(
+        connection,
+        actor=args.actor,
+        app_id=args.app_id,
+        app_name=args.app_name,
+        waba_id=args.waba_id,
+        display_number=args.display_number,
+    )
+    return Result([_seeded_line(done) for done in (seeded.tenant, seeded.meta_app, seeded.channel, *seeded.bots)])
+
+
 COMMANDS: list[Command] = [
     # tenant
     _write(
@@ -593,6 +635,18 @@ COMMANDS: list[Command] = [
         "credentials", "check",
         "count, for each encrypted column, the rows each key opens; exits 1 unless the current key opens all",
         _nothing, _check_credentials,
+    ),
+    # demo
+    Command(
+        "demo", "seed",
+        f"create the {seed_demo.SLUG!r} demo tenant with its Meta App, the demo number's channel and the "
+        "industry bots, or import the bots again into the one already there",
+        _demo_seed_arguments, _demo_seed,
+        description=(
+            f"The credentials and the phone_number_id are this process's {seed_demo.APP_SECRET_VAR}, "
+            f"{seed_demo.VERIFY_TOKEN_VAR}, {seed_demo.ACCESS_TOKEN_VAR} and {seed_demo.PHONE_NUMBER_ID_VAR}; "
+            "a tenant, Meta App or channel already there is left as it is."
+        ),
     ),
 ]
 
