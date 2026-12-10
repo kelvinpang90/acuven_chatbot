@@ -20,9 +20,13 @@
 #
 # Not shown here: a migration that fails halfway through its statements (both
 # images carry the same migrations, so step 3's failure is the instance check
-# refusing before any of them runs); and what only the real deploy has -- the
-# SSH action ending the remote script at the failed line, the host's own compose
-# version, and the real database account's privileges.
+# refusing before any of them runs); a database with no industry demo tenant
+# (this always seeds one, so the deploy cannot see that the host's database
+# lacks it: from CHAT-028 on, a Demo database rebuilt without `demo seed` passes
+# CI, and the switch then replaces the running backend with one that refuses to
+# start); and what only the real deploy has -- the SSH action ending the remote
+# script at the failed line, the host's own compose version, and the real
+# database account's privileges.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -155,7 +159,7 @@ docker run --rm --network data_net --env-file backend/.env "$OLD_IMAGE" \
   --app-name "Rehearsal App" --waba-id 100000000000003 --display-number "+60 10-000 0000" \
   || fail "demo seed did not write the industry demo tenant"
 bots="$(ls "$REPO"/backend/app/bots/data/*.json | wc -l)"
-[ "$(sql "SELECT COUNT(*) FROM bot b JOIN tenant t ON t.id = b.tenant_id WHERE t.slug = 'industry-demo' AND b.status = 'active'")" = "$bots" ] \
+[ "$(sql "SELECT COUNT(*) FROM bot b JOIN tenant t ON t.id = b.tenant_id WHERE t.slug = 'industry-demo' AND b.status = 'active'")" -eq "$bots" ] \
   || fail "the industry demo tenant does not have the $bots bots of backend/app/bots/data"
 compose up -d
 wait_until_serving old
