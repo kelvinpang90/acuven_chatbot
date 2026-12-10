@@ -25,6 +25,12 @@ INSTANCE_TABLE = ChatbotInstance.__tablename__
 # How long the startup check waits for each answer: two small reads on the same
 # docker network.
 CHECK_READ_TIMEOUT_SECONDS = 5.0
+# The same bound for the app's own reads while it serves (CHAT-TASK-028): a bot
+# looked up for a customer's message, never anything that may rightly take long.
+RUNTIME_READ_TIMEOUT_SECONDS = 5.0
+
+# The running app's engine, built on first use; see `runtime_engine`.
+_runtime_engine: Engine | None = None
 
 
 class InstanceError(RuntimeError):
@@ -95,6 +101,32 @@ def engine_from_url(
     return sa.create_engine(
         "mysql+pymysql://", connect_args=kwargs, poolclass=NullPool, hide_parameters=True
     )
+
+
+def runtime_engine() -> Engine:
+    """The engine the running app reads its tenants' rows through, built once.
+
+    Built from MYSQL_URL on the first call and kept; a build that fails (no URL,
+    an unusable one) is not kept, so the next call tries again. Settings are
+    read here rather than at import: the migrations import this module, and
+    have no app settings to give it.
+    """
+    global _runtime_engine
+    if _runtime_engine is None:
+        from app.config import settings
+
+        _runtime_engine = engine_from_url(
+            settings.mysql_url, feature="the tenants' bots", read_timeout=RUNTIME_READ_TIMEOUT_SECONDS
+        )
+    return _runtime_engine
+
+
+def drop_runtime_engine() -> None:
+    """Forget the runtime engine, so the next `runtime_engine` builds it anew (for tests)."""
+    global _runtime_engine
+    if _runtime_engine is not None:
+        _runtime_engine.dispose()
+    _runtime_engine = None
 
 
 def has_instance_table(connection: Connection) -> bool:

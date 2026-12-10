@@ -11,6 +11,7 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
+from app.bots.registry import get_bot
 from app.config import settings
 from app.console import events
 from app.main import app
@@ -57,7 +58,7 @@ def test_tools_are_attached_until_someone_says_otherwise(client):
 
     assert response.status_code == 200
     assert response.json() == {"enabled": True}
-    assert tool_registry.get_tools("retail")
+    assert tool_registry.get_tools(get_bot("retail"))
 
 
 def test_switching_off_empties_every_bot_and_switching_back_restores_it(client):
@@ -65,14 +66,14 @@ def test_switching_off_empties_every_bot_and_switching_back_restores_it(client):
 
     # Not "retail has fewer tools": none of them has any, which is what puts the
     # bot on the no-tools path it has had since task 2.
-    assert tool_registry.get_tools("retail") == []
-    assert tool_registry.get_tools("hotel") == []
+    assert tool_registry.get_tools(get_bot("retail")) == []
+    assert tool_registry.get_tools(get_bot("hotel")) == []
     assert client.get("/console/tools", headers={"X-Console-Token": TOKEN}).json() == {
         "enabled": False
     }
 
     assert _flip(client, True).json() == {"enabled": True}
-    assert tool_registry.get_tools("retail")
+    assert tool_registry.get_tools(get_bot("retail"))
 
 
 def test_the_console_feed_shows_the_switch_being_thrown(client):
@@ -99,4 +100,4 @@ def test_the_switch_is_behind_the_console_token(client):
     assert client.post("/console/tools", json={"enabled": False}).status_code == 401
     assert client.get("/console/tools").status_code == 401
     # The refused request changed nothing.
-    assert tool_registry.get_tools("retail")
+    assert tool_registry.get_tools(get_bot("retail"))

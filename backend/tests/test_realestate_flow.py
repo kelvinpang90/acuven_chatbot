@@ -624,6 +624,7 @@ def test_on_the_web_chat_a_booking_is_still_made_without_a_phone(listing_on_the_
 
 
 def test_the_property_bot_can_book_from_the_chat():
+    from app.bots.registry import get_bot
     from app.tools import registry
 
-    assert "book_property_viewing" in [t.name for t in registry.get_tools("realestate")]
+    assert "book_property_viewing" in [t.name for t in registry.get_tools(get_bot("realestate"))]

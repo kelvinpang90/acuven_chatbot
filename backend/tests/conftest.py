@@ -12,6 +12,7 @@ Opt-in rather than autouse on purpose: a fixture that quietly handed every test
 a logged-in client would only move the problem, and a test that wants the
 no-credentials path (there is one) has to be able to ask for it.
 """
+import json
 import os
 from unittest.mock import patch
 
@@ -22,6 +23,7 @@ import pytest
 # read once at import and `app.main` decides its routes from it.
 os.environ["CHATBOT_ENV"] = "demo"
 
+from app.bots import registry as bots_registry  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.console import events  # noqa: E402
 from app.services import audit, crm_client, doc_store, erp_client, notify, outbox  # noqa: E402
@@ -31,6 +33,43 @@ from app.tenancy import db as tenancy_db  # noqa: E402
 from app.verticals import db as verticals_db  # noqa: E402
 from app.verticals.hotel import models as hotel_models  # noqa: E402
 from app.verticals.saas import models as saas_models  # noqa: E402
+
+# The bots registry reads the database (CHAT-TASK-028), and a unit test has none.
+# Swapped here, at import, rather than in a fixture: several test modules call
+# `get_bot` at their top level, which runs while the files are being collected,
+# before any fixture. The tests that have a database put the real one back
+# (`_bots_from_the_database`).
+_READ_BOTS_FROM_THE_DATABASE = bots_registry.read_bots
+
+
+def _read_bots_from_the_files(slug=None, *, env=None):
+    """`read_bots` as if the demo seed had imported `bots/data/*.json` and nothing else.
+
+    The industry demo tenant has those bots, and no other tenant has any; read
+    for every tenant, only the demo instance has it, so production starts with
+    no bots at all.
+    """
+    if (slug is None) == (env is None):
+        raise TypeError("read_bots takes a tenant's slug or an instance, not both or neither")
+    bots = sorted(
+        (
+            bots_registry.BotConfig(**json.loads(path.read_text(encoding="utf-8")))
+            for path in bots_registry.DATA_DIR.glob("*.json")
+        ),
+        key=lambda bot: bot.id,
+    )
+    demo = bots_registry.demo_tenant()
+    if slug is not None:
+        return bots if slug == demo else []
+    return {demo: bots} if env == "demo" else {}
+
+
+bots_registry.read_bots = _read_bots_from_the_files
+
+
+def _forget_bots():
+    bots_registry.clear_cache()
+    tenancy_db.drop_runtime_engine()
 
 
 def pytest_configure(config):
@@ -61,6 +100,26 @@ def _no_instance_database(request):
         return
     with patch.object(tenancy_db, "check_database"):
         yield
+
+
+@pytest.fixture(autouse=True)
+def _bots_from_the_database(request):
+    """The real `read_bots` in the tests that have a database, the files' everywhere else.
+
+    The same markers as `_no_instance_database`. On the way in and out the
+    registry's cache is emptied, since collection filled it from the files, and
+    the runtime engine is dropped, since it was built for whichever MYSQL_URL
+    the test before had.
+    """
+    if not (request.node.get_closest_marker("database_check") or request.node.get_closest_marker("integration")):
+        yield
+        return
+    _forget_bots()
+    try:
+        with patch.object(bots_registry, "read_bots", _READ_BOTS_FROM_THE_DATABASE):
+            yield
+    finally:
+        _forget_bots()
 
 
 @pytest.fixture

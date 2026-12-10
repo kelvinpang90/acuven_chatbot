@@ -593,7 +593,7 @@ def get_reply(
     # is what stops it being refused as somebody else's business.
     system = build_system_blocks(bot, customer, has_document=document is not None)
     messages = _as_messages(history, image, document)
-    tools = get_tools(bot.id)
+    tools = get_tools(bot)
     # The switch is thrown: this bot has a tool belt in its config and none of it
     # on this turn. Said in the volatile block, never the cached one -- it is
     # true of this turn only, and caching it would carry "you have no tools" into
