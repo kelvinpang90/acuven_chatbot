@@ -319,7 +319,7 @@ tasks:
       本任务只在启动时与调用工具时核对，导入时的核对另行登记。
       明确不碰：服务层；数据库结构、迁移与模型；vault；渠道解析与发送（012）；回调、导演台、网页聊天、种子脚本等调用 get_bot 与 list_bots 的地方（签名不变，不改它们）；
       导演台的工具总开关（保持现有行为）；部署配置；机器人的 JSON 文件。
-    status: blocked
+    status: ready
     depends_on:
       - CHAT-TASK-011
     acceptance_criteria:
