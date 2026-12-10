@@ -261,6 +261,12 @@ def _deliver(
 
     try:
         response = whatsapp.send_raw(payload)
+    except whatsapp.ChannelUnavailable:
+        # Raised before any request, so nothing went out: free the key and
+        # answer as for a store that is offline, which the CRM reads as "not sent".
+        logger.exception("crm send %s: no channel to send on, so nothing was sent", request_id)
+        _forget(client, key, request_id)
+        return 503, {"result": "unavailable"}
     except whatsapp.WhatsAppSendError as failure:
         if failure.status_code is not None and 400 <= failure.status_code < 500:
             refused = _refusal(failure)

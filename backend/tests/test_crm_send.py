@@ -27,6 +27,7 @@ from app.routers import internal_crm
 from app.services import audit, crm_events, crm_send, handover
 from app.services.user_store import user_store
 from app.session_store import session_store
+from app.tenancy import resolve
 
 client = TestClient(app)
 
@@ -370,6 +371,17 @@ def test_without_a_redis_url_nothing_is_sent_and_the_answer_is_503(redis):
     with patch.object(settings, "redis_url", ""), _meta(ACCEPTED) as meta:
         response = _post()
     assert response.status_code == 503
+    meta.assert_not_called()
+
+
+def test_without_a_channel_to_send_on_nothing_is_sent_the_key_is_freed_and_the_answer_is_503(redis):
+    """CHAT-TASK-012: the channel is resolved before Meta is asked, so a channel
+    that cannot be found is "not sent" -- the CRM's 503 -- not "nobody knows"."""
+    with patch.object(resolve, "read_channel", MagicMock(return_value=None)), _meta(ACCEPTED) as meta:
+        response = _post()
+    assert response.status_code == 503
+    assert response.json() == {"result": "unavailable"}
+    assert KEY not in redis.values
     meta.assert_not_called()
 
 

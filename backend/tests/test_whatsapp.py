@@ -1,11 +1,15 @@
 import hashlib
 import hmac
-from unittest.mock import patch
+import logging
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 import httpx
 import pytest
 
+from app.config import settings
 from app.services import whatsapp
+from app.tenancy import resolve
 
 
 def _ok():
@@ -60,7 +64,7 @@ def test_send_text_message_posts_expected_body():
         whatsapp.send_text_message("+60123456789", "Your order **ORD-1** is ready")
 
     args, kwargs = mock_post.call_args
-    assert args[0] == whatsapp._messages_url()
+    assert args[0] == f"{whatsapp.GRAPH_API_BASE}/{settings.whatsapp_phone_number_id}/messages"
     body = kwargs["json"]
     assert body["messaging_product"] == "whatsapp"
     assert body["to"] == "+60123456789"
@@ -296,3 +300,142 @@ def test_a_customer_with_no_phone_number_is_addressed_the_way_meta_wants():
 
     assert payload["recipient"] == "US.1349120865"
     assert "to" not in payload
+
+
+# -- each channel on its own number and token (CHAT-TASK-012) -------------------
+#
+# DESIGN.md section 5.2 point 4: a message goes out on the channel's own
+# phone_number_id and business token. The credentials are short example values.
+
+
+def _channel(phone_number_id: str, token: str) -> resolve.ResolvedChannel:
+    return resolve.ResolvedChannel(
+        id=int(phone_number_id[-2:]),
+        phone_number_id=phone_number_id,
+        status="active",
+        tenant_id=1,
+        tenant_slug="acme",
+        tenant_status="active",
+        app_id="1000000001",
+        business_token=token,
+        app_secret="demo-app-secret",
+    )
+
+
+ACME = _channel("3000000011", "demo-token-acme")
+BETA = _channel("3000000022", "demo-token-beta")
+
+SENDS = {
+    "send_raw": lambda **channel: whatsapp.send_raw(whatsapp.build_text_message("60123456789", "hi"), **channel),
+    "send_text_message": lambda **channel: whatsapp.send_text_message("60123456789", "hi", **channel),
+    "send_interactive_list": lambda **channel: whatsapp.send_interactive_list(
+        "60123456789", "Pick one", "Select", [{"title": "A", "rows": [whatsapp.list_row("a", "A")]}], **channel
+    ),
+    "send_quick_reply_buttons": lambda **channel: whatsapp.send_quick_reply_buttons(
+        "60123456789", "Quick", [{"id": "q0", "title": "Q"}], **channel
+    ),
+}
+
+
+@pytest.mark.parametrize("send", list(SENDS.values()), ids=list(SENDS))
+def test_each_channel_sends_on_its_own_number_with_its_own_token(send):
+    for channel, other in ((ACME, BETA), (BETA, ACME)):
+        with _ok() as mock_post:
+            send(channel=channel)
+
+        url, = mock_post.call_args.args
+        assert url == f"{whatsapp.GRAPH_API_BASE}/{channel.phone_number_id}/messages"
+        assert mock_post.call_args.kwargs["headers"]["Authorization"] == f"Bearer {channel.business_token}"
+        assert other.business_token not in str(mock_post.call_args)
+        assert other.phone_number_id not in str(mock_post.call_args)
+
+
+def test_the_typing_indicator_goes_out_on_its_channel():
+    with _ok() as mock_post:
+        whatsapp.send_typing_indicator("wamid.abc", channel=BETA)
+
+    assert mock_post.call_args.args[0] == f"{whatsapp.GRAPH_API_BASE}/{BETA.phone_number_id}/messages"
+    assert mock_post.call_args.kwargs["headers"]["Authorization"] == f"Bearer {BETA.business_token}"
+    assert ACME.business_token not in str(mock_post.call_args)
+
+
+def test_a_given_channel_is_used_without_resolving_anything():
+    with patch.object(resolve, "read_channel") as read, _ok():
+        whatsapp.send_text_message("60123456789", "hi", channel=ACME)
+
+    read.assert_not_called()
+
+
+WRAPPERS = {
+    "send_text_message": lambda **channel: whatsapp.send_text_message("60123456789", "hi", **channel),
+    "send_interactive_list": SENDS["send_interactive_list"],
+    "send_quick_reply_buttons": SENDS["send_quick_reply_buttons"],
+    "send_typing_indicator": lambda **channel: whatsapp.send_typing_indicator("wamid.abc", **channel),
+}
+
+
+@pytest.mark.parametrize("send", list(WRAPPERS.values()), ids=list(WRAPPERS))
+def test_a_wrapper_passes_a_channel_on_only_when_it_has_one(send):
+    """Stand-ins for `send_raw` elsewhere take the payload alone."""
+    with patch.object(whatsapp, "send_raw") as send_raw:
+        send()
+        send(channel=ACME)
+
+    without, with_ = send_raw.call_args_list
+    assert len(without.args) == 1 and without.kwargs == {}
+    assert len(with_.args) == 1 and with_.kwargs == {"channel": ACME}
+
+
+# -- without a channel: the demo number's, from the database (until CHAT-TASK-029)
+
+
+def test_without_a_channel_the_demo_numbers_is_read_and_its_token_used():
+    demo = _channel("3000000033", "demo-token-from-the-database")
+    with patch.object(settings, "whatsapp_phone_number_id", demo.phone_number_id), \
+            patch.object(settings, "whatsapp_access_token", "demo-token-in-the-settings"), \
+            patch.object(resolve, "read_channel", Mock(return_value=demo)) as read, \
+            _ok() as mock_post:
+        whatsapp.send_text_message("60123456789", "hi")
+
+    read.assert_called_once_with(demo.phone_number_id)
+    assert mock_post.call_args.args[0] == f"{whatsapp.GRAPH_API_BASE}/{demo.phone_number_id}/messages"
+    assert mock_post.call_args.kwargs["headers"]["Authorization"] == f"Bearer {demo.business_token}"
+    assert "demo-token-in-the-settings" not in str(mock_post.call_args)
+
+
+@pytest.mark.parametrize("send", list(SENDS.values()), ids=list(SENDS))
+def test_without_a_channel_and_no_demo_channel_nothing_is_sent_and_the_seed_is_named(send):
+    with patch.object(resolve, "read_channel", Mock(return_value=None)), _ok() as mock_post:
+        with pytest.raises(whatsapp.ChannelUnavailable) as refused:
+            send()
+
+    mock_post.assert_not_called()
+    assert not isinstance(refused.value, whatsapp.WhatsAppSendError)
+    assert "demo seed" in str(refused.value)
+    assert "WHATSAPP_PHONE_NUMBER_ID" in str(refused.value)
+
+
+def test_without_a_channel_a_database_that_cannot_be_read_is_raised_as_it_is():
+    failure = resolve.ChannelUnavailable("cannot read the channel")
+    with patch.object(resolve, "read_channel", Mock(side_effect=failure)), _ok() as mock_post:
+        with pytest.raises(resolve.ChannelUnavailable) as refused:
+            whatsapp.send_text_message("60123456789", "hi")
+
+    assert refused.value is failure
+    mock_post.assert_not_called()
+
+
+def test_a_typing_indicator_without_a_channel_to_send_on_is_logged_and_swallowed(caplog):
+    with patch.object(resolve, "read_channel", Mock(return_value=None)), _ok() as mock_post:
+        assert whatsapp.send_typing_indicator("wamid.abc") is None
+
+    mock_post.assert_not_called()
+    assert any(record.levelno == logging.WARNING and "wamid.abc" in record.getMessage() for record in caplog.records)
+
+
+def test_the_settings_token_is_no_longer_read_here():
+    source = Path(whatsapp.__file__).read_text(encoding="utf-8")
+
+    assert "whatsapp_access_token" not in source
+    # Only to find the demo number's channel without one.
+    assert source.count("settings.whatsapp_phone_number_id") == 1
