@@ -403,7 +403,8 @@ def test_only_the_tenant_service_and_cli_use_the_vault():
         for path in (BACKEND / "app").rglob("*.py")
         if path.name != "vault.py" and imports.search(path.read_text(encoding="utf-8"))
     ]
-    assert sorted(users) == ["app/tenancy/cli.py", "app/tenancy/service.py"]
+    # CHAT-012's resolve only decrypts, for the senders.
+    assert sorted(users) == ["app/tenancy/cli.py", "app/tenancy/resolve.py", "app/tenancy/service.py"]
 
 
 # --- which columns rotation covers

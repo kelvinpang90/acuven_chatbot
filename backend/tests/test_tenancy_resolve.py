@@ -1,0 +1,312 @@
+"""A channel found by its phone_number_id (CHAT-TASK-012): `app.tenancy.resolve`.
+
+The object, the cache and the refusals that need no database are unit tests;
+a database that cannot be built or reached is `database_check`, which runs the
+real read in the unit job. Reading, decrypting and caching against the
+migrated database are marked integration, the channel written by the demo seed
+with test_seed_demo.py's settings and constants.
+
+The channel is compared field by field, never as a whole: later tasks add
+fields at its end.
+"""
+import base64
+import dataclasses
+import logging
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import pymysql
+import pytest
+
+from app.config import settings
+from app.tenancy import db, resolve, seed_demo, vault
+from tests.test_migrations import empty, migrate, raw
+from tests.test_seed_demo import (
+    ACTOR,
+    APP_ID,
+    APP_NAME,
+    APP_SECRET,
+    NUMBER,
+    PNID,
+    TOKEN,
+    WABA_ID,
+    _configured,
+)
+
+OTHER_PNID = "3000000009"
+# Not the key the seed encrypted with.
+WRONG_KEY = base64.b64encode(bytes([6]) * 32).decode()
+
+
+def _channel(**overrides) -> resolve.ResolvedChannel:
+    values = {
+        "id": 7,
+        "phone_number_id": PNID,
+        "status": "active",
+        "tenant_id": 3,
+        "tenant_slug": "acme",
+        "tenant_status": "active",
+        "app_id": APP_ID,
+        "business_token": TOKEN,
+        "app_secret": APP_SECRET,
+    }
+    return resolve.ResolvedChannel(**{**values, **overrides})
+
+
+def _shown(error: BaseException) -> str:
+    """Everything a log line or a traceback would print of `error` and its causes."""
+    parts = []
+    while error is not None:
+        parts += [type(error).__name__, str(error), repr(error)]
+        error = error.__cause__ or error.__context__
+    return " ".join(parts)
+
+
+# --- the object
+
+
+def test_the_channel_does_not_show_its_credentials():
+    channel = _channel()
+
+    for shown in (repr(channel), str(channel), f"{channel}", f"{channel!r}"):
+        assert TOKEN not in shown
+        assert APP_SECRET not in shown
+        assert PNID in shown
+
+
+def test_the_channel_cannot_be_changed():
+    channel = _channel()
+
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        channel.business_token = "demo-other-token"
+
+
+def test_the_fields_come_first_in_this_order_and_later_ones_go_after():
+    assert [field.name for field in dataclasses.fields(resolve.ResolvedChannel)][:9] == [
+        "id",
+        "phone_number_id",
+        "status",
+        "tenant_id",
+        "tenant_slug",
+        "tenant_status",
+        "app_id",
+        "business_token",
+        "app_secret",
+    ]
+
+
+# --- the cache, without a database
+
+
+@pytest.fixture
+def clock():
+    clock = SimpleNamespace(now=1000.0)
+    with patch.object(resolve, "time", SimpleNamespace(monotonic=lambda: clock.now)):
+        yield clock
+
+
+def test_a_channel_is_read_again_after_five_seconds(clock):
+    with patch.object(resolve, "read_channel", Mock(return_value=_channel())) as read:
+        assert resolve.find_channel(PNID).business_token == TOKEN
+        clock.now += resolve.CACHE_SECONDS - 0.1
+        resolve.find_channel(PNID)
+        assert read.call_count == 1
+        clock.now += 0.1
+        resolve.find_channel(PNID)
+        assert read.call_count == 2
+
+    read.assert_called_with(PNID)
+
+
+def test_no_such_number_is_remembered_too(clock):
+    with patch.object(resolve, "read_channel", Mock(return_value=None)) as read:
+        assert resolve.find_channel(OTHER_PNID) is None
+        assert resolve.find_channel(OTHER_PNID) is None
+        assert read.call_count == 1
+        clock.now += resolve.CACHE_SECONDS
+        assert resolve.find_channel(OTHER_PNID) is None
+        assert read.call_count == 2
+
+
+def test_each_number_is_remembered_on_its_own(clock):
+    with patch.object(resolve, "read_channel", Mock(side_effect=lambda number: _channel(phone_number_id=number))) as read:
+        assert resolve.find_channel(PNID).phone_number_id == PNID
+        assert resolve.find_channel(OTHER_PNID).phone_number_id == OTHER_PNID
+        assert read.call_count == 2
+
+
+def test_clearing_the_cache_reads_again(clock):
+    with patch.object(resolve, "read_channel", Mock(return_value=_channel())) as read:
+        resolve.find_channel(PNID)
+        resolve.clear_cache()
+        resolve.find_channel(PNID)
+
+    assert read.call_count == 2
+
+
+def test_a_failed_read_is_raised_and_not_remembered(clock):
+    failing = Mock(side_effect=resolve.ChannelUnavailable("cannot read"))
+    with patch.object(resolve, "read_channel", failing):
+        with pytest.raises(resolve.ChannelUnavailable):
+            resolve.find_channel(PNID)
+
+    assert resolve._cache == {}
+    with patch.object(resolve, "read_channel", Mock(return_value=_channel())):
+        assert resolve.find_channel(PNID).id == 7
+
+
+def test_an_empty_number_is_no_channel_and_reads_nothing():
+    with patch.object(resolve, "read_channel") as read:
+        assert resolve.find_channel("") is None
+
+    read.assert_not_called()
+
+
+# --- a database that cannot be read (the real read, in the unit job)
+
+
+@pytest.mark.database_check
+def test_no_database_url_is_unavailable_not_no_channel():
+    with patch.object(settings, "mysql_url", ""):
+        with pytest.raises(resolve.ChannelUnavailable) as refused:
+            resolve.find_channel(PNID)
+
+    assert isinstance(refused.value.__cause__, db.InstanceError)
+    assert resolve._cache == {}
+
+
+@pytest.mark.database_check
+def test_a_database_that_cannot_be_reached_is_unavailable_and_its_url_is_not_shown():
+    url = "mysql://app:pw-not-real@127.0.0.1:1/chatbot"
+    with patch.object(settings, "mysql_url", url):
+        with pytest.raises(resolve.ChannelUnavailable) as refused:
+            resolve.find_channel(PNID)
+
+    assert refused.value.__cause__ is not None
+    assert url not in str(refused.value)
+    assert "pw-not-real" not in str(refused.value)
+    assert resolve._cache == {}
+
+
+# --- against the migrated database
+
+
+@pytest.fixture
+def seeded(mysql_url, monkeypatch):
+    """The demo instance's database with the demo seed run in it; settings.mysql_url names it."""
+    empty(mysql_url)
+    migrate(monkeypatch, mysql_url, "demo")
+    monkeypatch.setenv("CHATBOT_ENV", "demo")
+    engine = db.engine_from_url(mysql_url, feature="the resolve tests")
+    try:
+        with _configured(), patch.object(settings, "mysql_url", mysql_url):
+            with engine.begin() as connection:
+                seed_demo.seed(
+                    connection,
+                    actor=ACTOR,
+                    app_id=APP_ID,
+                    app_name=APP_NAME,
+                    waba_id=WABA_ID,
+                    display_number=NUMBER,
+                )
+            yield mysql_url
+    finally:
+        engine.dispose()
+
+
+def _row(url, sql, params=()) -> dict:
+    conn = raw(url)
+    try:
+        with conn.cursor(pymysql.cursors.DictCursor) as cursor:
+            cursor.execute(sql, params)
+            return cursor.fetchone()
+    finally:
+        conn.close()
+
+
+def _execute(url, sql, params=()) -> None:
+    conn = raw(url)
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(sql, params)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+@pytest.mark.integration
+def test_the_seeded_channel_is_read_with_its_credentials_opened(seeded, caplog):
+    caplog.set_level(logging.DEBUG)
+    row = _row(seeded, "SELECT id, tenant_id FROM channel WHERE phone_number_id = %s", (PNID,))
+
+    channel = resolve.find_channel(PNID)
+
+    assert channel.id == row["id"]
+    assert channel.phone_number_id == PNID
+    assert channel.status == "active"
+    assert channel.tenant_id == row["tenant_id"]
+    assert channel.tenant_slug == seed_demo.SLUG
+    assert channel.tenant_status == "active"
+    assert channel.app_id == APP_ID
+    assert channel.business_token == TOKEN
+    assert channel.app_secret == APP_SECRET
+    for credential in (TOKEN, APP_SECRET):
+        assert credential not in repr(channel)
+        assert credential not in caplog.text
+
+
+@pytest.mark.integration
+def test_a_number_no_channel_has_is_none(seeded):
+    assert resolve.find_channel(OTHER_PNID) is None
+
+
+@pytest.mark.integration
+def test_the_statuses_are_carried_as_they_are(seeded):
+    _execute(seeded, "UPDATE channel SET status = 'disabled' WHERE phone_number_id = %s", (PNID,))
+    _execute(seeded, "UPDATE tenant SET status = 'suspended' WHERE slug = %s", (seed_demo.SLUG,))
+
+    channel = resolve.find_channel(PNID)
+
+    assert channel.status == "disabled"
+    assert channel.tenant_status == "suspended"
+    assert channel.business_token == TOKEN
+
+
+@pytest.mark.integration
+def test_a_change_is_seen_once_the_cache_has_expired(seeded, clock):
+    assert resolve.find_channel(PNID).tenant_status == "active"
+    _execute(seeded, "UPDATE tenant SET status = 'suspended' WHERE slug = %s", (seed_demo.SLUG,))
+
+    assert resolve.find_channel(PNID).tenant_status == "active"
+    clock.now += resolve.CACHE_SECONDS
+    assert resolve.find_channel(PNID).tenant_status == "suspended"
+
+
+@pytest.mark.integration
+def test_no_such_number_is_remembered_until_the_cache_expires(seeded, clock):
+    assert resolve.find_channel(OTHER_PNID) is None
+    _execute(seeded, "UPDATE channel SET phone_number_id = %s WHERE phone_number_id = %s", (OTHER_PNID, PNID))
+
+    assert resolve.find_channel(OTHER_PNID) is None
+    clock.now += resolve.CACHE_SECONDS
+    assert resolve.find_channel(OTHER_PNID).business_token == TOKEN
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("key", "cause"),
+    [("", vault.KeyConfigError), (WRONG_KEY, vault.CannotDecrypt)],
+    ids=["no key", "another key"],
+)
+def test_credentials_that_cannot_be_opened_are_unavailable_and_not_shown(seeded, caplog, key, cause):
+    caplog.set_level(logging.DEBUG)
+    with patch.object(settings, "chatbot_secrets_key", key):
+        with pytest.raises(resolve.ChannelUnavailable) as refused:
+            resolve.find_channel(PNID)
+
+    assert isinstance(refused.value.__cause__, cause)
+    shown = _shown(refused.value) + caplog.text
+    for credential in (TOKEN, APP_SECRET, seeded):
+        assert credential not in shown
+    # Not remembered: with the key back, the channel is there.
+    assert resolve.find_channel(PNID).business_token == TOKEN

@@ -30,6 +30,7 @@ from app.services import audit, crm_client, doc_store, erp_client, notify, outbo
 from app.services.user_store import user_store  # noqa: E402
 from app.session_store import session_store  # noqa: E402
 from app.tenancy import db as tenancy_db  # noqa: E402
+from app.tenancy import resolve as tenancy_resolve  # noqa: E402
 from app.verticals import db as verticals_db  # noqa: E402
 from app.verticals.hotel import models as hotel_models  # noqa: E402
 from app.verticals.saas import models as saas_models  # noqa: E402
@@ -120,6 +121,56 @@ def _bots_from_the_database(request):
             yield
     finally:
         _forget_bots()
+
+
+# The demo number's phone_number_id when the settings have none, as under CI:
+# short, and plainly an example.
+EXAMPLE_PHONE_NUMBER_ID = "3000000001"
+
+
+def _demo_channel_from_the_settings(phone_number_id):
+    """`resolve.read_channel` as if the demo seed had run with the settings as they are now.
+
+    The one channel is the demo number's, its token WHATSAPP_ACCESS_TOKEN: what
+    the senders used before CHAT-TASK-012, so a test that patches either setting
+    still sees its value go out.
+    """
+    if phone_number_id != settings.whatsapp_phone_number_id:
+        return None
+    return tenancy_resolve.ResolvedChannel(
+        id=1,
+        phone_number_id=phone_number_id,
+        status="active",
+        tenant_id=1,
+        tenant_slug=bots_registry.demo_tenant(),
+        tenant_status="active",
+        app_id="1000000001",
+        business_token=settings.whatsapp_access_token,
+        app_secret=settings.whatsapp_app_secret,
+    )
+
+
+@pytest.fixture(autouse=True)
+def _channels_from_the_settings(request):
+    """The demo number's channel from the settings in a unit test; the database's elsewhere.
+
+    The senders resolve their channel through `app.tenancy.resolve`, which reads
+    the database (CHAT-TASK-012), and a unit test has none. The same markers as
+    `_no_instance_database` keep the real read. The cache is emptied on the way
+    in and out for every test, or a channel read under one test's settings would
+    be answered to the next for up to five seconds.
+    """
+    tenancy_resolve.clear_cache()
+    try:
+        if request.node.get_closest_marker("database_check") or request.node.get_closest_marker("integration"):
+            yield
+            return
+        number = settings.whatsapp_phone_number_id or EXAMPLE_PHONE_NUMBER_ID
+        with patch.object(settings, "whatsapp_phone_number_id", number), \
+                patch.object(tenancy_resolve, "read_channel", _demo_channel_from_the_settings):
+            yield
+    finally:
+        tenancy_resolve.clear_cache()
 
 
 @pytest.fixture

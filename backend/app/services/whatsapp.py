@@ -10,6 +10,9 @@ import httpx
 
 from app.config import settings
 from app.services import phone
+from app.tenancy import resolve
+# Here too, so a caller of this module catches it as `whatsapp.ChannelUnavailable`.
+from app.tenancy.resolve import ChannelUnavailable, ResolvedChannel
 
 logger = logging.getLogger(__name__)
 
@@ -74,15 +77,37 @@ class WhatsAppSendError(RuntimeError):
         self.response = response
 
 
-def _headers() -> dict[str, str]:
+def sending_channel(channel: ResolvedChannel | None) -> ResolvedChannel:
+    """`channel`, or when none was given the demo number's (DESIGN.md section 5.2 point 4).
+
+    The fallback is a stopgap for the callers that do not yet know which
+    channel they answer on: the one whose phone_number_id is
+    WHATSAPP_PHONE_NUMBER_ID, read from the database like any other. Never the
+    settings' own token -- a demo number with no channel is ChannelUnavailable.
+    Resolved before any request is made, so that error always means nothing
+    was sent. CHAT-TASK-013 passes the turn's channel; CHAT-TASK-029 removes
+    the fallback.
+    """
+    if channel is not None:
+        return channel
+    found = resolve.find_channel(settings.whatsapp_phone_number_id)
+    if found is None:
+        raise ChannelUnavailable(
+            "no channel has the demo number's phone_number_id (WHATSAPP_PHONE_NUMBER_ID): the demo "
+            "number's channel is not configured; run the demo seed (python -m app.tenancy.cli demo seed)"
+        )
+    return found
+
+
+def _headers(channel: ResolvedChannel) -> dict[str, str]:
     return {
-        "Authorization": f"Bearer {settings.whatsapp_access_token}",
+        "Authorization": f"Bearer {channel.business_token}",
         "Content-Type": "application/json",
     }
 
 
-def _messages_url() -> str:
-    return f"{GRAPH_API_BASE}/{settings.whatsapp_phone_number_id}/messages"
+def _messages_url(channel: ResolvedChannel) -> str:
+    return f"{GRAPH_API_BASE}/{channel.phone_number_id}/messages"
 
 
 def verify_signature(payload: bytes, signature_header: str | None, app_secret: str) -> bool:
@@ -318,15 +343,33 @@ def build_flow_message(
     }
 
 
-def send_raw(payload: dict) -> httpx.Response:
+def _sent(payload: dict, channel: ResolvedChannel | None) -> httpx.Response:
+    """`send_raw(payload)`, with `channel` only when there is one.
+
+    Without one the call keeps its old single-argument shape, which stand-ins
+    for `send_raw` elsewhere still take.
+    """
+    if channel is None:
+        return send_raw(payload)
+    return send_raw(payload, channel=channel)
+
+
+def send_raw(payload: dict, channel: ResolvedChannel | None = None) -> httpx.Response:
     """Hand one built payload to Meta, and refuse to shrug off a rejection.
 
     Returning the response and letting callers ignore it is how a customer came
     to sit in silence while the log showed nothing but a routine httpx line at
     INFO: Meta had answered 400 and no code anywhere looked. A raise here lands
     in the caller's handler as a logged traceback carrying Meta's own words.
+
+    Sent on `channel`'s number with its token; see `sending_channel` for none.
+    ChannelUnavailable is raised as it is, not as a WhatsAppSendError: that one
+    is Meta's answer, and this means Meta was never asked.
     """
-    response = httpx.post(_messages_url(), headers=_headers(), json=payload, timeout=REQUEST_TIMEOUT_SECONDS)
+    channel = sending_channel(channel)
+    response = httpx.post(
+        _messages_url(channel), headers=_headers(channel), json=payload, timeout=REQUEST_TIMEOUT_SECONDS
+    )
     if response.is_error:
         raise WhatsAppSendError(
             f"WhatsApp refused a {payload.get('type', '?')} message "
@@ -337,8 +380,8 @@ def send_raw(payload: dict) -> httpx.Response:
     return response
 
 
-def send_text_message(to: str, text: str) -> httpx.Response:
-    return send_raw(build_text_message(to, text))
+def send_text_message(to: str, text: str, channel: ResolvedChannel | None = None) -> httpx.Response:
+    return _sent(build_text_message(to, text), channel)
 
 
 def send_interactive_list(
@@ -347,12 +390,15 @@ def send_interactive_list(
     button_text: str,
     sections: list[dict],
     header_text: str | None = None,
+    channel: ResolvedChannel | None = None,
 ) -> httpx.Response:
-    return send_raw(build_interactive_list(to, body_text, button_text, sections, header_text))
+    return _sent(build_interactive_list(to, body_text, button_text, sections, header_text), channel)
 
 
-def send_quick_reply_buttons(to: str, body_text: str, buttons: list[dict]) -> httpx.Response:
-    return send_raw(build_quick_reply_buttons(to, body_text, buttons))
+def send_quick_reply_buttons(
+    to: str, body_text: str, buttons: list[dict], channel: ResolvedChannel | None = None
+) -> httpx.Response:
+    return _sent(build_quick_reply_buttons(to, body_text, buttons), channel)
 
 
 def build_typing_indicator(message_id: str) -> dict:
@@ -372,18 +418,19 @@ def build_typing_indicator(message_id: str) -> dict:
     }
 
 
-def send_typing_indicator(message_id: str) -> None:
+def send_typing_indicator(message_id: str, channel: ResolvedChannel | None = None) -> None:
     """Start the indicator if we can, and never let it cost the customer a reply.
 
     The only send in this module that swallows its failure, because it is the
     only one the customer is not waiting for: a reply that never arrives because
     the decoration in front of it raised would be strictly worse than no
     decoration at all. Meta's refusal is logged with its own words -- which is
-    also how we would find out that this Graph API version lacks the field.
+    also how we would find out that this Graph API version lacks the field. A
+    channel that cannot be resolved is swallowed the same way.
     """
     if not message_id:
         return
     try:
-        send_raw(build_typing_indicator(message_id))
-    except (WhatsAppSendError, httpx.HTTPError) as failure:
+        _sent(build_typing_indicator(message_id), channel)
+    except (WhatsAppSendError, ChannelUnavailable, httpx.HTTPError) as failure:
         logger.warning("Could not show a typing indicator for %s: %s", message_id, failure)
