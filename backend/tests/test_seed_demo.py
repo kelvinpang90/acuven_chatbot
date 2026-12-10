@@ -172,7 +172,11 @@ def engine(migrated):
 
 
 def _seed(engine, **overrides) -> seed_demo.Seeded:
-    """`seed` in a transaction of its own: committed, or rolled back when it raises."""
+    """`seed` in a transaction of its own, committed even when it is refused.
+
+    So a test that finds nothing written after a refusal shows it came before any
+    write, not that a rollback hid one. Any other error rolls back.
+    """
     arguments = {
         "actor": ACTOR,
         "app_id": APP_ID,
@@ -182,7 +186,11 @@ def _seed(engine, **overrides) -> seed_demo.Seeded:
         **overrides,
     }
     with engine.begin() as connection:
-        return seed_demo.seed(connection, **arguments)
+        try:
+            return seed_demo.seed(connection, **arguments)
+        except service.Refused as error:
+            refused = error
+    raise refused
 
 
 def _rows(url, sql, params=()) -> list[dict]:
@@ -407,6 +415,19 @@ def test_an_invalid_credential_is_refused_by_name_without_quoting_it(engine, mig
     message = str(refused.value)
     assert message.startswith(seed_demo.ACCESS_TOKEN_VAR) and "whitespace" in message
     assert "demo business token" not in message
+    assert _snapshot(migrated) == before
+
+
+@pytest.mark.integration
+def test_a_file_that_is_not_a_bot_is_refused_by_name_before_anything_is_written(engine, migrated, tmp_path):
+    bots_dir = _bots_copy(tmp_path)
+    # Last by name, so every real bot would be imported before it.
+    (bots_dir / "zzz.json").write_text(json.dumps({"id": "zzz"}), encoding="utf-8")
+    before = _snapshot(migrated)
+
+    with pytest.raises(service.Refused, match=r"^zzz\.json: the bot configuration is not a valid BotConfig"):
+        _seed(engine, bots_dir=bots_dir)
+
     assert _snapshot(migrated) == before
 
 

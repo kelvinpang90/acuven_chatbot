@@ -92,16 +92,22 @@ def _given(value: Any, name: str, needed_for: str, check: Callable[[Any], Any]) 
 
 
 def _bot_files(bots_dir: Path) -> list[tuple[str, Any]]:
-    """Each JSON file's name and content, by name; whether it is a bot is the service's to say."""
+    """Each JSON file's name and content, by name, each checked as the service will check it."""
     paths = sorted(bots_dir.glob("*.json"))
     if not paths:
         raise service.Refused(f"there are no bot configuration files (*.json) in {bots_dir}")
     found = []
     for path in paths:
         try:
-            found.append((path.name, json.loads(path.read_text(encoding="utf-8"))))
+            config = json.loads(path.read_text(encoding="utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
             raise service.Refused(f"the bot configuration file {path.name} is not valid UTF-8 JSON") from None
+        try:
+            # Checked before anything is written; import_bot checks it again.
+            service.check_bot_config(config)
+        except service.Refused as error:
+            raise service.Refused(f"{path.name}: {error}") from None
+        found.append((path.name, config))
     return found
 
 
@@ -137,8 +143,10 @@ def seed(
 ) -> Seeded:
     """The industry demo tenant, its Meta App, the demo number's channel and the bots in `bots_dir`.
 
-    Everything is checked and read first, and written only once nothing is
-    refused; a refusal raised by a service on the way is the caller's to roll back.
+    The arguments, the settings, the bot files and who owns what is already
+    there are checked first, and nothing is written until they pass. What only a
+    service can check on the way (the vault's key, the instance) is raised after
+    earlier writes, and is the caller's to roll back.
     """
     actor = service.check_actor(actor)
     app_id = service.check_app_id(app_id)
