@@ -31,7 +31,6 @@
 
 <!-- openclaw:planning-v1:begin -->
 ### 当前计划
-1. `CHAT-TASK-011` 运营命令生成 Demo 租户：行业演示租户、Meta App、demo 号渠道与五个行业机器人
 
 ### 已阻塞
 - `CHAT-TASK-028` 机器人与工具改为按租户从库里读，旧的读法指向行业演示租户，启动时核对工具名｜阻塞：011 合并后要先由 Kelvin 配主密钥、跑 demo seed 并核对，再由会话让部署演练也跑 demo seed

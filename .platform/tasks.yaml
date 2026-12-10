@@ -282,7 +282,7 @@ tasks:
       明确不碰：服务层、vault、模型与迁移；机器人与工具注册的读取（028）；发送与回调（012、013）；部署配置与应用启动流程；
       机器人的 JSON 文件本身。
       实现提示：测试里的假凭据用短的、一看就是示例的值；看起来像真令牌的长字符串会被控制面的凭据扫描拦下，run 因此失败。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-010
     acceptance_criteria:
