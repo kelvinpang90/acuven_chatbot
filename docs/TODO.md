@@ -12,7 +12,8 @@
 4. 本文件里**没有**的工作（临时需求、探索型任务）才需要先写计划、等确认。
 5. 任务编号 `CHAT-TASK-NNN`（OpenClaw `project_id` 为 `chatbot`）。阶段 0 的拆分草案在
    [docs/product/DESIGN.md](product/DESIGN.md) 第 13 节，阶段 2 工作台与对话分配的（W-01～W-21）在
-   [docs/product/DESIGN_WORKBENCH.md](product/DESIGN_WORKBENCH.md) 第 14 节；登记一项时按当时的代码重新核对路径，写进 `.platform/tasks.yaml`，
+   [docs/product/DESIGN_WORKBENCH.md](product/DESIGN_WORKBENCH.md) 第 14 节，CRM 衔接的（L-T1～L-T10）在
+   [docs/product/DESIGN_CRM_LINK.md](product/DESIGN_CRM_LINK.md) 第 11 节；登记一项时按当时的代码重新核对路径，写进 `.platform/tasks.yaml`，
    再把下面对应的「待登记」行换成带编号的一行。
 6. 合并 Chatbot（E-21）之前的历史任务记录冻结在 [tasks/todo.md](../tasks/todo.md) 与 [tasks/todo-v1-mvp.md](../tasks/todo-v1-mvp.md)，只读不续写（Q-25）。
 
@@ -74,6 +75,16 @@
 - 待登记：阶段 2 W-19 工作台前端：上线状态、认领、转、指定、队列、提醒
 - 待登记：阶段 2 W-20 工作台前端：主管的设置页
 - 待登记：阶段 2 W-21 工作台的配置步骤与数据流文档
+- 待登记：CRM 衔接 L-T1 关联 CRM、负责人与绑定账号的加列和约束（数据库）
+- 待登记：CRM 衔接 L-T2 关联渠道校验、可见范围、负责人条件写入、进入令牌与绑定账号规则
+- 待登记：CRM 衔接 L-T3 从 CRM 进入工作台的接口，各接口套上可见范围，变化接口报已不可见
+- 待登记：CRM 衔接 L-T4 推送范围、对话编号与两种回复事件、读负责人、负责人通知接口、旧回复接口回已移走
+- 待登记：CRM 衔接 L-T5 副本删除事件的入队与不进死信
+- 待登记：CRM 衔接 L-T6 开通绑定账号、渠道打开与关掉关联的运营命令
+- 待登记：CRM 衔接 L-T7 工作台前端接住从 CRM 进入与已不可见的对话
+- 待登记：CRM 衔接 L-T8 删掉 CRM 发回复的接口与 CRM 收件箱接手通道（等 CRM 收件箱改只读上线）
+- 待登记：CRM 衔接 L-T9 去掉接手方式 CRM 收件箱的迁移
+- 待登记：CRM 衔接 L-T10 配置步骤与数据流文档
 <!-- openclaw:planning-v1:end -->
 
 ---
