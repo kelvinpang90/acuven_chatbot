@@ -33,7 +33,7 @@
 ### 当前计划
 
 ### 已阻塞
-- `CHAT-TASK-012` 渠道解析：按号码编号从库里读渠道凭据，发送与取媒体改用渠道自己的令牌｜阻塞：依赖 028 合并部署，且 Kelvin 已另外备份主密钥
+- `CHAT-TASK-012` 渠道解析：按号码编号从库里读渠道凭据，发送与取媒体改用渠道自己的令牌｜阻塞：依赖 028 合并部署
 - `CHAT-TASK-013` 回调按号码找渠道并按其 App 验签，一轮对话里的发送都用收到消息的渠道｜阻塞：依赖 012 合并部署
 - `CHAT-TASK-029` CRM 的回复与推送只走接手方式为 CRM 收件箱的渠道；删掉发送时回退到 demo 号的过渡用法｜阻塞：依赖 013 合并部署
 - `CHAT-TASK-014` 顾客记录、去重、每日限额与文件按渠道分开，去重与限额移进 Redis，附旧键迁移命令｜阻塞：依赖 029 合并部署
@@ -169,7 +169,7 @@
     3. 运行 `python -m app.tenancy.cli tenant show --slug industry-demo` 与 `python -m app.tenancy.cli credentials check`，核对五个机器人、demo 号渠道（回复范围 everyone）与凭据全部能用当前密钥解开。
   - **2026-12-10 三步已做**（Kelvin 让会话代做）：
     - 第 1 步：先备份 `backend/.env`，再追加主密钥。主密钥在 VPS 上生成，没有打印。然后只用 prod compose 文件重建 backend，镜像沿用已部署的那个。
-      **主密钥目前只存在 VPS 的 `backend/.env` 里，另外的备份还没做（Kelvin）。**
+      主密钥已由 Kelvin 另外备份到 Bitwarden（单独一条 Secure Note），2026-12-10 用 sha256 前 16 位核对过，与 VPS 上正在用的一致；做法与 ai_billing_hub 的主密钥备份、核对相同。
     - 第 2 步：App 编号、WABA 编号、显示号码先用渠道自己的令牌调 Graph API 核对过，App 名称按 Meta 上现在的名字填 `Acuven Connect Chatbot Demo`。
       结果：租户 `industry-demo`（id 1）、Meta App（id 1）、demo 号渠道（id 1，menu，everyone，每日限额 500）、五个机器人（food、hotel、realestate、retail、saas）。
     - 第 3 步：`tenant show` 与上面一致；`credentials check` 三列都能用当前密钥解开。再跑一次 `demo seed`，什么都没写。
@@ -183,7 +183,7 @@
   - **待登记**：导入机器人时就核对工具名（027 留给 011 的那一项）。028 只在启动时与调用时核对；放进服务层会牵动 027 已有的测试（那里导入的机器人声明了不存在的工具），另登一个小任务。
     在那之前，用运营命令导入声明了未知工具的机器人，下次重启时应用会拒绝启动。
 - [ ] **CHAT-012 渠道解析，发送与取媒体按渠道凭据**（Worker，2026-12-09 登记为 blocked）
-  - 028 合并部署、**且主密钥已另外备份**（Kelvin）后，由运营者的 PR 改成 ready。发送不再读 `WHATSAPP_ACCESS_TOKEN`，改读库里 demo 号渠道的业务令牌，从那时起主密钥丢了 Demo 就发不出消息；该环境变量在 013 之后才删。
+  - 028 合并部署后由运营者的 PR 改成 ready（另一个前置条件「主密钥已另外备份」2026-12-10 已满足，见上面 011 的记录）。发送不再读 `WHATSAPP_ACCESS_TOKEN`，改读库里 demo 号渠道的业务令牌，从那时起主密钥丢了 Demo 就发不出消息；该环境变量在 013 之后才删。
 - [ ] **CHAT-013 回调按号码找渠道并按其 App 验签**（Worker，2026-12-10 登记为 blocked；设计草案 CHAT-013 的前一半）
   - 012 合并部署后由运营者的 PR 改成 ready。
   - 登记时定的做法：渠道在一轮对话里不靠每个函数传参，而是放进 resolve 的「本轮渠道」（上下文变量，与 outbox、notify 已有的按轮上下文同一做法）；
