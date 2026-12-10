@@ -12,7 +12,8 @@
 4. 本文件里**没有**的工作（临时需求、探索型任务）才需要先写计划、等确认。
 5. 任务编号 `CHAT-TASK-NNN`（OpenClaw `project_id` 为 `chatbot`）。阶段 0 的拆分草案在
    [docs/product/DESIGN.md](product/DESIGN.md) 第 13 节，阶段 2 工作台与对话分配的（W-01～W-21）在
-   [docs/product/DESIGN_WORKBENCH.md](product/DESIGN_WORKBENCH.md) 第 14 节；登记一项时按当时的代码重新核对路径，写进 `.platform/tasks.yaml`，
+   [docs/product/DESIGN_WORKBENCH.md](product/DESIGN_WORKBENCH.md) 第 14 节，CRM 衔接的（L-T1～L-T10）在
+   [docs/product/DESIGN_CRM_LINK.md](product/DESIGN_CRM_LINK.md) 第 11 节；登记一项时按当时的代码重新核对路径，写进 `.platform/tasks.yaml`，
    再把下面对应的「待登记」行换成带编号的一行。
 6. 合并 Chatbot（E-21）之前的历史任务记录冻结在 [tasks/todo.md](../tasks/todo.md) 与 [tasks/todo-v1-mvp.md](../tasks/todo-v1-mvp.md)，只读不续写（Q-25）。
 
