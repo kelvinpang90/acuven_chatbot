@@ -192,20 +192,47 @@ def _channels_from_the_settings(request):
         tenancy_resolve.clear_cache()
 
 
+# The turn channel of a unit test that has entered no `resolve.serving(...)`:
+# the demo number's, built from the settings when it is asked for.
+_DEMO_TURN = object()
+
+
+def _turn_channel_or_the_demo_one():
+    """`resolve.turn_channel`, with the demo number's channel where no turn has been served.
+
+    The demo channel is built from the settings as they are at the call, so a
+    test that patches WHATSAPP_PHONE_NUMBER_ID or WHATSAPP_ACCESS_TOKEN -- in
+    its body, by a decorator or by a fixture -- still sees its value go out.
+    An empty number is no channel, as it was for the fallback this replaces.
+    Whatever a `resolve.serving(...)` in the test set, None included, is
+    answered as it is.
+    """
+    channel = tenancy_resolve._turn_channel.get()
+    if channel is not _DEMO_TURN:
+        return channel
+    number = settings.whatsapp_phone_number_id
+    return _demo_channel_from_the_settings(number) if number else None
+
+
 @pytest.fixture(autouse=True)
 def _served_on_the_demo_channel(request, _channels_from_the_settings):
     """Every unit test runs as a turn on the demo number's channel, as the sends before CHAT-TASK-029 assumed.
 
     Since then a send given no channel, outside a turn on one, is
-    ChannelUnavailable; before, it fell back to the demo number. A test about
-    having no turn channel takes it away with `resolve.serving(None)`. Not in
-    the tests with a database, which read their channels for real.
+    ChannelUnavailable; before, it fell back to the demo number. The channel
+    follows the settings at each send (`_turn_channel_or_the_demo_one`). A test
+    about having no turn channel takes it away with `resolve.serving(None)`.
+    Not in the tests with a database, which read their channels for real.
     """
     if request.node.get_closest_marker("database_check") or request.node.get_closest_marker("integration"):
         yield
         return
-    with tenancy_resolve.serving(_demo_channel_from_the_settings(settings.whatsapp_phone_number_id)):
-        yield
+    token = tenancy_resolve._turn_channel.set(_DEMO_TURN)
+    try:
+        with patch.object(tenancy_resolve, "turn_channel", _turn_channel_or_the_demo_one):
+            yield
+    finally:
+        tenancy_resolve._turn_channel.reset(token)
 
 
 @pytest.fixture

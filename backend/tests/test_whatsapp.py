@@ -427,6 +427,17 @@ def test_a_typing_indicator_without_a_channel_to_send_on_is_logged_and_swallowed
     assert any(record.levelno == logging.WARNING and "wamid.abc" in record.getMessage() for record in caplog.records)
 
 
+def test_the_default_turn_channel_of_a_test_follows_settings_patched_in_it():
+    """conftest's turn channel is built at the send, so a test's patched settings go out."""
+    with patch.object(settings, "whatsapp_phone_number_id", "3000000044"), \
+            patch.object(settings, "whatsapp_access_token", "example-token-44"), \
+            _ok() as mock_post:
+        whatsapp.send_text_message("60123456789", "hi")
+
+    assert mock_post.call_args.args[0] == f"{whatsapp.GRAPH_API_BASE}/3000000044/messages"
+    assert mock_post.call_args.kwargs["headers"]["Authorization"] == "Bearer example-token-44"
+
+
 def test_the_settings_number_and_token_are_no_longer_read_here():
     source = Path(whatsapp.__file__).read_text(encoding="utf-8")
 
