@@ -33,6 +33,11 @@ key space and every step above; only the message and the body filed differ.
 
 `hand_back` is the CRM's other request, `POST /internal/crm/handback` (task
 42.1): the same takeover, ended.
+
+The CRM names no channel, so all of them go out on the one channel of this
+instance that hands over to the CRM inbox (`resolve.inbox_channel`,
+CHAT-TASK-029), taken after the key and run as a turn on it. None, or more than
+one, is answered as "not sent".
 """
 from __future__ import annotations
 
@@ -46,6 +51,7 @@ from app.console import events
 from app.config import CrmTemplate
 from app.services import audit, crm_events, crm_templates, handover, whatsapp
 from app.services.user_store import user_store
+from app.tenancy import resolve
 
 logger = logging.getLogger(__name__)
 
@@ -251,6 +257,63 @@ def _deliver(
         logger.exception("crm send %s: no Redis for the idempotency key, so not sending", request_id)
         return 503, {"result": "unavailable"}
 
+    # After the key, so a request already answered is answered the same
+    # whatever has happened to the channels since.
+    inbox = _inbox_channel("send", request_id)
+    if inbox is None:
+        # Nothing has left this process: free the key, and answer "not sent".
+        _forget(client, key, request_id)
+        return 503, {"result": "unavailable"}
+
+    with resolve.serving(inbox):
+        return _send_and_file(
+            client=client,
+            key=key,
+            request_id=request_id,
+            phone=phone,
+            bsuid=bsuid,
+            build=build,
+            body=body,
+            kind=kind,
+            agent_id=agent_id,
+            agent_name=agent_name,
+            reason=reason,
+            detail=detail,
+        )
+
+
+def _inbox_channel(what: str, request_id: str) -> resolve.ResolvedChannel | None:
+    """The CRM inbox channel, or None, said in the log, when there is not exactly one.
+
+    The CRM's requests name no channel: its replies and hand-backs use the one
+    channel that hands over to the CRM inbox (CHAT-TASK-029).
+    """
+    try:
+        channel = resolve.inbox_channel()
+    except resolve.ChannelUnavailable as error:
+        logger.error("crm %s %s: no CRM inbox channel to use (%s)", what, request_id, error)
+        return None
+    if channel is None:
+        logger.error("crm %s %s: no active channel hands over to the CRM inbox", what, request_id)
+    return channel
+
+
+def _send_and_file(
+    *,
+    client,
+    key: str,
+    request_id: str,
+    phone: str,
+    bsuid: str | None,
+    build,
+    body: str,
+    kind: dict,
+    agent_id: str,
+    agent_name: str,
+    reason: str,
+    detail: dict | None,
+) -> tuple[int, dict]:
+    """`_deliver` once the key is this request's, in a turn on the CRM inbox channel."""
     try:
         payload = build()
     except Exception:
@@ -349,7 +412,29 @@ def hand_back(
     test, and it puts the CRM's stored state right either way. Nothing is sent
     to the visitor and nobody is filed: a visitor we do not know is simply not
     held. Naturally idempotent; a second call finds nothing held.
+
+    In a turn on the CRM inbox channel, as a send is: nothing goes to the
+    visitor, but the `handover_changed` events do. Without exactly one such
+    channel nothing is handed back, and the answer is the offline store's.
     """
+    inbox = _inbox_channel("handback", request_id)
+    if inbox is None:
+        return 503, {"result": "unavailable"}
+    with resolve.serving(inbox):
+        return _hand_back(
+            request_id=request_id, phone=phone, bsuid=bsuid, agent_id=agent_id, agent_name=agent_name
+        )
+
+
+def _hand_back(
+    *,
+    request_id: str,
+    phone: str | None,
+    bsuid: str | None,
+    agent_id: str,
+    agent_name: str,
+) -> tuple[int, dict]:
+    """`hand_back`, in a turn on the CRM inbox channel."""
     held = [
         profile
         for profile in (user_store.get(identifier) for identifier in (phone, bsuid) if identifier)

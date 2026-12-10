@@ -18,6 +18,13 @@ no channel uses `turn_channel()` -- per turn, a context variable, the way the
 outbox and notify keep theirs. `verify_tokens` is every Meta App's verify
 token, for the webhook's subscription check; it is not on the channel.
 
+The CRM inbox channel (CHAT-TASK-029): the CRM's requests name no channel, so
+its replies and hand-backs, and the console's sends until CHAT-TASK-015, use the
+one channel of this instance whose effective handover -- its own, else its
+tenant's default -- is crm_inbox. `inbox_channel` finds it; none is None, more
+than one is ChannelUnavailable, and nothing is guessed. That rule lasts until
+DESIGN_CRM_LINK section 9 step 5 (L-T8).
+
 A read that fails, or a credential that cannot be opened, raises
 ChannelUnavailable and is not remembered: a database that cannot be read is not
 a number nobody has. No message or repr here carries a credential or the
@@ -39,6 +46,13 @@ from app.tenancy.models import Channel, MetaApp, Tenant
 
 # How long one number's channel, once read, is answered from memory.
 CACHE_SECONDS = 5.0
+
+# Values of the tenancy tables (app.tenancy.models), spelt here rather than
+# taken from the tenancy service, which only the cli and the seed import.
+ACTIVE = "active"
+WHATSAPP = "whatsapp"
+# The handover that puts a channel's conversations in the CRM's inbox.
+CRM_INBOX = "crm_inbox"
 
 
 class ChannelUnavailable(RuntimeError):
@@ -67,6 +81,9 @@ class ResolvedChannel:
     app_id: str
     business_token: str = field(repr=False)
     app_secret: str = field(repr=False)
+    # The effective handover (CHAT-TASK-029): the channel's own, else its
+    # tenant's default. None only on a channel built without it.
+    handover: str | None = None
 
 
 def _opened(data: bytes, table: str, column: str, owner: str) -> str:
@@ -79,9 +96,13 @@ def _opened(data: bytes, table: str, column: str, owner: str) -> str:
         ) from error
 
 
-def read_channel(phone_number_id: str) -> ResolvedChannel | None:
-    """The channel with `phone_number_id`, read now; None when no channel has it."""
-    query = (
+# A channel's effective handover: its own, else its tenant's default.
+_HANDOVER = sa.func.coalesce(Channel.handover, Tenant.default_handover)
+
+
+def _channel_query() -> sa.Select:
+    """Every channel with its tenant and Meta App, in the columns `_resolved` reads."""
+    return (
         sa.select(
             Channel.id,
             Channel.phone_number_id,
@@ -92,21 +113,16 @@ def read_channel(phone_number_id: str) -> ResolvedChannel | None:
             MetaApp.app_id,
             Channel.business_token_enc,
             MetaApp.app_secret_enc,
+            _HANDOVER.label("handover"),
         )
         .join(Tenant, Channel.tenant_id == Tenant.id)
         .join(MetaApp, Channel.meta_app_id == MetaApp.id)
-        .where(Channel.phone_number_id == phone_number_id)
     )
-    try:
-        with tenancy_db.runtime_engine().connect() as connection:
-            row = connection.execute(query).first()
-    except (tenancy_db.InstanceError, sa.exc.SQLAlchemyError) as error:
-        raise ChannelUnavailable(
-            f"cannot read the channel {phone_number_id!r} from the database ({type(error).__name__})"
-        ) from error
-    if row is None:
-        return None
-    owner = f"the channel {phone_number_id!r}"
+
+
+def _resolved(row) -> ResolvedChannel:
+    """One row of `_channel_query` as a channel, its credentials opened."""
+    owner = f"the channel {row.phone_number_id!r}"
     return ResolvedChannel(
         id=row.id,
         phone_number_id=row.phone_number_id,
@@ -117,7 +133,58 @@ def read_channel(phone_number_id: str) -> ResolvedChannel | None:
         app_id=row.app_id,
         business_token=_opened(row.business_token_enc, "channel", "business_token_enc", owner),
         app_secret=_opened(row.app_secret_enc, "meta_app", "app_secret_enc", owner),
+        handover=row.handover,
     )
+
+
+def read_channel(phone_number_id: str) -> ResolvedChannel | None:
+    """The channel with `phone_number_id`, read now; None when no channel has it."""
+    query = _channel_query().where(Channel.phone_number_id == phone_number_id)
+    try:
+        with tenancy_db.runtime_engine().connect() as connection:
+            row = connection.execute(query).first()
+    except (tenancy_db.InstanceError, sa.exc.SQLAlchemyError) as error:
+        raise ChannelUnavailable(
+            f"cannot read the channel {phone_number_id!r} from the database ({type(error).__name__})"
+        ) from error
+    if row is None:
+        return None
+    return _resolved(row)
+
+
+def read_inbox_channel() -> ResolvedChannel | None:
+    """The CRM inbox channel, read now; None when there is none.
+
+    An active WhatsApp channel of an active tenant whose effective handover is
+    crm_inbox. More than one is ChannelUnavailable naming their numbers: which
+    of them the CRM meant is not ours to guess.
+    """
+    query = (
+        _channel_query()
+        .where(
+            Channel.kind == WHATSAPP,
+            Channel.status == ACTIVE,
+            Tenant.status == ACTIVE,
+            _HANDOVER == CRM_INBOX,
+        )
+        .order_by(Channel.phone_number_id)
+    )
+    try:
+        with tenancy_db.runtime_engine().connect() as connection:
+            rows = connection.execute(query).all()
+    except (tenancy_db.InstanceError, sa.exc.SQLAlchemyError) as error:
+        raise ChannelUnavailable(
+            f"cannot read the CRM inbox channel from the database ({type(error).__name__})"
+        ) from error
+    if not rows:
+        return None
+    if len(rows) > 1:
+        numbers = ", ".join(repr(row.phone_number_id) for row in rows)
+        raise ChannelUnavailable(
+            f"more than one active channel hands over to the CRM inbox ({numbers}); "
+            "the CRM names no channel, so none is chosen"
+        )
+    return _resolved(rows[0])
 
 
 def read_verify_tokens() -> tuple[str, ...]:
@@ -140,13 +207,16 @@ def read_verify_tokens() -> tuple[str, ...]:
 _cache: dict[str, tuple[float, ResolvedChannel | None]] = {}
 # When the verify tokens were read, and what they were; None until they are.
 _verify_tokens_cache: tuple[float, tuple[str, ...]] | None = None
+# When the CRM inbox channel was read, and what it was -- "none" included; None until it is.
+_inbox_cache: tuple[float, ResolvedChannel | None] | None = None
 
 
 def clear_cache() -> None:
     """Forget every channel and the verify tokens, so the next lookup reads them again (for tests)."""
-    global _verify_tokens_cache
+    global _verify_tokens_cache, _inbox_cache
     _cache.clear()
     _verify_tokens_cache = None
+    _inbox_cache = None
 
 
 def find_channel(phone_number_id: str) -> ResolvedChannel | None:
@@ -178,6 +248,20 @@ def verify_tokens() -> tuple[str, ...]:
     if cached is None or now - cached[0] >= CACHE_SECONDS:
         cached = (now, read_verify_tokens())
         _verify_tokens_cache = cached
+    return cached[1]
+
+
+def inbox_channel() -> ResolvedChannel | None:
+    """The CRM inbox channel, read at most `CACHE_SECONDS` ago; None when there is none.
+
+    More than one, like a read that fails, is raised and not remembered.
+    """
+    global _inbox_cache
+    now = time.monotonic()
+    cached = _inbox_cache
+    if cached is None or now - cached[0] >= CACHE_SECONDS:
+        cached = (now, read_inbox_channel())
+        _inbox_cache = cached
     return cached[1]
 
 

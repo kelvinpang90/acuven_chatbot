@@ -374,10 +374,20 @@ def test_without_a_redis_url_nothing_is_sent_and_the_answer_is_503(redis):
     meta.assert_not_called()
 
 
-def test_without_a_channel_to_send_on_nothing_is_sent_the_key_is_freed_and_the_answer_is_503(redis):
-    """CHAT-TASK-012: the channel is resolved before Meta is asked, so a channel
-    that cannot be found is "not sent" -- the CRM's 503 -- not "nobody knows"."""
-    with patch.object(resolve, "read_channel", MagicMock(return_value=None)), _meta(ACCEPTED) as meta:
+@pytest.mark.parametrize(
+    "inbox",
+    [
+        MagicMock(return_value=None),
+        MagicMock(side_effect=resolve.ChannelUnavailable("more than one active channel hands over to the CRM inbox")),
+        MagicMock(side_effect=resolve.ChannelUnavailable("cannot read the CRM inbox channel from the database")),
+    ],
+    ids=["none", "more than one", "cannot be read"],
+)
+def test_without_a_channel_to_send_on_nothing_is_sent_the_key_is_freed_and_the_answer_is_503(redis, inbox):
+    """CHAT-TASK-012 and 029: the CRM inbox channel is resolved before Meta is
+    asked, so a channel that cannot be found is "not sent" -- the CRM's 503 --
+    not "nobody knows"."""
+    with patch.object(resolve, "read_inbox_channel", inbox), _meta(ACCEPTED) as meta:
         response = _post()
     assert response.status_code == 503
     assert response.json() == {"result": "unavailable"}

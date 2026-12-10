@@ -17,6 +17,12 @@ Two promises, and everything below serves one of them:
    head of the queue is retried until the CRM has it -- the second event is not
    looked at before then. That holds only with one consumer, which is the same
    single-process assumption `session_store` has always made.
+
+Only the conversations of a channel that hands over to the CRM inbox are the
+CRM's (CHAT-TASK-029, DESIGN_CRM_LINK section 6.4): an event in a turn on a
+channel whose effective handover is something else is not queued. One with no
+turn channel, or a channel that does not say, is queued as before. DESIGN_CRM_LINK
+L-T4 adds crm_linked channels and moves this check into the CRM subscriber.
 """
 from __future__ import annotations
 
@@ -34,6 +40,7 @@ import httpx
 from app.config import settings
 from app.services import phone
 from app.services.user_store import user_store
+from app.tenancy import resolve
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +125,12 @@ def enabled() -> bool:
     return settings.crm_events_enabled and _missing_configuration() is None
 
 
+def _not_the_crms() -> bool:
+    """Whether the turn in progress is on a channel that hands over somewhere other than the CRM inbox."""
+    channel = resolve.turn_channel()
+    return channel is not None and channel.handover is not None and channel.handover != resolve.CRM_INBOX
+
+
 def _redis():
     global _client
     if _client is None:
@@ -152,12 +165,16 @@ def enqueue(event_type: str, who: dict, *, occurred_at: float | None = None, **f
     keys from the contract: `message`, `bot_id`, `handover`, `status`.
 
     The event is stored as the exact string that will later be sent and signed,
-    so what the CRM verifies is byte for byte what was queued.
+    so what the CRM verifies is byte for byte what was queued. Not queued at
+    all in a turn on a channel that is not the CRM's (see the module's note).
     """
     global _offline_until
     if not enabled():
         return
     try:
+        if _not_the_crms():
+            logger.debug("crm events: not queueing a %s event, the channel does not hand over to the CRM", event_type)
+            return
         if not (who.get("phone") or who.get("bsuid")):
             logger.error("crm events: dropped a %s event with neither a phone nor a bsuid", event_type)
             return
@@ -229,6 +246,9 @@ def outbound(kind: str, payload: dict, response, text: str | None = None) -> Non
     if not enabled():
         return
     try:
+        # Before the record is read: a conversation that is not the CRM's has no business there.
+        if _not_the_crms():
+            return
         try:
             wa_message_id = response.json()["messages"][0]["id"]
         except Exception:

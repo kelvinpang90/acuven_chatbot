@@ -8,7 +8,6 @@ from collections.abc import Sequence
 
 import httpx
 
-from app.config import settings
 from app.services import phone
 from app.tenancy import resolve
 # Here too, so a caller of this module catches it as `whatsapp.ChannelUnavailable`.
@@ -83,27 +82,21 @@ def sending_channel(channel: ResolvedChannel | None) -> ResolvedChannel:
     In this order: `channel` when one was given; else the channel the turn in
     progress serves (`resolve.turn_channel`, CHAT-TASK-013), which is how a
     reply, and a file a tool uploads, go out on the number the message came in
-    on without every caller passing it along; else the demo number's.
+    on without every caller passing it along.
 
-    The last is a stopgap for the callers that do not yet know which channel
-    they answer on: the one whose phone_number_id is WHATSAPP_PHONE_NUMBER_ID,
-    read from the database like any other. Never the settings' own token -- a
-    demo number with no channel is ChannelUnavailable. Resolved before any
-    request is made, so that error always means nothing was sent.
-    CHAT-TASK-029 removes it.
+    Neither is ChannelUnavailable: the caller gave no channel and is not in a
+    turn on one. There is no default number to fall back on any more
+    (CHAT-TASK-029). Resolved before any request is made, so that error always
+    means nothing was sent.
     """
     if channel is not None:
         return channel
     serving = resolve.turn_channel()
     if serving is not None:
         return serving
-    found = resolve.find_channel(settings.whatsapp_phone_number_id)
-    if found is None:
-        raise ChannelUnavailable(
-            "no channel has the demo number's phone_number_id (WHATSAPP_PHONE_NUMBER_ID): the demo "
-            "number's channel is not configured; run the demo seed (python -m app.tenancy.cli demo seed)"
-        )
-    return found
+    raise ChannelUnavailable(
+        "no channel to send on: the caller gave none and is not in a turn on one"
+    )
 
 
 def _headers(channel: ResolvedChannel) -> dict[str, str]:

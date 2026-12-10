@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 
 from app.config import settings
 from app.services import crm_events
+from app.tenancy import resolve
 
 SECRET = "test-secret-not-a-real-one"
 
@@ -431,3 +432,66 @@ def test_the_loop_survives_a_redis_that_breaks(switched_on, fake):
         crm_events.run_forever(fake, Crm().client(), sleep)
 
     assert slept == [2, 4, 8]
+
+
+# --- only the CRM inbox channel's conversations (CHAT-TASK-029) ----------------
+#
+# Example credentials only.
+
+
+def _turn_channel(handover):
+    return resolve.ResolvedChannel(
+        id=11,
+        phone_number_id="3000000011",
+        status="active",
+        tenant_id=1,
+        tenant_slug="acme",
+        tenant_status="active",
+        app_id="1000000001",
+        business_token="demo-token-acme",
+        app_secret="demo-app-secret",
+        handover=handover,
+    )
+
+
+def _accepted(to="60123456789"):
+    payload = {"messaging_product": "whatsapp", "to": to, "type": "text", "text": {"body": "hi"}}
+    return payload, httpx.Response(200, json={"messages": [{"id": "wamid.out.1"}]})
+
+
+@pytest.mark.parametrize("handover", ["phone_app", "workbench"])
+def test_in_a_turn_on_a_channel_that_hands_over_elsewhere_nothing_is_queued(switched_on, fake, handover):
+    payload, response = _accepted()
+    with resolve.serving(_turn_channel(handover)), \
+            patch.object(crm_events.user_store, "get") as read:
+        crm_events.enqueue("customer_message", _someone(), message={"wa_message_id": "w1", "body": "hi"})
+        crm_events.outbound("ai_reply", payload, response)
+
+    assert fake.calls == []
+    # Not even the visitor's record is read for it.
+    read.assert_not_called()
+
+
+def test_in_a_turn_on_the_crm_inbox_channel_events_are_queued(switched_on, fake):
+    payload, response = _accepted()
+    with resolve.serving(_turn_channel("crm_inbox")):
+        crm_events.enqueue("customer_message", _someone(), message={"wa_message_id": "w1", "body": "hi"})
+        crm_events.outbound("ai_reply", payload, response)
+
+    assert [event["type"] for event in _queued(fake)] == ["customer_message", "ai_reply"]
+
+
+def test_in_a_turn_on_a_channel_that_does_not_say_events_are_queued(switched_on, fake):
+    payload, response = _accepted()
+    with resolve.serving(_turn_channel(None)):
+        crm_events.enqueue("customer_message", _someone(), message={"wa_message_id": "w1", "body": "hi"})
+        crm_events.outbound("ai_reply", payload, response)
+
+    assert [event["type"] for event in _queued(fake)] == ["customer_message", "ai_reply"]
+
+
+def test_with_no_turn_channel_an_event_is_queued(switched_on, fake):
+    with resolve.serving(None):
+        crm_events.enqueue("handover_changed", _someone(), handover={"active": False})
+
+    assert [event["type"] for event in _queued(fake)] == ["handover_changed"]

@@ -41,7 +41,7 @@ TRANSPORT_ERRORS = (httpx.HTTPError, httpx.InvalidURL)
 def _channel(channel: ResolvedChannel | None) -> ResolvedChannel:
     """`whatsapp.sending_channel`, its ChannelUnavailable as a MediaError for the callers' net.
 
-    The same order as there: `channel`, the turn's channel, the demo number's.
+    The same order as there: `channel`, else the turn's channel, else none.
     So a file a tool uploads mid-turn (erp's invoice) goes up on the number the
     message came in on. Resolved before any request, as there: the cause says
     nothing left here.
