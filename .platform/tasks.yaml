@@ -399,7 +399,7 @@ tasks:
       数据库结构、vault、服务层；部署配置。
       实现提示：状态的取值用 backend/app/tenancy/models.py 里的常量或字面量，不从 tenancy 的 service 导入（有守卫测试只许 cli 与 seed_demo 导入它）。
       测试里的假凭据用短的、一看就是示例的值；看起来像真令牌的长字符串会被控制面的凭据扫描拦下，run 因此失败。verify token 不进 resolve 的渠道对象（路径外的 test_whatsapp.py、test_whatsapp_media.py 按关键字构造它，加字段会在收集阶段报错），只经 resolve 读全部 Meta App 的那个函数取。导入 resolve 的行，行尾注释里不要出现 vault 这个词（test_tenancy_vault.py 的守卫按正则扫 import 行，注释也算）。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-012
     acceptance_criteria:
