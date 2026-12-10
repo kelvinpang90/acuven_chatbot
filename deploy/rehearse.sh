@@ -10,16 +10,23 @@
 # What it shows, starting from the database as Demo had it before CHAT-007 (the
 # audit tables the app made for itself, with rows, and no alembic_version):
 # 1. the image refuses to serve on a database nobody migrated;
-# 2. a first deploy migrates that database, keeps its rows, and comes up;
+# 2. a first deploy migrates that database, keeps its rows, and comes up -- with
+#    the industry demo tenant written by `demo seed` (CHAT-011) in a one-off
+#    container in between, as the operator did on Demo: from CHAT-028 on, the
+#    Demo app refuses to start without it;
 # 3. when the migrations are refused, migrate.sh exits non-zero and the backend
 #    that was serving is the same container, still running, still the old version;
 # 4. once they pass, the switch brings up the new version.
 #
 # Not shown here: a migration that fails halfway through its statements (both
 # images carry the same migrations, so step 3's failure is the instance check
-# refusing before any of them runs); and what only the real deploy has -- the
-# SSH action ending the remote script at the failed line, the host's own compose
-# version, and the real database account's privileges.
+# refusing before any of them runs); a database with no industry demo tenant
+# (this always seeds one, so the deploy cannot see that the host's database
+# lacks it: from CHAT-028 on, a Demo database rebuilt without `demo seed` passes
+# CI, and the switch then replaces the running backend with one that refuses to
+# start); and what only the real deploy has -- the SSH action ending the remote
+# script at the failed line, the host's own compose version, and the real
+# database account's privileges.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -110,7 +117,12 @@ docker run -d --name "$MYSQL" --network data_net \
 mkdir -p "$STAGE/backend" "$STAGE/deploy"
 cp docker-compose.prod.yml "$STAGE/"
 cp deploy/migrate.sh "$STAGE/deploy/"
-printf '%s\n' "CHATBOT_ENV=demo" "MYSQL_URL=mysql://chatbot:rehearsal@$MYSQL:3306/ai_chatbot" >"$STAGE/backend/.env"
+# The master key and the demo number's settings are what `demo seed` reads.
+# The key is made fresh for each run; the rest are short, obviously fake values.
+printf '%s\n' "CHATBOT_ENV=demo" "MYSQL_URL=mysql://chatbot:rehearsal@$MYSQL:3306/ai_chatbot" \
+  "CHATBOT_SECRETS_KEY=$(head -c 32 /dev/urandom | base64)" \
+  "WHATSAPP_APP_SECRET=rehearsal-secret" "WHATSAPP_VERIFY_TOKEN=rehearsal-verify" \
+  "WHATSAPP_ACCESS_TOKEN=rehearsal-token" "WHATSAPP_PHONE_NUMBER_ID=100000000000001" >"$STAGE/backend/.env"
 # Over TCP: the image's first start runs a temporary server that only listens
 # on its socket, and answering there does not mean the real one is up.
 for _ in $(seq 1 60); do
@@ -142,6 +154,13 @@ export BACKEND_IMAGE="$OLD_IMAGE"
 bash deploy/migrate.sh
 [ "$(sql 'SELECT env FROM chatbot_instance')" = "demo" ] || fail "the migrations left no demo instance record"
 [ "$(sql 'SELECT content FROM chat_messages')" = "hello" ] || fail "the audit row did not survive the migrations"
+docker run --rm --network data_net --env-file backend/.env "$OLD_IMAGE" \
+  python -m app.tenancy.cli demo seed --actor rehearsal --app-id 100000000000002 \
+  --app-name "Rehearsal App" --waba-id 100000000000003 --display-number "+60 10-000 0000" \
+  || fail "demo seed did not write the industry demo tenant"
+bots="$(ls "$REPO"/backend/app/bots/data/*.json | wc -l)"
+[ "$(sql "SELECT COUNT(*) FROM bot b JOIN tenant t ON t.id = b.tenant_id WHERE t.slug = 'industry-demo' AND b.status = 'active'")" -eq "$bots" ] \
+  || fail "the industry demo tenant does not have the $bots bots of backend/app/bots/data"
 compose up -d
 wait_until_serving old
 echo "serving commit old"
