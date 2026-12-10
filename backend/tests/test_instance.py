@@ -19,12 +19,14 @@ from fastapi.testclient import TestClient
 
 from app import instance
 from app.config import Settings, settings
-from app.main import create_app
+from app.main import BotsError, create_app
 from app.routers.internal_crm import router as internal_crm_router
 from app.routers.whatsapp_webhook import router as whatsapp_webhook_router
 from app.services import crm_events
 from app.tenancy import db as tenancy_db
+from app.tenancy import seed_demo
 from tests.test_migrations import empty, migrate
+from tests.test_seed_demo import ACTOR, APP_ID, APP_NAME, NUMBER, WABA_ID, _configured
 
 BACKEND = Path(__file__).resolve().parents[1]
 
@@ -190,10 +192,33 @@ def migrated_as_demo(mysql_url, monkeypatch):
         yield mysql_url
 
 
+@pytest.fixture
+def seeded_as_demo(migrated_as_demo):
+    """That database with the industry demo tenant in it, as the deploy's demo seed writes it."""
+    engine = tenancy_db.engine_from_url(migrated_as_demo, feature="the instance tests")
+    try:
+        with _configured(), engine.begin() as connection:
+            seed_demo.seed(
+                connection, actor=ACTOR, app_id=APP_ID, app_name=APP_NAME, waba_id=WABA_ID, display_number=NUMBER
+            )
+    finally:
+        engine.dispose()
+    yield migrated_as_demo
+
+
 @pytest.mark.integration
-def test_the_app_starts_on_the_database_its_migrations_wrote(migrated_as_demo):
+def test_the_app_starts_on_the_database_its_migrations_wrote(seeded_as_demo):
     with TestClient(_app_for(instance.DEMO)) as http:
         assert http.get("/health").status_code == 200
+
+
+@pytest.mark.integration
+def test_the_demo_refuses_to_start_before_the_demo_seed(migrated_as_demo):
+    with patch.object(crm_events, "start") as start:
+        with pytest.raises(BotsError, match="demo seed"):
+            with TestClient(_app_for(instance.DEMO)):
+                pass
+    start.assert_not_called()
 
 
 @pytest.mark.integration

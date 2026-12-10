@@ -118,7 +118,7 @@ def test_every_dish_has_its_own_id_and_a_price():
 
 
 def test_the_food_bot_has_the_ordering_tools():
-    names = [tool.name for tool in registry.get_tools("food")]
+    names = [tool.name for tool in registry.get_tools(get_bot("food"))]
     assert {"food_update_cart", "food_place_order", "food_order_status"} <= set(names)
 
 

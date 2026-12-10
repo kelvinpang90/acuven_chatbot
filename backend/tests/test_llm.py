@@ -198,7 +198,7 @@ def test_get_reply_returns_fallback_on_api_error():
             assert llm.get_reply(plain, _customer(), history=[]) == llm.FALLBACK_REPLY.pick(None)
 
     with_tools = get_bot("retail")
-    assert llm.get_tools(with_tools.id)
+    assert llm.get_tools(with_tools)
     with patch.object(llm._client.beta.messages, "parse", side_effect=error):
         assert llm.get_reply(with_tools, _customer(), history=[]) == llm.FALLBACK_REPLY.pick(None)
 
@@ -585,7 +585,7 @@ def test_the_control_switch_takes_even_a_tooled_bot_down_the_plain_path():
     which is the half of the comparison the customer is looking at.
     """
     bot = get_bot("retail")
-    assert tool_registry.get_tools(bot.id)  # the switch has something to take away
+    assert tool_registry.get_tools(bot)  # the switch has something to take away
     events.clear()
     response = _assistant_message([BetaTextBlock(type="text", text="有货的，库存充足。")], "end_turn")
 

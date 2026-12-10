@@ -4,22 +4,53 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app import instance
+from app.bots import registry as bots_registry
 from app.config import settings
 from app.routers.internal_crm import router as internal_crm_router
 from app.routers.whatsapp_webhook import router as whatsapp_webhook_router
 from app.services import crm_events
 from app.tenancy import db as tenancy_db
+from app.tools import registry as tool_registry
 
 logging.basicConfig(level=logging.INFO)
+
+
+class BotsError(RuntimeError):
+    """The database's bots cannot be served by this instance, and the message says why."""
+
+
+def check_bots(env: str) -> None:
+    """Nothing, if every tenant's active bots can run here; else BotsError.
+
+    Read straight from the database, not the registry's cache: this is the one
+    look the process takes before it serves. A bot declaring a tool this
+    instance lacks is refused naming its tenant and itself, and so is a Demo
+    with no industry demo tenant to show (CHAT-TASK-028).
+    """
+    found = bots_registry.all_tenant_bots(env)
+    for slug, bots in found.items():
+        for bot in bots:
+            try:
+                tool_registry.check_tools(bot, env)
+            except ValueError as error:
+                raise BotsError(f"tenant {slug!r}: {error} Refusing to start") from None
+    if env == instance.DEMO:
+        demo = bots_registry.demo_tenant()
+        if not found.get(demo):
+            raise BotsError(
+                f"the industry demo tenant {demo!r} is missing or has no active bot; "
+                "run the demo seed first (python -m app.tenancy.cli demo seed). Refusing to start"
+            )
 
 
 def create_app() -> FastAPI:
     """The app for whichever instance CHATBOT_ENV names, read once, here.
 
-    Building it never fails, so importing app.main works without an instance;
-    serving it does: the lifespan refuses no instance, or production with
-    demo-only settings (CHAT-TASK-005), or a database that is not recorded as
-    this instance's (CHAT-007).
+    Building it never fails, so importing app.main works without an instance
+    or a database; serving it does: the lifespan refuses no instance, or
+    production with demo-only settings (CHAT-TASK-005), or a database that is
+    not recorded as this instance's (CHAT-007), or bots this instance cannot
+    serve (CHAT-TASK-028).
     """
     env = settings.chatbot_env
 
@@ -29,6 +60,7 @@ def create_app() -> FastAPI:
         # MYSQL_URL's database has to carry this instance's record, which the
         # deploy's migrations wrote before this container was started.
         tenancy_db.check_database(settings.mysql_url, env)
+        check_bots(env)
         # Does nothing unless CRM_EVENTS_ENABLED is on (task 40.1).
         crm_events.start()
         yield
