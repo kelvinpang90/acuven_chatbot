@@ -25,6 +25,15 @@ tenant's default -- is crm_inbox. `inbox_channel` finds it; none is None, more
 than one is ChannelUnavailable, and nothing is guessed. That rule lasts until
 DESIGN_CRM_LINK section 9 step 5 (L-T8).
 
+The industry demo channel (CHAT-TASK-014): the one active WhatsApp channel of
+the industry demo tenant, whose slug the bots registry names. `demo_channel`
+finds it; none, or more than one, is ChannelUnavailable, and only a channel
+found is remembered. The customer stores file under the turn's channel, and
+`filing_channel` gives them that one -- or, outside a turn, the industry demo
+channel, for the entries CHAT-TASK-015 has not yet put in a turn of their own
+(the web chat, the console, the automatic demo, the demo data). That fallback
+is CHAT-TASK-015's to delete.
+
 A read that fails, or a credential that cannot be opened, raises
 ChannelUnavailable and is not remembered: a database that cannot be read is not
 a number nobody has. No message or repr here carries a credential or the
@@ -40,6 +49,7 @@ from dataclasses import dataclass, field
 
 import sqlalchemy as sa
 
+from app.bots import registry as bots_registry
 from app.tenancy import db as tenancy_db
 from app.tenancy import vault
 from app.tenancy.models import Channel, MetaApp, Tenant
@@ -84,6 +94,9 @@ class ResolvedChannel:
     # The effective handover (CHAT-TASK-029): the channel's own, else its
     # tenant's default. None only on a channel built without it.
     handover: str | None = None
+    # How many messages a day one customer may send on this channel
+    # (CHAT-TASK-014). None only on a channel built without it.
+    daily_limit: int | None = None
 
 
 def _opened(data: bytes, table: str, column: str, owner: str) -> str:
@@ -114,6 +127,7 @@ def _channel_query() -> sa.Select:
             Channel.business_token_enc,
             MetaApp.app_secret_enc,
             _HANDOVER.label("handover"),
+            Channel.daily_limit,
         )
         .join(Tenant, Channel.tenant_id == Tenant.id)
         .join(MetaApp, Channel.meta_app_id == MetaApp.id)
@@ -134,6 +148,7 @@ def _resolved(row) -> ResolvedChannel:
         business_token=_opened(row.business_token_enc, "channel", "business_token_enc", owner),
         app_secret=_opened(row.app_secret_enc, "meta_app", "app_secret_enc", owner),
         handover=row.handover,
+        daily_limit=row.daily_limit,
     )
 
 
@@ -187,6 +202,41 @@ def read_inbox_channel() -> ResolvedChannel | None:
     return _resolved(rows[0])
 
 
+def read_demo_channel() -> ResolvedChannel:
+    """The industry demo channel, read now.
+
+    The one active WhatsApp channel of the industry demo tenant, if the tenant
+    is active. None, or more than one, is ChannelUnavailable: the customers
+    filed there are nobody else's to borrow.
+    """
+    slug = bots_registry.demo_tenant()
+    query = (
+        _channel_query()
+        .where(
+            Tenant.slug == slug,
+            Channel.kind == WHATSAPP,
+            Channel.status == ACTIVE,
+            Tenant.status == ACTIVE,
+        )
+        .order_by(Channel.phone_number_id)
+    )
+    try:
+        with tenancy_db.runtime_engine().connect() as connection:
+            rows = connection.execute(query).all()
+    except (tenancy_db.InstanceError, sa.exc.SQLAlchemyError) as error:
+        raise ChannelUnavailable(
+            f"cannot read the industry demo channel from the database ({type(error).__name__})"
+        ) from error
+    if not rows:
+        raise ChannelUnavailable(f"the tenant {slug!r} has no active WhatsApp channel, or is not active")
+    if len(rows) > 1:
+        numbers = ", ".join(repr(row.phone_number_id) for row in rows)
+        raise ChannelUnavailable(
+            f"the tenant {slug!r} has more than one active WhatsApp channel ({numbers}); none is chosen"
+        )
+    return _resolved(rows[0])
+
+
 def read_verify_tokens() -> tuple[str, ...]:
     """Every Meta App's verify token, read now, in the order the apps were added."""
     query = sa.select(MetaApp.app_id, MetaApp.verify_token_enc).order_by(MetaApp.id)
@@ -209,14 +259,17 @@ _cache: dict[str, tuple[float, ResolvedChannel | None]] = {}
 _verify_tokens_cache: tuple[float, tuple[str, ...]] | None = None
 # When the CRM inbox channel was read, and what it was -- "none" included; None until it is.
 _inbox_cache: tuple[float, ResolvedChannel | None] | None = None
+# When the industry demo channel was found, and what it was; None until it is.
+_demo_cache: tuple[float, ResolvedChannel] | None = None
 
 
 def clear_cache() -> None:
     """Forget every channel and the verify tokens, so the next lookup reads them again (for tests)."""
-    global _verify_tokens_cache, _inbox_cache
+    global _verify_tokens_cache, _inbox_cache, _demo_cache
     _cache.clear()
     _verify_tokens_cache = None
     _inbox_cache = None
+    _demo_cache = None
 
 
 def find_channel(phone_number_id: str) -> ResolvedChannel | None:
@@ -265,6 +318,21 @@ def inbox_channel() -> ResolvedChannel | None:
     return cached[1]
 
 
+def demo_channel() -> ResolvedChannel:
+    """The industry demo channel, found at most `CACHE_SECONDS` ago.
+
+    Not finding exactly one, like a read that fails, is raised and not
+    remembered.
+    """
+    global _demo_cache
+    now = time.monotonic()
+    cached = _demo_cache
+    if cached is None or now - cached[0] >= CACHE_SECONDS:
+        cached = (now, read_demo_channel())
+        _demo_cache = cached
+    return cached[1]
+
+
 # The channel the turn in progress serves; None outside one.
 _turn_channel: ContextVar[ResolvedChannel | None] = ContextVar("tenancy_turn_channel", default=None)
 
@@ -285,3 +353,13 @@ def serving(channel: ResolvedChannel | None) -> Iterator[ResolvedChannel | None]
 def turn_channel() -> ResolvedChannel | None:
     """The channel the turn in progress serves, or None outside one."""
     return _turn_channel.get()
+
+
+def filing_channel() -> ResolvedChannel:
+    """The channel a customer's record, counts and files are kept under (CHAT-TASK-014).
+
+    The turn's channel; outside a turn, the industry demo channel -- a stopgap
+    until CHAT-TASK-015 puts every entry in a turn, which deletes it. Its
+    ChannelUnavailable is raised as it is.
+    """
+    return turn_channel() or demo_channel()

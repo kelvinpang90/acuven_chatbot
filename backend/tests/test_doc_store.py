@@ -5,6 +5,25 @@ it has to still be there on the next question, and it has to eventually not be.
 """
 from app.services import doc_store
 from app.services.llm import Document
+from app.tenancy import resolve
+
+
+def _channel(channel_id: int) -> resolve.ResolvedChannel:
+    return resolve.ResolvedChannel(
+        id=channel_id,
+        phone_number_id=f"30000000{channel_id}",
+        status="active",
+        tenant_id=channel_id,
+        tenant_slug=f"tenant-{channel_id}",
+        tenant_status="active",
+        app_id=f"10000000{channel_id}",
+        business_token="demo-token",
+        app_secret="demo-secret",
+    )
+
+
+ACME = _channel(21)
+BETA = _channel(22)
 
 
 def _document(name: str) -> Document:
@@ -65,3 +84,31 @@ def test_asking_about_a_file_is_what_keeps_it_alive():
 
     assert doc_store.get("60700") is not None
     assert doc_store.get("60701") is None
+
+
+# --- one number on two channels is two customers (CHAT-TASK-014)
+
+
+def test_one_numbers_file_on_one_channel_is_not_seen_on_another():
+    with resolve.serving(ACME):
+        doc_store.remember("60111", _document("acme.pdf"))
+    with resolve.serving(BETA):
+        assert doc_store.get("60111") is None
+        doc_store.remember("60111", _document("beta.pdf"))
+
+    with resolve.serving(ACME):
+        assert doc_store.get("60111").filename == "acme.pdf"
+    with resolve.serving(BETA):
+        assert doc_store.get("60111").filename == "beta.pdf"
+
+
+def test_forgetting_on_one_channel_leaves_the_other():
+    for channel in (ACME, BETA):
+        with resolve.serving(channel):
+            doc_store.remember("60111", _document(f"{channel.id}.pdf"))
+
+    with resolve.serving(ACME):
+        doc_store.forget("60111")
+        assert doc_store.get("60111") is None
+    with resolve.serving(BETA):
+        assert doc_store.get("60111").filename == "22.pdf"

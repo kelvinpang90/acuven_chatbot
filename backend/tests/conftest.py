@@ -134,7 +134,8 @@ def _demo_channel_from_the_settings(phone_number_id):
     The one channel is the demo number's, its token WHATSAPP_ACCESS_TOKEN: what
     the senders used before CHAT-TASK-012, so a test that patches either setting
     still sees its value go out. It hands over to the CRM inbox, as the demo
-    seed's tenant does (CHAT-TASK-029).
+    seed's tenant does (CHAT-TASK-029). It has no daily limit of its own, so
+    `session_store` counts against its constructor's (CHAT-TASK-014).
     """
     if phone_number_id != settings.whatsapp_phone_number_id:
         return None
@@ -149,7 +150,16 @@ def _demo_channel_from_the_settings(phone_number_id):
         business_token=settings.whatsapp_access_token,
         app_secret=settings.whatsapp_app_secret,
         handover="crm_inbox",
+        daily_limit=None,
     )
+
+
+def _demo_channel_of_the_industry_demo():
+    """`resolve.read_demo_channel` as if the demo seed's channel were the industry demo tenant's one: the demo number's."""
+    channel = _demo_channel_from_the_settings(settings.whatsapp_phone_number_id)
+    if channel is None:
+        raise tenancy_resolve.ChannelUnavailable("the industry demo tenant has no active WhatsApp channel")
+    return channel
 
 
 def _inbox_channel_from_the_settings():
@@ -172,8 +182,10 @@ def _channels_from_the_settings(request):
     The senders and the webhook resolve their channel, and the webhook its
     verify tokens, through `app.tenancy.resolve`, which reads the database
     (CHAT-TASK-012, CHAT-TASK-013), and a unit test has none; so does the CRM
-    inbox channel the CRM's requests and the console send on (CHAT-TASK-029).
-    The same markers as `_no_instance_database` keep the real reads. The caches
+    inbox channel the CRM's requests and the console send on (CHAT-TASK-029),
+    and so does the industry demo channel the customer stores fall back on
+    outside a turn (CHAT-TASK-014). The same markers as `_no_instance_database`
+    keep the real reads. The caches -- the industry demo channel's included --
     are emptied on the way in and out for every test, or a channel read under
     one test's settings would be answered to the next for up to five seconds.
     """
@@ -186,6 +198,7 @@ def _channels_from_the_settings(request):
         with patch.object(settings, "whatsapp_phone_number_id", number), \
                 patch.object(tenancy_resolve, "read_channel", _demo_channel_from_the_settings), \
                 patch.object(tenancy_resolve, "read_inbox_channel", _inbox_channel_from_the_settings), \
+                patch.object(tenancy_resolve, "read_demo_channel", _demo_channel_of_the_industry_demo), \
                 patch.object(tenancy_resolve, "read_verify_tokens", _verify_token_from_the_settings):
             yield
     finally:

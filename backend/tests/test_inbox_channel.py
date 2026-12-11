@@ -295,7 +295,9 @@ def _held():
 
 
 def test_a_hand_back_is_done_in_a_turn_on_the_crm_inbox_channel(inbox):
-    _held()
+    # Held on the CRM inbox channel, where the hand-back looks (CHAT-TASK-014).
+    with resolve.serving(INBOX):
+        _held()
     seen = []
     with resolve.serving(None), \
             patch.object(crm_events, "enqueue", side_effect=lambda *args, **kwargs: seen.append(resolve.turn_channel())):
@@ -304,7 +306,8 @@ def test_a_hand_back_is_done_in_a_turn_on_the_crm_inbox_channel(inbox):
         )
 
     assert (status, answer["result"]) == (200, "ended")
-    assert not handover.active(user_store.get(PHONE))
+    with resolve.serving(INBOX):
+        assert not handover.active(user_store.get(PHONE))
     assert seen and all(channel is INBOX for channel in seen)
 
 

@@ -26,6 +26,7 @@ from tests.test_seed_demo import (
     APP_ID,
     APP_NAME,
     APP_SECRET,
+    DAILY_LIMIT,
     NUMBER,
     PNID,
     TOKEN,
@@ -212,6 +213,50 @@ def test_the_turn_channel_is_the_one_served_and_none_again_after():
         assert resolve.turn_channel() is None
 
 
+# --- the industry demo channel (CHAT-TASK-014), without a database
+
+
+def test_a_channel_built_without_a_daily_limit_has_none():
+    assert _channel().daily_limit is None
+    assert _channel(daily_limit=40).daily_limit == 40
+
+
+def test_the_industry_demo_channel_is_read_again_after_five_seconds(clock):
+    with patch.object(resolve, "read_demo_channel", Mock(return_value=_channel())) as read:
+        assert resolve.demo_channel().id == 7
+        clock.now += resolve.CACHE_SECONDS - 0.1
+        resolve.demo_channel()
+        assert read.call_count == 1
+        clock.now += 0.1
+        resolve.demo_channel()
+        assert read.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    ["the tenant 'industry-demo' has no active WhatsApp channel", "cannot read the industry demo channel"],
+    ids=["none or more than one", "cannot be read"],
+)
+def test_no_industry_demo_channel_is_raised_and_not_remembered(clock, refusal):
+    with patch.object(resolve, "read_demo_channel", Mock(side_effect=resolve.ChannelUnavailable(refusal))) as read:
+        for _ in range(2):
+            with pytest.raises(resolve.ChannelUnavailable):
+                resolve.demo_channel()
+    assert read.call_count == 2
+
+    with patch.object(resolve, "read_demo_channel", Mock(return_value=_channel())):
+        assert resolve.demo_channel().id == 7
+
+
+def test_clearing_the_cache_forgets_the_industry_demo_channel(clock):
+    with patch.object(resolve, "read_demo_channel", Mock(return_value=_channel())) as read:
+        resolve.demo_channel()
+        resolve.clear_cache()
+        resolve.demo_channel()
+
+    assert read.call_count == 2
+
+
 # --- a database that cannot be read (the real read, in the unit job)
 
 
@@ -382,3 +427,66 @@ def test_verify_tokens_that_cannot_be_opened_are_unavailable_and_not_shown(seede
     for credential in (VERIFY_TOKEN, seeded):
         assert credential not in shown
     assert resolve.verify_tokens() == (VERIFY_TOKEN,)
+
+
+# --- the industry demo channel, against the migrated database (CHAT-TASK-014)
+
+
+def _copy_channel(url: str, phone_number_id: str) -> None:
+    """A second channel like the seeded one, of the same tenant and Meta App, on `phone_number_id`."""
+    columns = (
+        "tenant_id, kind, meta_app_id, waba_id, business_token_enc, coexistence, reply_scope, "
+        "reply_numbers, admin_numbers, daily_limit, handover, verification, bot_selection, bot_id, "
+        "status, created_at, updated_at"
+    )
+    _execute(
+        url,
+        f"INSERT INTO channel (phone_number_id, display_number, {columns})"
+        f" SELECT %s, %s, {columns} FROM channel WHERE phone_number_id = %s",
+        (phone_number_id, "60100000009", PNID),
+    )
+
+
+@pytest.mark.integration
+def test_the_seeded_channel_is_the_industry_demo_channel_with_its_daily_limit(seeded):
+    row = _row(seeded, "SELECT id FROM channel WHERE phone_number_id = %s", (PNID,))
+
+    channel = resolve.demo_channel()
+
+    assert channel.id == row["id"]
+    assert channel.phone_number_id == PNID
+    assert channel.tenant_slug == seed_demo.SLUG
+    assert channel.business_token == TOKEN
+    assert channel.daily_limit == DAILY_LIMIT
+    assert resolve.find_channel(PNID).daily_limit == DAILY_LIMIT
+
+
+@pytest.mark.integration
+def test_a_disabled_industry_demo_channel_is_unavailable(seeded):
+    _execute(seeded, "UPDATE channel SET status = 'disabled' WHERE phone_number_id = %s", (PNID,))
+
+    with pytest.raises(resolve.ChannelUnavailable):
+        resolve.demo_channel()
+
+
+@pytest.mark.integration
+def test_a_suspended_industry_demo_tenant_has_no_channel(seeded):
+    _execute(seeded, "UPDATE tenant SET status = 'suspended' WHERE slug = %s", (seed_demo.SLUG,))
+
+    with pytest.raises(resolve.ChannelUnavailable):
+        resolve.demo_channel()
+
+
+@pytest.mark.integration
+def test_two_industry_demo_channels_are_refused_naming_both(seeded):
+    _copy_channel(seeded, OTHER_PNID)
+
+    with pytest.raises(resolve.ChannelUnavailable) as refused:
+        resolve.demo_channel()
+
+    assert PNID in str(refused.value)
+    assert OTHER_PNID in str(refused.value)
+    assert TOKEN not in str(refused.value)
+
+    _execute(seeded, "UPDATE channel SET status = 'disabled' WHERE phone_number_id = %s", (OTHER_PNID,))
+    assert resolve.demo_channel().phone_number_id == PNID
