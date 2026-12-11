@@ -1,6 +1,6 @@
 # TODO — 开发任务清单
 
-> 最后更新：2026-12-08
+> 最后更新：2026-12-11
 
 ---
 
@@ -156,19 +156,19 @@
   - **没在演练里的**：迁移语句跑到一半失败；ssh-action 在失败那一行结束远端脚本（审查方按 drone-ssh 的规则重建脚本、打桩实跑过五种情形，不是真 SSH）；主机的 compose 版本；Demo 库账号的真实权限。
   - **待清理**：`app/instance.py` 与 `app/tenancy/db.py` 各有一个 `InstanceError`（005、006 各自建的）；启动时两种都可能抛出，都让进程退出，行为没问题，这次没有合并。
     `services/mysql_url.py` 的 `dsn` 在地址不可用时打一行「… is off」，对迁移与启动核对来说实际是拒绝，措辞不准，没改（审计日志也在用它）。
-- [ ] **CHAT-008 渠道凭据加密存放与主密钥轮换**（Worker，2026-12-08 登记）
+- [x] **CHAT-008 渠道凭据加密存放与主密钥轮换**（Worker，2026-12-08 登记；PR #30）
   - 做法在任务里写死：AES-256-GCM，主密钥 `CHATBOT_SECRETS_KEY`，轮换期间旧密钥 `CHATBOT_SECRETS_KEY_PREVIOUS`；示例配置已由会话在登记时加好。
   - **之后的前置条件**：008 合并不需要主密钥（没配时应用照常启动）。但从第一个要读库里凭据的任务（CHAT-011、012）合并部署之前，
     要先由 Kelvin 在 VPS 的 Demo 环境配置里加上 `CHATBOT_SECRETS_KEY`、重建容器（只 restart 读不到新值）并核实，结果记在这里；
     登记 011 时把这一条写进它的前置条件。主密钥丢了，库里的凭据都要重新录入。
-- [ ] **CHAT-009 租户配置服务层之一：租户与 Meta App**（Worker，2026-12-08 登记）
+- [x] **CHAT-009 租户配置服务层之一：租户与 Meta App**（Worker，2026-12-08 登记；PR #33）
   - 设计草案里的 CHAT-009 预审估计超过 1500 行，登记时拆成两个任务：009 做公共部分与租户、Meta App、重新加密；机器人与渠道是 CHAT-TASK-027。
     草案里依赖 009 的任务（010、011）登记时改为依赖 027。
-- [ ] **CHAT-027 租户配置服务层之二：机器人与渠道**（Worker，2026-12-08 登记；编号接在草案的 026 之后）
+- [x] **CHAT-027 租户配置服务层之二：机器人与渠道**（Worker，2026-12-08 登记；编号接在草案的 026 之后；PR #35）
   - 改渠道接手方式的操作在这一项里：工作台设计第 14 节的 W-15 写的是依赖 CHAT-009，登记 W-15 时改为依赖 027。
   - 接手方式与渠道其他属性的搭配（不是 coexistence 的渠道选手机 App、阶段 2 之前选工作台）这一项不校验，待 Kelvin 定由哪个任务管。
-- [ ] **CHAT-010 容器内运营命令**（Worker，2026-12-08 登记）
-- [ ] **CHAT-011 运营命令生成 Demo 租户**（Worker，2026-12-09 登记）
+- [x] **CHAT-010 容器内运营命令**（Worker，2026-12-08 登记；PR #38）
+- [x] **CHAT-011 运营命令生成 Demo 租户**（Worker，2026-12-09 登记；PR #44）
   - 设计草案里的 CHAT-011 登记时拆成两个任务：011 只往库里写 Demo 租户（运营命令 `demo seed`），机器人与工具改为从库里读是 CHAT-TASK-028。
     原因：机器人从库里读的代码一上线，库里就必须已经有行业演示租户；拆开后运营者可以先在线上跑 `demo seed`、核对，再合并 028。
   - **合并部署之后、CHAT-TASK-028 合并之前，运营者（Kelvin）要做三步，结果记在这里**：
@@ -182,7 +182,7 @@
       结果：租户 `industry-demo`（id 1）、Meta App（id 1）、demo 号渠道（id 1，menu，everyone，每日限额 500）、五个机器人（food、hotel、realestate、retail、saas）。
     - 第 3 步：`tenant show` 与上面一致；`credentials check` 三列都能用当前密钥解开。再跑一次 `demo seed`，什么都没写。
     - 之后 `/health`、`/api/bots`（200）、`/webhook/whatsapp`（不带参数 403）都正常。
-- [ ] **CHAT-028 机器人与工具改为按租户从库里读**（Worker，2026-12-09 登记为 blocked；设计草案 CHAT-011 的后一半）
+- [x] **CHAT-028 机器人与工具改为按租户从库里读**（Worker，2026-12-09 登记为 blocked；设计草案 CHAT-011 的后一半；PR #48）
   - 没有行业演示租户时 Demo 实例拒绝启动（故意的：部署变红，而不是悄悄没有机器人）。所以登记为 blocked，两个前置条件都满足后由运营者的 PR 改成 ready、移进当前计划：
     1. 上面 011 的三步做完（Kelvin）。
     2. 会话改 `deploy/rehearse.sh`：迁移之后用一次性容器跑 `demo seed`（一次性主密钥、短示例凭据），否则 CI 的部署演练里应用同样拒绝启动、`integration` 必红（登记冷审 P1-3）。
@@ -195,7 +195,7 @@
   - **2026-12-10 改成 ready**：按当时的 master（028 已上线）重跑设计预审 READY、无发现；冷审 7 条（3×P2 跑出来的）都补进了条目：CI 里号码编号为空时假渠道用示例值、每个测试前后清 resolve 的缓存、令牌字段叫 business_token、resolve 不导入 service 与 seed_demo、真库测试改 settings 的 mysql_url、db.InstanceError 也算读库失败、断言 ChannelUnavailable 时没有发出请求、test_crm_send.py 的辅助函数不改签名；014 的 slug 改经 registry 的 demo_tenant() 取。
   - **012 上线之后**：① 用真手机核对一次——给 demo 号发一条看到回复，再从 CRM 回一条（CI 与部署演练都不发消息，验不到解密出的令牌真能发出）。② 发送改读库里的令牌，`.env` 里的 `WHATSAPP_ACCESS_TOKEN` 换了也不会跟着变，要另外用 `channel set-business-token` 改库里那份。
   - **2026-12-10 已上线并核对**：Worker 的 PR #53 合并（`f78bda3`），自动收尾 #54。部署变绿，`/health` 报出该提交，`/api/bots` 200，`/webhook/whatsapp` 403，后端日志近 70 分钟没有 ChannelUnavailable 与报错。Kelvin 用真手机核对：给 demo 号发消息收到回复、从 CRM 回复手机收到，收发都正常——库里解密出的令牌能发出。
-- [ ] **CHAT-013 回调按号码找渠道并按其 App 验签**（Worker，2026-12-10 登记为 blocked；设计草案 CHAT-013 的前一半）
+- [x] **CHAT-013 回调按号码找渠道并按其 App 验签**（Worker，2026-12-10 登记为 blocked；设计草案 CHAT-013 的前一半；PR #57）
   - 012 合并部署后由运营者的 PR 改成 ready。
   - **2026-12-10 改成 ready**：按当时的 master（012 已上线）重跑设计预审 READY、无发现；冷审 8 条（2×P2 跑出来的）都补进了条目：处理函数的渠道参数可选（路径外两个测试只传两个参数）、verify token 不进渠道对象（路径外测试按关键字构造它）、回调先判空 App 密钥（verify_signature 本身不拒绝）并有测试、找渠道经 run_in_threadpool、一批超过 10 个号码整批 401 且缓存清过期项、import 行注释不写 vault、真库读 verify token 的 integration 测试、签名不过时断言什么都没写。
   - **开启 013 之前（Kelvin）**：013 起验签与 GET 校验改用库里的 App 密钥与 verify token，此前库里这两项从没被用过；库里的值若与 Meta 上的不一致，Demo 的入站会全部回 401。先在 Demo 后端容器里核对库里解密出的 app_secret、verify_token 与 `.env` 里 `WHATSAPP_APP_SECRET`、`WHATSAPP_VERIFY_TOKEN` 的 sha256 前 16 位一致（会话的权限不允许在容器里解密凭据，2026-12-10 没能代做）。
@@ -203,7 +203,7 @@
   - 登记时定的做法：渠道在一轮对话里不靠每个函数传参，而是放进 resolve 的「本轮渠道」（上下文变量，与 outbox、notify 已有的按轮上下文同一做法）；
     回调处理每条消息时设好它，回复、工具里的上传自动用收到消息的渠道。草案写的「所有发送调用方传渠道」要改二十多个测试文件，超出一个任务 12 个路径的上限。
   - GET 校验改为与本实例任一 Meta App 的 verify token 比对（设计第 5.2 节没写 GET，登记时定）。
-- [ ] **CHAT-029 CRM 的回复与推送只走接手方式为 CRM 收件箱的渠道；删过渡用法**（Worker，2026-12-10 登记为 blocked，同日改成 ready 排队；设计草案 CHAT-013 的后一半）
+- [x] **CHAT-029 CRM 的回复与推送只走接手方式为 CRM 收件箱的渠道；删过渡用法**（Worker，2026-12-10 登记为 blocked，同日改成 ready 排队；设计草案 CHAT-013 的后一半；PR #60）
   - Kelvin 2026-12-10 定：CRM 的回复从哪个号码发出由 chatbot 自己决定，CRM 不改。登记时按当天批准的 DESIGN_CRM_LINK 第 6.4 节对齐：
     不加实例级配置，判据是「渠道生效的接手方式是 CRM 收件箱」——推送只推这样的渠道，回复从本实例唯一一个这样的渠道发出（Demo 上就是 demo 号），没有或不止一个就拒绝。
     部署不需要改环境配置。规则撑到 DESIGN_CRM_LINK 第 9 节第 5 步删掉 `/internal/crm/send` 为止。
