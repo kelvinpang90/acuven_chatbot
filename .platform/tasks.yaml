@@ -516,35 +516,35 @@ tasks:
   - id: CHAT-TASK-015
     title: 网页聊天、导演台、自动演示与演示数据都在行业演示渠道里运行，删掉存储的过渡用法
     purpose: >-
-      CHAT-TASK-014 把顾客记录等按本轮渠道分开后，没有本轮渠道的入口靠过渡用法落到行业演示渠道。本任务让这些入口自己设好它，然后删掉过渡用法：
-      网页聊天的各个接口、导演台的各个接口、自动演示的线程、演示数据（seed_console）都在行业演示渠道的本轮渠道里运行。
+      CHAT-TASK-014 把顾客记录等按本轮渠道分开后，没有本轮渠道的入口靠过渡用法（resolve.filing_channel 里「没有本轮渠道就取行业演示渠道」）落到行业演示渠道。本任务让这些入口自己设好它，然后删掉过渡用法：
+      网页聊天与导演台里读写顾客记录的接口、自动演示的线程、演示数据（seed_console）都用 resolve.demo_channel 取得行业演示渠道，在 resolve.serving 里运行。
       导演台的两处发送原先（CHAT-TASK-029）从 CRM 收件箱渠道发出，改为同样用行业演示渠道，导演台读写与发送用同一个渠道；Demo 上两者本来是同一个号码。
       这是设计草案的 CHAT-015（路由与导演台一侧），加上草案 CHAT-016 的删过渡封装。导演台按对话各自的渠道展示，等审计表有渠道列（CHAT-017）之后再说，本任务不做。
-      登记为 blocked，CHAT-TASK-014 合并部署、且运营者跑过迁移命令后由运营者的 PR 改成 ready。
-      明确不碰：审计表与导演台的查询（017）；回调、CRM 接口；数据库结构、vault、服务层；部署配置。
-      实现提示：测试里的假凭据用短的、一看就是示例的值；看起来像真令牌的长字符串会被控制面的凭据扫描拦下，run 因此失败。
-    status: blocked
+      明确不碰：审计表与导演台的查询（017）；回调、CRM 接口；user_store、session_store、doc_store 三个存储文件（它们都只经 filing_channel 取渠道，不用改）；数据库结构、vault、服务层；部署配置。
+      实现提示：在接口函数体里用 with 进入渠道，不要做成 FastAPI 的依赖——同步依赖在线程池里跑，在里面设的上下文变量传不到接口函数。把「取不到渠道」变成 503 时只包住取渠道这一步，接口里面别处抛出的 ChannelUnavailable 不在此列。每个请求只取一次渠道：handover 的切换最后返回接手名单，要与查询共用一个不取渠道的内部函数，否则第二次取不到时会「接手已经写入却回 503」。把原来的函数体移进内部函数、接口函数只负责进渠道，可以避免整段缩进（services/crm_send.py 的 hand_back 就是这样写的）。
+      测试里替换行业演示渠道时，顾客记录要在替身返回的那个渠道里先存好，否则接口找不到记录、回 409 或 404。
+      测试里的假凭据用短的、一看就是示例的值；看起来像真令牌的长字符串会被控制面的凭据扫描拦下，run 因此失败。
+    status: ready
     depends_on:
       - CHAT-TASK-014
     acceptance_criteria:
-      - routers/chat.py 里除了列机器人与读单个机器人（/api/bots 与 /api/bots/{bot_id}，都不碰顾客数据）之外的每个接口，在路由现有的校验之后、读写顾客数据之前进入 CHAT-TASK-014 的行业演示渠道的本轮渠道；取不到时回 503、不读写任何顾客数据（那两个接口照旧 200）
-      - routers/console.py 的每个接口（不分读写，规则简单）在现有的鉴权之后同样进入行业演示渠道，取不到时回 503；演示小结与人工回复改为从行业演示渠道发出（不再取 CRM 收件箱渠道），原有的 400、404、409 检查顺序不变；test_inbox_channel.py 里 CHAT-TASK-029 关于导演台的用例改成断言从行业演示渠道发出、取不到时 503，CRM 回复与交还的用例不动
-      - console/autoplay.py 的演示线程整段在行业演示渠道里运行，取不到时记警告、本次不演示，状态改回未运行、error 写明取不到行业演示渠道（与现有出错时的做法一致）；tasks/seed_console.py 在命令行入口进入它，覆盖所有模式（含 --clear），取不到时非零退出、什么都不清也不写；backend/scripts/image_probe.py 与 document_probe.py 读写顾客记录前同样进入它
-      - user_store、session_store、doc_store 删掉过渡用法：没有本轮渠道时抛 ChannelUnavailable（信息说明调用方没给渠道），不再落到行业演示渠道；CHAT-TASK-014 里断言过渡用法的测试（都在 test_user_store.py）改成断言这个异常；三个存储的新断言写在 test_demo_surfaces.py
-      - 有测试（新文件 backend/tests/test_demo_surfaces.py）：网页聊天写下的顾客记录在行业演示渠道下、在别的渠道的本轮渠道里读不到；导演台从行业演示渠道读与发；自动演示线程里的读写落在行业演示渠道；取不到行业演示渠道时网页聊天与导演台回 503
-      - 现有测试一条不改照样通过（conftest 已让每个测试默认在假 demo 号渠道里跑，取行业演示渠道的替身返回同一个渠道）；需要「没有本轮渠道」的测试用 resolve 的上下文管理器传空
-      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移、模型、vault、服务层、回调、CRM 接口；不装依赖
+      - routers/chat.py 的四个聊天接口（identify、select、message、reset）读写顾客记录的部分与其后的整段都在行业演示渠道里运行；进入之前先过不读顾客记录的现有校验（号码不可用回 400、没有这个机器人回 404），取不到渠道时回 503、不读写任何顾客记录。列机器人与读单个机器人的两个接口不动
+      - routers/console.py 里读写顾客记录的接口共七处，也进入行业演示渠道。其中三个记录查询（conversations、customers、单个对话）读顾客记录只为显示名字：取不到渠道时不回 503，记一条警告、名字留空、其余照常返回，每个请求只取一次渠道、不是每行取一次（前端轮询前两个，把它们的 503 当成没配令牌，会清掉操作员的令牌）。另外四处取不到时回 503：handover 的查询在鉴权之后就进入；handover 的切换与 reply 在号码 400 之后进入，所以它们的 404、409 与空文本的 400 排在 503 之后；demo-summary 在原有的 400 与两种 404 之后、读顾客记录之前进入，它的 409 排在 503 之后。其余接口（stream、tools、fault-drill、autoplay）不读顾客记录，不动、也不取渠道，取不到渠道时照常可用（stream 是异步接口，在里面查库会卡住整个进程）
+      - 演示小结与人工回复从行业演示渠道发出，删掉 console.py 里取 CRM 收件箱渠道的函数；test_inbox_channel.py 里 CHAT-TASK-029 关于导演台的用例改成断言从行业演示渠道发出、取不到时 503 且什么都没发、号码不可用时先回 400 而不取渠道，CRM 回复与交还的用例不动
+      - console/autoplay.py 的 play 开始时取一次行业演示渠道，在里面跑完整段，台词调用 chat.py 里不取渠道的内部函数（不调接口函数，所以中途不会重新取渠道、不会冒出 503），文件开头提到 chat.send_message 的说明同步改；取不到时记一条警告，一句台词都不发，error 写明取不到行业演示渠道，running 回到假。tasks/seed_console.py 的 main 在两处配置检查（退出码 2）之后、读 ERP 与清理之前进入，包住其后全部步骤（含 --clear），取不到时打印原因、退出码 1、什么都不清也不写。backend/scripts/image_probe.py 与 document_probe.py 的 main 读写顾客记录前同样进入，取不到时说明原因并非零退出
+      - resolve.filing_channel 只返回本轮渠道，没有时抛 ChannelUnavailable（信息说明调用方不在任何渠道的一轮里），不再取行业演示渠道；resolve.py 开头与这个函数的说明、conftest.py 里提到过渡用法的说明同步改（conftest 只改说明文字）。test_user_store.py 里「一轮之外」那一节断言过渡用法的用例改成断言三个存储都抛这个异常、什么都没写
+      - 有测试（新文件 backend/tests/test_demo_surfaces.py），都在「没有本轮渠道」（resolve.serving 传空）下调用，否则 conftest 默认给的渠道会掩盖漏掉的入口：网页聊天写下的顾客记录在行业演示渠道下、在别的渠道里读不到；上面七处导演台接口与四个聊天接口各至少一次成功；取不到渠道时四个聊天接口与四处导演台接口各回 503，三个记录查询照常 200、名字为空；handover 的切换整个请求、自动演示整段都只取一次渠道（数 resolve.demo_channel 的调用次数，不数 read_demo_channel：有 5 秒缓存，数不出来）；stream 以外不取渠道的导演台接口在取不到渠道时照常 200；自动演示线程的读写落在行业演示渠道，取不到时不演示；seed_console 的 main 取不到渠道时退出码 1、没有读 ERP 也没有清理
+      - 除上面点名的 test_user_store.py 与 test_inbox_channel.py 的用例外，现有测试一条不改照样通过。改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移、模型、vault、服务层、回调、CRM 接口；不装依赖
       - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
     allowed_change_paths:
       - backend/app/routers/chat.py
       - backend/app/routers/console.py
       - backend/app/console/autoplay.py
       - backend/app/tasks/seed_console.py
-      - backend/app/services/user_store.py
-      - backend/app/session_store.py
-      - backend/app/services/doc_store.py
+      - backend/app/tenancy/resolve.py
       - backend/scripts/image_probe.py
       - backend/scripts/document_probe.py
+      - backend/tests/conftest.py
       - backend/tests/test_user_store.py
       - backend/tests/test_demo_surfaces.py
       - backend/tests/test_inbox_channel.py
