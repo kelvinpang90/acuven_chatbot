@@ -135,9 +135,22 @@ cd "$STAGE"
 export FRONTEND_IMAGE=nginx:1.27-alpine
 
 step "the database as Demo had it: the audit log's own tables, with a row"
-# The audit log creates its tables on first use, as the running app has always done.
-docker run --rm --network data_net --env-file backend/.env "$OLD_IMAGE" \
-  python -c "import os; from app.services.audit import AuditStore; AuditStore(os.environ['MYSQL_URL']).query('SELECT 1')"
+# The running app made these for itself before it had migrations. Migration 0001
+# keeps a frozen copy of those statements; running them by hand, not through
+# Alembic, gives the tables with no alembic_version beside them, whatever the
+# app and the later migrations have become since.
+docker run --rm -i --network data_net --env-file backend/.env "$OLD_IMAGE" python - <<'PY'
+import os
+import runpy
+
+from app.services.mysql_url import connect, dsn
+
+connection = connect(dsn(os.environ["MYSQL_URL"], feature="the rehearsal"))
+with connection.cursor() as cursor:
+    for statement in runpy.run_path("migrations/versions/0001_baseline.py")["SCHEMA"]:
+        cursor.execute(statement)
+connection.close()
+PY
 sql "INSERT INTO chat_messages (conversation_id, key_id, channel, bot_id, role, content, created_at) VALUES ('rehearsal', 'whatsapp:60100000000', 'whatsapp', 'retail', 'user', 'hello', NOW(3))"
 [ "$(sql 'SELECT COUNT(*) FROM chat_messages')" = "1" ] || fail "the audit row was not written"
 
