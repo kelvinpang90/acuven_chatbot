@@ -19,20 +19,18 @@ outbox and notify keep theirs. `verify_tokens` is every Meta App's verify
 token, for the webhook's subscription check; it is not on the channel.
 
 The CRM inbox channel (CHAT-TASK-029): the CRM's requests name no channel, so
-its replies and hand-backs, and the console's sends until CHAT-TASK-015, use the
-one channel of this instance whose effective handover -- its own, else its
-tenant's default -- is crm_inbox. `inbox_channel` finds it; none is None, more
-than one is ChannelUnavailable, and nothing is guessed. That rule lasts until
-DESIGN_CRM_LINK section 9 step 5 (L-T8).
+its replies and hand-backs use the one channel of this instance whose effective
+handover -- its own, else its tenant's default -- is crm_inbox. `inbox_channel`
+finds it; none is None, more than one is ChannelUnavailable, and nothing is
+guessed. That rule lasts until DESIGN_CRM_LINK section 9 step 5 (L-T8).
 
 The industry demo channel (CHAT-TASK-014): the one active WhatsApp channel of
 the industry demo tenant, whose slug the bots registry names. `demo_channel`
 finds it; none, or more than one, is ChannelUnavailable, and only a channel
-found is remembered. The customer stores file under the turn's channel, and
-`filing_channel` gives them that one -- or, outside a turn, the industry demo
-channel, for the entries CHAT-TASK-015 has not yet put in a turn of their own
-(the web chat, the console, the automatic demo, the demo data). That fallback
-is CHAT-TASK-015's to delete.
+found is remembered. The web chat, the console, the automatic demo and the
+demo data run in a turn on it (CHAT-TASK-015), and the console sends from it.
+The customer stores file under the turn's channel, which `filing_channel`
+gives them; outside a turn there is none, and they raise.
 
 Whom the AI answers (CHAT-TASK-018): the channel carries its `reply_scope` and
 `reply_numbers` as they are, and app.channels.allowlist decides; the numbers
@@ -372,8 +370,13 @@ def turn_channel() -> ResolvedChannel | None:
 def filing_channel() -> ResolvedChannel:
     """The channel a customer's record, counts and files are kept under (CHAT-TASK-014).
 
-    The turn's channel; outside a turn, the industry demo channel -- a stopgap
-    until CHAT-TASK-015 puts every entry in a turn, which deletes it. Its
-    ChannelUnavailable is raised as it is.
+    The turn's channel, and only that (CHAT-TASK-015): every entry that reads
+    or writes a customer runs in a turn on its channel. Outside one is
+    ChannelUnavailable, and nothing is guessed.
     """
-    return turn_channel() or demo_channel()
+    channel = turn_channel()
+    if channel is None:
+        raise ChannelUnavailable(
+            "no channel to file the customer under: the caller is not in a turn on any channel"
+        )
+    return channel

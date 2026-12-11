@@ -54,6 +54,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app.routers.whatsapp_webhook import dispatch_message  # noqa: E402
 from app.services import llm, whatsapp_media  # noqa: E402
 from app.services.user_store import user_store  # noqa: E402
+from app.tenancy import resolve  # noqa: E402
 from app.tools import registry as tool_registry  # noqa: E402
 
 # Its own number, so a probe never lands in a real demo conversation's history.
@@ -189,6 +190,19 @@ def main(argv: list[str]) -> int:
         print("\nThat is not a PDF. The model is handed nothing else in this demo.")
         return 1
 
+    # The probe's customer is the industry demo channel's, as the web chat's are
+    # (CHAT-TASK-015), and the whole probe is a turn on it.
+    try:
+        channel = resolve.demo_channel()
+    except resolve.ChannelUnavailable as error:
+        print(f"\nNo industry demo channel to file the probe's customer under: {error}")
+        return 1
+    with resolve.serving(channel):
+        return _probe(content, filename, questions, with_tools)
+
+
+def _probe(content: bytes, filename: str, questions: list[str], with_tools: bool) -> int:
+    """`main` once the file is read, in a turn on the industry demo channel."""
     profile = user_store.get_or_create(PHONE)
     profile.bot_id = BOT
     profile.history.clear()

@@ -64,6 +64,7 @@ from app.services.mysql_url import connect as _default_connect
 from app.services.mysql_url import dsn as _mysql_dsn
 from app.services.user_store import UserProfile, UserStore, user_store
 from app.tasks import seed_crm, seed_documents, seed_lines, seed_retail, seed_showcase
+from app.tenancy import resolve
 from app.tools import erp as erp_tools
 from app.tools import food as food_tools
 from app.tools import human as human_tools
@@ -1004,6 +1005,20 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
+    # The seeded customers are the industry demo channel's, as the console that
+    # shows them reads them (CHAT-TASK-015). Looked for before the ERP is read
+    # or anything cleared, so a night without it changes nothing.
+    try:
+        channel = resolve.demo_channel()
+    except resolve.ChannelUnavailable as error:
+        print(f"No industry demo channel to file the seeded customers under, so nothing was done: {error}")
+        return 1
+    with resolve.serving(channel):
+        return _seed(args)
+
+
+def _seed(args: argparse.Namespace) -> int:
+    """`main` once the settings are checked, in a turn on the industry demo channel."""
     filer = seed_documents.Filer()
     leads = seed_crm.Leads(crm_client.client())
     now = time.time()

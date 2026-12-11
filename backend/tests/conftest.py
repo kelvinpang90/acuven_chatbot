@@ -184,9 +184,9 @@ def _channels_from_the_settings(request):
     The senders and the webhook resolve their channel, and the webhook its
     verify tokens, through `app.tenancy.resolve`, which reads the database
     (CHAT-TASK-012, CHAT-TASK-013), and a unit test has none; so does the CRM
-    inbox channel the CRM's requests and the console send on (CHAT-TASK-029),
-    and so does the industry demo channel the customer stores fall back on
-    outside a turn (CHAT-TASK-014). The same markers as `_no_instance_database`
+    inbox channel the CRM's requests send on (CHAT-TASK-029), and so does the
+    industry demo channel the web chat, the console, the automatic demo and the
+    demo data run in (CHAT-TASK-014, CHAT-TASK-015). The same markers as `_no_instance_database`
     keep the real reads. The caches -- the industry demo channel's included --
     are emptied on the way in and out for every test, or a channel read under
     one test's settings would be answered to the next for up to five seconds.
@@ -236,7 +236,9 @@ def _served_on_the_demo_channel(request, _channels_from_the_settings):
     Since then a send given no channel, outside a turn on one, is
     ChannelUnavailable; before, it fell back to the demo number. The channel
     follows the settings at each send (`_turn_channel_or_the_demo_one`). A test
-    about having no turn channel takes it away with `resolve.serving(None)`.
+    about having no turn channel takes it away with `resolve.serving(None)` --
+    as the tests of the entries that enter one themselves must, or this one
+    would hide an entry that does not (CHAT-TASK-015).
     Not in the tests with a database, which read their channels for real.
     """
     if request.node.get_closest_marker("database_check") or request.node.get_closest_marker("integration"):
