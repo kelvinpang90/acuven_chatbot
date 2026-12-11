@@ -485,7 +485,7 @@ tasks:
       实现提示：状态的取值用 backend/app/tenancy/models.py 里的常量或字面量，不从 tenancy 的 service 导入（有守卫测试只许 cli 与 seed_demo 导入它）；
       新模块不导入 vault，import 行（含行尾注释）里也不写 vault 这个词（守卫测试按行匹配），凭据只经 resolve 取。
       测试里的假凭据用短的、一看就是示例的值；看起来像真令牌的长字符串会被控制面的凭据扫描拦下，run 因此失败。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-029
     acceptance_criteria:
