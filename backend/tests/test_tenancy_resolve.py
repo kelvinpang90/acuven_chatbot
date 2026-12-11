@@ -36,6 +36,9 @@ from tests.test_seed_demo import (
 )
 
 OTHER_PNID = "3000000009"
+# Two customers a listed channel answers (CHAT-TASK-018).
+LISTED_NUMBER = "60123450001"
+OTHER_LISTED_NUMBER = "6591234567"
 # Not the key the seed encrypted with.
 WRONG_KEY = base64.b64encode(bytes([6]) * 32).decode()
 
@@ -81,6 +84,30 @@ def test_the_channel_cannot_be_changed():
 
     with pytest.raises(dataclasses.FrozenInstanceError):
         channel.business_token = "demo-other-token"
+
+
+def test_a_channel_built_without_a_reply_scope_has_none_and_no_numbers():
+    channel = _channel()
+
+    assert channel.reply_scope is None
+    assert channel.reply_numbers == ()
+
+
+def test_the_channel_does_not_show_its_reply_numbers():
+    """CHAT-TASK-018: a customer's number is personal data, and a channel is printed into logs."""
+    channel = _channel(reply_scope="listed", reply_numbers=(LISTED_NUMBER, OTHER_LISTED_NUMBER))
+
+    for shown in (repr(channel), str(channel), f"{channel}", f"{channel!r}"):
+        assert LISTED_NUMBER not in shown
+        assert OTHER_LISTED_NUMBER not in shown
+        assert "listed" in shown
+
+
+def test_the_reply_fields_come_after_the_daily_limit():
+    names = [field.name for field in dataclasses.fields(resolve.ResolvedChannel)]
+
+    start = names.index("daily_limit") + 1
+    assert names[start:start + 2] == ["reply_scope", "reply_numbers"]
 
 
 def test_the_fields_come_first_in_this_order_and_later_ones_go_after():
@@ -375,6 +402,27 @@ def test_a_change_is_seen_once_the_cache_has_expired(seeded, clock):
     assert resolve.find_channel(PNID).tenant_status == "active"
     clock.now += resolve.CACHE_SECONDS
     assert resolve.find_channel(PNID).tenant_status == "suspended"
+
+
+@pytest.mark.integration
+def test_the_reply_scope_and_numbers_are_read_and_a_change_seen_once_the_cache_has_expired(seeded, clock):
+    """CHAT-TASK-018: the demo seed's channel answers everyone; a listed one carries its numbers."""
+    channel = resolve.find_channel(PNID)
+    assert (channel.reply_scope, channel.reply_numbers) == ("everyone", ())
+
+    _execute(
+        seeded,
+        "UPDATE channel SET reply_scope = 'listed', reply_numbers = JSON_ARRAY(%s, %s) WHERE phone_number_id = %s",
+        (LISTED_NUMBER, OTHER_LISTED_NUMBER, PNID),
+    )
+    assert resolve.find_channel(PNID).reply_scope == "everyone"
+    clock.now += resolve.CACHE_SECONDS
+
+    channel = resolve.find_channel(PNID)
+    assert channel.reply_scope == "listed"
+    assert channel.reply_numbers == (LISTED_NUMBER, OTHER_LISTED_NUMBER)
+    for number in (LISTED_NUMBER, OTHER_LISTED_NUMBER):
+        assert number not in repr(channel)
 
 
 @pytest.mark.integration

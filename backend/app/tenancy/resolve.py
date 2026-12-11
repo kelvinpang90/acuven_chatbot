@@ -34,6 +34,10 @@ channel, for the entries CHAT-TASK-015 has not yet put in a turn of their own
 (the web chat, the console, the automatic demo, the demo data). That fallback
 is CHAT-TASK-015's to delete.
 
+Whom the AI answers (CHAT-TASK-018): the channel carries its `reply_scope` and
+`reply_numbers` as they are, and app.channels.allowlist decides; the numbers
+are left out of repr, as the credentials are.
+
 A read that fails, or a credential that cannot be opened, raises
 ChannelUnavailable and is not remembered: a database that cannot be read is not
 a number nobody has. No message or repr here carries a credential or the
@@ -97,6 +101,12 @@ class ResolvedChannel:
     # How many messages a day one customer may send on this channel
     # (CHAT-TASK-014). None only on a channel built without it.
     daily_limit: int | None = None
+    # Whom the AI answers (CHAT-TASK-018): nobody, listed or everyone. None
+    # only on a channel built without it, and answers nobody.
+    reply_scope: str | None = None
+    # The numbers a listed channel answers, digits only. Left out of repr: a
+    # customer's number is personal data.
+    reply_numbers: tuple[str, ...] = field(default=(), repr=False)
 
 
 def _opened(data: bytes, table: str, column: str, owner: str) -> str:
@@ -128,6 +138,8 @@ def _channel_query() -> sa.Select:
             MetaApp.app_secret_enc,
             _HANDOVER.label("handover"),
             Channel.daily_limit,
+            Channel.reply_scope,
+            Channel.reply_numbers,
         )
         .join(Tenant, Channel.tenant_id == Tenant.id)
         .join(MetaApp, Channel.meta_app_id == MetaApp.id)
@@ -149,6 +161,8 @@ def _resolved(row) -> ResolvedChannel:
         app_secret=_opened(row.app_secret_enc, "meta_app", "app_secret_enc", owner),
         handover=row.handover,
         daily_limit=row.daily_limit,
+        reply_scope=row.reply_scope,
+        reply_numbers=tuple(str(number) for number in row.reply_numbers or ()),
     )
 
 

@@ -11,6 +11,7 @@ from fastapi import APIRouter, BackgroundTasks, Request, Response
 from fastapi.concurrency import run_in_threadpool
 
 from app.bots.registry import BotConfig, get_bot, list_bots
+from app.channels import allowlist
 from app.config import settings
 from app.console import events
 from app.services import (
@@ -200,7 +201,8 @@ async def receive_webhook(request: Request, background_tasks: BackgroundTasks) -
     active, or whose tenant is not -- is skipped with a warning (N-5), and a
     call with no known channel at all is a 200 with nothing done, so Meta stops
     retrying it. Nothing is queued, written or emitted before the signature
-    holds.
+    holds. A message from a customer its channel does not answer is not queued
+    at all (CHAT-TASK-018); the rest of the call is handled as ever.
     """
     raw_body = await request.body()
     try:
@@ -244,9 +246,19 @@ async def receive_webhook(request: Request, background_tasks: BackgroundTasks) -
         if channel is None:
             continue
         for message, contact in change.messages:
+            # A customer the channel does not answer is left whole to a
+            # colleague (CHAT-TASK-018): no reply, no record, no count, nothing
+            # to the CRM. The line names the channel only: not the customer's
+            # number, nor the message id, which encodes that number.
+            if not allowlist.answers(channel, message.get("from")):
+                logger.info(
+                    "Left a WhatsApp message on %r to a colleague: outside its reply scope",
+                    channel.phone_number_id,
+                )
+                continue
             background_tasks.add_task(_handle_incoming_message, message, contact, channel)
         # Off the request like the messages are, so a slow Redis never holds up
-        # Meta's callback (task 40.2).
+        # Meta's callback (task 40.2). Every receipt, whoever the channel answers.
         for status in change.statuses:
             background_tasks.add_task(_forward_status, status, channel)
 
