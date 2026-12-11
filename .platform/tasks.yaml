@@ -567,9 +567,9 @@ tasks:
     depends_on:
       - CHAT-TASK-014
     acceptance_criteria:
-      - resolve 的渠道对象在最后加两个字段：reply_scope（默认为空）与 reply_numbers（字符串元组，默认空元组），由 _channel_query 与 _resolved 从 channel 表读出；已有测试里不带它们构造的对象照样能建。标 integration 的测试核对从真库读出的两个字段，改库后过了缓存时间读到新值
-      - 新增 backend/app/channels/ 包（__init__.py 只有一句文档字符串）与 backend/app/channels/allowlist.py 的纯函数 answers(channel, number)：everyone 一律为真（号码为空也为真，顾客可能隐藏了号码）；listed 时号码只留数字后与名单逐个全等才为真，号码为空为假；nobody、空值与其他任何取值都为假。不读库、不读 settings。有测试覆盖每种取值、带加号与空格的号码、号码是名单里某个号码的前缀或后缀时不算命中、scope 为 nobody 而名单非空时为假（SCHEMA_PHASE0 第 4.2 节例 8）
-      - receive_webhook 在验签通过之后、把一条顾客消息放进后台任务之前，用这条消息所在渠道与消息的 from 调 answers；为假时这条消息不进后台任务，只记一行 info 日志，写渠道的 phone_number_id 与消息编号，不写顾客号码；同一批里名单内的消息照常处理，整批照旧回 200。判断只放在这一处，dispatch_message 与 _handle_incoming_message 不加
+      - resolve 的渠道对象在最后加两个字段：reply_scope（默认为空）与 reply_numbers（字符串元组，默认空元组，不进 repr：号码是个人数据，有测试核对打印渠道对象看不到名单），由 _channel_query 与 _resolved 从 channel 表读出；已有测试里不带它们构造的对象照样能建。标 integration 的测试核对从真库读出的两个字段，改库后过了缓存时间读到新值
+      - 新增 backend/app/channels/ 包（__init__.py 只有一句文档字符串）与 backend/app/channels/allowlist.py 的纯函数 answers(channel, number)：everyone 一律为真（号码为空也为真，顾客可能隐藏了号码）；listed 时号码只留数字后与名单逐个全等才为真，号码为空或不是字符串为假、不抛异常；nobody、空值与其他任何取值都为假。不读库、不读 settings。有测试覆盖每种取值、带加号与空格的号码、号码是名单里某个号码的前缀或后缀时不算命中、scope 为 nobody 而名单非空时为假（SCHEMA_PHASE0 第 4.2 节例 8）
+      - receive_webhook 在验签通过之后、把一条顾客消息放进后台任务之前，用这条消息所在渠道与消息的 from 调 answers；为假时这条消息不进后台任务，只记一行 info 日志，只写渠道的 phone_number_id，不写顾客号码，也不写消息编号（Meta 的消息编号里能解出对方号码）；同一批里名单内的消息照常处理，整批照旧回 200。判断只放在这一处，dispatch_message 与 _handle_incoming_message 不加
       - 送达回执（statuses）不受白名单影响，照旧转给 CRM
       - 有测试（新文件 backend/tests/test_webhook_allowlist.py，经 TestClient 发签过名的回调）：nobody 的渠道收到消息时回 200，没有发送、没有已读与正在输入、没有顾客记录、没有去重标记与每日计数、没有推给 CRM 的事件；listed 时名单内的得到回答、名单外的没有；同一批两个渠道各按各的规则；只有 BSUID 没有号码的顾客在 listed 渠道不回答、在 everyone 渠道照常回答；nobody 渠道的送达回执照样转发
       - conftest.py 的假 demo 号渠道与 test_webhook_channels.py 自己构造的渠道把 reply_scope 设为 everyone；本任务路径以外的现有测试一条不改照样通过
@@ -592,22 +592,22 @@ tasks:
   - id: CHAT-TASK-022
     title: 共存号的历史与联系人同步数据原样落盘，按租户保留期清理
     purpose: >-
-      按 docs/product/DESIGN.md 第 3 节「历史落盘」与第 9 节「Coexistence 原始数据」：号码以共存方式接入后的 24 小时内，Meta 把历史消息与联系人各推一次，丢了只能重新接入。
+      按 docs/product/DESIGN.md 第 3 节「历史落盘」与第 9 节「Coexistence 原始数据」：号码以共存方式接入后，Meta 把历史消息与联系人推一次初次同步，丢了只能重新接入；之后同事在手机 App 里增改联系人还会继续推联系人变更，所以文件会一直增加。
       本任务做两件事：把一条同步变更原样追加到按实例、渠道、字段、日期分的文件里；按租户的保留期删掉过期的文件。只供排查与将来导入，不进模型上下文、不进对话记录。
       回调接上它是 CHAT-023（另登记），所以本任务合并后线上还没有任何代码会写这些文件。
       这是登记时对设计草案的调整：草案写依赖 016，实际只用到渠道对象的主键，不依赖顾客记录的存放方式，所以不等 CHAT-TASK-015；依赖 018 只因为新包 backend/app/channels 由它建。
-      明确不碰：回调；回音；租户停用后 30 天内删除（库里没有停用时间，阶段 1a 写生产实例的数据说明时一起定）；部署配置与定时任务（CHAT-025 给生产实例挂数据卷、排定时）；数据库结构、vault、服务层。
+      明确不碰：回调；回音；租户停用后 30 天内删除（tenant 表没有停用时间的列，阶段 1a 写生产实例的数据说明时一起定）；部署配置与定时任务（CHAT-025 给生产实例挂数据卷、排定时）；数据库结构、vault、服务层。
       实现提示：状态的取值用字面量或 models 里的常量，不从 tenancy 的 service 导入；不导入 vault，import 行里也不写 vault 这个词（守卫测试按行匹配）。测试里的假号码、假凭据用一看就是示例的短值。
     status: ready
     depends_on:
       - CHAT-TASK-018
     acceptance_criteria:
-      - config.py 加 coexistence_dir，默认值与 backend/.env.example 里已写好的 COEXISTENCE_DIR 相同；导入模块与启动应用时不建目录、不检查它是否存在
+      - config.py 加 coexistence_dir，默认值是根目录的 data 目录下的 coexistence（与 aichat 的同名配置项相同，backend/.env.example 已由会话写好，不用改）；导入模块与启动应用时不建目录、不检查它是否存在
       - channels/coexistence.py 有常量 SYNC_FIELDS（history 与 smb_app_state_sync 两个）与 record(field, change, channel)：把一行 JSON 追加到 coexistence_dir 下 {chatbot_env}/{渠道主键}/{field}-{YYYYMMDD}.jsonl，行里是 received_at（带时区的 ISO 时间）、phone_number_id（渠道的）、change（收到的原样，非 ASCII 字符不转义）；日期取容器本地日期（与 services/clock.py 同一约定）；目录不存在就建；不解析、不去重；field 不在 SYNC_FIELDS 里时抛 ValueError、什么都不写
-      - 一行写完要 flush 并 fsync 之后才返回；建目录、写、同步任何一步出错都把异常抛给调用方，不吞、不重试（CHAT-023 靠它回 500 让 Meta 重投）；同一进程里多个线程同时写时每行完整、不交错（模块级锁）
+      - 一行写完要 flush 并 fsync 之后才返回；建目录、写、同步任何一步出错都把异常抛给调用方，不吞、不重试（CHAT-023 靠它回 500 让 Meta 重投）；追加之前发现文件非空且末尾不是换行（上次写到一半失败留下的半行）时先补一个换行，重投的那条因此总是完整的一行，有测试；同一进程里多个线程同时写时每行完整、不交错（模块级锁）
       - 日志只写字段名、渠道的 phone_number_id、文件名与这一行的字节数，不写内容与顾客号码；变更里带 Meta 错误码 2593109（手机 App 里关了历史共享）时，数据照样落盘，另记一条 error，写明要在接入后 24 小时内打开；错误码在 value.errors 或 value.history[].errors 里，形状不对的内容当作没有错误码，不因此抛异常
       - 新增 tasks/cleanup_coexistence.py（python -m app.tasks.cleanup_coexistence）：照 tasks/migrate_redis_layout.py 的做法核对库里的实例记录，两种实例都能跑，不一致就拒绝；然后一次读出所有渠道（含停用的渠道与停用的租户）的主键与其租户的 retention_months；读库失败时非零退出、一个文件都不删
-      - 清理只看 coexistence_dir 下本实例目录里、名字是某个渠道主键的子目录，只删名字恰好是 {SYNC_FIELDS 之一}-{YYYYMMDD}.jsonl 且日期有效的普通文件，文件日期早于「今天往前推 retention_months 个自然月」才删，等于那一天的留下（目标月没有这一天时取该月最后一天，例如 3 月 31 日往前 1 个月是 2 月的最后一天）；符号链接、认不出的文件、库里没有的渠道的目录都不动、计入报告；最后报告删了几个、留了几个、没动几个；目录不存在时报告零个、零退出；删某个文件失败时继续删其余的，最后非零退出
+      - 清理只看 coexistence_dir 下本实例目录里、名字是某个渠道主键的子目录，只删名字恰好是 {SYNC_FIELDS 之一}-{YYYYMMDD}.jsonl 且日期有效的普通文件，文件日期早于「今天往前推 retention_months 个自然月」才删，等于那一天的留下（目标月没有这一天时取该月最后一天，例如 3 月 31 日往前 1 个月是 2 月的最后一天；保留月数最大可到 65535，推到公元 1 年之前时这个渠道什么都不删、不报错）；符号链接、认不出的文件、库里没有的渠道的目录都不动、计入报告；最后报告删了几个、留了几个、没动几个；目录不存在时报告零个、零退出；删某个文件失败时继续删其余的，最后非零退出
       - 有测试：两个渠道、两个实例的文件互不相混；多线程写入的行数与内容完整；写失败时异常传出；上面日期边界（当天、前一天、月末）；清理的每种「不动」；读库失败不删。真库上读保留期的测试标 integration
       - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移、模型、回调；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
     allowed_change_paths:
@@ -621,34 +621,60 @@ tasks:
     creates_branch: true
     creates_pull_request: true
   - id: CHAT-TASK-024
-    title: 运营命令完成 WhatsApp 号码接入：换令牌并建渠道、订阅、触发同步、查看状态
+    title: WhatsApp 号码接入要用的 Graph 请求：换令牌、核对号码、订阅、触发同步、查看状态
     purpose: >-
-      按 docs/product/DESIGN.md 第 3 节「接入脚本」与第 5.4 节：把 aichat 的接入脚本改成本仓库的运营命令，结果直接写进渠道记录，凭据加密存放，不再改环境配置文件。
-      Embedded Signup 完成后得到一个 30 秒内有效、只能用一次的 code，用它换长期业务令牌；同时得到 WABA 编号与 phone_number_id。
-      四条命令，都在 channel 组：exchange（换令牌并建渠道，或给已有渠道换令牌）、subscribe（让 App 订阅这个 WABA 的回调）、sync（触发一次历史或联系人同步）、check（只读，查看号码状态）。
-      这是登记时对设计草案的调整：草案是三步，订阅原先包在 exchange 里；拆出来后订阅失败可以单独重试，不用重新走一遍 Embedded Signup。sync 每次只触发一种，Meta 对每种只允许一次，分开触发就不会一半成功一半失败说不清。
-      上线后的限制：CHAT-023 把同步数据接进回调之前，不能对真号码运行 sync，否则 Meta 推来的数据没有代码接收、只能重新接入；命令的帮助里写明这一点。
-      明确不碰：回调；数据库结构；vault；其他已有命令的行为；部署配置。
-      实现提示：service 只许 cli 与 seed_demo 导入，vault 只许 cli、resolve、service 导入（守卫测试按行匹配 import 行，行尾注释也算）；所以新模块 whatsapp_onboard.py 只做 Graph 请求，凭据由 cli 经 service 取出后作参数传给它。
+      按 docs/product/DESIGN.md 第 3 节「接入脚本」：把 aichat 接入脚本里的 Graph 请求搬成一个独立模块，供运营命令调用（CHAT-TASK-030）。
+      Embedded Signup 完成后得到一个 30 秒内有效、只能用一次的 code，用它换长期业务令牌。
+      这是登记时对设计草案的调整：草案的 CHAT-024 连服务层与命令一起做，预审判断过大，拆成本任务（只有请求，不碰库）与 030（服务层操作与命令）。
+      明确不碰：命令、服务层、数据库、vault、回调；services/whatsapp.py 及它的版本常量。本任务合并后还没有代码调用这个模块。
+      实现提示：本模块不从 tenancy 的 service 导入、不导入 vault（守卫测试按行匹配 import 行，行尾注释也算）；凭据全部由调用方作参数传入。
       测试里的假 code、令牌、密钥用短的、一看就是示例的值；看起来像真令牌的长字符串会被控制面的凭据扫描拦下，run 因此失败。
     status: ready
     depends_on:
-      - CHAT-TASK-027
       - CHAT-TASK-010
     acceptance_criteria:
-      - 新增 tenancy/whatsapp_onboard.py，用 httpx 发 Graph 请求，超时 20 秒，不重试，版本号是本模块自己的常量 v26.0（与 aichat 接入脚本相同；不用 services/whatsapp.py 的旧版本常量，也不改它）。四个动作照 acuven_aichat 接入脚本的现有请求：换令牌 GET oauth/access_token（client_id、client_secret、code）；订阅 POST {WABA 编号}/subscribed_apps；同步 POST {phone_number_id}/smb_app_data，正文 messaging_product 为 whatsapp、sync_type 为 smb_app_state_sync 或 history；查看 GET {phone_number_id}，fields 为 display_phone_number、verified_name、is_on_biz_app、platform_type、quality_rating。后三个用 Bearer 业务令牌
-      - 请求失败、超时、回答不是 JSON 对象或缺要用的字段时抛本模块自己的异常，信息只含动作名、HTTP 状态与 Meta 错误里的 type、code、error_subcode、fbtrace_id；不含 Meta 的 message（它会带出令牌）、不含请求地址（换令牌的地址里有 App 密钥）、不串上 httpx 的原异常。cli 把它报成一行错误、退出码 1。有测试：每种失败的输出里都没有 code、令牌、App 密钥
-      - service 加一个写操作 connect_channel 与两个读函数（取某个 Meta App 的 App 密钥、取某个渠道的业务令牌与 WABA 编号，不带 actor）。connect_channel 在 phone_number_id 还没有渠道时经 create_channel 建一个，coexistence 为真（回答范围照旧是 nobody，即谁都不回）；已有渠道且租户、Meta App、WABA 编号都与给的相同时只换业务令牌（经 set_channel_business_token），其他列不动；有任何一样不同就拒绝，什么都不改。新列的加密与变更记录都走已有的两个操作
-      - channel exchange 的参数是 actor、租户 slug、App 编号、bot-selection、bot-key；先核对租户、App、机器人都在且可用，不行就在要 code 之前拒绝；然后从标准输入依次读 code（终端上不回显）、WABA 编号、phone_number_id，读到 code 就立刻换令牌，再读后两个；显示号码用 check 那个请求从 Meta 取，不用人填；最后调 connect_channel。终端上编号格式不对或 Meta 说没有这个号码时重新问，不丢掉已换到的令牌；不是终端时直接失败。结束时提示下一步是 subscribe，且令牌只说已保存、不显示
-      - channel subscribe 与 channel sync（必填参数 type，取 history 或 smb_app_state_sync）按 phone_number_id 取已有渠道的令牌发请求。sync 只许 coexistence 为真的渠道，否则拒绝、不发请求。两条命令各对应 service 的一个写操作，只往 config_change 插一行（action 为 channel.subscribe_app 与 channel.request_sync，后者的 changes 记 type），与 Graph 请求在同一个事务里先插后发，请求失败就回滚、不留记录
-      - channel check 只读、不要 actor，打印 check 请求回来的五个字段，缺的显示为未知
-      - 有测试（httpx 用替身，不出网）：exchange 新建与重新接入、三种不一致各自被拒、租户停用时在读 code 之前被拒、非终端输入顺序；subscribe、sync、check 的请求内容、成功与失败时的变更记录；test_tenancy_cli.py 的守卫「服务层每个写操作恰好一条命令」照样成立。动到库的测试标 integration
-      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移、模型、vault、resolve；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
+      - 新增 backend/app/tenancy/whatsapp_onboard.py，用 httpx 发 Graph 请求，超时 20 秒，不重试、不跟随跳转，版本号是本模块自己的常量 v26.0（aichat 接入脚本用的版本）；所有参数显式传入，不读 settings、不读环境变量、不碰数据库、不打印
+      - 五个函数：换令牌 GET oauth/access_token，参数 client_id、client_secret、code，返回 access_token；核对号码 GET {WABA 编号}/phone_numbers，fields 为 id 与 display_phone_number、limit 为 100，返回 data 里 id 等于给定 phone_number_id 的那一项的 display_phone_number，没有这一项时返回空；订阅 POST {WABA 编号}/subscribed_apps，回答里 success 不是真就算失败；触发同步 POST {phone_number_id}/smb_app_data，正文 messaging_product 为 whatsapp、sync_type 为 history 或 smb_app_state_sync（其他值在发请求之前抛 ValueError），返回 request_id（没有时为空）；查看 GET {phone_number_id}，fields 为 display_phone_number、verified_name、is_on_biz_app、platform_type、quality_rating，返回这五项的字典，回答里缺的为空。除换令牌外都带 Bearer 业务令牌
+      - 失败时抛本模块的异常 GraphFailed：连不上、超时、状态码不是 2xx、回答不是 JSON 对象、缺 access_token 或 data 不是列表都算。信息只含动作名、HTTP 状态与 Meta 错误里的 type、code、error_subcode、fbtrace_id；不含 Meta 的 message（它会带出令牌），不含请求地址（换令牌的地址里有 App 密钥与 code），用 from None 抛出、不串 httpx 的原异常
+      - GraphFailed 带一个字段 unknown：请求可能已经被 Meta 收到但没拿到回答时（读超时、写超时、连接中途断开、5xx）为真，明确没送达或明确被拒时（连接失败、连接超时、4xx）为假
+      - httpx 与 httpcore 在 INFO 与 DEBUG 日志里会写完整请求地址：发请求期间把这两个日志器的级别提到 WARNING，结束后（包括抛异常时）还原。有测试：caplog 在 DEBUG 级别下，每个函数成功与失败时的日志、异常的文本与 repr 里都没有 code、令牌与 App 密钥
+      - 有测试（新文件 backend/tests/test_whatsapp_onboard.py，httpx 用替身，不出网）：五个函数发出的方法、路径、参数、正文与认证头；每种失败与它的 unknown 取值
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 执行并通过
     allowed_change_paths:
       - backend/app/tenancy/whatsapp_onboard.py
+      - backend/tests/test_whatsapp_onboard.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-030
+    title: 运营命令接入 WhatsApp 号码：换令牌并建渠道、订阅回调、查看号码状态
+    purpose: >-
+      按 docs/product/DESIGN.md 第 3 节「接入脚本」与第 5.4 节：把接入一个号码做成运营命令，结果直接写进渠道记录，凭据加密存放，不再改环境配置文件。
+      三条命令都在 channel 组：exchange（用 Embedded Signup 给的一次性 code 换业务令牌，再建渠道或给已有渠道换令牌）、subscribe（让 Meta App 订阅这个 WABA 的回调）、check（只读，查看号码状态）。
+      订阅从 exchange 里拆出来，失败了可以单独重试。触发同步的命令不在本任务：Meta 对每种同步只给一次，回调还没接上同步数据时触发，推来的数据会丢、只能重新接入，所以它随 CHAT-023 一起交付。
+      依赖 018：新渠道默认谁都不回，这条规则要 018 上线后才真的生效，否则接上的号码会回答所有人。
+      明确不碰：回调；数据库结构；vault；whatsapp_onboard.py；其他已有命令的行为；部署配置。
+      实现提示：service 只许 cli 与 seed_demo 导入（守卫测试按行匹配 import 行，行尾注释也算）。服务层每个带 connection 与 actor 两个参数的公开函数都要恰好对应一条命令（test_tenancy_cli.py 的守卫），所以下面的核对与读取函数不带 actor。
+      测试里的假 code、令牌、密钥用短的、一看就是示例的值；看起来像真令牌的长字符串会被控制面的凭据扫描拦下，run 因此失败。
+    status: ready
+    depends_on:
+      - CHAT-TASK-018
+      - CHAT-TASK-024
+      - CHAT-TASK-027
+    acceptance_criteria:
+      - 任何时候都不在数据库事务里等人输入或等 Graph。Command 加一个默认为假的标记，为真的命令由 _execute 把 engine 而不是 connection 交给它，自己开短事务；其余命令照旧。exchange 是：事务一核对并取 App 密钥，提交；读输入与发请求；事务二写渠道。subscribe 是：事务一读令牌与 WABA 编号并插一行变更记录，提交；再发请求。check 先读后发。有测试在替身请求里断言此刻没有打开的事务
+      - service 加核对函数 check_onboarding(connection, slug, app_id, bot_selection, bot_key)，不带 actor、不加行锁，返回 App 密钥明文：租户要在且 active，Meta App 要在，bot 的选择规则与 create_channel 相同（single 要一个 active 的机器人，menu 只给 demo 租户），不满足就拒绝；加读函数 channel_access(connection, phone_number_id)，返回业务令牌明文与 WABA 编号，渠道或租户不是 active 时拒绝。两者返回的对象的 repr 不带凭据
+      - service 加写操作 connect_channel。phone_number_id 还没有渠道时经 create_channel 建一个，coexistence 为真，回答范围是 nobody；已有渠道且租户、Meta App、WABA 编号都与给的相同时，只经 set_channel_business_token 换令牌，其他列（机器人、接手方式、状态、回答范围）一律不动；三样有任何一样不同就拒绝、什么都不改。加写操作 request_channel_subscription，只往 config_change 插一行，action 为 channel.request_subscription、changes 为空对象
+      - channel exchange 的参数：actor、slug、app-id、bot-selection、bot-key、handover（可省，含义与 channel create 相同）。先过 check_onboarding，不行就在要 code 之前退出。然后从标准输入读 code（终端上不回显），立刻换令牌，失败就退出；再读 WABA 编号与 phone_number_id，用核对号码的请求确认这个号码在这个 WABA 名下并取得显示号码；最后调 connect_channel
+      - 换到令牌之后，在终端上任何失败（编号格式不对、号码不在这个 WABA 名下、请求失败、服务层拒绝、写库失败）都说明原因后重新问这两个编号，直到成功或用户按 Ctrl-C；按 Ctrl-C 或输入结束时说明令牌没有保存、要重新走一遍 Embedded Signup。不是终端时第一次失败就退出，同样说明令牌没有保存。写库失败只报异常类型
+      - 成功时说明是新建还是换了令牌、渠道现在的状态与回答范围，并提示下一步是 subscribe；任何输出都不含 code、令牌与 App 密钥。帮助里写明：给已有渠道换令牌时 bot 与 handover 参数不起作用；同一实例里第二个生效接手方式为 crm_inbox 的渠道会让 CRM 的回复与推送全部停下，industry-demo 租户下的第二个渠道会让演示入口停下
+      - channel subscribe 与 channel check 按 phone_number_id 取渠道。subscribe 失败时退出码 1，说明可以重跑；GraphFailed 的 unknown 为真时说结果不明。check 不要 actor，打印五项，空的显示 unknown
+      - 有测试：exchange 新建与换令牌、三种不一致各自被拒、租户停用与机器人停用在读 code 之前被拒、终端上失败后重问再成功、非终端失败、Ctrl-C；subscribe 与 check 的成功和失败；输出不含凭据。动到库的标 integration，Graph 请求一律用替身。改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移、模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
+    allowed_change_paths:
       - backend/app/tenancy/service.py
       - backend/app/tenancy/cli.py
-      - backend/tests/test_whatsapp_onboard.py
+      - backend/tests/test_tenancy_onboarding.py
       - backend/tests/test_tenancy_channels.py
       - backend/tests/test_tenancy_cli.py
     allowed_commands:
@@ -660,6 +686,7 @@ tasks:
     purpose: >-
       按 docs/product/DESIGN.md 第 9 节：MySQL 里的对话记录是唯一一份权威记录，要能按租户、渠道、顾客查。chat_messages、tool_calls、model_usage 各加 tenant_id、channel_id、customer_ref 三列，
       现有的行归到行业演示租户的渠道；之后写入的行取本轮渠道。customer_ref 是号码或 BSUID，与 docs/product/DESIGN_WORKBENCH.md 第 5.8 节的同名列同义，取值就是现有的 key_id。
+      迁移跑完到容器切换之间，旧容器写的几行没有渠道，留空是接受的；CHAT-020 的迁移会把同样的归属再补一次，本任务不管。现有的历史行都是行业演示写的（库里至今没有别的租户在用）。
       同时去掉 audit.py 的运行时建表（Q-15）：表只由迁移建。
       登记为 blocked：要等 CHAT-TASK-015 让网页聊天、导演台、自动演示都在行业演示渠道里跑，否则这些入口写的行没有渠道；还要等会话先改好部署演练脚本（见验收标准里的说明）。两样都好了由运营者的 PR 改成 ready。
       明确不碰：导演台与演示小结的查询（照旧按 key_id 与 conversation_id 查）；保留期清理；顾客记录等 Redis 里的东西；部署脚本；config_change。
@@ -668,12 +695,12 @@ tasks:
     depends_on:
       - CHAT-TASK-015
     acceptance_criteria:
-      - 新迁移 0003：三张表各加 tenant_id、channel_id（BIGINT UNSIGNED，可空，外键指向 tenant.id、channel.id，ON DELETE RESTRICT）与 customer_ref（VARCHAR(64)，可空）；chat_messages 加索引 (channel_id, customer_ref, id)。三列必须可空：上一版代码不写它们，部署切换前与回滚后都还要能插入（docs/TODO.md 里 007 的约定：迁移只加不删）。降级删掉这些列、外键与索引，不删表、不删行
-      - 迁移把现有的行补齐：customer_ref 为空的填 key_id；slug 为 industry-demo 的租户名下恰好有一个 WhatsApp 渠道时（slug 在迁移里写字面量，不导入应用代码；不看渠道与租户的状态），channel_id 为空的行填这个渠道与它的租户；没有或不止一个时 tenant_id、channel_id 留空，迁移照样成功，输出一行说明有几行没归属。其他列一个字不改
-      - 迁移半途失败后重跑能接着做完：加列、加外键、加索引之前先查 information_schema，已有的跳过。任何一步的数据库报错都接住，改抛只含步骤名、异常类型与 MySQL 错误号的异常，不带原文、不串原异常（原文可能带顾客号码，部署日志是公开的）
+      - 新迁移 0003：三张表各加 tenant_id、channel_id（BIGINT UNSIGNED，可空，外键指向 tenant.id、channel.id，ON DELETE RESTRICT）与 customer_ref（VARCHAR(64)，可空）；chat_messages 加索引 (channel_id, customer_ref, id)。三列必须可空：上一版代码不写它们，部署切换前与回滚后都还要能插入（docs/TODO.md 里 007 的约定：迁移只加不删）。降级先删外键、再删索引、最后删列（反过来 MySQL 会以索引被外键占用拒绝），不删表、不删行；归属随列丢掉，所以降级只用于 CI 与开发库，写进迁移的文档字符串
+      - 迁移把现有的行补齐：customer_ref 为空的填 key_id；slug 为 industry-demo 的租户名下恰好有一个 WhatsApp 渠道时（slug 在迁移里写字面量，不导入应用代码；不看渠道与租户的状态），channel_id 为空的行填这个渠道与它的租户；没有或不止一个时 tenant_id、channel_id 留空，迁移照样成功，用 print 输出一行说明每张表有几行没归属（只有表名与行数）。其他列一个字不改
+      - 迁移半途失败后重跑能接着做完：加列、加外键、加索引之前先查 information_schema，已有的跳过。任何一步的数据库报错都接住，改抛迁移文件里自己定义的 RuntimeError 子类，只含步骤名、异常类型与 MySQL 错误号，不带原文、用 from None 抛出（原文可能带顾客号码，部署日志是公开的）
       - audit.Turn 在最后加 tenant_id 与 channel_id（默认为空），audit.begin 从 resolve.turn_channel() 取，没有本轮渠道时为空、照样写；三条 INSERT 把 tenant_id、channel_id、customer_ref 加在列清单的最后，现有测试按位置核对的参数不变。tasks/seed_console.py 写的行同样带上三列，渠道取 CHAT-TASK-015 在它入口设好的本轮渠道
       - audit.py 去掉 SCHEMA 与运行时建表，seed_console.py 去掉建表那一段；表不存在时的行为与现在写失败相同（记一行警告、丢掉这一行、半分钟后再试）。模型文件与 migrations/env.py 只改提到 CHAT-017 的注释：三张表仍不建 SQLAlchemy 模型，autogenerate 照旧忽略它们
-      - 标 integration 的测试：有旧数据且有行业演示渠道的库升到 0003 后每行归属正确、原有列不变；没有行业演示租户的库三列按上面的规则留空；升级后用不带新列的旧 INSERT 仍能写入；半途状态（列已加、数据没补）重跑后结果相同；人为让补数据失败时抛出的信息里没有顾客号码；两个租户各写几行，按 tenant_id 查只得到自己的。现有的迁移测试按新版本号与新结构调整，原先「运行时建出来的表与迁移一致」的用例随运行时建表删掉，旧表改由测试执行 0001 里冻结的建表语句造出来
+      - 标 integration 的测试：有旧数据且有行业演示渠道的库升到 0003 后每行归属正确、原有列不变；没有行业演示租户的库三列按上面的规则留空；升级后用不带新列的旧 INSERT 仍能写入；半途状态（列已加、数据没补）重跑后结果相同；人为让补数据失败时抛出的信息里没有顾客号码；两个租户各写几行，按 tenant_id 查只得到自己的。现有的迁移测试按新版本号与新结构调整，test_migrations.py 里被别的测试文件导入的名字（AUDIT_TABLES、VERSION_TABLE、empty、migrate、raw、_snapshot 与各个以 _row 结尾的函数）不改名、不改用法，原先「运行时建出来的表与迁移一致」的用例随运行时建表删掉，旧表改由测试执行 0001 里冻结的建表语句造出来
       - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署脚本、导演台；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过（integration 里的部署演练要求 deploy/rehearse.sh 不再靠 audit.py 建旧表，这是会话先改的前置条件）
     allowed_change_paths:
       - backend/migrations/versions/0003_audit_tenant.py
