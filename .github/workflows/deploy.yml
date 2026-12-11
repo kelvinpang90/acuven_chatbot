@@ -83,6 +83,14 @@ jobs:
           push: true
           build-args: |
             GIT_SHA=${{ steps.resolve.outputs.sha }}
+          # Without a cache every build re-ran `pip install` into a new layer with
+          # a new digest, so every deploy pulled the whole dependency layer again;
+          # on 2026-12-11 the host's pulls from GHCR stalled partway through that
+          # layer and three deploys of CHAT-TASK-022 hit the SSH timeout. With the
+          # cache the layer keeps its digest until requirements.txt changes, and a
+          # deploy pulls only the layers holding the code.
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,scope=backend,mode=max
           tags: |
             ${{ env.BACKEND_IMAGE }}:latest
             ${{ env.BACKEND_IMAGE }}:${{ steps.resolve.outputs.sha }}
