@@ -237,6 +237,15 @@ class Settings(BaseSettings):
     chatbot_secrets_key: str = ""
     chatbot_secrets_key_previous: str = ""
 
+    # Where a coexistence number's sync -- chat history and contacts, as Meta
+    # sent them -- is kept (CHAT-TASK-022, `channels/coexistence.py`), under
+    # {instance}/{channel id}/. The same default as aichat's setting of this
+    # name. Nothing creates or checks it at import or at startup: the first
+    # record does, and a deployment without coexistence numbers never needs it.
+    # Meta sends the first sync once, so where it is used it has to be a
+    # mounted volume.
+    coexistence_dir: str = "/data/coexistence"
+
     # Guards everything under /console: the live tool feed, and from task 37.1
     # the audit log behind it. Empty means the console is closed rather than
     # open -- the opposite of how the chat routes read an empty password, and
