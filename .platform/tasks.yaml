@@ -563,7 +563,7 @@ tasks:
       明确不碰：管理指令、回音、coexistence 同步数据；CRM 接口与导演台发出的消息（同事主动发的，不受白名单限制）；送达回执的转发；数据库结构、vault、服务层。
       实现提示：状态的取值用 backend/app/tenancy/models.py 里的常量或字面量，不从 tenancy 的 service 导入；新模块不导入 vault，import 行（含行尾注释）里也不写 vault 这个词（守卫测试按行匹配）。
       测试里的假凭据用短的、一看就是示例的值；看起来像真令牌的长字符串会被控制面的凭据扫描拦下，run 因此失败。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-014
     acceptance_criteria:
