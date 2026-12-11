@@ -135,7 +135,8 @@ def _demo_channel_from_the_settings(phone_number_id):
     the senders used before CHAT-TASK-012, so a test that patches either setting
     still sees its value go out. It hands over to the CRM inbox, as the demo
     seed's tenant does (CHAT-TASK-029). It has no daily limit of its own, so
-    `session_store` counts against its constructor's (CHAT-TASK-014).
+    `session_store` counts against its constructor's (CHAT-TASK-014). It
+    answers everyone, as the demo seed's does (CHAT-TASK-018).
     """
     if phone_number_id != settings.whatsapp_phone_number_id:
         return None
@@ -151,6 +152,7 @@ def _demo_channel_from_the_settings(phone_number_id):
         app_secret=settings.whatsapp_app_secret,
         handover="crm_inbox",
         daily_limit=None,
+        reply_scope="everyone",
     )
 
 

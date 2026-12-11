@@ -47,6 +47,8 @@ def _channel(phone_number_id: str, app_id: str, token: str, secret: str) -> reso
         app_id=app_id,
         business_token=token,
         app_secret=secret,
+        # Who is answered is CHAT-TASK-018's, in test_webhook_allowlist.py.
+        reply_scope="everyone",
     )
 
 
