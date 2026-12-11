@@ -8,9 +8,13 @@ from dataclasses import asdict, dataclass, field, fields
 from app.config import settings
 from app.services import phone
 from app.session_store import MAX_HISTORY_MESSAGES, Message
+from app.tenancy import resolve
 
 logger = logging.getLogger(__name__)
 
+# Followed by the channel's id and the identity (CHAT-TASK-014): one number on
+# two channels is two customers, who never see each other (DESIGN.md section 9,
+# R-2.3). The channel is the turn's, `resolve.filing_channel`.
 KEY_PREFIX = "chat:user:"
 
 # A customer who came back the next morning should be recognised; one from a
@@ -135,8 +139,15 @@ def identity(identifier: str) -> str:
     return digits
 
 
+def _channel_prefix() -> str:
+    """Where this channel's records start: `chat:user:{channel id}:`."""
+    return f"{KEY_PREFIX}{resolve.filing_channel().id}:"
+
+
 def _key(identifier: str) -> str:
-    return f"{KEY_PREFIX}{identity(identifier)}"
+    # The identity first, so a blank one is refused before any channel is looked for.
+    filed_as = identity(identifier)
+    return f"{_channel_prefix()}{filed_as}"
 
 
 def _serialise(profile: UserProfile) -> str:
@@ -283,12 +294,16 @@ class UserStore:
         A SCAN rather than KEYS, and capped, because this is on a five-second
         poll: cheap over a demo's worth of customers and not something to reach
         for over a real one's.
+
+        Only the customers of the channel the records are filed under now: the
+        ones on another channel are other customers.
         """
+        prefix = _channel_prefix()
         raws: list[str] = []
         client = self._redis()
         if client is not None:
             try:
-                for key in client.scan_iter(match=f"{KEY_PREFIX}*", count=limit):
+                for key in client.scan_iter(match=f"{prefix}*", count=limit):
                     raw = client.get(key)
                     if raw:
                         raws.append(raw)
@@ -301,7 +316,7 @@ class UserStore:
             raws = [
                 raw
                 for key in list(self._memory)
-                if (raw := self._memory_read(key)) is not None
+                if key.startswith(prefix) and (raw := self._memory_read(key)) is not None
             ][:limit]
 
         found = []

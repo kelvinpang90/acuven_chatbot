@@ -276,9 +276,11 @@ def test_a_receipt_is_handed_to_the_crm_as_a_turn_on_its_channel(channels):
 
 
 def test_the_reply_goes_out_on_the_channel_the_message_came_in_on(channels):
-    profile = user_store.get_or_create(PHONE)
-    profile.bot_id = "retail"
-    user_store.save(profile)
+    # Filed on BETA: a customer is the channel's own (CHAT-TASK-014).
+    with resolve.serving(BETA):
+        profile = user_store.get_or_create(PHONE)
+        profile.bot_id = "retail"
+        user_store.save(profile)
     accepted = httpx.Response(200, json={"messages": [{"id": "wamid.out.1"}]})
 
     with patch.object(llm, "get_reply", return_value="We have three."), \

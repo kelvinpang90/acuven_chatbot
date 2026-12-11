@@ -10,11 +10,17 @@ What outlives a restart is the line the router wrote in the history where the
 file arrived, which is in Redis with everything else. So the worst a restart
 costs is a bot that says it can no longer see the file -- not a conversation
 that reads as if one was never sent.
+
+Filed per channel, as the customer's record is (CHAT-TASK-014): one number on
+two channels is two customers, and neither sees the other's file. The channel
+is the turn's, `resolve.filing_channel`; callers pass the customer alone.
 """
 from __future__ import annotations
 
 from collections import OrderedDict
 from typing import TYPE_CHECKING
+
+from app.tenancy import resolve
 
 if TYPE_CHECKING:
     from app.services.llm import Document
@@ -25,7 +31,12 @@ if TYPE_CHECKING:
 # resident memory. The least recently used one goes.
 MAX_DOCUMENTS = 5
 
+# "{channel id}:{customer}" -> their file.
 _documents: OrderedDict[str, Document] = OrderedDict()
+
+
+def _filed(key: str) -> str:
+    return f"{resolve.filing_channel().id}:{key}"
 
 
 def remember(key: str, document: Document) -> None:
@@ -35,24 +46,26 @@ def remember(key: str, document: Document) -> None:
     every conversation this demo has, and keeping the older ones would mean
     deciding which of them a question is about.
     """
-    _documents.pop(key, None)
-    _documents[key] = document
+    filed = _filed(key)
+    _documents.pop(filed, None)
+    _documents[filed] = document
     while len(_documents) > MAX_DOCUMENTS:
         _documents.popitem(last=False)
 
 
 def get(key: str) -> Document | None:
-    document = _documents.get(key)
+    filed = _filed(key)
+    document = _documents.get(filed)
     if document is not None:
         # Asking about a file is what keeps it alive, not having sent it recently.
-        _documents.move_to_end(key)
+        _documents.move_to_end(filed)
     return document
 
 
 def forget(key: str) -> None:
     """Drop it. Called when the customer starts the demo over: a new conversation
     that could still quote the last one's PDF is not a new conversation."""
-    _documents.pop(key, None)
+    _documents.pop(_filed(key), None)
 
 
 def clear() -> None:
