@@ -6,15 +6,14 @@ this module relies on (a value comes back as it went in, `ex` is reset on every
 write) and, more importantly, what happens when the server is not there at all.
 
 Since CHAT-TASK-014 a record is filed under its channel: the turn's, which in a
-unit test is the demo number's (conftest.py) unless a test serves another. The
-stopgap for no turn at all -- the industry demo channel -- is asserted here for
-all three customer stores, and only here, so CHAT-TASK-015 deletes it in one
-file.
+unit test is the demo number's (conftest.py) unless a test serves another.
+Outside a turn there is no channel, and since CHAT-TASK-015 all three customer
+stores refuse rather than borrow the industry demo channel's.
 """
 import fnmatch
 import json
 import time
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -509,49 +508,15 @@ def test_everyone_scans_only_this_channels_keys(store, fake):
     assert scan.call_args.kwargs["match"] == "chat:user:21:*"
 
 
-# --- outside a turn: the industry demo channel, until CHAT-TASK-015 ------------
+# --- outside a turn: no channel, so nothing is filed (CHAT-TASK-015) -----------
 
 
-def test_outside_a_turn_the_customer_is_filed_on_the_industry_demo_channel(store, fake):
-    demo = resolve.demo_channel()
-    with resolve.serving(None):
-        profile = store.get_or_create("+60111222333")
-        profile.display_name = "Tan"
-        store.save(profile)
+def test_outside_a_turn_there_is_no_filing_channel_and_the_demo_one_is_not_looked_for():
+    with resolve.serving(None), patch.object(resolve, "read_demo_channel") as read:
+        with pytest.raises(resolve.ChannelUnavailable, match="not in a turn on any channel"):
+            resolve.filing_channel()
 
-    assert list(fake.values) == [f"{KEY_PREFIX}{demo.id}:60111222333"]
-    with resolve.serving(demo):
-        assert store.get("+60111222333").display_name == "Tan"
-
-
-def test_outside_a_turn_the_count_and_the_dedup_are_the_industry_demo_channels():
-    store = SessionStore(daily_msg_limit=1)
-    with resolve.serving(None):
-        assert store.check_and_increment_daily_count("60111222333") is True
-        assert store.is_duplicate_message("wamid.demo.1") is False
-    with resolve.serving(resolve.demo_channel()):
-        assert store.check_and_increment_daily_count("60111222333") is False
-        assert store.is_duplicate_message("wamid.demo.1") is True
-    with resolve.serving(ACME):
-        assert store.check_and_increment_daily_count("60111222333") is True
-        assert store.is_duplicate_message("wamid.demo.1") is False
-
-
-def test_outside_a_turn_a_file_is_filed_on_the_industry_demo_channel():
-    menu = Document(data=b"%PDF-menu", filename="menu.pdf", marker="[document] menu.pdf")
-    with resolve.serving(None):
-        doc_store.remember("60111222333", menu)
-
-    with resolve.serving(resolve.demo_channel()):
-        assert doc_store.get("60111222333") is menu
-    with resolve.serving(ACME):
-        assert doc_store.get("60111222333") is None
-
-
-def _no_demo_channel():
-    return patch.object(
-        resolve, "read_demo_channel", Mock(side_effect=resolve.ChannelUnavailable("no industry demo channel"))
-    )
+    read.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -565,17 +530,18 @@ def _no_demo_channel():
     ],
     ids=["get", "get_or_create", "save", "delete", "everyone"],
 )
-def test_outside_a_turn_without_an_industry_demo_channel_the_user_store_raises(store, fake, call):
-    with resolve.serving(None), _no_demo_channel():
+def test_outside_a_turn_the_user_store_raises(store, fake, call):
+    with resolve.serving(None):
         with pytest.raises(resolve.ChannelUnavailable):
             call(store)
 
     assert fake.values == {}
+    assert store._memory == {}
 
 
-def test_outside_a_turn_without_an_industry_demo_channel_the_session_store_raises():
+def test_outside_a_turn_the_session_store_raises():
     store = SessionStore(daily_msg_limit=1)
-    with resolve.serving(None), _no_demo_channel():
+    with resolve.serving(None):
         with pytest.raises(resolve.ChannelUnavailable):
             store.check_and_increment_daily_count("60111222333")
         with pytest.raises(resolve.ChannelUnavailable):
@@ -585,9 +551,9 @@ def test_outside_a_turn_without_an_industry_demo_channel_the_session_store_raise
     assert store._seen_message_ids == {}
 
 
-def test_outside_a_turn_without_an_industry_demo_channel_the_doc_store_raises():
+def test_outside_a_turn_the_doc_store_raises():
     menu = Document(data=b"%PDF-menu", filename="menu.pdf", marker="[document] menu.pdf")
-    with resolve.serving(None), _no_demo_channel():
+    with resolve.serving(None):
         for call in (
             lambda: doc_store.remember("60111222333", menu),
             lambda: doc_store.get("60111222333"),
@@ -595,3 +561,5 @@ def test_outside_a_turn_without_an_industry_demo_channel_the_doc_store_raises():
         ):
             with pytest.raises(resolve.ChannelUnavailable):
                 call()
+
+    assert doc_store._documents == {}

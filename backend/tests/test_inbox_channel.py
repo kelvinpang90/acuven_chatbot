@@ -1,10 +1,11 @@
-"""The CRM inbox channel (CHAT-TASK-029): what the CRM and the console send on, and what reaches the CRM.
+"""The CRM inbox channel (CHAT-TASK-029): what the CRM sends on, and what reaches the CRM.
 
-The CRM's requests name no channel, so its replies and hand-backs, and the
-console's two sends until CHAT-TASK-015, use the one channel of this instance
-whose effective handover -- its own, else its tenant's default -- is crm_inbox.
-None, or more than one, is a 503 with nothing sent. Events reach the CRM only
-from such a channel's conversations.
+The CRM's requests name no channel, so its replies and hand-backs use the one
+channel of this instance whose effective handover -- its own, else its
+tenant's default -- is crm_inbox. None, or more than one, is a 503 with
+nothing sent. Events reach the CRM only from such a channel's conversations.
+The console's two sends left it for the industry demo channel in
+CHAT-TASK-015, and are asserted here on that one.
 
 The cache and the senders are unit tests, with the channel standing in for the
 database; the query itself runs against the migrated database, marked
@@ -323,7 +324,28 @@ def test_without_exactly_one_crm_inbox_channel_nothing_is_handed_back(missing):
     assert handover.active(user_store.get(PHONE))
 
 
-# --- the console's two sends
+# --- the console's two sends: from the industry demo channel (CHAT-TASK-015)
+
+
+# The industry demo channel, neither the CRM inbox channel nor the demo number
+# every unit test is otherwise served on.
+DEMO = _channel("3000000066", "demo-token-demo", "phone_app")
+
+NO_DEMO = {
+    "none": lambda: Mock(
+        side_effect=resolve.ChannelUnavailable("the tenant 'demo' has no active WhatsApp channel, or is not active")
+    ),
+    "more than one": lambda: Mock(
+        side_effect=resolve.ChannelUnavailable(
+            "the tenant 'demo' has more than one active WhatsApp channel ('3000000066', '3000000099'); none is chosen"
+        )
+    ),
+    "cannot be read": lambda: Mock(
+        side_effect=resolve.ChannelUnavailable(
+            "cannot read the industry demo channel from the database (OperationalError)"
+        )
+    ),
+}
 
 
 @pytest.fixture
@@ -333,10 +355,18 @@ def console_token():
 
 
 @pytest.fixture
+def demo():
+    """DEMO as this instance's industry demo channel; INBOX as its CRM inbox channel, to be passed over."""
+    with patch.object(resolve, "read_demo_channel", Mock(return_value=DEMO)), \
+            patch.object(resolve, "read_inbox_channel", Mock(return_value=INBOX)):
+        yield DEMO
+
+
+@pytest.fixture
 def summary_ready():
-    """A conversation to close with PHONE, its summary already worked out."""
-    profile = user_store.get_or_create(PHONE)
-    user_store.save(profile)
+    """A conversation to close with PHONE, its summary already worked out; PHONE on file on DEMO."""
+    with resolve.serving(DEMO):
+        user_store.save(user_store.get_or_create(PHONE))
     with patch.object(console, "_conversation_to_close", return_value=(PHONE, "conv-29")), \
             patch.object(console.summary, "tally", return_value=SimpleNamespace(minutes=3, counted=2)), \
             patch.object(console.summary, "compose", return_value="Thanks for trying the demo."):
@@ -347,70 +377,71 @@ def _summary(headers):
     return client.post("/console/demo-summary", json={"key_id": PHONE}, headers=headers)
 
 
-def _reply(headers):
-    return client.post("/console/reply", json={"key_id": PHONE, "text": "A person here."}, headers=headers)
+def _reply(headers, key_id=PHONE):
+    return client.post("/console/reply", json={"key_id": key_id, "text": "A person here."}, headers=headers)
 
 
-def test_the_demo_summary_goes_out_on_the_crm_inbox_channel(console_token, summary_ready, inbox):
+def test_the_demo_summary_goes_out_on_the_industry_demo_channel(console_token, summary_ready, demo):
     with resolve.serving(None), _meta() as post:
         response = _summary(console_token)
 
     assert response.status_code == 200
     post.assert_called_once()
-    assert post.call_args.args[0] == f"{whatsapp.GRAPH_API_BASE}/{INBOX.phone_number_id}/messages"
-    assert post.call_args.kwargs["headers"]["Authorization"] == f"Bearer {INBOX.business_token}"
+    assert post.call_args.args[0] == f"{whatsapp.GRAPH_API_BASE}/{DEMO.phone_number_id}/messages"
+    assert post.call_args.kwargs["headers"]["Authorization"] == f"Bearer {DEMO.business_token}"
 
 
-def test_a_console_reply_goes_out_on_the_crm_inbox_channel(console_token, inbox):
-    _held()
+def test_a_console_reply_goes_out_on_the_industry_demo_channel(console_token, demo):
+    with resolve.serving(DEMO):
+        _held()
     with resolve.serving(None), _meta() as post:
         response = _reply(console_token)
 
     assert response.status_code == 200
     post.assert_called_once()
-    assert post.call_args.args[0] == f"{whatsapp.GRAPH_API_BASE}/{INBOX.phone_number_id}/messages"
-    assert post.call_args.kwargs["headers"]["Authorization"] == f"Bearer {INBOX.business_token}"
+    assert post.call_args.args[0] == f"{whatsapp.GRAPH_API_BASE}/{DEMO.phone_number_id}/messages"
+    assert post.call_args.kwargs["headers"]["Authorization"] == f"Bearer {DEMO.business_token}"
 
 
-@pytest.mark.parametrize("missing", list(NO_INBOX))
-def test_without_exactly_one_crm_inbox_channel_the_demo_summary_is_a_503_and_nothing_is_sent(
+@pytest.mark.parametrize("missing", list(NO_DEMO))
+def test_without_the_industry_demo_channel_the_demo_summary_is_a_503_and_nothing_is_sent(
     console_token, summary_ready, missing
 ):
-    with patch.object(resolve, "read_inbox_channel", NO_INBOX[missing]()), _meta() as post:
+    with resolve.serving(None), patch.object(resolve, "read_demo_channel", NO_DEMO[missing]()), \
+            _meta() as post:
         response = _summary(console_token)
 
     assert response.status_code == 503
-    assert "No channel to send from" in response.json()["detail"]
+    assert "No industry demo channel" in response.json()["detail"]
     post.assert_not_called()
 
 
-@pytest.mark.parametrize("missing", list(NO_INBOX))
-def test_without_exactly_one_crm_inbox_channel_a_console_reply_is_a_503_and_nothing_is_sent(console_token, missing):
-    _held()
-    with patch.object(resolve, "read_inbox_channel", NO_INBOX[missing]()), _meta() as post:
+@pytest.mark.parametrize("missing", list(NO_DEMO))
+def test_without_the_industry_demo_channel_a_console_reply_is_a_503_and_nothing_is_sent(console_token, missing):
+    with resolve.serving(DEMO):
+        _held()
+    with resolve.serving(None), patch.object(resolve, "read_demo_channel", NO_DEMO[missing]()), \
+            _meta() as post:
         response = _reply(console_token)
 
     assert response.status_code == 503
-    assert "No channel to send from" in response.json()["detail"]
+    assert "No industry demo channel" in response.json()["detail"]
     post.assert_not_called()
 
 
 def test_the_more_than_one_answer_names_the_numbers(console_token):
-    _held()
-    with patch.object(resolve, "read_inbox_channel", NO_INBOX["more than one"]()), _meta():
+    with resolve.serving(None), patch.object(resolve, "read_demo_channel", NO_DEMO["more than one"]()), _meta():
         response = _reply(console_token)
 
-    assert "3000000077" in response.json()["detail"]
+    assert "3000000066" in response.json()["detail"]
     assert "3000000099" in response.json()["detail"]
 
 
-def test_the_console_checks_come_before_the_channel(console_token):
-    """A conversation nobody holds is still the 409 it was, and no channel is looked for."""
-    user_store.save(user_store.get_or_create(PHONE))
-    with patch.object(resolve, "read_inbox_channel") as read, _meta() as post:
-        response = _reply(console_token)
+def test_an_unusable_number_is_a_400_before_the_channel_is_looked_for(console_token):
+    with resolve.serving(None), patch.object(resolve, "read_demo_channel") as read, _meta() as post:
+        response = _reply(console_token, key_id="not a number")
 
-    assert response.status_code == 409
+    assert response.status_code == 400
     read.assert_not_called()
     post.assert_not_called()
 

@@ -16,9 +16,10 @@ from app.models import (
     SendMessageRequest,
     SendMessageResponse,
 )
-from app.routers.console import require_console_write
+from app.routers.console import demo_channel_or_503, require_console_write
 from app.services import audit, language, llm, phone
 from app.services.user_store import UserProfile, identity, user_store
+from app.tenancy import resolve
 
 router = APIRouter(prefix="/api")
 
@@ -27,6 +28,14 @@ router = APIRouter(prefix="/api")
 # their conversation and let the retail bot look them up in the ERP and CRM. The
 # web chat is the operator's screen, so it carries the operator's key. The list
 # of demos below stays open: it names made-up businesses, nobody's data.
+#
+# The four that read or write a customer run in a turn on the industry demo
+# channel (CHAT-TASK-015), whose customers the web chat's are: entered in the
+# function's body, after the checks that read no record, and not as a
+# dependency -- a sync dependency runs in the thread pool, and a context
+# variable set there never reaches the endpoint. Each endpoint only enters the
+# channel; the work is in the `_` function beside it, which the automatic demo
+# calls already inside one.
 OPERATOR_ONLY = [Depends(require_console_write)]
 
 GREETING_SUFFIX = {
@@ -100,7 +109,12 @@ def identify(body: IdentifyRequest) -> IdentifyResponse:
         # A number short enough to be a house number is a typo, not a customer.
         raise HTTPException(status_code=400, detail="Not a usable phone number")
     key = identity(body.phone)
+    with resolve.serving(demo_channel_or_503()):
+        return _identify(key, body)
 
+
+def _identify(key: str, body: IdentifyRequest) -> IdentifyResponse:
+    """`identify`, in a turn on the channel being served."""
     profile = user_store.get(key)
     if profile is None or profile.bot_id is None:
         return IdentifyResponse(key=key)
@@ -121,6 +135,15 @@ def identify(body: IdentifyRequest) -> IdentifyResponse:
 
 @router.post("/chat/{key}/select", response_model=SelectBotResponse, dependencies=OPERATOR_ONLY)
 def select_bot(key: str, body: SelectBotRequest) -> SelectBotResponse:
+    if not get_bot(body.bot_id):
+        raise HTTPException(status_code=404, detail="Bot not found")
+    _identity_or_400(key)
+    with resolve.serving(demo_channel_or_503()):
+        return _select_bot(key, body)
+
+
+def _select_bot(key: str, body: SelectBotRequest) -> SelectBotResponse:
+    """`select_bot`, in a turn on the channel being served."""
     bot = get_bot(body.bot_id)
     if not bot:
         raise HTTPException(status_code=404, detail="Bot not found")
@@ -151,6 +174,13 @@ def select_bot(key: str, body: SelectBotRequest) -> SelectBotResponse:
 
 @router.post("/chat/{key}/message", response_model=SendMessageResponse, dependencies=OPERATOR_ONLY)
 def send_message(key: str, body: SendMessageRequest) -> SendMessageResponse:
+    _identity_or_400(key)
+    with resolve.serving(demo_channel_or_503()):
+        return _send_message(key, body)
+
+
+def _send_message(key: str, body: SendMessageRequest) -> SendMessageResponse:
+    """`send_message`, in a turn on the channel being served."""
     profile = user_store.get_or_create(_identity_or_400(key))
     if not profile.bot_id:
         raise HTTPException(status_code=409, detail="No bot selected yet")
@@ -192,9 +222,11 @@ def send_message(key: str, body: SendMessageRequest) -> SendMessageResponse:
 @router.post("/chat/{key}/reset", response_model=ResetResponse, dependencies=OPERATOR_ONLY)
 def reset_session(key: str) -> ResetResponse:
     """Back to the demo menu, without forgetting who this is -- WhatsApp "menu"."""
-    profile = user_store.get(_identity_or_400(key))
-    if profile is not None:
-        _start_over(profile)
+    key_id = _identity_or_400(key)
+    with resolve.serving(demo_channel_or_503()):
+        profile = user_store.get(key_id)
+        if profile is not None:
+            _start_over(profile)
     return ResetResponse(status="ok")
 
 

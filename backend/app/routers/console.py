@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import secrets
 from collections.abc import AsyncIterator
 
@@ -35,6 +36,8 @@ from app.services.audit import audit_store
 from app.services.user_store import identity, user_store
 from app.tenancy import resolve
 from app.tools import registry as tool_registry
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/console")
 
@@ -98,6 +101,20 @@ def _check(request: Request, token: str | None) -> None:
     # Constant time, so a wrong token cannot be improved one character at a time.
     if not secrets.compare_digest(supplied, expected):
         raise HTTPException(status_code=401, detail="Bad or missing console token")
+
+
+def demo_channel_or_503() -> resolve.ResolvedChannel:
+    """The industry demo channel, whose customers the console and the web chat read and write (CHAT-TASK-015).
+
+    Looked for once a request, in the endpoint's body: a sync dependency runs in
+    the thread pool, and the turn a context variable sets there never reaches
+    the endpoint. Not finding it is a 503 saying why; only the lookup is caught,
+    so a ChannelUnavailable from further in is not mistaken for it.
+    """
+    try:
+        return resolve.demo_channel()
+    except resolve.ChannelUnavailable as error:
+        raise HTTPException(status_code=503, detail=f"No industry demo channel: {error}") from None
 
 
 def _format(event: events.ConsoleEvent) -> str:
@@ -246,13 +263,30 @@ def _known_name(key_id: str) -> str | None:
     A transcript from two months ago will only have a number, which is the honest
     answer: the name is in the profile, and profiles last seven days. Worth the
     lookup anyway -- a list of names is searchable by a human in a way a list of
-    phone numbers is not.
+    phone numbers is not. Read in the turn's channel.
     """
     try:
         profile = user_store.get(key_id)
     except ValueError:
         return None
     return profile.display_name if profile else None
+
+
+def _known_names(key_ids) -> dict[str, str | None]:
+    """Each customer's `_known_name`, read in a turn on the industry demo channel (CHAT-TASK-015).
+
+    The channel is looked for once a request, not once a row. Without it the
+    names are left out and the log says why -- not a 503: these lists only read
+    a customer for their name, and the console polls two of them and takes
+    their 503 for a missing token, which would clear the operator's.
+    """
+    try:
+        channel = resolve.demo_channel()
+    except resolve.ChannelUnavailable as error:
+        logger.warning("console: no industry demo channel, so the names are left out (%s)", error)
+        return {}
+    with resolve.serving(channel):
+        return {key_id: _known_name(key_id) for key_id in key_ids}
 
 
 def _loads(value) -> dict | None:
@@ -333,6 +367,7 @@ def list_conversations(
             tuple(ids),
         )
     }
+    names = _known_names({row["key_id"] for row in rows})
 
     return HistoryPage(
         limit=limit,
@@ -341,7 +376,7 @@ def list_conversations(
             ConversationSummary(
                 conversation_id=row["conversation_id"],
                 key_id=row["key_id"],
-                display_name=_known_name(row["key_id"]),
+                display_name=names.get(row["key_id"]),
                 channel=row["channel"],
                 bot_id=row["bot_id"],
                 messages=row["messages"],
@@ -422,6 +457,7 @@ def list_customers(
             tuple(keys),
         )
     }
+    names = _known_names(keys)
 
     return CustomerPage(
         limit=limit,
@@ -429,7 +465,7 @@ def list_customers(
         customers=[
             CustomerSummary(
                 key_id=row["key_id"],
-                display_name=_known_name(row["key_id"]),
+                display_name=names.get(row["key_id"]),
                 conversations=row["conversations"],
                 messages=row["messages"],
                 tool_calls=tools.get(row["key_id"], 0),
@@ -501,7 +537,7 @@ def read_conversation(conversation_id: str) -> ConversationDetail:
     return ConversationDetail(
         conversation_id=conversation_id,
         key_id=messages[0]["key_id"],
-        display_name=_known_name(messages[0]["key_id"]),
+        display_name=_known_names([messages[0]["key_id"]]).get(messages[0]["key_id"]),
         channel=messages[0]["channel"],
         bot_id=messages[0]["bot_id"],
         messages=[
@@ -543,12 +579,21 @@ def send_demo_summary(request: DemoSummaryRequest) -> DemoSummaryResult:
     from the live feed. The feed carries no customer on it (see
     `events.ConsoleEvent`), so the console screen genuinely does not know who is
     being served; the log does.
+
+    The customer is read, and the summary sent, in a turn on the industry demo
+    channel (CHAT-TASK-015).
     """
     key_id, conversation_id = _conversation_to_close(request.key_id)
     counted = summary.tally(conversation_id)
     if counted is None:
         raise HTTPException(status_code=404, detail="Nothing recorded for that conversation")
 
+    with resolve.serving(demo_channel_or_503()):
+        return _send_demo_summary(key_id, conversation_id, counted)
+
+
+def _send_demo_summary(key_id: str, conversation_id: str, counted) -> DemoSummaryResult:
+    """`send_demo_summary` once the conversation is counted, in a turn on the industry demo channel."""
     profile = user_store.get(key_id)
     if profile is None or not profile.phone:
         # A record that has expired, or a customer who reached us behind a
@@ -558,8 +603,7 @@ def send_demo_summary(request: DemoSummaryRequest) -> DemoSummaryResult:
         )
 
     text = summary.compose(counted, profile.language)
-    with resolve.serving(_inbox_channel()):
-        notify.send_now(profile.phone, text)
+    notify.send_now(profile.phone, text)
     return DemoSummaryResult(
         key_id=key_id,
         display_name=profile.display_name,
@@ -605,6 +649,12 @@ def list_handovers() -> HandoverList:
     restarted -- and a console that says nothing is happening while the bot sits
     silent is the one failure this feature cannot have.
     """
+    with resolve.serving(demo_channel_or_503()):
+        return _handovers()
+
+
+def _handovers() -> HandoverList:
+    """Whose conversations a person is holding, in the turn's channel; looks for no channel itself."""
     return HandoverList(
         customers=[
             HandoverCustomer(
@@ -627,15 +677,26 @@ def set_handover(request: HandoverRequest) -> HandoverList:
     Giving it back sends the customer nothing, which is the whole acceptance
     criterion: they were never told a machine had them, and "the robot is back
     now" is the one sentence that would make the join visible.
+
+    The channel is looked for once, for the switch and the list it answers
+    with: looked for again, a second miss would be a 503 for a takeover
+    already written.
     """
-    profile = user_store.get(_known_key(request.key_id))
+    key_id = _known_key(request.key_id)
+    with resolve.serving(demo_channel_or_503()):
+        return _set_handover(key_id, request.active)
+
+
+def _set_handover(key_id: str, active: bool) -> HandoverList:
+    """`set_handover`, in a turn on the industry demo channel."""
+    profile = user_store.get(key_id)
     if profile is None:
         raise HTTPException(status_code=404, detail="Nobody on file under that number")
-    if request.active:
+    if active:
         handover.begin(profile, reason="taken over from the console")
     else:
         handover.end(profile)
-    return list_handovers()
+    return _handovers()
 
 
 @router.post(
@@ -651,13 +712,21 @@ def reply_as_human(request: HandoverReplyRequest) -> HandoverReplyResult:
     It goes out with no mark on it and is filed as an assistant turn, because to
     the customer it is simply the answer. The audit log knows better: the row
     carries `source = human`, which is the only place the difference is kept.
+
+    Read and sent in a turn on the industry demo channel (CHAT-TASK-015).
     """
     key_id = _known_key(request.key_id)
+    with resolve.serving(demo_channel_or_503()):
+        return _reply_as_human(key_id, request.text)
+
+
+def _reply_as_human(key_id: str, typed: str) -> HandoverReplyResult:
+    """`reply_as_human`, in a turn on the industry demo channel."""
     profile = user_store.get(key_id)
     if not handover.active(profile):
         raise HTTPException(status_code=409, detail="That conversation is not in your hands")
 
-    text = request.text.strip()
+    text = typed.strip()
     if not text:
         raise HTTPException(status_code=400, detail="Nothing to send")
 
@@ -666,33 +735,14 @@ def reply_as_human(request: HandoverReplyRequest) -> HandoverReplyResult:
     # task 32. Requiring a phone here was a hole a cold review walked through: a
     # customer who hides their number could be silenced by the keyword path and
     # then never answered by anybody, bot or human.
-    with resolve.serving(_inbox_channel()):
-        notify.send_now(
-            profile.phone or profile.key_id, text, label=notify.HUMAN_TOOL, source=audit.HUMAN
-        )
+    notify.send_now(
+        profile.phone or profile.key_id, text, label=notify.HUMAN_TOOL, source=audit.HUMAN
+    )
     # They are still here, so the takeover does not lapse under them. Only this
     # counts: a customer typing into the silence is not evidence anybody is
     # reading it.
     handover.touch(user_store.get(key_id))
     return HandoverReplyResult(key_id=key_id, display_name=profile.display_name, text=text)
-
-
-def _inbox_channel() -> resolve.ResolvedChannel:
-    """The channel the console sends from: the one that hands over to the CRM inbox.
-
-    Until CHAT-TASK-015 puts the console in the industry demo's channel, which
-    on the demo instance is the same number (CHAT-TASK-029). Not exactly one is
-    a 503 saying why, and nothing is sent.
-    """
-    try:
-        channel = resolve.inbox_channel()
-    except resolve.ChannelUnavailable as error:
-        raise HTTPException(status_code=503, detail=f"No channel to send from: {error}") from None
-    if channel is None:
-        raise HTTPException(
-            status_code=503, detail="No channel to send from: no active channel hands over to the CRM inbox"
-        )
-    return channel
 
 
 def _known_key(key: str) -> str:

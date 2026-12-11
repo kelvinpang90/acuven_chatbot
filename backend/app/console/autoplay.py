@@ -1,10 +1,15 @@
 """Autoplay (task 29): scene 1 played from the console, with nobody typing.
 
 The customer's lines are the only thing scripted. Each one is sent down the web
-chat's own path -- `chat.send_message`, the function a visitor's browser calls --
-so the model decides what to do with it, the tools really run, and the ERP order
-and the CRM card that come out of it are real. The console follows the newest
-conversation, so it shows this one without being told to.
+chat's own path -- `chat._send_message`, what a visitor's browser reaches through
+`chat.send_message` once it is in the channel -- so the model decides what to do
+with it, the tools really run, and the ERP order and the CRM card that come out
+of it are real. The console follows the newest conversation, so it shows this
+one without being told to.
+
+The whole run is one turn on the industry demo channel, the web chat's
+(CHAT-TASK-015): looked for once, at the start, so a line half-way through
+cannot find it gone. Without it nothing is said, and the state says why.
 
 Why the web path and not WhatsApp: a scripted line "from" a phone would put the
 bot's replies on a real handset with nothing the customer said above them. The
@@ -26,6 +31,7 @@ from app.config import settings
 from app.console import events
 from app.models import AutoplayState, SelectBotRequest, SendMessageRequest
 from app.services.user_store import identity
+from app.tenancy import resolve
 
 logger = logging.getLogger(__name__)
 
@@ -106,20 +112,27 @@ def play() -> None:
     _update(
         running=True, step=0, total=len(SCRIPT), skipped=0, stopped=False, error=None, key_id=key_id
     )
+    try:
+        channel = resolve.demo_channel()
+    except resolve.ChannelUnavailable as error:
+        logger.warning("autoplay: no industry demo channel, so nothing is played (%s)", error)
+        _update(running=False, error=f"cannot find the industry demo channel: {error}")
+        return
     since = events.latest_seq()
     try:
-        chat.select_bot(key_id, SelectBotRequest(bot_id=BOT_ID, lang=LANG))
-        for number, step in enumerate(SCRIPT, 1):
-            if _stop.wait(PAUSE_SECONDS):
+        with resolve.serving(channel):
+            chat._select_bot(key_id, SelectBotRequest(bot_id=BOT_ID, lang=LANG))
+            for number, step in enumerate(SCRIPT, 1):
+                if _stop.wait(PAUSE_SECONDS):
+                    _update(stopped=True)
+                    return
+                if step.unless_done and _done(step.unless_done, key_id, since):
+                    _update(step=number, skipped=state().skipped + 1)
+                    continue
+                _update(step=number)
+                chat._send_message(key_id, SendMessageRequest(message=step.say))
+            if _stop.is_set():
                 _update(stopped=True)
-                return
-            if step.unless_done and _done(step.unless_done, key_id, since):
-                _update(step=number, skipped=state().skipped + 1)
-                continue
-            _update(step=number)
-            chat.send_message(key_id, SendMessageRequest(message=step.say))
-        if _stop.is_set():
-            _update(stopped=True)
     except Exception as exc:  # a dead turn must not leave the button stuck on "playing"
         logger.exception("autoplay stopped at step %s", state().step)
         _update(error=f"{type(exc).__name__}: {exc}")
