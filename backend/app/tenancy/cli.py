@@ -11,6 +11,12 @@ This module keeps no rules of its own and runs no SQL: it parses the arguments,
 reads the credentials and files, calls the service layer in one transaction,
 commits or rolls back, and prints what happened. Every check is the service's.
 
+The commands that onboard a WhatsApp number (CHAT-030: channel exchange,
+subscribe and check) wait on the operator and on Graph, and no transaction is
+held open while they do: they are given the engine instead of a connection and
+open short transactions of their own, each committed before anything is waited
+on. The Graph requests are `app.tenancy.whatsapp_onboard`'s.
+
 Before any command, CHATBOT_ENV has to name an instance and the database's
 instance record has to say the same one (`app.tenancy.db`), or nothing is done.
 
@@ -18,7 +24,8 @@ Credentials are never arguments, where the shell's history and the process
 list would keep them: they are read from standard input, without echo when it
 is a terminal and one per line when it is not. No output or error here carries
 one, nor the connection string. Phone numbers are printed only by the commands
-that show a tenant, as SCHEMA_PHASE0.md allows; none is ever logged.
+that show a tenant and by channel check, which shows the number's display
+number, as SCHEMA_PHASE0.md allows; none is ever logged.
 
 Exit codes: 0 done, 2 a usage error, 1 anything else, always without a
 traceback. An unexpected error is reported by its type alone, since the
@@ -39,7 +46,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
-from app.tenancy import db, seed_demo, service, vault
+from app.tenancy import db, seed_demo, service, vault, whatsapp_onboard
 
 PROG = "python -m app.tenancy.cli"
 FEATURE = "the operator commands"
@@ -77,7 +84,8 @@ class Result:
     code: int = OK
 
 
-Run = Callable[[Connection, argparse.Namespace, dict[str, Any]], Result]
+# Given a Connection in the command's one transaction, or the Engine when the command opens its own.
+Run = Callable[[Any, argparse.Namespace, dict[str, Any]], Result]
 
 
 @dataclass(frozen=True)
@@ -94,6 +102,8 @@ class Command:
     reads_bot_file: bool = False
     # Said after `help` in the command's own --help.
     description: str = ""
+    # Given the Engine, not a Connection: it opens short transactions of its own.
+    own_transactions: bool = False
 
 
 # --- reading the inputs
@@ -438,6 +448,192 @@ def _demo_seed(connection: Connection, args: argparse.Namespace, inputs: dict[st
     return Result([_seeded_line(done) for done in (seeded.tenant, seeded.meta_app, seeded.channel, *seeded.bots)])
 
 
+# --- onboarding a WhatsApp number (CHAT-030)
+
+# What each input is called, in the order exchange reads them.
+CODE = "code"
+WABA_ID = "WABA id"
+PHONE_NUMBER_ID = "phone_number_id"
+# How long after onboarding Meta takes a coexistence number's sync requests.
+SYNC_HOURS = 24
+CODE_SPENT = "a code is good once and for 30 seconds: go through Embedded Signup again for a new one"
+NOT_SAVED = "the business token was not saved: go through Embedded Signup again for a new code"
+
+EXCHANGE_DESCRIPTION = (
+    f"Reads Embedded Signup's one-time {CODE} from standard input, without echo at a terminal, and exchanges it "
+    f"for the business token at once; then asks for the {WABA_ID} and the {PHONE_NUMBER_ID}, echoed, until the "
+    "channel is written or Ctrl-C. When standard input is not a terminal the three are one per line in that "
+    "order, and the first failure ends the command. A phone_number_id without a channel gets a new one, with "
+    "coexistence on and answering nobody; one this tenant already has on the same Meta App and WABA only has "
+    "its business token replaced. "
+    "Everything is checked before the code is asked for, so a number that already has a channel needs "
+    "--bot-selection, --bot-key and --handover that pass the checks too, although they then change nothing: "
+    "whether it has one is known only once the code is spent, and refusing too much wastes no code. This is "
+    "meant. A tenant with no active bot needs one enabled with bot set-status first. "
+    "Mind: in one instance a second active channel whose handover in effect (its own, or else its tenant's "
+    "default) is crm_inbox stops every CRM reply and push, "
+    f"and a second channel of the {seed_demo.SLUG} tenant stops the demo entry. A coexistence number's syncs "
+    f"can be requested only within {SYNC_HOURS} hours of onboarding: until the command that requests them is "
+    "out and this instance receives Meta's callbacks, do not take a number whose history is to be kept through "
+    "Embedded Signup."
+)
+
+
+class _Retry(Exception):
+    """One try at the WABA id and phone_number_id that failed; the message says why, never a credential."""
+
+
+def _channel_exchange_arguments(parser: argparse.ArgumentParser) -> None:
+    _slug(parser)
+    _app_id(parser)
+    parser.add_argument("--bot-selection", required=True, help="single, or menu (demo tenants only)")
+    _bot_key(parser, required=False)
+    parser.add_argument(
+        "--handover", default=None, help="a new channel's own handover, as with channel create; without it, the tenant's default"
+    )
+
+
+def _read_line(name: str, interactive: bool) -> str:
+    """One value without surrounding whitespace, echoed at a terminal; EOFError once the input has ended."""
+    if interactive:
+        return input(f"{name}: ").strip()
+    value = sys.stdin.readline()
+    if not value:
+        raise EOFError
+    return value.strip()
+
+
+def _connect(engine: Engine, args: argparse.Namespace, token: str, waba_id: str, phone_number_id: str) -> service.Connected:
+    """One try: the number confirmed to be in the WABA, then the channel written in a transaction of its own."""
+    try:
+        service.check_meta_id(waba_id, "waba_id")
+        service.check_meta_id(phone_number_id, "phone_number_id")
+        shown = whatsapp_onboard.display_number(token=token, waba_id=waba_id, phone_number_id=phone_number_id)
+    except (service.Refused, whatsapp_onboard.GraphFailed) as error:
+        raise _Retry(str(error)) from None
+    if shown is None:
+        raise _Retry(f"the WABA {waba_id!r} has no number with the phone_number_id {phone_number_id!r}")
+    try:
+        with engine.begin() as connection:
+            return service.connect_channel(
+                connection,
+                actor=args.actor,
+                slug=args.slug,
+                app_id=args.app_id,
+                phone_number_id=phone_number_id,
+                waba_id=waba_id,
+                display_number=shown,
+                business_token=token,
+                bot_selection=args.bot_selection,
+                bot_key=args.bot_key,
+                handover=args.handover,
+            )
+    except (service.Refused, vault.VaultError) as error:
+        raise _Retry(str(error)) from None
+    except Exception as error:
+        # Not its message: the driver's and SQLAlchemy's carry the statement's values.
+        raise _Retry(
+            f"writing the channel failed with {type(error).__name__}; its message is not shown, "
+            "as it can carry the values it was given"
+        ) from None
+
+
+def _connected_lines(args: argparse.Namespace, phone_number_id: str, connected: service.Connected) -> list[str]:
+    channel = f"channel {phone_number_id!r} of tenant {args.slug!r} (id {connected.id})"
+    if connected.created:
+        lines = [f"created {channel}, with coexistence on; recorded in config_change"]
+    else:
+        lines = [f"replaced the business token of {channel}, and nothing else; recorded in config_change"]
+    lines.append(f"the channel is {connected.status}, with reply scope {connected.reply_scope}")
+    subscribe = f"{PROG} channel subscribe --actor ACTOR --phone-number-id {phone_number_id}"
+    if connected.status == service.ACTIVE:
+        lines.append(f"next: {subscribe}")
+    else:
+        lines.append(
+            f"next: enable it with {PROG} channel set-status --actor ACTOR --phone-number-id {phone_number_id} "
+            f"--status {service.ACTIVE}, then {subscribe}"
+        )
+    lines.append(
+        f"a coexistence number's two syncs ({', '.join(whatsapp_onboard.SYNC_TYPES)}) can only be requested "
+        f"within {SYNC_HOURS} hours of onboarding"
+    )
+    return lines
+
+
+def _channel_exchange(engine: Engine, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
+    # Everything that can be judged before the code is spent, the code being good once.
+    service.check_actor(args.actor)
+    service.check_handover(args.handover)
+    with engine.begin() as connection:
+        onboarding = service.check_onboarding(connection, args.slug, args.app_id, args.bot_selection, args.bot_key)
+    code = read_credentials((CODE,))[CODE]
+    try:
+        token = whatsapp_onboard.exchange_code(app_id=args.app_id, app_secret=onboarding.app_secret, code=code)
+    except whatsapp_onboard.GraphFailed as error:
+        raise Failure(f"{error}; {CODE_SPENT}") from None
+    except KeyboardInterrupt:
+        raise Failure(f"interrupted while the code was being exchanged; nothing was saved; {CODE_SPENT}") from None
+    interactive = sys.stdin.isatty()
+    try:
+        while True:
+            try:
+                waba_id = _read_line(WABA_ID, interactive)
+                phone_number_id = _read_line(PHONE_NUMBER_ID, interactive)
+            except EOFError:
+                raise Failure(f"the input ended before the {WABA_ID} and the {PHONE_NUMBER_ID}; {NOT_SAVED}") from None
+            try:
+                connected = _connect(engine, args, token, waba_id, phone_number_id)
+            except _Retry as error:
+                if not interactive:
+                    raise Failure(f"{error}; {NOT_SAVED}") from None
+                print(
+                    f"{error}. Give the {WABA_ID} and the {PHONE_NUMBER_ID} again, or press Ctrl-C to stop.",
+                    file=sys.stderr,
+                )
+                continue
+            return Result(_connected_lines(args, phone_number_id, connected))
+    except KeyboardInterrupt:
+        raise Failure(f"interrupted; {NOT_SAVED}") from None
+
+
+def _channel_subscribe(engine: Engine, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
+    # Recorded and committed first: the request may fail, or leave its result unknown.
+    with engine.begin() as connection:
+        outcome = service.request_channel_subscription(
+            connection, actor=args.actor, phone_number_id=args.phone_number_id
+        )
+        access = service.channel_access(connection, args.phone_number_id)
+    what = f"the Meta App to the WABA {access.waba_id!r} of channel {args.phone_number_id!r}"
+    again = "the request is recorded in config_change; this command can be run again"
+    try:
+        whatsapp_onboard.subscribe(token=access.business_token, waba_id=access.waba_id)
+    except whatsapp_onboard.GraphFailed as error:
+        if error.unknown:
+            raise Failure(f"{error}; whether Meta subscribed {what} is not known; {again}") from None
+        raise Failure(f"{error}; {what} is not subscribed; {again}") from None
+    except KeyboardInterrupt:
+        raise Failure(f"interrupted; whether Meta subscribed {what} is not known; {again}") from None
+    return Result([f"subscribed {what} (id {outcome.id}); recorded in config_change"])
+
+
+def _status_value(value: Any) -> str:
+    if value is None or value == "":
+        return "unknown"
+    if isinstance(value, bool):
+        return str(value).lower()
+    return str(value)
+
+
+def _channel_check(engine: Engine, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
+    with engine.begin() as connection:
+        access = service.channel_access(connection, args.phone_number_id)
+    try:
+        status = whatsapp_onboard.number_status(token=access.business_token, phone_number_id=args.phone_number_id)
+    except whatsapp_onboard.GraphFailed as error:
+        raise Failure(str(error)) from None
+    return Result([f"{name}: {_status_value(status.get(name))}" for name in whatsapp_onboard.STATUS_FIELDS])
+
+
 COMMANDS: list[Command] = [
     # tenant
     _write(
@@ -625,6 +821,24 @@ COMMANDS: list[Command] = [
         lambda args, inputs: {"phone_number_id": args.phone_number_id, "status": args.status},
         lambda args: f"channel {args.phone_number_id!r}: status {args.status}",
     ),
+    Command(
+        "channel", "exchange",
+        "onboard a WhatsApp number after Embedded Signup: exchange its one-time code for the business token, "
+        "then create its channel or replace the business token of the one there",
+        _channel_exchange_arguments, _channel_exchange,
+        operation=service.connect_channel, own_transactions=True, description=EXCHANGE_DESCRIPTION,
+    ),
+    Command(
+        "channel", "subscribe",
+        "subscribe a channel's Meta App to its WABA's callbacks; exits 1 when that failed, and can be run again",
+        _phone_number_id, _channel_subscribe,
+        operation=service.request_channel_subscription, own_transactions=True,
+    ),
+    Command(
+        "channel", "check",
+        f"show a channel's number as Meta has it: {', '.join(whatsapp_onboard.STATUS_FIELDS)}; changes nothing",
+        _phone_number_id, _channel_check, own_transactions=True,
+    ),
     # credentials
     Command(
         "credentials", "reencrypt",
@@ -707,9 +921,12 @@ def _execute(command: Command, args: argparse.Namespace) -> int:
         inputs: dict[str, Any] = read_credentials(command.credentials) if command.credentials else {}
         if command.reads_bot_file:
             inputs[CONFIG] = read_bot_file(args.file)
-        # Committed when the command returns, rolled back when it raises.
-        with engine.begin() as connection:
-            result = command.run(connection, args, inputs)
+        if command.own_transactions:
+            result = command.run(engine, args, inputs)
+        else:
+            # Committed when the command returns, rolled back when it raises.
+            with engine.begin() as connection:
+                result = command.run(connection, args, inputs)
     finally:
         engine.dispose()
     for line in result.lines:
