@@ -863,3 +863,67 @@ tasks:
       - lint.check
     creates_branch: true
     creates_pull_request: true
+  - id: CHAT-TASK-023
+    title: 回调把共存号的历史与联系人同步写进文件，加触发同步的运营命令
+    purpose: >-
+      按 docs/product/DESIGN.md 第 3 节（Coexistence 同步字段处理、历史落盘）与第 13 节 CHAT-023：把 CHAT-TASK-022 交付的 app/channels/coexistence.py 接进 WhatsApp 回调，
+      并加触发同步的运营命令 channel sync（CHAT-TASK-030 有意留到这里：Meta 每种同步只给一次，回调还没接上时触发，推来的数据会丢、只能重新接入）。
+      Demo 的生产 compose 给写入目录挂一个具名卷，否则每次部署换容器，写下的同步文件就没了。
+      依赖 022、030（都已上线）；草案写的依赖 021 不需要：回音（smb_message_echoes）接手由 021 做，本任务不碰。
+      登记时定：同步字段只要号码有启用的渠道就写，不看渠道的 coexistence 标记与回答范围（这些数据 Meta 只推一次，标记设错时宁可多留）；没有渠道的号码照旧跳过。
+      明确不碰：回音字段与接手；消息与回执的处理；app/channels/coexistence.py 与清理命令；whatsapp_onboard.py；数据库结构；其他已有命令的行为；部署工作流与部署脚本。
+      实现提示：回调测试沿用 test_webhook_allowlist.py、test_webhook_channels.py 已有的造渠道与签名做法；写入目录用 pytest 的临时目录，照 test_coexistence.py 改 settings 的 coexistence_dir 与 chatbot_env。
+      服务层每个带 connection 与 actor 两个参数的公开函数都要恰好对应一条命令（test_tenancy_cli.py 的守卫）；test_tenancy_onboarding.py 里按名字列出的写操作与假 Graph 的方法清单要补上新的。
+      测试里的假令牌、密钥用短的、一看就是示例的值。
+    status: ready
+    depends_on:
+      - CHAT-TASK-022
+      - CHAT-TASK-030
+    acceptance_criteria:
+      - 回调把每个变更的 field 一并取出（不是字符串时当空）。签名核对通过之后、给任何消息或回执排后台任务之前，先把 field 属于 coexistence.SYNC_FIELDS、号码有启用渠道的每个变更，经 run_in_threadpool 调 coexistence.record(field, 这个变更原样, 渠道) 写下；不管渠道的 coexistence 标记、回答范围，也不看白名单。
+      - 任何一次写入抛错：记一行日志（只写渠道号码编号与异常类型，不写变更内容），整个回调回 500，这次调用里的消息与回执一个都不排（让 Meta 整个重投；已写下的同步行重投时会再写一次，coexistence.py 本来就接受重复行）。全部写成功才照旧处理消息与回执、回 200。
+      - 其他行为不变：签名不过、号码超过上限、读渠道失败各自的回应照旧，且这些情况下什么都不写；没有启用渠道的号码的同步变更不写、照旧记警告；field 为 smb_message_echoes 等其他值的变更照旧不处理。
+      - service 加写操作 request_channel_sync(connection, *, actor, phone_number_id, sync_type)：sync_type 不在 whatsapp_onboard.SYNC_TYPES 里、渠道的 coexistence 为假（提示先用 channel set-coexistence）都拒绝、什么都不写；否则锁住渠道，写一条 config_change（action 为 channel.request_sync，changes 里只有 sync_type），返回 Outcome。
+      - channel sync 命令，参数 actor、phone-number-id、sync-type（history 或 smb_app_state_sync，一次一种）；照 channel subscribe 的做法：先在短事务里记录并提交，再经 channel_access 取令牌（渠道或租户不是 active 就拒绝），然后调 whatsapp_onboard.request_sync，不在事务里等 Graph。成功打印 Meta 给的 request_id（没有就写 unknown），并说明数据会经回调推来、写进该渠道的同步文件。
+      - channel sync 失败时退出码 1。GraphFailed 的 unknown 为真或按了 Ctrl-C：说结果不明，Meta 每种同步只给一次，先看这个渠道的同步文件或日志有没有收到数据，不要马上重跑；unknown 为假：说没有触发，可以重跑。channel exchange 成功后的提示与它的说明文字改为点名两条 channel sync 命令，不再说「触发同步的命令还没有」。
+      - docker-compose.prod.yml 给 backend 加一个具名卷挂到 /data/coexistence（与 config.py 的默认 coexistence_dir 相同），其余不改。
+      - 有测试：两种同步字段各写进临时目录里该渠道的文件、内容就是变更原样；回答范围为 nobody 的渠道照样写；没有渠道的号码、签名不过都不写；写入抛错回 500 且同一调用里的消息没有排进后台；一次调用同时有消息与同步变更时两者都处理。channel sync 的成功、两种失败、Ctrl-C、三种拒绝各一，拒绝时 config_change 没有新行、没有发出请求；channel sync 出现在 test_tenancy_cli.py 的帮助清单里。
+    allowed_change_paths:
+      - backend/app/routers/whatsapp_webhook.py
+      - backend/app/tenancy/service.py
+      - backend/app/tenancy/cli.py
+      - docker-compose.prod.yml
+      - backend/tests/test_webhook_coexistence.py
+      - backend/tests/test_tenancy_onboarding.py
+      - backend/tests/test_tenancy_cli.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-035
+    title: 导入机器人时核对工具名，本实例没有的工具当场拒绝
+    purpose: >-
+      CHAT-TASK-027 留下的一项（docs/TODO.md 里 028 的记录）：现在只在启动时与调用时核对机器人声明的工具（app/tools/registry.py 的 check_tools，app/main.py 启动时逐个核对）。
+      用运营命令导入一个声明了本实例没有的工具的机器人，会照样写进库，下次重启时应用拒绝启动。本任务让导入当场拒绝、什么都不写。
+      依赖 027（已上线）。排在当前计划最后，与其他任务没有依赖关系。
+      明确不碰：app/tools/registry.py 的目录与 check_tools 本身；启动时与调用时的核对；机器人的其他校验；其他写操作；数据库结构。
+      实现提示：工具目录在 app/tools/registry.py，模块顶层导入它会把全部工具模块与发送模块拉进运营命令，所以在 service 的函数里导入（app/bots/registry.py 里已有同样的函数内导入）。
+      service 只许 cli 与 seed_demo 导入；服务层每个带 connection 与 actor 两个参数的公开函数都要对应一条命令（test_tenancy_cli.py 的守卫），新加的核对函数不带 actor。
+    status: ready
+    depends_on:
+      - CHAT-TASK-027
+    acceptance_criteria:
+      - service 加核对函数 check_bot_tools(config, env)，不带 connection 与 actor：config 先过 check_bot_config，再用 app.tools.registry 的 check_tools 按实例 env 的目录核对，ValueError 转成 Refused，消息沿用 check_tools 的（点名未知的工具与已知的工具）。
+      - import_bot 在锁租户之前，用库里记录的实例（db.recorded_env，与 _require_demo_instance 同样的读法）调 check_bot_tools；库里没有实例记录时拒绝，说明原因。被拒时什么都不写：新机器人不建，已有机器人的配置不变，config_change 没有新行。
+      - seed_demo 在写任何东西之前核对机器人文件的那一步，同时按 demo 的目录调 check_bot_tools，未知工具与格式错误一样指出是哪个文件、什么都不写。
+      - test_tenancy_channels.py 里导入声明了不存在工具的机器人的测试改用演示目录里真有的工具名，断言的意思不变。
+      - 有测试：Demo 库里导入声明未知工具的新机器人被拒、什么都没写；用未知工具替换已有机器人的配置被拒、原配置不变；生产实例的库里导入只在 Demo 才有的工具被拒、只用转人工工具的被接受；没有实例记录时被拒；seed 遇到声明未知工具的文件在写任何东西之前被拒；现有机器人测试全绿（unit、integration 两条必需检查）。
+    allowed_change_paths:
+      - backend/app/tenancy/service.py
+      - backend/app/tenancy/seed_demo.py
+      - backend/tests/test_tenancy_channels.py
+      - backend/tests/test_seed_demo.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
