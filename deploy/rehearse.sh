@@ -24,9 +24,12 @@
 # (this always seeds one, so the deploy cannot see that the host's database
 # lacks it: from CHAT-028 on, a Demo database rebuilt without `demo seed` passes
 # CI, and the switch then replaces the running backend with one that refuses to
-# start); and what only the real deploy has -- the SSH action ending the remote
-# script at the failed line, the host's own compose version, and the real
-# database account's privileges.
+# start); a migration filing old rows under the industry demo tenant (this
+# migrates before it seeds, so CHAT-017's 0003 finds no such tenant and its
+# backfill branch is never reached: only the integration tests cover it); and
+# what only the real deploy has -- the SSH action ending the remote script at
+# the failed line, the host's own compose version, and the real database
+# account's privileges.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
