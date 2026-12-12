@@ -690,7 +690,7 @@ tasks:
       同时去掉 audit.py 的运行时建表（Q-15）：表只由迁移建。
       依赖 CHAT-TASK-015：网页聊天、导演台、自动演示都在行业演示渠道里跑之后，这些入口写的行才有渠道。部署演练已改为执行迁移 0001 里冻结的建表语句造出旧表，不再靠 audit.py 的运行时建表。
       明确不碰：导演台与演示小结的查询（照旧按 key_id 与 conversation_id 查）；保留期清理；顾客记录等 Redis 里的东西；部署脚本；config_change。
-      实现提示：测试里的假号码用一看就是示例的值。需要建表的夹具（例如 test_audit_mysql.py 的 empty_database）先用 test_migrations.empty() 清空整个库再迁移：只删三张审计表会留下 alembic_version，迁移以为库已在最新版本、什么都不建。
+      实现提示：测试里的假号码用一看就是示例的值。需要建表的夹具（例如 test_audit_mysql.py 的 empty_database）先用 test_migrations.empty() 清空整个库再迁移：只删三张审计表会留下 alembic_version，迁移以为库已在最新版本、什么都不建。新写的迁移测试升级目标写 0003、不写 head，核对 print 的输出只看 0003 自己那几行：后面的 CHAT-TASK-020 会加 0004，它也会 print。
     status: ready
     depends_on:
       - CHAT-TASK-015
