@@ -657,7 +657,7 @@ tasks:
       明确不碰：回调；数据库结构；vault；whatsapp_onboard.py；其他已有命令的行为；部署配置。
       实现提示：service 只许 cli 与 seed_demo 导入（守卫测试按行匹配 import 行，行尾注释也算）。服务层每个带 connection 与 actor 两个参数的公开函数都要恰好对应一条命令（test_tenancy_cli.py 的守卫），所以下面的核对与读取函数不带 actor。
       测试里的假 code、令牌、密钥用短的、一看就是示例的值；看起来像真令牌的长字符串会被控制面的凭据扫描拦下，run 因此失败。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-018
       - CHAT-TASK-024
