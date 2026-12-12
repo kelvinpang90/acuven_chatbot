@@ -717,3 +717,149 @@ tasks:
       - lint.check
     creates_branch: true
     creates_pull_request: true
+  - id: CHAT-TASK-020
+    title: 新建对话表存放接手状态，并给审计表里切换时没有渠道的行补上归属
+    purpose: >-
+      按 docs/product/DESIGN_WORKBENCH.md 第 5.8 节上半与 D-1、docs/product/DESIGN.md 第 8.1 节：接手状态从 Redis 的顾客记录搬进 MySQL，一段对话（一个渠道上的一个顾客身份）一行，表名 customer_conversation。
+      不叫 conversation：审计三张表里已有的 conversation_id 是另一回事（一次演示或一次重新开始算一段）。
+      本任务只建表与模型，表是空的，没有代码读写它：状态机的规则与读写这张表的函数是 CHAT-TASK-031，现有接手功能换到这张表是 CHAT-TASK-032，搬线上的接手标记是 CHAT-TASK-033，后台结束到期的接手是 CHAT-TASK-034。下半的分配列由阶段 2 的 W-04 另加一版迁移，本任务不建。
+      同一版迁移照 CHAT-TASK-017 的约定，把 0003 跑完到容器切换之间旧容器写下、没有渠道的审计行再补一次归属。
+      明确不碰：应用代码；Redis；部署脚本；审计表的结构；config_change。
+      实现提示：测试里的假号码用一看就是示例的值。
+    status: ready
+    depends_on:
+      - CHAT-TASK-017
+    acceptance_criteria:
+      - 新迁移 0004（down_revision 为 0003）建 customer_conversation：id 为 BIGINT UNSIGNED 自增主键；tenant_id、channel_id 为 BIGINT UNSIGNED 非空，外键指向 tenant.id、channel.id，ON DELETE RESTRICT，写法照 0002 的 _fk；customer_ref 为 VARCHAR(64) 非空，与审计表的同名列同义；state 为 VARCHAR(16) 非空、默认 ai；via 为 VARCHAR(16) 可空；since、last_human_at、expires_at、last_message_at 为 DATETIME(3) 可空；hold 为 BOOLEAN 非空、默认假；round_no 为 INT UNSIGNED 非空、默认 0；updated_at 为 DATETIME(3) 非空、不设数据库默认值（由写入方按 services/clock.py 的规则给，理由见那里）。唯一键 (channel_id, customer_ref)，索引 (tenant_id, updated_at) 与 (expires_at)
+      - 四条有名字的 CHECK，名字都以 ck_customer_conversation_ 开头：state 只能是 ai、requested、human；via 为空或是 customer、tool、phone_app、crm、workbench、console、admin 之一；state 为 ai 时 via、since、last_human_at、expires_at 都为空且 hold 为假；state 不是 ai 时 since 与 expires_at 都非空。租户与渠道是否相配由写入方保证，库里不另加约束
+      - app/tenancy/models.py 加 CustomerConversation 模型，与迁移一致（test_tenancy_db.py 用 autogenerate 比对，比不出差异）；模型里的 CHECK 与迁移同名同义
+      - 0004 同时补审计行的归属，规则与 0003 完全相同（slug 为 industry-demo 的租户名下恰好一个 WhatsApp 渠道时，三张表里 channel_id 为空的行填这个渠道与它的租户，customer_ref 为空的填 key_id；没有或不止一个就不补，照样成功，print 一行说明每张表有几行没归属，只有表名与行数）。slug 写字面量，不导入应用代码
+      - 半途失败后重跑能接着做完：建表之前先查 information_schema，已有的跳过；任何一步的数据库报错都接住，改抛迁移文件里自己定义的 RuntimeError 子类，只含步骤名、异常类型与 MySQL 错误号，不带原文，用 from None 抛出（原文可能带顾客号码，部署日志是公开的）。降级只删 customer_conversation，不动审计表的数据，写进迁移的文档字符串：降级只用于 CI 与开发库
+      - test_tenancy_db.py：REFUSED 加上 state 与 via 被拒的两例，两条跨列的约束各有一条 integration 测试（state 为 ai 却带着 via 被拒；state 为 requested 却没有 expires_at 被拒），使每条 CHECK 都被测到的那条单元测试照样通过。test_conversation_migration.py 的 integration 测试：从 0003 升到 0004 后表结构如上；同一渠道同一 customer_ref 的第二行被拒；两个渠道同一号码各一行可以；删除名下有对话行的渠道被拒；0003 之后写下的没渠道的审计行在 0004 后归到行业演示渠道、原有列不变；没有行业演示租户的库照样升级成功；半途状态（表已建、审计行没补）重跑后结果相同；人为让补数据失败时抛出的信息里没有顾客号码；降级再升级后表是空的、审计行不变
+      - 现有的迁移测试（含 CHAT-TASK-017 新建的 test_audit_tenant_migration.py 与改过的 test_audit_mysql.py）按新版本号与 0004 多出的那行 print 调整，断言的意思不变；test_migrations.py 里被别的测试文件导入的名字（AUDIT_TABLES、VERSION_TABLE、MOMENT、empty、insert、migrate、raw、_snapshot 与各个以 _row 结尾的函数）不改名、不改用法
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署脚本、应用里除 models.py 以外的代码；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过（integration 里含部署演练）
+    allowed_change_paths:
+      - backend/migrations/versions/0004_customer_conversation.py
+      - backend/app/tenancy/models.py
+      - backend/tests/test_tenancy_db.py
+      - backend/tests/test_migrations.py
+      - backend/tests/test_conversation_migration.py
+      - backend/tests/test_audit_tenant_migration.py
+      - backend/tests/test_audit_mysql.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-031
+    title: 接手状态机的规则与对话表的读写：要人工、同事动作、挂起、结束、到期
+    purpose: >-
+      按 docs/product/DESIGN.md 第 8.1 节与 docs/product/DESIGN_WORKBENCH.md 第 5.8 节上半、第 6.2 节、第 6.3 节里「开始一轮」「手机回音、#hold」的上半与「结束一轮」、第 7.3 节的空闲到期：
+      阶段 0 的接手状态机写成不碰数据库的函数，再写读写 customer_conversation 的函数，在一个事务里加锁、套用规则、写回。阶段 0 没有分配，只用到表的上半；AI 回不回答只看 state（第 6.1 节最后一条）。
+      本任务没有调用方：handover.py 换到这里是 CHAT-TASK-032，搬线上数据是 CHAT-TASK-033，后台结束到期的接手是 CHAT-TASK-034。规则按现在的行为写：要人工或同事动过之后 24 小时没有同事动作就回到 AI（时长是 settings.handover_idle_seconds，由调用方传入），顾客自己发消息不算同事动作。
+      明确不碰：handover.py 与它的调用方；回调；Redis；迁移与模型；CRM 推送；导演台事件；后台循环（034）；管理指令与回音的识别（CHAT-019、CHAT-021）。
+      实现提示：测试里的假号码用一看就是示例的值。
+    status: ready
+    depends_on:
+      - CHAT-TASK-020
+    acceptance_criteria:
+      - 新包 app/conversations。rules.py 不导入数据库、Redis、settings 与应用的服务层：一个不可变的数据类表示对话行的上半（状态、via、since、last_human_at、expires_at、hold、round_no），时刻用 datetime；每个规则函数接收当前这一行（None 表示还没有行，等同 state 为 ai、round_no 为 0）与调用方给的现在时刻，返回新的一行。没有一轮在进行 = state 为 ai，或 expires_at 不晚于现在（到期还没被清掉的一轮当作已经结束）
+      - 空闲时长是秒数（float，与 settings.handover_idle_seconds 同），必须大于 0；via 必须是 CHAT-TASK-020 那条 CHECK 允许的七个值之一，不许为 None；不满足都抛 ValueError。每个规则函数的前两个参数都是（行, 现在），其余参数在后。request(行, 现在, via, 空闲时长)：没有一轮在进行时开始一轮，state 为 requested，写 via、since 为现在、expires_at 为现在加空闲时长，last_human_at 为空，hold 为假，round_no 加一；有一轮在进行时原样返回（等着的顾客再要一次不算新的）。act(行, 现在, via, 空闲时长)（同事动作：CRM 回复、导演台接管与回复、手机回音）：有一轮在进行时 state 改为 human，last_human_at 取原值、since 与现在三者中最晚的（两次动作的先后被打乱、或一次迟到的动作早于这一轮的开始，都不倒退），expires_at 为这个 last_human_at 加空闲时长；被挂起（hold 为真）的另取它与原 expires_at 中较晚的，不被缩短。所以调低空闲时长从下一次同事动作起生效；没有时开始一轮，state 直接为 human，since 与 last_human_at 都是现在，round_no 加一。凡是开始一轮，上半各列一律按新的一轮重写，不沿用上一轮（包括到期还没清掉的那一轮）的值：via 取参数，expires_at 为现在加空闲时长，hold 为假（hold 函数开始的一轮再按下一条改）
+      - hold(行, 现在, via, 空闲时长)：同 act，另把 hold 置真，expires_at 取现在加 30 天（常量写在 rules.py）、现在加空闲时长与原值三者中最晚的（同样只往后走）。end(行, 现在)（现在不用，只为签名一致）：state 为 ai，via、since、last_human_at、expires_at 清空，hold 为假，round_no 不变；本来就是 ai 的原样返回，收到 None 返回 None。另有 in_progress(行, 现在) 与 held(行)：后者只看 state 不是 ai（到期还没清的也算，CRM 交还按它判断）。每个函数的输出都满足 CHAT-TASK-020 的四条 CHECK，有测试把各种输入组合逐一核对
+      - store.py 经 tenancy.db.runtime_engine() 读写，公开函数：get(渠道, customer_ref) 返回这一行或 None；change(渠道, customer_ref, 规则, 现在) 在一个事务里先确保有这一行（没有就插入 state 为 ai、round_no 为 0 的一行，并发插入撞唯一键不算错），再 SELECT ... FOR UPDATE 锁住、把规则套在锁到的值上，有变化才 UPDATE（同时写 updated_at），返回变化前后的两行；这里的规则是收两个参数（锁到的那一行、现在）的函数，现在由 store 截到毫秒后传入，via 与时长由调用方绑进去（例如 functools.partial），store 不认识具体是哪条规则；规则套完没有变化也算这次 change 成功；规则抛的 ValueError 原样抛出（事务回滚），不改成 ConversationUnavailable；「变化前」就是锁到的那一行，刚插入的就是那行 ai，不会是 None；in_progress(渠道, 现在, 上限) 返回这个渠道上一轮在进行的各段对话，每段是 (customer_ref, 行) 一对，按 since 从晚到早；end_expired(现在, 上限) 找出 state 不是 ai 且 expires_at 不晚于现在的行，逐行开事务、加锁、重新核对后才结束，返回结束了几行；insert_if_absent(tenant_id, channel_id, customer_ref, 行, 现在) 只在还没有这一行时插入给定的一行（给 CHAT-TASK-033 搬数据用，since 可以早于现在），已有就什么都不改，返回是否插入。除最后一个外，渠道参数用 resolve 的 ResolvedChannel，tenant_id 从它取。change 确保有行用 INSERT ... ON DUPLICATE KEY UPDATE 一个不改值的赋值（不用 INSERT IGNORE：撞唯一键时它拿的共享锁再升级成 FOR UPDATE，三条以上连接同时第一次写同一段对话会死锁）；仍遇到死锁（MySQL 错误号 1213）时整个事务重做，最多再做两次，之后才抛 ConversationUnavailable
+      - 时刻一律是不带时区的本地时间 datetime，存成 DATETIME(3)，规则同 services/clock.py；store 的每个公开函数先把调用方给的现在截到毫秒（截断，不四舍五入，同 0002 的 _now），再交给规则；写入前把行上的每个时刻（包括 insert_if_absent 收到的）都截到毫秒，返回的就是截过的那一行，所以返回的行与库里存的逐字段相同。比较一律用调用方给的现在，不用数据库的 NOW()。任何数据库错误都改抛 store.py 自己的 ConversationUnavailable，信息里不带顾客号码与数据库报错原文，用 from None
+      - test_conversation_rules.py（单元）：上面每条规则、到期的一轮再要人工开始新的一轮、挂起不被同事动作缩短、round_no 只在开始一轮时加一、end 之后 held 为假、时长取自参数；空闲时长不大于 0 时各规则函数抛 ValueError；先后被打乱的两次同事动作不让 last_human_at 与 expires_at 倒退。test_conversation_store.py（标 integration，库用 test_migrations.py 的辅助函数迁移）：change 第一次就建行；三条连接同时第一次对同一段对话 request，都不报错，只开始一轮、round_no 为 1；返回的行与重新读出的行逐字段相同；insert_if_absent 已有行时不改；两个渠道同一号码互不影响；end_expired 只结束到期的，在它找出之后、加锁之前被同事续期的那一行不被结束；数据库不可用时抛 ConversationUnavailable、信息里没有号码
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署脚本、迁移、模型、handover.py；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
+    allowed_change_paths:
+      - backend/app/conversations/__init__.py
+      - backend/app/conversations/rules.py
+      - backend/app/conversations/store.py
+      - backend/tests/test_conversation_rules.py
+      - backend/tests/test_conversation_store.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-032
+    title: 现有接手功能改存对话表，回调的中途接手复查跟着改
+    purpose: >-
+      按 docs/product/DESIGN_WORKBENCH.md D-1 与第 13 节对 DESIGN.md 第 13 节 CHAT-020 一行的改动：接手状态从顾客记录的 handover_since、handover_active_at 换到 customer_conversation，经 CHAT-TASK-031 的规则与读写函数。
+      services/handover.py 的公开函数（begin、end、hold、release、touch、active、waiting、crm_state）名字与参数不变，调用方除 crm_send.py 与回调里模型答完后的那一处复查外不改；后台结束到期的接手是 CHAT-TASK-034；把回调、导演台、CRM 接口接到统一状态机并收拢回调里的判断是 CHAT-021。
+      这一步起数据库是硬依赖：读不到对话行时当作有人接手，机器人不回答这条消息（D-1）。
+      顾客记录上的两个字段不再写也不再读，只留给搬数据的命令（CHAT-TASK-033）；删掉它们是以后的清理，不在本任务。
+      部署那一刻正被接手的对话，在 033 上线并运行之前会当作没人接手、机器人照常回答；所以部署前先在导演台确认没有正被接手的对话。
+      明确不碰：回调里别的地方、导演台、通知、转人工工具（它们照旧调用 handover 的函数）；后台循环与 main.py；CRM 事件的格式与推送时机；迁移与模型；Redis 里顾客记录的结构；部署脚本；管理指令与回音。
+      实现提示：测试里的假号码用一看就是示例的值。
+    status: ready
+    depends_on:
+      - CHAT-TASK-031
+    acceptance_criteria:
+      - handover.py 按顾客记录的 key_id 与 resolve.filing_channel() 找对话行：begin 是 request（via 为 customer，转人工工具与导演台接管也走它，所以 via 在 CHAT-021 之前不可信，改由各调用方传各自的值也是 021 的事），touch 只在 in_progress 为真时做 act（via 为 console），否则什么都不做、返回假，这个判断写在交给 change 的规则里、在锁住的那一行上做，不先另读一次（不会把已经到期或结束的接手重新挂起），hold 是 act（via 为 crm），返回值从真假改为提交后那一行算出的 crm_state 加 occurred_at（取这一行的 last_human_at），没提交返回 None，与推出去的 handover_changed 是同一份值（crm_send 是它唯一的调用方）；release 同样改为返回提交后那一行算出的 crm_state（没提交返回 None），交还的应答用它，不在推完事件之后再读一次；end 与 release 是结束一轮；空闲时长取 settings.handover_idle_seconds；到期时刻在开始或续期那一刻算好存在行上（DESIGN_WORKBENCH 第 7.3 节末条），所以改了这个设置从之后开始的接手与之后的同事动作起生效（031 的 act 按新的时长从这次动作算起），不再立刻影响进行中的接手，test_handover.py 里断言「改设置立刻影响进行中的接手」的测试改为断言这条新规则。各函数原来「是否写进了大家都读的地方」的返回值改为「数据库事务是否提交」（hold 与 touch 的规则套完没有变化也算一次续期、照旧推 CRM 事件，同原来每次续期都推；begin 遇到已有一轮在进行时返回真、不推事件、不发导演台事件，end 遇到没人接手时返回假、不推事件，都与原来相同；release 与原来一样不先核对，总是按给的时刻结束、总是推事件，交还时这段对话恰好已被别人结束的，也照样回 ended），没提交就不推 CRM 事件，与原来按 Redis 写入结果判断的规矩相同。原来就有的导演台事件与日志照旧
+      - 顾客记录为 None 时 active 与 held 返回假、不读库，与现在 active(None) 相同（回调、通知、导演台都会传 None）。active 是 in_progress；读库失败时记一行错误并返回真（宁可不回答，D-1），吞掉读库失败的只有它与下面的 waiting。新增 held(顾客记录) 即 031 的 held，读库失败时抛 ConversationUnavailable；crm_state 读库失败时同样抛出；写库失败时都记一行错误、不推 CRM 事件，begin、touch、end 返回假，hold 与 release 返回 None。crm_state 取对话行：active 为 held，expires_at 为行上的 expires_at。waiting 列出当前渠道上一轮在进行的对话，最多 user_store.MAX_ENUMERATED 段，顾客名字、号码与机器人从顾客记录取，记录已经不在的只给 key_id，since 由行上的本地时间换回 Unix 秒，顺序照旧从新到旧；读库失败时记一行错误、返回空列表（导演台不改，不让它的列表接口变成 500）
+      - crm_send.py 的交还改用 handover.held 判断谁被接手，不再读 handover_since；它抛 ConversationUnavailable 时回 503 unavailable；release 返回 None 时照旧回 503。顾客记录仍从 Redis 读，所以原来 Redis 不可用时回 503 的那一处保留；原来「接手写进 Redis 失败」的测试改为模拟写库失败，期望的应答不变；发送后的 _take_over 直接用 hold 的返回值，照旧把 None 与任何异常当作接手没变、报 null，不再另读一次。CRM 收到的事件与应答，在同样的操作序列下与现在逐字段相同（现有 CRM 相关测试里断言事件与应答的不改；断言顾客记录上 handover_since、handover_active_at 的，改为断言对话行上对应的值，意思不变；造出接手状态与写入失败的方式跟着改）。到期还没被清掉的接手照旧算被接手，交还时照旧回 ended 并推事件
+      - 回调里模型答完后的复查（whatsapp_webhook.py 里比较重新读出的记录与本轮手上那份记录的那一处）：状态搬进表之后两份读到的是同一行，分不出是不是本轮自己经转人工工具开始的接手。改为 handover 在本轮的上下文里记下本轮里 begin 收到过的顾客记录对象（dispatch_message 的入口用上下文变量设一份新的空记录、出口还原上一份，写法同 resolve.serving 的 set 与 reset，嵌套调用各用各的；begin 返回真时才记；本轮上下文没有设好时，例如导演台、CRM、seed_console 里的调用，什么都不记），复查时只有本轮手上那个对象被 begin 过才算本轮自己开始的（转人工工具拿到的就是本轮手上那个对象，导演台与测试里模拟导演台的调用用的是另外读出来的对象），复查条件改为「现在有一轮在进行、模型调用前没有、且不是本轮自己开始的」，丢掉回答的做法照旧。test_handover.py 里中途被接手丢掉回答、转人工工具那一轮照常发话、中途到达的消息不被抹掉的几个测试，断言不改照样通过
+      - conftest.py 加一个自动启用的替身：没有 integration 标记的测试里，031 的读写函数换成进程内存里的实现，套用同样的规则，每个测试前后清空；标 integration 的测试用真库。各测试文件里直接写顾客记录 handover_since 来造出接手状态的地方，改为调用 handover 的函数或替身；test_handover.py 里断言顾客记录上 handover_since、handover_active_at 的，改为断言对话行上对应的 state、since、last_human_at、expires_at；只关于旧字段本身的测试（例如没有 handover_active_at 的旧记录怎么算）随旧字段不再被读而删去，PR 里逐个列出删了哪些、为什么。handover 的函数在本轮渠道上找对话行（没有本轮渠道时 filing_channel 照旧抛 ChannelUnavailable），所以 test_demo_surfaces.py 里在 resolve.serving 之外调用 handover.active 的三处断言改为放进对应渠道的 serving 里，断言的意思不变
+      - 有测试：要人工后机器人不出声、24 小时没有同事动作回到 AI；同事回复续期；读库失败时不回答；CRM 交还、发送、模板发送的应答与事件不变；回调中途被接手时丢掉回答、转人工那一轮照常发话；touch 不会重新挂起已经结束的接手，动到库的标 integration
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署脚本、迁移、模型、导演台、main.py；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
+    allowed_change_paths:
+      - backend/app/services/handover.py
+      - backend/app/services/crm_send.py
+      - backend/app/routers/whatsapp_webhook.py
+      - backend/tests/conftest.py
+      - backend/tests/test_handover.py
+      - backend/tests/test_crm_send.py
+      - backend/tests/test_crm_handback.py
+      - backend/tests/test_crm_send_template.py
+      - backend/tests/test_crm_events_wiring.py
+      - backend/tests/test_demo_surfaces.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-033
+    title: 运营命令把 Redis 里正在进行的接手搬进对话表
+    purpose: >-
+      按 docs/product/DESIGN_WORKBENCH.md D-1 与第 13 节对 DESIGN.md 第 13 节 CHAT-020 一行的改动：CHAT-TASK-032 之后接手状态只看对话表，部署那一刻 Redis 顾客记录上还在进行的接手要搬一次，搬的时候按原来的两个时刻算好状态与到期时刻，已经过期的不搬。
+      在 032 合并部署之后才合并（依赖 032）；合并部署之后由运营者在 Demo 容器里运行一次，结果记进 docs/TODO.md。
+      明确不碰：handover.py；回调；Redis 里顾客记录的内容（两个旧字段不清，留给以后的清理）；迁移与模型；031 的规则。
+      实现提示：测试里的假号码用一看就是示例的值。
+    status: ready
+    depends_on:
+      - CHAT-TASK-032
+    acceptance_criteria:
+      - 新命令 python -m app.tasks.migrate_handover：先核对 CHATBOT_ENV 指明一个实例、且与库里的实例记录相同（两个实例都可以运行，不像 migrate_redis_layout 只许 Demo；生产实例上本来没有要搬的）；直接用 Redis 的 SCAN 扫 chat:user:{渠道编号}:{身份} 形状的全部键，不经 user_store（它有 500 条的上限，失败时还会退回进程内存），渠道的 tenant_id 从库里的 channel 表取，键里的渠道编号在表里找不到的不写、计入跳过；handover_since 非空且还没到期（handover_active_at 为空或为 0 时按 handover_since 算，加空闲时长晚于现在）的，在对话行上补成一轮：handover_active_at 晚于 handover_since 的记 human、last_human_at 为它，不晚于它的（为空、为 0、相等或更早）记 requested（包括 CRM 回复开始的接手：原来的记录分不出来；阶段 0 里两种状态对回不回答、到期时刻、CRM 看到的都一样）；via 为空；since 为 handover_since；expires_at 按上面算；round_no 为 1；经 031 的 insert_if_absent 写入，对话行已经存在的一律跳过（部署之后新代码碰过的对话以表为准，包括已经被交还的），所以重跑不会重复搬，也不会把交还过的对话重新挂起。Redis 里的两个字段不清。每条记录按下面的顺序只归入第一个对得上的类，打印五个数，不打印号码：读不懂的几个（键不是这个形状、内容不是能解析的顾客记录）；没有接手的几个（handover_since 为空或为 0）；已到期几个；跳过几个（渠道不存在、已有对话行）；搬了几个。REDIS_URL 为空、连不上或库不可用时什么都不改、退出码 1
+      - 有测试：human、requested（含两个时刻相等）、已到期、渠道不存在、已有对话行、重跑不重复搬、Redis 不可用与库不可用时什么都不改且退出码 1；输出不含号码。动到库的标 integration，Redis 用替身
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署脚本、迁移、模型、handover.py、回调；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
+    allowed_change_paths:
+      - backend/app/tasks/migrate_handover.py
+      - backend/tests/test_migrate_handover.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-034
+    title: 后台每 5 秒结束到期的接手
+    purpose: >-
+      按 docs/product/DESIGN_WORKBENCH.md D-1 与第 7.3 节：到期的接手由后台主动结束，不再只在读的时候判断。阶段 2 数同事手上有几段对话要靠它，否则到期的对话一直占着名额。
+      CHAT-TASK-032 之后对话行在读的时候已经按 expires_at 判断是否到期，所以本任务不改机器人回不回答，只是把到期的行清回 ai。
+      有一处有意接受的行为变化：到期的接手被清掉之后，CRM 再来交还时回 not_active、不推事件（现在是 ended 加一条 handover_changed）。按合同 CRM 本来就按 expires_at 判断到期，那时它显示的已经是没人接手。
+      明确不碰：CRM 事件的格式；导演台；回调；迁移与模型；031 的规则。
+      实现提示：测试里的假号码用一看就是示例的值。
+    status: ready
+    depends_on:
+      - CHAT-TASK-032
+    acceptance_criteria:
+      - handover.py 加后台循环：一个守护线程每 5 秒调用一次 031 的 end_expired（现在时刻取当时的本地时间，上限 500 行），在 main.py 的 lifespan 里紧跟 crm_events.start() 启动；MYSQL_URL 为空时不启动、记一行说明；已经在运行时不再起第二个。conftest.py 加一个自动启用的替身，让测试里的 lifespan 不起这个线程（test_instance.py 会带着非空的 MYSQL_URL 启动应用，线程不能活到后面的测试里）
+      - 一轮出错（包括 ConversationUnavailable）记一行错误、下一轮照跑，线程不退出；结束了几行大于 0 时记一行 info，不带号码
+      - 结束到期的接手不推 CRM 事件、不发导演台事件，与现在到期时什么都不推相同；多个进程同时跑由 031 的加锁重核保证不会重复结束
+      - 有测试：循环结束到期的行、不动没到期的行；一轮出错后下一轮照跑；MYSQL_URL 为空时不起线程；到期的接手被清掉后 CRM 交还回 not_active、不推事件（这个新行为写成测试）。动到库的标 integration，其余用 032 在 conftest 里的替身；测试不真的等 5 秒，直接调用跑一轮的函数
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署脚本、迁移、模型、回调、导演台；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
+    allowed_change_paths:
+      - backend/app/services/handover.py
+      - backend/app/main.py
+      - backend/tests/test_handover_loop.py
+      - backend/tests/test_crm_handback.py
+      - backend/tests/conftest.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
