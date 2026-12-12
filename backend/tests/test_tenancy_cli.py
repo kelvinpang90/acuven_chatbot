@@ -82,7 +82,17 @@ def test_no_arguments_prints_the_usage(capsys, monkeypatch):
         assert group in err
 
 
-@pytest.mark.parametrize("argv", [["--help"], ["channel", "--help"], ["channel", "create", "--help"]])
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--help"],
+        ["channel", "--help"],
+        ["channel", "create", "--help"],
+        ["channel", "exchange", "--help"],
+        ["channel", "subscribe", "--help"],
+        ["channel", "check", "--help"],
+    ],
+)
 def test_help_prints_the_usage(capsys, monkeypatch, argv):
     code, out, err = _cli(capsys, monkeypatch, *argv)
 
