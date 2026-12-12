@@ -688,10 +688,10 @@ tasks:
       现有的行归到行业演示租户的渠道；之后写入的行取本轮渠道。customer_ref 是号码或 BSUID，与 docs/product/DESIGN_WORKBENCH.md 第 5.8 节的同名列同义，取值就是现有的 key_id。
       迁移跑完到容器切换之间，旧容器写的几行没有渠道，留空是接受的；CHAT-020 的迁移会把同样的归属再补一次，本任务不管。现有的历史行都是行业演示写的（库里至今没有别的租户在用）。
       同时去掉 audit.py 的运行时建表（Q-15）：表只由迁移建。
-      登记为 blocked：要等 CHAT-TASK-015 让网页聊天、导演台、自动演示都在行业演示渠道里跑，否则这些入口写的行没有渠道；还要等会话先改好部署演练脚本（见验收标准里的说明）。两样都好了由运营者的 PR 改成 ready。
+      依赖 CHAT-TASK-015：网页聊天、导演台、自动演示都在行业演示渠道里跑之后，这些入口写的行才有渠道。部署演练已改为执行迁移 0001 里冻结的建表语句造出旧表，不再靠 audit.py 的运行时建表。
       明确不碰：导演台与演示小结的查询（照旧按 key_id 与 conversation_id 查）；保留期清理；顾客记录等 Redis 里的东西；部署脚本；config_change。
-      实现提示：测试里的假号码用一看就是示例的值。
-    status: blocked
+      实现提示：测试里的假号码用一看就是示例的值。需要建表的夹具（例如 test_audit_mysql.py 的 empty_database）先用 test_migrations.empty() 清空整个库再迁移：只删三张审计表会留下 alembic_version，迁移以为库已在最新版本、什么都不建。新写的迁移测试升级目标写 0003、不写 head，核对 print 的输出只看 0003 自己那几行：后面的 CHAT-TASK-020 会加 0004，它也会 print。
+    status: ready
     depends_on:
       - CHAT-TASK-015
     acceptance_criteria:
@@ -699,9 +699,9 @@ tasks:
       - 迁移把现有的行补齐：customer_ref 为空的填 key_id；slug 为 industry-demo 的租户名下恰好有一个 WhatsApp 渠道时（slug 在迁移里写字面量，不导入应用代码；不看渠道与租户的状态），channel_id 为空的行填这个渠道与它的租户；没有或不止一个时 tenant_id、channel_id 留空，迁移照样成功，用 print 输出一行说明每张表有几行没归属（只有表名与行数）。其他列一个字不改
       - 迁移半途失败后重跑能接着做完：加列、加外键、加索引之前先查 information_schema，已有的跳过。任何一步的数据库报错都接住，改抛迁移文件里自己定义的 RuntimeError 子类，只含步骤名、异常类型与 MySQL 错误号，不带原文、用 from None 抛出（原文可能带顾客号码，部署日志是公开的）
       - audit.Turn 在最后加 tenant_id 与 channel_id（默认为空），audit.begin 从 resolve.turn_channel() 取，没有本轮渠道时为空、照样写；三条 INSERT 把 tenant_id、channel_id、customer_ref 加在列清单的最后，现有测试按位置核对的参数不变。tasks/seed_console.py 写的行同样带上三列，渠道取 CHAT-TASK-015 在它入口设好的本轮渠道
-      - audit.py 去掉 SCHEMA 与运行时建表，seed_console.py 去掉建表那一段；表不存在时的行为与现在写失败相同（记一行警告、丢掉这一行、半分钟后再试）。模型文件与 migrations/env.py 只改提到 CHAT-017 的注释：三张表仍不建 SQLAlchemy 模型，autogenerate 照旧忽略它们
-      - 标 integration 的测试：有旧数据且有行业演示渠道的库升到 0003 后每行归属正确、原有列不变；没有行业演示租户的库三列按上面的规则留空；升级后用不带新列的旧 INSERT 仍能写入；半途状态（列已加、数据没补）重跑后结果相同；人为让补数据失败时抛出的信息里没有顾客号码；两个租户各写几行，按 tenant_id 查只得到自己的。现有的迁移测试按新版本号与新结构调整，test_migrations.py 里被别的测试文件导入的名字（AUDIT_TABLES、VERSION_TABLE、empty、migrate、raw、_snapshot 与各个以 _row 结尾的函数）不改名、不改用法，原先「运行时建出来的表与迁移一致」的用例随运行时建表删掉，旧表改由测试执行 0001 里冻结的建表语句造出来
-      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署脚本、导演台；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过（integration 里的部署演练要求 deploy/rehearse.sh 不再靠 audit.py 建旧表，这是会话先改的前置条件）
+      - audit.py 去掉 SCHEMA 与运行时建表，seed_console.py 去掉建表那一段。audit.py 在表不存在时的行为与现在写失败相同（记一行警告、丢掉这一行、半分钟后再试）；seed_console 照旧报错、非零退出，不加吞错与重试。模型文件与 migrations/env.py 只改提到 CHAT-017 的注释：三张表仍不建 SQLAlchemy 模型，autogenerate 照旧忽略它们
+      - 标 integration 的测试：有旧数据且有行业演示渠道的库升到 0003 后每行归属正确、原有列不变；没有行业演示租户的库三列按上面的规则留空；升级后用不带新列的旧 INSERT 仍能写入；半途状态（列已加、数据没补）重跑后结果相同；人为让补数据失败时抛出的信息里没有顾客号码；两个租户各写几行，按 tenant_id 查只得到自己的。现有的迁移测试按新版本号与新结构调整，test_migrations.py 里被别的测试文件导入的名字（AUDIT_TABLES、VERSION_TABLE、MOMENT、empty、insert、migrate、raw、_snapshot 与各个以 _row 结尾的函数）不改名、不改用法，原先「运行时建出来的表与迁移一致」的用例随运行时建表删掉，旧表改由测试执行 0001 里冻结的建表语句造出来
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署脚本、导演台；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过（integration 里含部署演练）
     allowed_change_paths:
       - backend/migrations/versions/0003_audit_tenant.py
       - backend/migrations/env.py
