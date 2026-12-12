@@ -31,14 +31,22 @@ errors -- no key configured, a value no key opens -- are not refusals and pass
 through as they are.
 
 A credential arrives as a plaintext argument, goes to the vault, and only its
-ciphertext is written. No record, message or return value here carries one: in
-config_change an encrypted column is only ever the string "changed".
+ciphertext is written. No record or message here carries one: in config_change
+an encrypted column is only ever the string "changed". Two reads hand one back
+for a Graph request (CHAT-030): `check_onboarding` the Meta App's secret and
+`channel_access` a channel's business token, each in a field its object's repr
+leaves out.
+
+Onboarding a number (CHAT-030) waits on a person and on Graph, so it is split
+across transactions: `check_onboarding` judges what can be judged before the
+one-time code is spent, `connect_channel` writes the channel once the code is
+a token, and judges the tenant again, under its lock.
 """
 from __future__ import annotations
 
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
@@ -231,6 +239,32 @@ class ChannelView:
     status: str
     created_at: datetime
     updated_at: datetime
+
+
+@dataclass(frozen=True)
+class Onboarding:
+    """What a number's onboarding needs before its code is exchanged: the Meta App's secret."""
+
+    # repr=False: an object printed into a log must not print the credential.
+    app_secret: str = field(repr=False)
+
+
+@dataclass(frozen=True)
+class ChannelAccess:
+    """What a Graph request for a channel needs: its business token and its WABA's id."""
+
+    business_token: str = field(repr=False)
+    waba_id: str
+
+
+@dataclass(frozen=True)
+class Connected:
+    """What `connect_channel` did: created the channel, or replaced its business token, and how it is now."""
+
+    id: int
+    created: bool
+    status: str
+    reply_scope: str
 
 
 # --- checks, without a database
@@ -734,13 +768,12 @@ def _lock_channel(connection: Connection, phone_number_id: str) -> tuple[sa.Row,
     return tenant, channel
 
 
-def _active_bot(connection: Connection, tenant: sa.Row, bot_key: str) -> int:
-    """The id of the tenant's bot `bot_key`, read under a shared lock; refused unless it is active."""
-    found = connection.execute(
-        sa.select(BOT.c.id, BOT.c.status)
-        .where(BOT.c.tenant_id == tenant.id, BOT.c.bot_key == bot_key)
-        .with_for_update(read=True)
-    ).first()
+def _active_bot(connection: Connection, tenant: sa.Row, bot_key: str, lock: bool = True) -> int:
+    """The id of the tenant's bot `bot_key`, read under a shared lock unless `lock` is false; refused unless it is active."""
+    query = sa.select(BOT.c.id, BOT.c.status).where(BOT.c.tenant_id == tenant.id, BOT.c.bot_key == bot_key)
+    if lock:
+        query = query.with_for_update(read=True)
+    found = connection.execute(query).first()
     if found is None:
         raise _no_bot(tenant, bot_key)
     if found.status != ACTIVE:
@@ -751,7 +784,9 @@ def _active_bot(connection: Connection, tenant: sa.Row, bot_key: str) -> int:
     return found.id
 
 
-def _chosen_bot(connection: Connection, tenant: sa.Row, bot_selection: str, bot_key: str | None) -> int | None:
+def _chosen_bot(
+    connection: Connection, tenant: sa.Row, bot_selection: str, bot_key: str | None, lock: bool = True
+) -> int | None:
     """The `bot_id` a channel with this selection is to have."""
     if bot_selection == MENU:
         if tenant.kind != DEMO:
@@ -759,7 +794,7 @@ def _chosen_bot(connection: Connection, tenant: sa.Row, bot_selection: str, bot_
                 f"bot selection {MENU} is only for {DEMO} tenants; the tenant {tenant.slug!r} is {tenant.kind}"
             )
         return None
-    return _active_bot(connection, tenant, bot_key)
+    return _active_bot(connection, tenant, bot_key, lock)
 
 
 def _change(
@@ -1051,6 +1086,113 @@ def set_channel_status(connection: Connection, *, actor: str, phone_number_id: s
     return _change(connection, actor, CHANNEL, row, "set_status", {"status": status})
 
 
+# --- onboarding a number (CHAT-030)
+
+
+def _require_active_tenant(tenant: sa.Row) -> None:
+    if tenant.status != ACTIVE:
+        raise Refused(
+            f"the tenant {tenant.slug!r} is {tenant.status}: a number is only onboarded for an {ACTIVE} tenant"
+        )
+
+
+def connect_channel(
+    connection: Connection,
+    *,
+    actor: str,
+    slug: str,
+    app_id: str,
+    phone_number_id: str,
+    waba_id: str,
+    display_number: str,
+    business_token: str,
+    bot_selection: str,
+    bot_key: str | None = None,
+    handover: str | None = None,
+) -> Connected:
+    """A number's channel once Embedded Signup's code is a business token: created, or its token replaced.
+
+    A phone_number_id with no channel gets one through `create_channel`, with
+    coexistence on and answering nobody. One the tenant already has, on the
+    same Meta App and WABA, only has its business token replaced through
+    `set_channel_business_token`: its bot, handover, status and reply scope stay
+    as they are, and `bot_selection`, `bot_key` and `handover` are not used.
+    One on another tenant, Meta App or WABA is refused, and nothing changes.
+
+    The tenant is locked first and judged again: the operator was typing since
+    `check_onboarding`, and it may have been suspended meanwhile.
+    """
+    actor = check_actor(actor)
+    slug = check_slug(slug)
+    app_id = check_app_id(app_id)
+    phone_number_id = check_meta_id(phone_number_id, "phone_number_id")
+    waba_id = check_meta_id(waba_id, "waba_id")
+    check_number(display_number, "display number")
+    check_credential(business_token, "business token")
+    check_bot_choice(bot_selection, bot_key)
+    check_handover(handover)
+    tenant = _lock_tenant(connection, slug)
+    _require_active_tenant(tenant)
+    app = _lock_meta_app(connection, app_id)
+    # A plain read, as in `_lock_channel`: a channel's tenant never changes, and
+    # one another connection adds meanwhile is refused by the unique key.
+    tenant_id = connection.execute(
+        sa.select(CHANNEL.c.tenant_id).where(CHANNEL.c.phone_number_id == phone_number_id)
+    ).scalar()
+    if tenant_id is None:
+        outcome = create_channel(
+            connection,
+            actor=actor,
+            slug=slug,
+            app_id=app_id,
+            phone_number_id=phone_number_id,
+            waba_id=waba_id,
+            display_number=display_number,
+            business_token=business_token,
+            bot_selection=bot_selection,
+            bot_key=bot_key,
+            coexistence=True,
+            handover=handover,
+        )
+        return Connected(outcome.id, True, ACTIVE, NOBODY)
+    whose = f"the channel with the phone_number_id {phone_number_id!r}"
+    if tenant_id != tenant.id:
+        raise Refused(f"{whose} belongs to another tenant, not {slug!r}; nothing was changed")
+    row = connection.execute(
+        sa.select(CHANNEL).where(CHANNEL.c.phone_number_id == phone_number_id).with_for_update()
+    ).one()
+    if row.meta_app_id != app:
+        raise Refused(f"{whose} is reached through another Meta App, not {app_id!r}; nothing was changed")
+    if row.waba_id != waba_id:
+        raise Refused(f"{whose} is in the WABA {row.waba_id!r}, not {waba_id!r}; nothing was changed")
+    outcome = set_channel_business_token(
+        connection, actor=actor, phone_number_id=phone_number_id, business_token=business_token
+    )
+    return Connected(outcome.id, False, row.status, row.reply_scope)
+
+
+def request_channel_subscription(connection: Connection, *, actor: str, phone_number_id: str) -> Outcome:
+    """That the channel's Meta App is to be subscribed to its WABA: one config_change row, nothing else.
+
+    Committed before the request goes out, which may then fail or leave it
+    unknown whether Meta did it: the record says it was asked for, not that it happened.
+    """
+    actor = check_actor(actor)
+    phone_number_id = check_meta_id(phone_number_id, "phone_number_id")
+    _tenant, row = _lock_channel(connection, phone_number_id)
+    _record(
+        connection,
+        actor=actor,
+        action=f"{CHANNEL.name}.request_subscription",
+        target_type=CHANNEL.name,
+        target_id=row.id,
+        tenant_id=row.tenant_id,
+        changes={},
+        at=sql_timestamp(),
+    )
+    return Outcome(row.id, True)
+
+
 # --- reading
 
 
@@ -1073,6 +1215,62 @@ def check_credentials(connection: Connection) -> dict[str, KeyCount]:
             else:
                 count.previous += 1
     return report
+
+
+def check_onboarding(
+    connection: Connection, slug: str, app_id: str, bot_selection: str, bot_key: str | None = None
+) -> Onboarding:
+    """Whether a number could be onboarded for this tenant, judged before its one-time code is spent.
+
+    The tenant has to be there and active, the Meta App there, and the bot
+    chosen as `create_channel` would have it. Plain reads, without locks:
+    nothing is written here, and `connect_channel` judges the tenant again
+    under its lock. Returns the Meta App's secret, which the code's exchange needs.
+    """
+    slug = check_slug(slug)
+    app_id = check_app_id(app_id)
+    bot_selection, bot_key = check_bot_choice(bot_selection, bot_key)
+    tenant = connection.execute(sa.select(TENANT).where(TENANT.c.slug == slug)).first()
+    if tenant is None:
+        raise NotFound(f"no tenant has the slug {slug!r}")
+    _require_active_tenant(tenant)
+    column = META_APP.c.app_secret_enc
+    sealed = connection.execute(sa.select(column).where(META_APP.c.app_id == app_id)).first()
+    if sealed is None:
+        raise NotFound(f"no Meta App has the app_id {app_id!r}")
+    _chosen_bot(connection, tenant, bot_selection, bot_key, lock=False)
+    opened = vault.decrypt(bytes(sealed[0]), table=column.table.name, column=column.name)
+    return Onboarding(opened.plaintext)
+
+
+def channel_access(connection: Connection, phone_number_id: str) -> ChannelAccess:
+    """The channel's business token and WABA id, for a Graph request; refused unless it and its tenant are active."""
+    phone_number_id = check_meta_id(phone_number_id, "phone_number_id")
+    found = connection.execute(
+        sa.select(
+            CHANNEL.c.business_token_enc,
+            CHANNEL.c.waba_id,
+            CHANNEL.c.status.label("channel_status"),
+            TENANT.c.slug,
+            TENANT.c.status.label("tenant_status"),
+        )
+        .select_from(CHANNEL.join(TENANT, CHANNEL.c.tenant_id == TENANT.c.id))
+        .where(CHANNEL.c.phone_number_id == phone_number_id)
+    ).first()
+    if found is None:
+        raise NotFound(f"no channel has the phone_number_id {phone_number_id!r}")
+    if found.tenant_status != ACTIVE:
+        raise Refused(
+            f"the channel with the phone_number_id {phone_number_id!r} belongs to the tenant "
+            f"{found.slug!r}, which is {found.tenant_status}"
+        )
+    if found.channel_status != ACTIVE:
+        raise Refused(
+            f"the channel with the phone_number_id {phone_number_id!r} is {found.channel_status}: enable it first"
+        )
+    column = CHANNEL.c.business_token_enc
+    opened = vault.decrypt(bytes(found.business_token_enc), table=column.table.name, column=column.name)
+    return ChannelAccess(opened.plaintext, found.waba_id)
 
 
 def list_tenants(connection: Connection) -> list[TenantView]:
