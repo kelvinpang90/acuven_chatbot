@@ -434,6 +434,24 @@ def test_a_file_that_is_not_a_bot_is_refused_by_name_before_anything_is_written(
 
 
 @pytest.mark.integration
+def test_a_file_declaring_a_tool_the_demo_does_not_have_is_refused_by_name_before_anything_is_written(
+    engine, migrated, tmp_path
+):
+    bots_dir = _bots_copy(tmp_path)
+    config = json.loads((bots_dir / "retail.json").read_text(encoding="utf-8"))
+    config["id"] = "zzz"
+    config["tools"] = [*config["tools"], "check_stock"]
+    # Last by name, so every real bot would be imported before it.
+    (bots_dir / "zzz.json").write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
+    before = _snapshot(migrated)
+
+    with pytest.raises(service.Refused, match=r"^zzz\.json: bot 'zzz' declares tools the demo instance does not have: check_stock\."):
+        _seed(engine, bots_dir=bots_dir)
+
+    assert _snapshot(migrated) == before
+
+
+@pytest.mark.integration
 def test_a_tenant_with_the_slug_that_is_not_a_demo_tenant_is_refused(engine, migrated):
     _seed_rows(migrated, ("tenant", tenant_row(seed_demo.SLUG, kind="customer")))
     before = _snapshot(migrated)
