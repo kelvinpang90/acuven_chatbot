@@ -822,7 +822,7 @@ tasks:
       在 032 合并部署之后才合并（依赖 032）；合并部署之后由运营者在 Demo 容器里运行一次，结果记进 docs/TODO.md。
       明确不碰：handover.py；回调；Redis 里顾客记录的内容（两个旧字段不清，留给以后的清理）；迁移与模型；031 的规则。
       实现提示：测试里的假号码用一看就是示例的值。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-032
     acceptance_criteria:
