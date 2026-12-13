@@ -875,7 +875,7 @@ tasks:
       明确不碰：回音字段与接手；消息与回执的处理；resolve 里加 coexistence 之外的任何改动；app/channels/coexistence.py 与清理命令；运营命令；数据库结构；部署工作流与部署脚本。
       实现提示：回调测试沿用 test_webhook_allowlist.py、test_webhook_channels.py 已有的造渠道与签名做法；写入目录用 pytest 的临时目录，照 test_coexistence.py 改 settings 的 coexistence_dir 与 chatbot_env。
       动到真库的测试标 integration，只在 integration 跑。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-022
     acceptance_criteria:
