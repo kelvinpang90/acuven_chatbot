@@ -997,7 +997,7 @@ tasks:
       草案 CHAT-021 的其余部分：CRM 接口在 032 已经经对话表读写（hold 记 crm），本任务不改；手机回音与自回音防护拆成 CHAT-TASK-037、038。
       明确不碰：031 的规则；对话表结构；CRM 接口与 crm_send.py；管理指令（019）；回音；CRM 事件的格式与推送时机；导演台的其他接口。
       实现提示：接手状态用 032 在 conftest.py 里的替身；测试里的假号码用一看就是示例的值。动到真库的测试标 integration，只在 integration 跑。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-019
     acceptance_criteria:
