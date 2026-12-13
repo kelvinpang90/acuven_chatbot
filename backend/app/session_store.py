@@ -18,11 +18,14 @@ MAX_HISTORY_MESSAGES = MAX_HISTORY_TURNS * 2
 # number on two channels is two customers (section 9).
 #   chat:seen:{instance}:{channel id}:{message id}
 #   chat:daily:{instance}:{channel id}:{customer}:{YYYY-MM-DD}
+#   chat:sent:{instance}:{channel id}:{message id}  (CHAT-TASK-037)
 SEEN_PREFIX = "chat:seen:"
 DAILY_PREFIX = "chat:daily:"
+SENT_PREFIX = "chat:sent:"
 
 # Meta retries a message for a day at most; two covers it with room. A count
-# lives past its own day for the same two, and no longer.
+# lives past its own day for the same two, and no longer. A sent id is kept as
+# long as a seen one: its echo, if Meta ever sends one, comes within the same.
 KEPT_SECONDS = 2 * 24 * 60 * 60
 
 # The same bargain as `user_store`, for the same customer watching the typing
@@ -71,13 +74,19 @@ class SessionStore:
     daily limit, else `daily_msg_limit`. Without a Redis, or for thirty seconds
     after it failed, the two dictionaries below stand in, as everything did
     before: then they are this process's alone.
+
+    And which message ids we sent ourselves on a coexistence number
+    (CHAT-TASK-037, DESIGN.md sections 3 and 8.3), so the echo of one is not
+    taken for a colleague's reply. Kept per channel too, but the channel is
+    given: the one `whatsapp.send_raw` sent on, not the turn's.
     """
 
     def __init__(self, daily_msg_limit: int) -> None:
         self._daily_msg_limit = daily_msg_limit
-        # A counting key -> how many; a seen key -> when. The same keys Redis gets.
+        # A counting key -> how many; a seen or sent key -> when. The same keys Redis gets.
         self._daily_counts: dict[str, int] = {}
         self._seen_message_ids: dict[str, float] = {}
+        self._sent_message_ids: dict[str, float] = {}
         self._url = _redis_url
         self._client_factory = _client_factory
         self._client = None
@@ -123,10 +132,39 @@ class SessionStore:
         self._seen_message_ids[key] = time.time()
         return False
 
+    def mark_sent(self, channel: resolve.ResolvedChannel, message_id: str) -> None:
+        """Remember that we sent `message_id` on `channel`."""
+        key = f"{SENT_PREFIX}{settings.chatbot_env}:{channel.id}:{message_id}"
+        client = self._redis()
+        if client is not None:
+            try:
+                client.set(key, "1", ex=KEPT_SECONDS)
+                return
+            except Exception:
+                self._go_offline("marking a sent message failed")
+        self._sent_message_ids[key] = time.time()
+
+    def was_sent(self, channel: resolve.ResolvedChannel, message_id: str) -> bool:
+        """Whether we sent `message_id` on `channel`. Reads only.
+
+        Redis first, then memory: an id marked while Redis was down is still
+        ours once it is back.
+        """
+        key = f"{SENT_PREFIX}{settings.chatbot_env}:{channel.id}:{message_id}"
+        client = self._redis()
+        if client is not None:
+            try:
+                if client.get(key) is not None:
+                    return True
+            except Exception:
+                self._go_offline("reading a sent message failed")
+        return key in self._sent_message_ids
+
     def reset(self) -> None:
         """Forget every message id and every count held in memory, and re-open the connection. Tests."""
         self._daily_counts.clear()
         self._seen_message_ids.clear()
+        self._sent_message_ids.clear()
         self._client = None
         self._offline_until = 0.0
 

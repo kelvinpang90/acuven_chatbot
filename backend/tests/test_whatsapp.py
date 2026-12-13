@@ -1,15 +1,20 @@
+import dataclasses
 import hashlib
 import hmac
 import logging
+import time
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 import httpx
 import pytest
 
+from app import session_store as ss
 from app.config import settings
 from app.services import whatsapp
+from app.session_store import session_store
 from app.tenancy import resolve
+from tests import test_session_store
 
 
 def _ok():
@@ -443,3 +448,149 @@ def test_the_settings_number_and_token_are_no_longer_read_here():
 
     assert "whatsapp_access_token" not in source
     assert "whatsapp_phone_number_id" not in source
+
+
+# -- a coexistence number remembers what it sent (CHAT-TASK-037) ------------------
+#
+# DESIGN.md sections 3 and 8.3: the echo of a message we sent must not be taken
+# for a colleague's reply. The numbers and message ids are example values.
+
+CUSTOMER = "60123456789"
+COEX = dataclasses.replace(ACME, coexistence=True)
+
+
+def _accepted(*message_ids: str) -> httpx.Response:
+    """Meta's answer to a message it accepted, with the ids it gave."""
+    return httpx.Response(
+        200,
+        json={
+            "messaging_product": "whatsapp",
+            "contacts": [{"input": CUSTOMER, "wa_id": CUSTOMER}],
+            "messages": [{"id": message_id} for message_id in message_ids],
+        },
+    )
+
+
+COEX_SENDS = {
+    "text": lambda: whatsapp.send_text_message(CUSTOMER, "hi", channel=COEX),
+    "template": lambda: whatsapp.send_raw(
+        whatsapp.build_template_message(CUSTOMER, "order_confirmed", "en", ("x",)), channel=COEX
+    ),
+    "interactive_list": lambda: whatsapp.send_interactive_list(
+        CUSTOMER, "Pick one", "Select", [{"title": "A", "rows": [whatsapp.list_row("a", "A")]}], channel=COEX
+    ),
+    "quick_reply_buttons": lambda: whatsapp.send_quick_reply_buttons(
+        CUSTOMER, "Quick", [{"id": "q0", "title": "Q"}], channel=COEX
+    ),
+}
+
+
+@pytest.mark.parametrize("kind", list(COEX_SENDS))
+def test_a_coexistence_channel_remembers_the_id_of_each_message_it_sent(kind):
+    message_id = f"wamid.EXAMPLE-{kind}"
+    answer = _accepted(message_id)
+
+    with patch.object(whatsapp.httpx, "post", return_value=answer):
+        assert COEX_SENDS[kind]() is answer
+
+    assert session_store.was_sent(COEX, message_id) is True
+    assert session_store.was_sent(BETA, message_id) is False
+
+
+def test_every_id_in_the_answer_is_remembered():
+    with patch.object(whatsapp.httpx, "post", return_value=_accepted("wamid.EXAMPLE-1", "wamid.EXAMPLE-2")):
+        whatsapp.send_text_message(CUSTOMER, "hi", channel=COEX)
+
+    assert session_store.was_sent(COEX, "wamid.EXAMPLE-1") is True
+    assert session_store.was_sent(COEX, "wamid.EXAMPLE-2") is True
+
+
+def test_a_channel_not_in_coexistence_neither_reads_the_answer_nor_remembers_anything():
+    answer = Mock(spec=httpx.Response, is_error=False)
+
+    with patch.object(whatsapp.httpx, "post", return_value=answer), \
+            patch.object(session_store, "mark_sent") as mark:
+        assert whatsapp.send_text_message(CUSTOMER, "hi", channel=ACME) is answer
+
+    answer.json.assert_not_called()
+    mark.assert_not_called()
+
+
+def test_a_channel_without_the_coexistence_field_counts_as_not_in_it():
+    bare = Mock(spec=["id", "phone_number_id", "business_token"], id=11, phone_number_id="3000000011",
+                business_token="demo-token-acme")
+
+    with patch.object(whatsapp.httpx, "post", return_value=_accepted("wamid.EXAMPLE-1")), \
+            patch.object(session_store, "mark_sent") as mark:
+        whatsapp.send_raw(whatsapp.build_text_message(CUSTOMER, "hi"), channel=bare)
+
+    mark.assert_not_called()
+
+
+def test_an_answer_without_messages_is_returned_and_not_logged(caplog):
+    caplog.set_level(logging.DEBUG, logger=whatsapp.__name__)
+    answer = httpx.Response(200, json={"success": True})
+
+    with patch.object(whatsapp.httpx, "post", return_value=answer), \
+            patch.object(session_store, "mark_sent") as mark:
+        assert whatsapp.send_typing_indicator("wamid.EXAMPLE-IN", channel=COEX) is None
+        assert whatsapp.send_raw(whatsapp.build_typing_indicator("wamid.EXAMPLE-IN"), channel=COEX) is answer
+
+    mark.assert_not_called()
+    assert not [record for record in caplog.records if record.name == whatsapp.__name__]
+
+
+def test_an_answer_that_is_not_json_is_returned_with_one_warning(caplog):
+    caplog.set_level(logging.DEBUG, logger=whatsapp.__name__)
+    answer = httpx.Response(200, text="not json from the example")
+
+    with patch.object(whatsapp.httpx, "post", return_value=answer):
+        assert whatsapp.send_text_message(CUSTOMER, "hi", channel=COEX) is answer
+
+    [record] = [record for record in caplog.records if record.name == whatsapp.__name__]
+    assert record.levelno == logging.WARNING
+    assert CUSTOMER not in record.getMessage()
+    assert "not json from the example" not in record.getMessage()
+
+
+def test_a_failure_to_remember_is_returned_with_one_warning(caplog):
+    caplog.set_level(logging.DEBUG, logger=whatsapp.__name__)
+    answer = _accepted("wamid.EXAMPLE-1")
+
+    with patch.object(whatsapp.httpx, "post", return_value=answer), \
+            patch.object(session_store, "mark_sent", side_effect=RuntimeError("wamid.EXAMPLE-1")):
+        assert whatsapp.send_text_message(CUSTOMER, "hi", channel=COEX) is answer
+
+    [record] = [record for record in caplog.records if record.name == whatsapp.__name__]
+    assert record.levelno == logging.WARNING
+    assert record.exc_info is None
+    for secret in (CUSTOMER, "wamid.EXAMPLE-1", answer.text):
+        assert secret not in record.getMessage()
+
+
+def test_an_id_remembered_in_memory_while_redis_was_down_is_still_known_once_it_is_back():
+    fake = test_session_store.FakeRedis()
+    store = test_session_store._on(fake)
+    fake.fail = True
+
+    with patch.object(whatsapp, "session_store", store), \
+            patch.object(whatsapp.httpx, "post", return_value=_accepted("wamid.EXAMPLE-1")):
+        whatsapp.send_text_message(CUSTOMER, "hi", channel=COEX)
+
+    fake.fail = False
+    with patch.object(ss.time, "time", return_value=time.time() + ss.RETRY_AFTER_SECONDS + 1):
+        assert store.was_sent(COEX, "wamid.EXAMPLE-1") is True
+    assert fake.calls > 1
+
+
+def test_a_refused_message_is_not_remembered_and_still_raises():
+    refusal = httpx.Response(400, json={"messages": [{"id": "wamid.EXAMPLE-1"}], "error": {"message": "(#100)"}})
+
+    with patch.object(whatsapp.httpx, "post", return_value=refusal), \
+            patch.object(session_store, "mark_sent") as mark:
+        with pytest.raises(whatsapp.WhatsAppSendError) as failure:
+            whatsapp.send_text_message(CUSTOMER, "hi", channel=COEX)
+
+    mark.assert_not_called()
+    assert failure.value.status_code == 400
+    assert failure.value.response is refusal
