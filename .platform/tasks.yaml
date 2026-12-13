@@ -1087,7 +1087,7 @@ tasks:
   - id: CHAT-TASK-039
     title: 工作台账号、会话、登录记录、提醒四张表与模型及迁移
     purpose: 按已批准设计 docs/product/DESIGN_WORKBENCH.md 第 5.1、5.2、5.3、5.10 节与第 14 节 W-01（0.4 版，Kelvin 2026-12-10 批准）， 新增迁移 0005，建 workbench_account、workbench_session、workbench_login_attempt、workbench_notice 四张表，并在 backend/app/tenancy/models.py 写好对应模型。 通用约定照 docs/product/SCHEMA_PHASE0.md 第 2 节（InnoDB、utf8mb4、自增主键、DATETIME(3)、CHECK、外键 RESTRICT、号码只存数字）。 提醒表先不带指向对话与组的两列（等 W-04 再加）。迁移只加不删、不改已有表，让上一版代码仍能跑。 明确不碰：已有迁移 0001 至 0004、账号与会话的任何业务规则与服务、密码摘要、接口与运营命令、应用启动流程与现有运行时代码、部署配置。
-    status: ready
+    status: done
     depends_on:
     - CHAT-TASK-020
     acceptance_criteria:
