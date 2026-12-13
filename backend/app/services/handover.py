@@ -54,10 +54,19 @@ HANDOVER_TOOL = "handover"
 
 # Who started a round, as the row records it. `begin` is the customer's way in,
 # and also the tool's and the console's until CHAT-021 has each caller name its
-# own; `touch` is the console's reply, `hold` the CRM's.
+# own; `touch` is the console's reply, `hold` the CRM's, `park` a management
+# number's `#hold` (CHAT-TASK-019).
 VIA_CUSTOMER = "customer"
 VIA_CONSOLE = "console"
 VIA_CRM = "crm"
+VIA_ADMIN = "admin"
+
+# What `mode` answers: held by `#hold`, with a colleague, waiting for one, or
+# with the AI.
+MODE_HOLD = "hold"
+MODE_HUMAN = rules.HUMAN
+MODE_REQUESTED = rules.REQUESTED
+MODE_AI = rules.AI
 
 # How long a takeover survives without the person doing anything.
 #
@@ -310,6 +319,32 @@ def hold(profile, reason: str = "") -> dict | None:
     return {**_crm_state(after), "occurred_at": crm_events.utc(occurred_at)}
 
 
+def park(profile, reason: str = "") -> bool:
+    """`#hold` from a management number (CHAT-TASK-019): keep the conversation
+    with the colleagues for 30 days at the least.
+
+    031's hold rule. `via` is `admin` only when this starts a round; one
+    already in progress keeps its own. Told to the CRM and the console as
+    `hold` tells them. False when the database did not take it, and then
+    nothing is told.
+    """
+    if profile is None:
+        return False
+    rule = partial(rules.hold, via=VIA_ADMIN, idle_seconds=settings.handover_idle_seconds)
+    try:
+        before, after = _change(profile, rule, _now())
+    except ConversationUnavailable as error:
+        # Not the customer: the command's caller logs nobody's number.
+        logger.error("a management hold was not written: %s", error)
+        return False
+    occurred_at = _seconds(after.last_human_at)
+    if _started(before, after):
+        _announce_start(profile, after, occurred_at, reason)
+    else:
+        _tell_crm(profile, occurred_at, after)
+    return True
+
+
 def release(profile, at: float) -> dict | None:
     """Give a held conversation back as of `at`, for the CRM's hand-back.
 
@@ -372,6 +407,24 @@ def held(profile) -> bool:
     if profile is None:
         return False
     return rules.held(_row(profile))
+
+
+def mode(profile) -> str:
+    """Who has this conversation now, for a management number's `#list` (CHAT-TASK-019).
+
+    `MODE_HOLD` for a round `#hold` kept, else the round's state, `MODE_HUMAN`
+    or `MODE_REQUESTED`; `MODE_AI` when no round is in progress, a lapsed one
+    nobody has ended yet included. `MODE_AI` for nobody on file, without
+    reading. Raises ConversationUnavailable when the row cannot be read.
+    """
+    if profile is None:
+        return MODE_AI
+    row = _row(profile)
+    if not rules.in_progress(row, _local(_now())):
+        return MODE_AI
+    if row.hold:
+        return MODE_HOLD
+    return row.state
 
 
 def active(profile) -> bool:

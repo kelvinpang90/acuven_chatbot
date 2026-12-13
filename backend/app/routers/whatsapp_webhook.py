@@ -12,7 +12,7 @@ from fastapi import APIRouter, BackgroundTasks, Request, Response
 from fastapi.concurrency import run_in_threadpool
 
 from app.bots.registry import BotConfig, get_bot, list_bots
-from app.channels import allowlist, coexistence
+from app.channels import admin_commands, allowlist, coexistence
 from app.config import settings
 from app.console import events
 from app.services import (
@@ -209,8 +209,10 @@ async def receive_webhook(request: Request, background_tasks: BackgroundTasks) -
     call with no known channel at all is a 200 with nothing done, so Meta stops
     retrying it. Nothing is queued, written or emitted before the signature
     holds. A message from a customer its channel does not answer is not queued
-    at all (CHAT-TASK-018); the rest of the call is handled as ever. A
-    coexistence channel's sync is written to disk before anything is queued,
+    at all (CHAT-TASK-018); the rest of the call is handled as ever. A message
+    from one of the channel's admin numbers is queued as a management command
+    before that check, and a receipt for one of them is not forwarded
+    (CHAT-TASK-019). A coexistence channel's sync is written to disk before anything is queued,
     and a write that fails is a 500 with nothing queued (CHAT-TASK-023).
     """
     raw_body = await request.body()
@@ -281,6 +283,11 @@ async def receive_webhook(request: Request, background_tasks: BackgroundTasks) -
         if channel is None:
             continue
         for message, contact in change.messages:
+            # A colleague's management command (CHAT-TASK-019), before the
+            # allowlist and whoever the channel answers: never the bot's.
+            if admin_commands.is_admin(channel, message.get("from")):
+                background_tasks.add_task(_handle_admin_command, message, channel)
+                continue
             # A customer the channel does not answer is left whole to a
             # colleague (CHAT-TASK-018): no reply, no record, no count, nothing
             # to the CRM. The line names the channel only: not the customer's
@@ -293,8 +300,12 @@ async def receive_webhook(request: Request, background_tasks: BackgroundTasks) -
                 continue
             background_tasks.add_task(_handle_incoming_message, message, contact, channel)
         # Off the request like the messages are, so a slow Redis never holds up
-        # Meta's callback (task 40.2). Every receipt, whoever the channel answers.
+        # Meta's callback (task 40.2). Every receipt, whoever the channel
+        # answers -- but the answers to an admin number, which the CRM never
+        # saw go out (CHAT-TASK-019).
         for status in change.statuses:
+            if admin_commands.is_admin(channel, status.get("recipient_id")):
+                continue
             background_tasks.add_task(_forward_status, status, channel)
 
     return Response(status_code=200)
@@ -478,6 +489,12 @@ def _handle_incoming_message(
     """
     with resolve.serving(channel or resolve.turn_channel()):
         _answer(message, contact)
+
+
+def _handle_admin_command(message: dict, channel: resolve.ResolvedChannel) -> None:
+    """Carry out one admin number's command, the whole of it a turn on `channel` (CHAT-TASK-019)."""
+    with resolve.serving(channel):
+        admin_commands.handle(message)
 
 
 def _answer(message: dict, contact: dict | None) -> None:

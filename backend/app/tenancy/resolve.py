@@ -40,6 +40,9 @@ Whether the number is also in the WhatsApp Business app (CHAT-TASK-023): the
 channel carries `coexistence`, and the webhook writes a number's sync down only
 when it is true.
 
+Who sends management commands (CHAT-TASK-019): the channel carries its
+`admin_numbers`, and app.channels.admin_commands decides; left out of repr too.
+
 A read that fails, or a credential that cannot be opened, raises
 ChannelUnavailable and is not remembered: a database that cannot be read is not
 a number nobody has. No message or repr here carries a credential or the
@@ -113,6 +116,10 @@ class ResolvedChannel:
     # (CHAT-TASK-023): only then is its sync written down. False on a channel
     # built without it.
     coexistence: bool = False
+    # The colleagues' numbers whose messages are management commands
+    # (CHAT-TASK-019), digits only; none means nobody's are. Left out of repr,
+    # as the reply numbers are.
+    admin_numbers: tuple[str, ...] = field(default=(), repr=False)
 
 
 def _opened(data: bytes, table: str, column: str, owner: str) -> str:
@@ -147,6 +154,7 @@ def _channel_query() -> sa.Select:
             Channel.reply_scope,
             Channel.reply_numbers,
             Channel.coexistence,
+            Channel.admin_numbers,
         )
         .join(Tenant, Channel.tenant_id == Tenant.id)
         .join(MetaApp, Channel.meta_app_id == MetaApp.id)
@@ -171,6 +179,7 @@ def _resolved(row) -> ResolvedChannel:
         reply_scope=row.reply_scope,
         reply_numbers=tuple(str(number) for number in row.reply_numbers or ()),
         coexistence=bool(row.coexistence),
+        admin_numbers=tuple(str(number) for number in row.admin_numbers or ()),
     )
 
 
