@@ -933,7 +933,7 @@ tasks:
       实现提示：工具目录在 app/tools/registry.py，模块顶层导入它会把全部工具模块与发送模块拉进运营命令，所以在 service 的函数里导入（app/bots/registry.py 里已有同样的函数内导入）。
       service 只许 cli 与 seed_demo 导入；服务层每个带 connection 与 actor 两个参数的公开函数都要对应一条命令（test_tenancy_cli.py 的守卫），新加的核对函数不带 actor。
       test_seed_demo.py 有源码守卫：seed_demo.py 里不许出现 .execute( 与像 SQL 语句的词组，注释也算。动到库的测试标 integration。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-027
     acceptance_criteria:
