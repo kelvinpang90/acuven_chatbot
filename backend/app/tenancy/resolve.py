@@ -36,6 +36,10 @@ Whom the AI answers (CHAT-TASK-018): the channel carries its `reply_scope` and
 `reply_numbers` as they are, and app.channels.allowlist decides; the numbers
 are left out of repr, as the credentials are.
 
+Whether the number is also in the WhatsApp Business app (CHAT-TASK-023): the
+channel carries `coexistence`, and the webhook writes a number's sync down only
+when it is true.
+
 A read that fails, or a credential that cannot be opened, raises
 ChannelUnavailable and is not remembered: a database that cannot be read is not
 a number nobody has. No message or repr here carries a credential or the
@@ -105,6 +109,10 @@ class ResolvedChannel:
     # The numbers a listed channel answers, digits only. Left out of repr: a
     # customer's number is personal data.
     reply_numbers: tuple[str, ...] = field(default=(), repr=False)
+    # Whether the number is also used in the WhatsApp Business app
+    # (CHAT-TASK-023): only then is its sync written down. False on a channel
+    # built without it.
+    coexistence: bool = False
 
 
 def _opened(data: bytes, table: str, column: str, owner: str) -> str:
@@ -138,6 +146,7 @@ def _channel_query() -> sa.Select:
             Channel.daily_limit,
             Channel.reply_scope,
             Channel.reply_numbers,
+            Channel.coexistence,
         )
         .join(Tenant, Channel.tenant_id == Tenant.id)
         .join(MetaApp, Channel.meta_app_id == MetaApp.id)
@@ -161,6 +170,7 @@ def _resolved(row) -> ResolvedChannel:
         daily_limit=row.daily_limit,
         reply_scope=row.reply_scope,
         reply_numbers=tuple(str(number) for number in row.reply_numbers or ()),
+        coexistence=bool(row.coexistence),
     )
 
 
