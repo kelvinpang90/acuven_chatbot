@@ -748,16 +748,17 @@ def test_a_message_that_arrived_while_the_model_thought_is_not_erased():
 
 def _idle_for(conversations, phone: str, seconds: float) -> None:
     """Age the takeover so the person has been quiet for `seconds`: every moment
-    on its row moved back by the same amount, the expiry with them."""
+    on its row moved back by the same amount, the expiry with them -- and cut to
+    the millisecond, as DATETIME(3) would keep them, or the next write would."""
     key = (resolve.filing_channel().id, phone)
     row = conversations.rows[key]
     shift = (row.last_human_at or row.since) - (datetime.now() - timedelta(seconds=seconds))
-    conversations.rows[key] = replace(
+    conversations.rows[key] = conversation_store._stored(replace(
         row,
         since=row.since - shift,
         last_human_at=row.last_human_at - shift if row.last_human_at else None,
         expires_at=row.expires_at - shift,
-    )
+    ))
 
 
 def test_a_takeover_nobody_is_attending_lapses_on_its_own(conversations):
