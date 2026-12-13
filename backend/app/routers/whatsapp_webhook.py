@@ -12,7 +12,7 @@ from fastapi import APIRouter, BackgroundTasks, Request, Response
 from fastapi.concurrency import run_in_threadpool
 
 from app.bots.registry import BotConfig, get_bot, list_bots
-from app.channels import admin_commands, allowlist, coexistence
+from app.channels import admin_commands, allowlist, coexistence, echo
 from app.config import settings
 from app.console import events
 from app.services import (
@@ -188,7 +188,9 @@ class _Change:
     """One change of a webhook call: the number it came in on and what it carries.
 
     `field` is the change's own, empty when it is not a string; `raw` is the
-    change as Meta sent it, which is what a coexistence sync keeps.
+    change as Meta sent it, which is what a coexistence sync keeps. `echoes`
+    are the objects in `value.message_echoes` of an `ECHO_FIELD` change, and
+    none of any other.
     """
 
     phone_number_id: str
@@ -196,6 +198,12 @@ class _Change:
     statuses: list[dict]
     field: str = ""
     raw: dict = dataclasses.field(default_factory=dict)
+    echoes: list[dict] = dataclasses.field(default_factory=list)
+
+
+# What a colleague sends from the WhatsApp Business app on a coexistence number
+# comes back as (CHAT-TASK-038).
+ECHO_FIELD = "smb_message_echoes"
 
 
 @router.post("")
@@ -213,7 +221,9 @@ async def receive_webhook(request: Request, background_tasks: BackgroundTasks) -
     from one of the channel's admin numbers is queued as a management command
     before that check, and a receipt for one of them is not forwarded
     (CHAT-TASK-019). A coexistence channel's sync is written to disk before anything is queued,
-    and a write that fails is a 500 with nothing queued (CHAT-TASK-023).
+    and a write that fails is a 500 with nothing queued (CHAT-TASK-023). After
+    it, a coexistence channel's echoes of a colleague's replies from the phone
+    are carried out, under the same rule (CHAT-TASK-038).
     """
     raw_body = await request.body()
     try:
@@ -277,6 +287,43 @@ async def receive_webhook(request: Request, background_tasks: BackgroundTasks) -
                 type(failure).__name__,
             )
             return Response(status_code=500)
+
+    # A colleague's replies from the phone (CHAT-TASK-038), carried out before
+    # anything is queued, by the same rule as the sync: one that fails is a 500
+    # with nothing queued, and Meta sends the whole call again. Whatever
+    # takeover the channel otherwise uses (Q-27).
+    for change in changes:
+        channel = found.get(change.phone_number_id)
+        if channel is None or change.field != ECHO_FIELD:
+            continue
+        if not channel.coexistence:
+            logger.warning(
+                "Did not handle a WhatsApp %s change for %r: its channel is not in coexistence",
+                change.field,
+                channel.phone_number_id,
+            )
+            continue
+        for item in change.echoes:
+            # A customer the channel does not answer is left whole to the
+            # colleagues, as their messages are (CHAT-TASK-018); an admin
+            # number is no customer (CHAT-TASK-019). The channel only: not the
+            # number, nor the echo id, which encodes it.
+            to = item.get("to")
+            if not allowlist.answers(channel, to) or admin_commands.is_admin(channel, to):
+                logger.info(
+                    "Left a WhatsApp echo on %r alone: outside its reply scope or to an admin number",
+                    channel.phone_number_id,
+                )
+                continue
+            try:
+                await run_in_threadpool(echo.handle, item, channel)
+            except Exception as failure:
+                logger.error(
+                    "Could not handle a WhatsApp echo for %r (%s); answering 500 so Meta sends it again",
+                    channel.phone_number_id,
+                    type(failure).__name__,
+                )
+                return Response(status_code=500)
 
     for change in changes:
         channel = found.get(change.phone_number_id)
@@ -351,6 +398,7 @@ def _changes(payload) -> list[_Change]:
                     statuses=_dicts(value.get("statuses")),
                     field=field if isinstance(field, str) else "",
                     raw=change,
+                    echoes=_dicts(value.get("message_echoes")) if field == ECHO_FIELD else [],
                 )
             )
     return found

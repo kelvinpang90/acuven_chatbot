@@ -83,6 +83,11 @@ class FakeRedis:
         self._check()
         return self.values.get(key)
 
+    def delete(self, key):
+        self._check()
+        self.expiries.pop(key, None)
+        return 1 if self.values.pop(key, None) is not None else 0
+
     def incr(self, key):
         self._check()
         self.values[key] = int(self.values.get(key, 0)) + 1
@@ -218,6 +223,72 @@ def test_a_redis_that_cannot_be_reached_falls_back_to_memory():
 
     assert store.is_duplicate_message("wamid.ABC123") is False
     assert store.is_duplicate_message("wamid.ABC123") is True
+
+
+# --- taking a seen id back (CHAT-TASK-038) ---------------------------------------
+
+
+@pytest.mark.parametrize("backend", ["redis", "memory"])
+def test_a_forgotten_id_is_handled_again(fake, backend):
+    store = _on(fake) if backend == "redis" else SessionStore(daily_msg_limit=100)
+
+    with resolve.serving(ACME):
+        assert store.is_duplicate_message("wamid.EXAMPLE-SEEN-1") is False
+        store.forget_message("wamid.EXAMPLE-SEEN-1")
+        assert store.is_duplicate_message("wamid.EXAMPLE-SEEN-1") is False
+        assert store.is_duplicate_message("wamid.EXAMPLE-SEEN-1") is True
+
+
+@pytest.mark.parametrize("backend", ["redis", "memory"])
+def test_forgetting_an_id_on_one_channel_leaves_the_other_channels(fake, backend):
+    store = _on(fake) if backend == "redis" else SessionStore(daily_msg_limit=100)
+
+    with resolve.serving(ACME):
+        store.is_duplicate_message("wamid.EXAMPLE-SEEN-1")
+    with resolve.serving(BETA):
+        store.is_duplicate_message("wamid.EXAMPLE-SEEN-1")
+        store.forget_message("wamid.EXAMPLE-SEEN-1")
+    with resolve.serving(ACME):
+        assert store.is_duplicate_message("wamid.EXAMPLE-SEEN-1") is True
+
+
+def test_forgetting_an_id_drops_it_from_memory_and_from_redis(fake):
+    store = _on(fake)
+    with resolve.serving(ACME):
+        fake.fail = True
+        store.is_duplicate_message("wamid.EXAMPLE-SEEN-1")  # into memory
+        fake.fail = False
+        with patch.object(ss.time, "time", return_value=time.time() + ss.RETRY_AFTER_SECONDS + 1):
+            assert store.is_duplicate_message("wamid.EXAMPLE-SEEN-2") is False  # into Redis
+            fake.values[f"chat:seen:{settings.chatbot_env}:21:wamid.EXAMPLE-SEEN-1"] = "1"
+
+            store.forget_message("wamid.EXAMPLE-SEEN-1")
+            store.forget_message("wamid.EXAMPLE-SEEN-2")
+
+    assert store._seen_message_ids == {}
+    assert fake.values == {}
+
+
+def test_a_redis_that_fails_to_forget_is_raised_with_the_memory_cleared(fake):
+    store = _on(fake)
+    with resolve.serving(ACME):
+        store.is_duplicate_message("wamid.EXAMPLE-SEEN-1")
+        store._seen_message_ids[f"chat:seen:{settings.chatbot_env}:21:wamid.EXAMPLE-SEEN-1"] = time.time()
+        fake.fail = True
+
+        with pytest.raises(ConnectionError):
+            store.forget_message("wamid.EXAMPLE-SEEN-1")
+
+    assert store._seen_message_ids == {}
+    assert f"chat:seen:{settings.chatbot_env}:21:wamid.EXAMPLE-SEEN-1" in fake.values
+
+
+def test_forgetting_an_id_never_seen_is_nothing(fake):
+    store = _on(fake)
+
+    with resolve.serving(ACME):
+        store.forget_message("wamid.EXAMPLE-SEEN-1")
+        assert store.is_duplicate_message("wamid.EXAMPLE-SEEN-1") is False
 
 
 # --- the ids of what we sent ourselves (CHAT-TASK-037) ---------------------------
