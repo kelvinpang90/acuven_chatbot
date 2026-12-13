@@ -9,6 +9,7 @@ from collections.abc import Sequence
 import httpx
 
 from app.services import phone
+from app.session_store import session_store
 from app.tenancy import resolve
 # Here too, so a caller of this module catches it as `whatsapp.ChannelUnavailable`.
 from app.tenancy.resolve import ChannelUnavailable, ResolvedChannel
@@ -365,6 +366,9 @@ def send_raw(payload: dict, channel: ResolvedChannel | None = None) -> httpx.Res
     Sent on `channel`'s number with its token; see `sending_channel` for none.
     ChannelUnavailable is raised as it is, not as a WhatsAppSendError: that one
     is Meta's answer, and this means Meta was never asked.
+
+    On a coexistence channel the ids Meta gives what it accepted are
+    remembered (`_remember_sent`).
     """
     channel = sending_channel(channel)
     response = httpx.post(
@@ -377,7 +381,41 @@ def send_raw(payload: dict, channel: ResolvedChannel | None = None) -> httpx.Res
             status_code=response.status_code,
             response=response,
         )
+    if getattr(channel, "coexistence", False):
+        _remember_sent(response, channel)
     return response
+
+
+def _remember_sent(response: httpx.Response, channel: ResolvedChannel) -> None:
+    """Mark each message id in Meta's answer as ours (CHAT-TASK-037).
+
+    DESIGN.md sections 3 and 8.3: a colleague's message on a coexistence number
+    arrives as an echo and silences the bot. Meta says what we send through the
+    API makes no echo; if it ever does, these ids are how the echo is told from
+    a colleague's.
+
+    Never raises: the message has gone out, and the caller must hear so. An
+    answer without `messages` -- the typing indicator's -- is ordinary and
+    passes in silence. The warning names the channel only: the ids carry the
+    customer's number.
+    """
+    try:
+        answer = response.json()
+    except ValueError:
+        logger.warning(
+            "Meta's answer to a send on channel %s is not JSON; its message ids are not remembered", channel.id
+        )
+        return
+    messages = answer.get("messages") if isinstance(answer, dict) else None
+    if not messages:
+        return
+    try:
+        for message in messages:
+            session_store.mark_sent(channel, message["id"])
+    except Exception as error:
+        logger.warning(
+            "could not remember the message ids of a send on channel %s (%s)", channel.id, type(error).__name__
+        )
 
 
 def send_text_message(to: str, text: str, channel: ResolvedChannel | None = None) -> httpx.Response:

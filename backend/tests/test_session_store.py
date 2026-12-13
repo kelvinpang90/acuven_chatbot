@@ -58,7 +58,7 @@ BETA = _channel(22)
 
 
 class FakeRedis:
-    """`set` with `nx` and `ex`, `incr`, `expire`, and a fail switch: what the session store uses."""
+    """`set` with `nx` and `ex`, `get`, `incr`, `expire`, and a fail switch: what the session store uses."""
 
     def __init__(self):
         self.values: dict[str, object] = {}
@@ -78,6 +78,10 @@ class FakeRedis:
         self.values[key] = value
         self.expiries[key] = ex
         return True
+
+    def get(self, key):
+        self._check()
+        return self.values.get(key)
 
     def incr(self, key):
         self._check()
@@ -214,6 +218,105 @@ def test_a_redis_that_cannot_be_reached_falls_back_to_memory():
 
     assert store.is_duplicate_message("wamid.ABC123") is False
     assert store.is_duplicate_message("wamid.ABC123") is True
+
+
+# --- the ids of what we sent ourselves (CHAT-TASK-037) ---------------------------
+#
+# The channel is given, not the turn's: these run outside any `resolve.serving`
+# of ACME or BETA on purpose.
+
+
+@pytest.mark.parametrize("backend", ["redis", "memory"])
+def test_a_marked_id_was_sent_and_another_was_not(fake, backend):
+    store = _on(fake) if backend == "redis" else SessionStore(daily_msg_limit=100)
+
+    store.mark_sent(ACME, "wamid.EXAMPLE-SENT-1")
+
+    assert store.was_sent(ACME, "wamid.EXAMPLE-SENT-1") is True
+    assert store.was_sent(ACME, "wamid.EXAMPLE-SENT-2") is False
+
+
+@pytest.mark.parametrize("backend", ["redis", "memory"])
+def test_a_sent_id_is_kept_per_channel(fake, backend):
+    store = _on(fake) if backend == "redis" else SessionStore(daily_msg_limit=100)
+
+    store.mark_sent(ACME, "wamid.EXAMPLE-SENT-1")
+
+    assert store.was_sent(BETA, "wamid.EXAMPLE-SENT-1") is False
+    store.mark_sent(BETA, "wamid.EXAMPLE-SENT-1")
+    assert store.was_sent(BETA, "wamid.EXAMPLE-SENT-1") is True
+
+
+def test_a_sent_id_is_kept_under_its_own_key_for_two_days(fake):
+    store = _on(fake)
+
+    store.mark_sent(ACME, "wamid.EXAMPLE-SENT-1")
+
+    key = f"chat:sent:{settings.chatbot_env}:21:wamid.EXAMPLE-SENT-1"
+    assert list(fake.values) == [key]
+    assert fake.expiries == {key: 2 * 24 * 60 * 60}
+    assert store._sent_message_ids == {}
+
+
+def test_the_sent_key_is_the_given_channels_not_the_turns(fake):
+    store = _on(fake)
+
+    with resolve.serving(BETA):
+        store.mark_sent(ACME, "wamid.EXAMPLE-SENT-1")
+
+    assert list(fake.values) == [f"chat:sent:{settings.chatbot_env}:21:wamid.EXAMPLE-SENT-1"]
+
+
+def test_asking_whether_an_id_was_sent_writes_nothing(fake):
+    store = _on(fake)
+
+    assert store.was_sent(ACME, "wamid.EXAMPLE-SENT-1") is False
+
+    assert fake.values == {} and store._sent_message_ids == {}
+
+
+def test_a_sent_id_falls_back_to_memory_and_is_still_known_once_redis_is_back(fake):
+    store = _on(fake)
+    fake.fail = True
+
+    store.mark_sent(ACME, "wamid.EXAMPLE-SENT-1")
+    calls = fake.calls
+    assert store.was_sent(ACME, "wamid.EXAMPLE-SENT-1") is True
+    store.mark_sent(ACME, "wamid.EXAMPLE-SENT-2")
+    assert fake.calls == calls
+
+    fake.fail = False
+    with patch.object(ss.time, "time", return_value=time.time() + ss.RETRY_AFTER_SECONDS + 1):
+        assert store.was_sent(ACME, "wamid.EXAMPLE-SENT-1") is True
+        assert store.was_sent(ACME, "wamid.EXAMPLE-SENT-3") is False
+    assert fake.calls > calls
+    assert fake.values == {}
+
+
+def test_a_sent_id_is_read_from_redis_before_memory(fake):
+    store = _on(fake)
+    _on(fake).mark_sent(ACME, "wamid.EXAMPLE-SENT-1")
+
+    assert store.was_sent(ACME, "wamid.EXAMPLE-SENT-1") is True
+    assert store._sent_message_ids == {}
+
+
+def test_a_redis_that_fails_while_asked_answers_from_memory(fake):
+    store = _on(fake)
+    fake.fail = True
+
+    assert store.was_sent(ACME, "wamid.EXAMPLE-SENT-1") is False
+    store.mark_sent(ACME, "wamid.EXAMPLE-SENT-1")
+    assert store.was_sent(ACME, "wamid.EXAMPLE-SENT-1") is True
+
+
+def test_reset_forgets_the_sent_ids_in_memory():
+    store = SessionStore(daily_msg_limit=100)
+    store.mark_sent(ACME, "wamid.EXAMPLE-SENT-1")
+
+    store.reset()
+
+    assert store.was_sent(ACME, "wamid.EXAMPLE-SENT-1") is False
 
 
 def test_the_module_level_store_reads_its_url_and_limit_from_settings():
