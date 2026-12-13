@@ -10,9 +10,8 @@ Every constraint is named, and every CHECK carries its table's name: MySQL keeps
 CHECK names in one namespace per database, and four of these tables have a
 `status` column.
 
-The three audit tables are not here. Migration 0001 owns them, but until
-CHAT-017 moves the audit log onto them, `services/audit.py` is what describes
-them.
+The three audit tables are not here. Migrations 0001 and 0003 build them, and
+`services/audit.py` writes them with SQL of its own.
 """
 from __future__ import annotations
 

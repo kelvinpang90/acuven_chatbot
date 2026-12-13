@@ -29,8 +29,8 @@ config = context.config
 if config.config_file_name is not None and config.attributes.get("configure_logger", True):
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 
-# The models describe the tenant tables; the audit tables are migration 0001's
-# but not yet modelled (CHAT-017), so autogenerate must not offer to drop them.
+# The models describe the tenant tables; the audit tables are the migrations'
+# (0001 and 0003) and are not modelled, so autogenerate must not offer to drop them.
 target_metadata = Base.metadata
 UNMODELLED_TABLES = frozenset({"chat_messages", "tool_calls", "model_usage"})
 

@@ -24,6 +24,7 @@ from app.services.api_client import ApiClientError
 from app.services.user_store import UserProfile, identity, user_store
 from app.services import handover
 from app.tasks import cleanup, seed_console, seed_crm, seed_documents, seed_lines, seed_retail, seed_showcase
+from app.tenancy import resolve
 from app.tools import crm as crm_tools
 from app.tools import human as human_tools
 from app.tools import local
@@ -214,9 +215,10 @@ def test_clears_only_seed_keys_then_fills_in_one_transaction(batch, mysql):
     assert [sql.split()[2] for sql, _ in deletes] == ["chat_messages", "tool_calls", "model_usage"]
     assert all(params == ("ZZ.SEED%",) for _, params in deletes)
 
-    writes = [sql for sql, _ in conn.statements if not sql.lstrip().startswith("CREATE")]
+    # Nothing but the clear and the fill: the tables are the migrations' (Q-15).
+    writes = [sql for sql, _ in conn.statements]
     assert all(sql.startswith("DELETE") for sql in writes[:3])
-    assert all(sql.startswith("INSERT") for sql in writes[3:])
+    assert writes[3:] and all(sql.startswith("INSERT") for sql in writes[3:])
     assert conn.events == ["begin", "commit", "close"]
 
 
@@ -226,6 +228,55 @@ def test_a_failed_insert_rolls_back_the_clear_too(batch, mysql):
         seed_console.reseed(batch, connect=lambda dsn: conn)
     assert conn.events == ["begin", "rollback", "close"]
     assert user_store.everyone() == []
+
+
+def test_a_database_without_the_tables_fails_the_seed(batch, mysql):
+    """No table is created for it: the clear fails, and the seed with it, loudly."""
+    conn = FakeConnection(fail_on="DELETE FROM chat_messages")
+    with pytest.raises(RuntimeError):
+        seed_console.reseed(batch[:1], connect=lambda dsn: conn)
+    assert conn.statements == []
+    assert conn.events == ["begin", "rollback", "close"]
+
+
+def _demo_channel(channel_id: int, tenant_id: int) -> resolve.ResolvedChannel:
+    return resolve.ResolvedChannel(
+        id=channel_id,
+        phone_number_id="100000000000001",
+        status="active",
+        tenant_id=tenant_id,
+        tenant_slug="industry-demo",
+        tenant_status="active",
+        app_id="1000000001",
+        business_token="example-token",
+        app_secret="example-secret",
+    )
+
+
+def test_every_row_is_filed_under_the_turn_channel_and_its_customer(batch, mysql):
+    conn = FakeConnection()
+    customer = next(c for c in batch if any(r.kind == "tool" for conv in c.conversations for r in conv.rows))
+    with resolve.serving(_demo_channel(7, 3)):
+        seed_console.reseed([customer], connect=lambda dsn: conn)
+
+    inserts = [(sql, params) for sql, params in conn.statements if sql.startswith("INSERT")]
+    assert {sql.split()[2] for sql, _ in inserts} == {"chat_messages", "tool_calls", "model_usage"}
+    for sql, params in inserts:
+        columns = sql.split("(")[1].split(")")[0].replace(" ", "")
+        assert columns.endswith("created_at,tenant_id,channel_id,customer_ref"), sql
+        assert sql.count("%s") == len(params), sql
+        assert params[-3:] == (3, 7, customer.key_id)
+
+
+def test_outside_a_turn_on_a_channel_the_rows_have_none(batch, mysql):
+    conn = FakeConnection()
+    # The profiles that follow the commit are filed under a channel too, and
+    # outside one that is ChannelUnavailable (CHAT-TASK-015): the rows are in.
+    with resolve.serving(None), pytest.raises(resolve.ChannelUnavailable):
+        seed_console.reseed(batch[:1], connect=lambda dsn: conn)
+    assert conn.events == ["begin", "commit", "close"]
+    inserts = [params for sql, params in conn.statements if sql.startswith("INSERT")]
+    assert inserts and all(params[-3:] == (None, None, batch[0].key_id) for params in inserts)
 
 
 def test_tool_and_usage_rows_hang_off_the_customer_message(batch, mysql):
