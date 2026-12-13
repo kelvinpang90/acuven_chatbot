@@ -1181,6 +1181,97 @@ def test_the_row_is_the_turns_channels():
         handover.active(profile)
 
 
+# -- a management number's `#hold`, and what `#list` shows (CHAT-TASK-019) -------
+
+
+def test_a_park_starts_a_round_by_admin_held_for_30_days_and_tells_the_crm(conversations):
+    phone = "60129998071"
+    profile = _customer(phone)
+
+    with patch.object(crm_events, "enqueue") as told:
+        assert handover.park(profile, reason="#hold") is True
+
+    row = _row(conversations, phone)
+    assert (row.state, row.via, row.hold, row.round_no) == ("human", "admin", True, 1)
+    assert row.expires_at == row.since + timedelta(days=30)
+    assert [call.args[0] for call in told.call_args_list] == ["handover_changed"]
+    assert told.call_args.kwargs["handover"] == {
+        "active": True,
+        "expires_at": crm_events.utc(row.expires_at.timestamp()),
+    }
+    assert handover.mode(profile) == handover.MODE_HOLD
+    assert handover.active(profile) is True
+
+
+def test_a_park_keeps_the_via_of_a_round_already_in_progress(conversations):
+    """031's rule: `#hold` on a round under way keeps who started it."""
+    phone = "60129998072"
+    _customer(phone)
+    _take_over(phone)
+
+    with patch.object(crm_events, "enqueue") as told:
+        assert handover.park(user_store.get(phone)) is True
+
+    row = _row(conversations, phone)
+    assert (row.state, row.via, row.hold, row.round_no) == ("human", "customer", True, 1)
+    assert [call.args[0] for call in told.call_args_list] == ["handover_changed"]
+
+
+def test_a_park_needs_no_customer_record_only_the_key(conversations):
+    """The row is found by `key_id`: a takeover nobody filed a record for can be held too."""
+    blank = user_store.get_or_create("60129998073")
+
+    assert handover.park(blank) is True
+
+    assert _row(conversations, "60129998073").hold is True
+    assert user_store.get("60129998073") is None
+
+
+def test_a_park_the_database_did_not_take_is_false_and_told_to_nobody(conversations):
+    profile = _customer("60129998074")
+    conversations.fail_writes = True
+
+    with patch.object(crm_events, "enqueue") as told:
+        assert handover.park(profile) is False
+        assert handover.park(None) is False
+
+    told.assert_not_called()
+
+
+def test_the_mode_is_who_has_the_conversation_now(conversations):
+    phone = "60129998075"
+    profile = _customer(phone)
+    assert handover.mode(profile) == handover.MODE_AI
+    assert handover.mode(None) == handover.MODE_AI
+
+    _take_over(phone)
+    assert handover.mode(profile) == handover.MODE_REQUESTED
+    handover.touch(profile)
+    assert handover.mode(profile) == handover.MODE_HUMAN
+    handover.park(profile)
+    assert handover.mode(profile) == handover.MODE_HOLD
+    handover.end(profile)
+    assert handover.mode(profile) == handover.MODE_AI
+
+
+def test_a_lapsed_round_nobody_has_ended_is_the_ais_mode(conversations):
+    phone = "60129998076"
+    profile = _customer(phone)
+    _take_over(phone)
+    _idle_for(conversations, phone, settings.handover_idle_seconds + 60)
+
+    assert handover.mode(profile) == handover.MODE_AI
+    assert handover.held(profile) is True
+
+
+def test_the_mode_says_when_the_row_cannot_be_read(conversations):
+    profile = _customer("60129998077")
+    conversations.fail_reads = True
+
+    with pytest.raises(conversation_store.ConversationUnavailable):
+        handover.mode(profile)
+
+
 # -- against a real MySQL (CHAT-TASK-032) -----------------------------------------
 #
 # The same rules on the real store: an empty database migrated to head, one
@@ -1288,6 +1379,24 @@ def test_on_the_database_a_crm_hold_and_release_answer_with_the_committed_row(on
     assert _stored().via == "crm"
     assert handover.release(profile, clock[0] + 60) == {"active": False, "expires_at": None}
     assert _stored().state == "ai"
+
+
+@pytest.mark.integration
+def test_on_the_database_a_park_holds_for_30_days_by_admin_and_ends(on_a_database):
+    """CHAT-TASK-019: a management number's `#hold` and `#bot` on the real row."""
+    clock = on_a_database
+    profile = _customer(DATABASE_PHONE)
+
+    assert handover.park(profile, reason="#hold") is True
+
+    row = _stored()
+    assert (row.state, row.via, row.hold, row.round_no) == ("human", "admin", True, 1)
+    assert row.expires_at == _at(clock[0]) + timedelta(days=30)
+    clock[0] += 29 * A_DAY
+    assert handover.mode(profile) == handover.MODE_HOLD
+    assert handover.end(profile) is True
+    assert (_stored().state, _stored().hold) == ("ai", False)
+    assert handover.mode(profile) == handover.MODE_AI
 
 
 @pytest.mark.integration

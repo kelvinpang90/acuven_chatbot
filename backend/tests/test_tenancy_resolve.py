@@ -39,6 +39,8 @@ OTHER_PNID = "3000000009"
 # Two customers a listed channel answers (CHAT-TASK-018).
 LISTED_NUMBER = "60123450001"
 OTHER_LISTED_NUMBER = "6591234567"
+# A colleague's number that sends management commands (CHAT-TASK-019).
+ADMIN_NUMBER = "60100000099"
 # Not the key the seed encrypted with.
 WRONG_KEY = base64.b64encode(bytes([6]) * 32).decode()
 
@@ -117,6 +119,19 @@ def test_coexistence_comes_after_the_reply_fields_and_is_false_unless_given():
     assert names[names.index("reply_numbers") + 1] == "coexistence"
     assert _channel().coexistence is False
     assert _channel(coexistence=True).coexistence is True
+
+
+def test_the_admin_numbers_come_last_are_none_unless_given_and_are_not_shown():
+    """CHAT-TASK-019: a colleague's number is personal data too."""
+    names = [field.name for field in dataclasses.fields(resolve.ResolvedChannel)]
+    assert names[names.index("coexistence") + 1] == "admin_numbers"
+    assert _channel().admin_numbers == ()
+
+    channel = _channel(admin_numbers=(ADMIN_NUMBER,))
+
+    assert channel.admin_numbers == (ADMIN_NUMBER,)
+    for shown in (repr(channel), str(channel), f"{channel}", f"{channel!r}"):
+        assert ADMIN_NUMBER not in shown
 
 
 def test_the_fields_come_first_in_this_order_and_later_ones_go_after():
@@ -444,6 +459,23 @@ def test_the_coexistence_flag_is_read_and_a_change_seen_once_the_cache_has_expir
     clock.now += resolve.CACHE_SECONDS
 
     assert resolve.find_channel(PNID).coexistence is True
+
+
+@pytest.mark.integration
+def test_the_admin_numbers_are_read_and_not_shown(seeded, clock):
+    """CHAT-TASK-019: the demo seed's channel has none; ones set are read as digit strings."""
+    assert resolve.find_channel(PNID).admin_numbers == ()
+
+    _execute(
+        seeded,
+        "UPDATE channel SET admin_numbers = JSON_ARRAY(%s, %s) WHERE phone_number_id = %s",
+        (ADMIN_NUMBER, OTHER_LISTED_NUMBER, PNID),
+    )
+    clock.now += resolve.CACHE_SECONDS
+
+    channel = resolve.find_channel(PNID)
+    assert channel.admin_numbers == (ADMIN_NUMBER, OTHER_LISTED_NUMBER)
+    assert ADMIN_NUMBER not in repr(channel)
 
 
 @pytest.mark.integration
