@@ -208,6 +208,23 @@ def test_handing_back_twice_is_not_active_the_second_time(queue):
     assert queue == []
 
 
+def test_a_lapsed_takeover_the_background_loop_ended_is_not_active_and_not_reported(queue, conversations):
+    """Accepted with CHAT-TASK-034: once the loop has put a lapsed takeover back
+    with the bot, there is nothing left to hand back. Before, this was `ended`
+    and a `handover_changed`; the CRM already showed nobody holding it, since
+    it reads `expires_at` (contract section 5)."""
+    _held(idle_for=settings.handover_idle_seconds + 60)
+    queue.clear()
+    assert handover.end_expired_round() == 1
+    assert _state(conversations) == "ai"
+
+    response = _post()
+
+    assert response.status_code == 200
+    assert response.json() == {"result": "not_active", "handover": None}
+    assert queue == []
+
+
 def test_a_visitor_nobody_has_is_not_active(queue):
     user_store.save(user_store.get_or_create(PHONE))
     response = _post()

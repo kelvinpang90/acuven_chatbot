@@ -28,7 +28,7 @@ from app.config import settings  # noqa: E402
 from app.console import events  # noqa: E402
 from app.conversations import rules as conversation_rules  # noqa: E402
 from app.conversations import store as conversation_store  # noqa: E402
-from app.services import audit, crm_client, doc_store, erp_client, notify, outbox  # noqa: E402
+from app.services import audit, crm_client, doc_store, erp_client, handover, notify, outbox  # noqa: E402
 from app.services.user_store import user_store  # noqa: E402
 from app.session_store import session_store  # noqa: E402
 from app.tenancy import db as tenancy_db  # noqa: E402
@@ -351,6 +351,20 @@ def conversations(request):
             patch.object(conversation_store, "end_expired", fake.end_expired), \
             patch.object(conversation_store, "insert_if_absent", fake.insert_if_absent):
         yield fake
+
+
+@pytest.fixture(autouse=True)
+def _no_expiry_loop():
+    """The app's lifespan starts no background loop ending lapsed takeovers (CHAT-TASK-034).
+
+    It starts one whenever MYSQL_URL is set, as `test_instance.py` sets it, and
+    a daemon thread outlives the test that started it: it would go on ending
+    rows in every test after. Every test, the integration ones included; the
+    tests of the loop call `handover.end_expired_round` themselves, and take
+    the real `start_expiry_loop` before this replaces it.
+    """
+    with patch.object(handover, "start_expiry_loop", return_value=None):
+        yield
 
 
 @pytest.fixture

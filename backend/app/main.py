@@ -8,7 +8,7 @@ from app.bots import registry as bots_registry
 from app.config import settings
 from app.routers.internal_crm import router as internal_crm_router
 from app.routers.whatsapp_webhook import router as whatsapp_webhook_router
-from app.services import crm_events
+from app.services import crm_events, handover
 from app.tenancy import db as tenancy_db
 from app.tools import registry as tool_registry
 
@@ -63,6 +63,8 @@ def create_app() -> FastAPI:
         check_bots(env)
         # Does nothing unless CRM_EVENTS_ENABLED is on (task 40.1).
         crm_events.start()
+        # Ends the takeovers that have lapsed, every 5 seconds (CHAT-TASK-034).
+        handover.start_expiry_loop()
         yield
 
     app = FastAPI(title="AI Chatbot Demo", lifespan=lifespan)

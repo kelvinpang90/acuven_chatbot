@@ -27,6 +27,7 @@ the other half of this.
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -81,6 +82,15 @@ VIA_CRM = "crm"
 # deploy. The expiry it gives is worked out when a round starts or a colleague
 # acts, and written on the row (DESIGN_WORKBENCH.md 7.3): a new value applies
 # from the next takeover or the next action, not to the ones already running.
+
+# How often the background loop ends the takeovers that have lapsed, and how
+# many at most each time (DESIGN_WORKBENCH.md D-10, 7.3): a takeover is given
+# back at most about this long after its expiry.
+EXPIRY_INTERVAL_SECONDS = 5.0
+EXPIRY_BATCH = 500
+
+# The loop's thread once started; see `start_expiry_loop`.
+_expiry_thread: threading.Thread | None = None
 
 # What the customer is told when they ask for a person, in the language they
 # asked in (task 38.1: "找人工客服" used to get all three) -- and the only line
@@ -414,3 +424,51 @@ def waiting() -> list[dict]:
     # last week: every line the owner typed in front of the room would have gone
     # to a stranger. Found by a cold review of task 20.
     return sorted(held, key=lambda row: row["since"], reverse=True)
+
+
+def end_expired_round() -> int:
+    """One round of the background loop: give back to the bot what has lapsed by now; how many.
+
+    Every channel at once, at most `EXPIRY_BATCH`. The bot already reads a
+    lapsed takeover as nobody's (`active`), so this changes no answer; it puts
+    the row back to `ai` so that a lapsed one stops counting as anybody's.
+    Nothing is told -- not the CRM, which reads `expires_at` rather than wait
+    to be told (see `_tell_crm`), and not the console, which never was told of
+    a lapse either. Two processes running this at once end each row once: the
+    store locks and checks each row again before it ends it.
+
+    A round that fails is a line in the log and 0, never an exception: the
+    loop has to live to run the next one.
+    """
+    try:
+        ended = store.end_expired(_local(_now()), EXPIRY_BATCH)
+    except ConversationUnavailable as error:
+        logger.error("lapsed takeovers not ended this round: %s", error)
+        return 0
+    except Exception as error:
+        # The type only: an unexpected error's own words could quote a customer.
+        logger.error("lapsed takeovers not ended this round: %s", type(error).__name__)
+        return 0
+    if ended > 0:
+        logger.info("ended %d lapsed takeovers", ended)
+    return ended
+
+
+def run_expiry_forever(sleep=time.sleep) -> None:
+    """The background loop: a round, then `EXPIRY_INTERVAL_SECONDS` asleep, until the process exits."""
+    while True:
+        end_expired_round()
+        sleep(EXPIRY_INTERVAL_SECONDS)
+
+
+def start_expiry_loop() -> threading.Thread | None:
+    """Start the background loop on a daemon thread, unless there is no database or it already runs."""
+    global _expiry_thread
+    if not settings.mysql_url:
+        logger.info("lapsed takeovers are not ended in the background: MYSQL_URL is empty")
+        return None
+    if _expiry_thread is not None and _expiry_thread.is_alive():
+        return _expiry_thread
+    _expiry_thread = threading.Thread(target=run_expiry_forever, name="handover-expiry", daemon=True)
+    _expiry_thread.start()
+    return _expiry_thread
