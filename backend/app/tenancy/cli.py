@@ -12,7 +12,7 @@ reads the credentials and files, calls the service layer in one transaction,
 commits or rolls back, and prints what happened. Every check is the service's.
 
 The commands that onboard a WhatsApp number (CHAT-030: channel exchange,
-subscribe and check) wait on the operator and on Graph, and no transaction is
+subscribe and check; CHAT-023: channel sync) wait on the operator and on Graph, and no transaction is
 held open while they do: they are given the engine instead of a connection and
 open short transactions of their own, each committed before anything is waited
 on. The Graph requests are `app.tenancy.whatsapp_onboard`'s.
@@ -473,9 +473,10 @@ EXCHANGE_DESCRIPTION = (
     "Mind: in one instance a second active channel whose handover in effect (its own, or else its tenant's "
     "default) is crm_inbox stops every CRM reply and push, "
     f"and a second channel of the {seed_demo.SLUG} tenant stops the demo entry. A coexistence number's syncs "
-    f"can be requested only within {SYNC_HOURS} hours of onboarding: until the command that requests them is "
-    "out and this instance receives Meta's callbacks, do not take a number whose history is to be kept through "
-    "Embedded Signup."
+    f"can be requested only within {SYNC_HOURS} hours of onboarding, and Meta gives each once: after channel "
+    "subscribe, run "
+    + " and ".join(f"channel sync --sync-type {sync_type}" for sync_type in whatsapp_onboard.SYNC_TYPES)
+    + "."
 )
 
 
@@ -554,9 +555,10 @@ def _connected_lines(args: argparse.Namespace, phone_number_id: str, connected: 
             f"--status {service.ACTIVE}, then {subscribe}"
         )
     lines.append(
-        f"a coexistence number's two syncs ({', '.join(whatsapp_onboard.SYNC_TYPES)}) can only be requested "
-        f"within {SYNC_HOURS} hours of onboarding"
+        f"then, for a coexistence number, its two syncs, each once and within {SYNC_HOURS} hours of onboarding:"
     )
+    for sync_type in whatsapp_onboard.SYNC_TYPES:
+        lines.append(f"  {PROG} channel sync --actor ACTOR --phone-number-id {phone_number_id} --sync-type {sync_type}")
     return lines
 
 
@@ -614,6 +616,50 @@ def _channel_subscribe(engine: Engine, args: argparse.Namespace, inputs: dict[st
     except KeyboardInterrupt:
         raise Failure(f"interrupted; whether Meta subscribed {what} is not known; {again}") from None
     return Result([f"subscribed {what} (id {outcome.id}); recorded in config_change"])
+
+
+def _channel_sync_arguments(parser: argparse.ArgumentParser) -> None:
+    _phone_number_id(parser)
+    parser.add_argument(
+        "--sync-type", required=True, choices=whatsapp_onboard.SYNC_TYPES,
+        help="history (the chats) or smb_app_state_sync (the contacts); one at a time",
+    )
+
+
+def _sync_files(channel_id: int, sync_type: str) -> str:
+    """Where the callback writes the channel's sync (app.channels.coexistence), without a date."""
+    return f"{{COEXISTENCE_DIR}}/{{CHATBOT_ENV}}/{channel_id}/{sync_type}-YYYYMMDD.jsonl"
+
+
+def _channel_sync(engine: Engine, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
+    # Recorded and committed first, as with subscribe: the request may fail, or leave its result unknown.
+    with engine.begin() as connection:
+        outcome = service.request_channel_sync(
+            connection, actor=args.actor, phone_number_id=args.phone_number_id, sync_type=args.sync_type
+        )
+        access = service.channel_access(connection, args.phone_number_id)
+    what = f"the {args.sync_type} sync of channel {args.phone_number_id!r}"
+    files = _sync_files(outcome.id, args.sync_type)
+    recorded = "the request is recorded in config_change"
+    unknown = (
+        f"whether Meta started {what} is not known, and Meta gives each sync only once: do not run this "
+        f"command again at once, but first look in the channel's sync files ({files}) or the logs for its data; "
+        f"{recorded}"
+    )
+    try:
+        request_id = whatsapp_onboard.request_sync(
+            token=access.business_token, phone_number_id=args.phone_number_id, sync_type=args.sync_type
+        )
+    except whatsapp_onboard.GraphFailed as error:
+        if error.unknown:
+            raise Failure(f"{error}; {unknown}") from None
+        raise Failure(f"{error}; {what} was not started; {recorded}; this command can be run again") from None
+    except KeyboardInterrupt:
+        raise Failure(f"interrupted; {unknown}") from None
+    return Result([
+        f"requested {what} (id {outcome.id}), Meta's request_id {request_id or 'unknown'}; recorded in config_change",
+        f"Meta pushes the data through the callbacks; it is written to the channel's sync files, {files}",
+    ])
 
 
 def _status_value(value: Any) -> str:
@@ -833,6 +879,17 @@ COMMANDS: list[Command] = [
         "subscribe a channel's Meta App to its WABA's callbacks; exits 1 when that failed, and can be run again",
         _phone_number_id, _channel_subscribe,
         operation=service.request_channel_subscription, own_transactions=True,
+    ),
+    Command(
+        "channel", "sync",
+        "ask Meta to push a coexistence channel's chat history or contacts through the callbacks; exits 1 when "
+        "that failed or its result is not known",
+        _channel_sync_arguments, _channel_sync,
+        operation=service.request_channel_sync, own_transactions=True,
+        description=(
+            f"Meta gives each sync once, and only within {SYNC_HOURS} hours of onboarding: run it after channel "
+            "subscribe, and when its result is not known, look for the data before running it again."
+        ),
     ),
     Command(
         "channel", "check",

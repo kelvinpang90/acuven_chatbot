@@ -90,6 +90,7 @@ def test_no_arguments_prints_the_usage(capsys, monkeypatch):
         ["channel", "create", "--help"],
         ["channel", "exchange", "--help"],
         ["channel", "subscribe", "--help"],
+        ["channel", "sync", "--help"],
         ["channel", "check", "--help"],
     ],
 )

@@ -40,7 +40,9 @@ leaves out.
 Onboarding a number (CHAT-030) waits on a person and on Graph, so it is split
 across transactions: `check_onboarding` judges what can be judged before the
 one-time code is spent, `connect_channel` writes the channel once the code is
-a token, and judges the tenant again, under its lock.
+a token, and judges the tenant again, under its lock. Subscribing a channel
+and requesting a coexistence number's sync (CHAT-023) are only recorded here;
+the requests themselves are the commands'.
 """
 from __future__ import annotations
 
@@ -56,7 +58,7 @@ from sqlalchemy.engine import Connection
 
 from app.bots.registry import BotConfig
 from app.services.clock import sql_timestamp
-from app.tenancy import db, vault
+from app.tenancy import db, vault, whatsapp_onboard
 from app.tenancy.models import (
     BOT_SELECTIONS,
     CHANNEL_KINDS,
@@ -1188,6 +1190,36 @@ def request_channel_subscription(connection: Connection, *, actor: str, phone_nu
         target_id=row.id,
         tenant_id=row.tenant_id,
         changes={},
+        at=sql_timestamp(),
+    )
+    return Outcome(row.id, True)
+
+
+def request_channel_sync(connection: Connection, *, actor: str, phone_number_id: str, sync_type: str) -> Outcome:
+    """That Meta is to push a coexistence channel's `sync_type`: one config_change row, nothing else.
+
+    Refused for a channel without coexistence. As with a subscription, the
+    record is committed before the request goes out and says it was asked for,
+    not that it happened.
+    """
+    actor = check_actor(actor)
+    phone_number_id = check_meta_id(phone_number_id, "phone_number_id")
+    sync_type = check_choice(sync_type, whatsapp_onboard.SYNC_TYPES, "sync type")
+    _tenant, row = _lock_channel(connection, phone_number_id)
+    if not row.coexistence:
+        raise Refused(
+            f"the channel with the phone_number_id {phone_number_id!r} has coexistence off: Meta syncs only a "
+            "number also used in the WhatsApp Business app; if this one is, turn it on with "
+            "channel set-coexistence first"
+        )
+    _record(
+        connection,
+        actor=actor,
+        action=f"{CHANNEL.name}.request_sync",
+        target_type=CHANNEL.name,
+        target_id=row.id,
+        tenant_id=row.tenant_id,
+        changes={"sync_type": sync_type},
         at=sql_timestamp(),
     )
     return Outcome(row.id, True)

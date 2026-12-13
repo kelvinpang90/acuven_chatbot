@@ -1,4 +1,4 @@
-"""Onboarding a WhatsApp number (CHAT-TASK-030): the services and channel exchange, subscribe and check.
+"""Onboarding a WhatsApp number (CHAT-TASK-030, 036): the services and channel exchange, subscribe, sync and check.
 
 What needs no database is a unit test. Everything else is marked integration
 and runs against the migrated database: the services directly, and the
@@ -42,6 +42,7 @@ PNID = "3000000001"
 NUMBER = "+60 12-345 6789"
 DIGITS = "60123456789"
 LINES = f"{CODE}\n{WABA}\n{PNID}\n"
+REQUEST_ID = "demo-request-1"
 
 # Taken before any test wraps it.
 ENGINE_FROM_URL = db.engine_from_url
@@ -66,7 +67,7 @@ def _config(bot_key="retail") -> dict:
 def test_the_reads_take_no_actor_and_the_writes_do():
     for read in (service.check_onboarding, service.channel_access):
         assert "actor" not in inspect.signature(read).parameters
-    for write in (service.connect_channel, service.request_channel_subscription):
+    for write in (service.connect_channel, service.request_channel_subscription, service.request_channel_sync):
         assert {"connection", "actor"} <= set(inspect.signature(write).parameters)
 
 
@@ -81,6 +82,8 @@ def test_the_onboarding_writes_need_an_actor(actor):
     with pytest.raises(service.Refused, match="actor"):
         service.request_channel_subscription(None, actor=actor, phone_number_id=PNID)
     with pytest.raises(service.Refused, match="actor"):
+        service.request_channel_sync(None, actor=actor, phone_number_id=PNID, sync_type="history")
+    with pytest.raises(service.Refused, match="actor"):
         service.connect_channel(
             None, actor=actor, slug="acuven", app_id=APP_ID, phone_number_id=PNID, waba_id=WABA,
             display_number=NUMBER, business_token=TOKEN, bot_selection="single", bot_key="retail",
@@ -93,6 +96,17 @@ def test_channel_check_takes_no_actor(capsys, monkeypatch):
         code = cli.main(["channel", "check", "--actor", ACTOR, "--phone-number-id", PNID])
 
     assert code == cli.USAGE_ERROR
+    engine.assert_not_called()
+
+
+def test_channel_sync_takes_one_sync_type_of_meta_s(capsys, monkeypatch):
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    sync = ["channel", "sync", "--actor", ACTOR, "--phone-number-id", PNID, "--sync-type"]
+    with patch.object(db, "engine_from_url") as engine:
+        for sync_type in (["contacts"], ["history", "smb_app_state_sync"], []):
+            assert cli.main(sync + sync_type) == cli.USAGE_ERROR
+
+    assert "invalid choice" in capsys.readouterr().err
     engine.assert_not_called()
 
 
@@ -162,6 +176,7 @@ class Graph:
         self.fail: dict[str, Exception] = {}
         self.numbers = {(WABA, PNID): NUMBER}
         self.status = dict.fromkeys(whatsapp_onboard.STATUS_FIELDS)
+        self.request_id = REQUEST_ID
 
     def _call(self, name, arguments):
         self.transactions.assert_none_open(name)
@@ -180,6 +195,10 @@ class Graph:
     def subscribe(self, **arguments):
         self._call("subscribe", arguments)
 
+    def request_sync(self, **arguments):
+        self._call("request_sync", arguments)
+        return self.request_id
+
     def number_status(self, **arguments):
         self._call("number_status", arguments)
         return dict(self.status)
@@ -191,7 +210,7 @@ class Graph:
 @pytest.fixture
 def graph(monkeypatch, transactions):
     stand_in = Graph(transactions)
-    for name in ("exchange_code", "display_number", "subscribe", "number_status"):
+    for name in ("exchange_code", "display_number", "subscribe", "request_sync", "number_status"):
         monkeypatch.setattr(whatsapp_onboard, name, getattr(stand_in, name))
     return stand_in
 
@@ -532,6 +551,56 @@ def test_request_channel_subscription_only_records_the_request(engine, migrated)
     )
 
 
+def _coexistence_channel(url):
+    """The channel PNID, with coexistence on."""
+    outcome = _channel(url)
+    _write(url, service.set_channel_coexistence, actor=ACTOR, phone_number_id=PNID, coexistence=True)
+    return outcome
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("sync_type", whatsapp_onboard.SYNC_TYPES)
+def test_request_channel_sync_only_records_the_sync_type(engine, migrated, sync_type):
+    _world(migrated)
+    outcome = _coexistence_channel(migrated)
+    [before] = _channels(migrated)
+
+    with engine.begin() as connection:
+        assert service.request_channel_sync(
+            connection, actor=OTHER_ACTOR, phone_number_id=PNID, sync_type=sync_type
+        ) == service.Outcome(outcome.id, True)
+
+    assert _channels(migrated) == [before]
+    record = _records(migrated)[-1]
+    assert (record["action"], record["actor"], record["target_type"], record["target_id"], record["changes"]) == (
+        "channel.request_sync", OTHER_ACTOR, "channel", outcome.id, {"sync_type": sync_type}
+    )
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("coexistence", "sync_type", "says"),
+    [
+        (True, "contacts", "sync type"),
+        (True, "", "sync type"),
+        (False, "history", "channel set-coexistence"),
+    ],
+)
+def test_request_channel_sync_refuses_and_records_nothing(engine, migrated, graph, coexistence, sync_type, says):
+    _world(migrated)
+    if coexistence:
+        _coexistence_channel(migrated)
+    else:
+        _channel(migrated)
+    before = _snapshot(migrated)
+
+    with engine.begin() as connection, pytest.raises(service.Refused, match=says):
+        service.request_channel_sync(connection, actor=ACTOR, phone_number_id=PNID, sync_type=sync_type)
+
+    assert _snapshot(migrated) == before
+    assert graph.calls == []
+
+
 # --- channel exchange
 
 
@@ -550,6 +619,8 @@ def test_exchange_creates_the_channel(migrated, run, graph, stdin, transactions)
     assert "the channel is active, with reply scope nobody" in out
     assert f"channel subscribe --actor ACTOR --phone-number-id {PNID}" in out
     assert "24 hours" in out
+    for sync_type in whatsapp_onboard.SYNC_TYPES:
+        assert f"channel sync --actor ACTOR --phone-number-id {PNID} --sync-type {sync_type}" in out
     assert graph.calls == [
         ("exchange_code", {"app_id": APP_ID, "app_secret": APP_SECRET, "code": CODE}),
         ("display_number", {"token": TOKEN, "waba_id": WABA, "phone_number_id": PNID}),
@@ -799,6 +870,98 @@ def test_subscribe_refuses_before_the_request_and_records_nothing(migrated, run,
     assert _snapshot(migrated) == before
 
 
+# --- channel sync
+
+
+def _sync(sync_type="history", phone_number_id=PNID):
+    return ("channel", "sync", "--actor", OTHER_ACTOR, "--phone-number-id", phone_number_id, "--sync-type", sync_type)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("sync_type", "request_id", "shown"),
+    [("history", REQUEST_ID, REQUEST_ID), ("smb_app_state_sync", None, "unknown")],
+)
+def test_sync_records_the_request_then_requests_it(migrated, run, graph, transactions, sync_type, request_id, shown):
+    _world(migrated)
+    outcome = _coexistence_channel(migrated)
+    graph.request_id = request_id
+
+    code, out, err = run(*_sync(sync_type))
+
+    assert (code, err) == (cli.OK, ""), err
+    assert f"requested the {sync_type} sync of channel {PNID!r}" in out
+    assert f"request_id {shown};" in out
+    assert "callbacks" in out and f"/{outcome.id}/{sync_type}-YYYYMMDD.jsonl" in out
+    assert graph.calls == [("request_sync", {"token": OLD_TOKEN, "phone_number_id": PNID, "sync_type": sync_type})]
+    record = _records(migrated)[-1]
+    assert (record["action"], record["actor"], record["target_id"], record["changes"]) == (
+        "channel.request_sync", OTHER_ACTOR, outcome.id, {"sync_type": sync_type}
+    )
+    assert not transactions.open
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("unknown", [False, True])
+def test_a_failed_sync_exits_1_and_says_whether_to_run_it_again(migrated, run, graph, unknown):
+    _world(migrated)
+    outcome = _coexistence_channel(migrated)
+    graph.fail["request_sync"] = GraphFailed("sync failed: HTTP 500", unknown=unknown)
+
+    code, out, err = run(*_sync())
+
+    assert code == cli.FAILED and out == ""
+    assert "HTTP 500" in err
+    assert ("can be run again" in err) is not unknown
+    assert ("is not known" in err) is unknown
+    assert ("only once" in err and f"/{outcome.id}/history-YYYYMMDD.jsonl" in err and "logs" in err) is unknown
+    # The request was committed before it went out.
+    assert _records(migrated)[-1]["action"] == "channel.request_sync"
+
+
+@pytest.mark.integration
+def test_a_sync_interrupted_says_its_result_is_not_known(migrated, run, graph):
+    _world(migrated)
+    outcome = _coexistence_channel(migrated)
+    graph.fail["request_sync"] = KeyboardInterrupt()
+
+    code, out, err = run(*_sync("smb_app_state_sync"))
+
+    assert code == cli.FAILED and out == ""
+    assert "interrupted" in err and "is not known" in err and "only once" in err
+    assert f"/{outcome.id}/smb_app_state_sync-YYYYMMDD.jsonl" in err and "can be run again" not in err
+    assert _records(migrated)[-1]["action"] == "channel.request_sync"
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("coexistence", "change", "phone_number_id", "says"),
+    [
+        (False, None, PNID, "channel set-coexistence"),
+        (True, "UPDATE channel SET status = 'disabled'", PNID, "disabled"),
+        (True, "UPDATE tenant SET status = 'suspended'", PNID, "suspended"),
+        (True, None, "3000000009", "no channel"),
+    ],
+)
+def test_sync_refuses_before_the_request_and_records_nothing(
+    migrated, run, graph, coexistence, change, phone_number_id, says
+):
+    _world(migrated)
+    if coexistence:
+        _coexistence_channel(migrated)
+    else:
+        _channel(migrated)
+    if change:
+        _execute(migrated, change)
+    before = _snapshot(migrated)
+
+    code, out, err = run(*_sync(phone_number_id=phone_number_id))
+
+    assert code == cli.FAILED
+    assert says in err and graph.calls == []
+    assert _snapshot(migrated) == before
+
+
 # --- channel check
 
 
@@ -852,4 +1015,6 @@ def test_exchange_help_says_what_the_operator_has_to_know(capsys, monkeypatch):
     assert "bot set-status" in text
     assert "crm_inbox stops every CRM reply and push" in text
     assert "industry-demo tenant stops the demo entry" in text
-    assert "24 hours" in text and "history is to be kept" in text
+    assert "24 hours" in text and "Meta gives each once" in text
+    assert "channel sync --sync-type history and channel sync --sync-type smb_app_state_sync" in text
+    assert "not out" not in text and "do not take a number" not in text
