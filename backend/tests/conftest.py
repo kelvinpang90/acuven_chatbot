@@ -26,6 +26,8 @@ os.environ["CHATBOT_ENV"] = "demo"
 from app.bots import registry as bots_registry  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.console import events  # noqa: E402
+from app.conversations import rules as conversation_rules  # noqa: E402
+from app.conversations import store as conversation_store  # noqa: E402
 from app.services import audit, crm_client, doc_store, erp_client, notify, outbox  # noqa: E402
 from app.services.user_store import user_store  # noqa: E402
 from app.session_store import session_store  # noqa: E402
@@ -250,6 +252,105 @@ def _served_on_the_demo_channel(request, _channels_from_the_settings):
             yield
     finally:
         tenancy_resolve._turn_channel.reset(token)
+
+
+class FakeConversationStore:
+    """`app.conversations.store` in this process's memory (CHAT-TASK-032).
+
+    The handover state is a database row since CHAT-TASK-032, and a unit test
+    has no database. The same rules are applied the same way: `change` hands
+    the rule the row as it is -- one with the AI where there is none yet -- and
+    the caller's moment, both cut to the millisecond as DATETIME(3) keeps them,
+    and keeps what the rule returns cut the same way. So a test reads back what
+    the database would have kept. Rows are keyed by channel id and customer, and
+    the order they were first written in stands in for their ids.
+
+    `fail_reads` makes `get` and `in_progress` raise ConversationUnavailable,
+    as the real ones do when the database cannot be reached; `fail_writes` does
+    the same for `change`, `end_expired` and `insert_if_absent`.
+    """
+
+    def __init__(self):
+        self.rows: dict[tuple[int, str], conversation_rules.Handover] = {}
+        self.fail_reads = False
+        self.fail_writes = False
+
+    def _refuse(self, failing: bool, what: str) -> None:
+        if failing:
+            raise conversation_store.ConversationUnavailable(f"cannot {what} (OperationalError, MySQL error 2003)")
+
+    def row(self, channel_id: int, customer_ref: str):
+        """The row as stored, whatever `fail_reads` says. For a test to look at."""
+        return self.rows.get((channel_id, customer_ref))
+
+    def get(self, channel, customer_ref):
+        self._refuse(self.fail_reads, "read the conversation")
+        return self.rows.get((channel.id, customer_ref))
+
+    def change(self, channel, customer_ref, rule, now):
+        self._refuse(self.fail_writes, "change the conversation")
+        now = conversation_store._moment(now)
+        key = (channel.id, customer_ref)
+        before = self.rows.get(key, conversation_rules.NO_ROW)
+        after = conversation_store._stored(rule(before, now))
+        self.rows[key] = after
+        return before, after
+
+    def in_progress(self, channel, now, limit):
+        self._refuse(self.fail_reads, "list the conversations in progress")
+        now = conversation_store._moment(now)
+        limit = conversation_store._limit(limit)
+        # Latest filed first, then a stable sort on the start: latest started
+        # first, and of two started together the later filed, as `id DESC` has it.
+        found = [
+            (customer_ref, row)
+            for (channel_id, customer_ref), row in reversed(self.rows.items())
+            if channel_id == channel.id and conversation_rules.in_progress(row, now)
+        ]
+        found.sort(key=lambda item: item[1].since, reverse=True)
+        return found[:limit]
+
+    def end_expired(self, now, limit):
+        self._refuse(self.fail_writes, "end an expired conversation")
+        now = conversation_store._moment(now)
+        limit = conversation_store._limit(limit)
+        expired = [
+            key
+            for key, row in sorted(self.rows.items(), key=lambda item: item[1].expires_at or now)
+            if conversation_rules.held(row) and not conversation_rules.in_progress(row, now)
+        ][:limit]
+        for key in expired:
+            self.rows[key] = conversation_rules.end(self.rows[key], now)
+        return len(expired)
+
+    def insert_if_absent(self, tenant_id, channel_id, customer_ref, row, now):
+        self._refuse(self.fail_writes, "insert the conversation")
+        conversation_store._moment(now)
+        key = (channel_id, customer_ref)
+        if key in self.rows:
+            return False
+        self.rows[key] = conversation_store._stored(row)
+        return True
+
+
+@pytest.fixture(autouse=True)
+def conversations(request):
+    """The conversation store in memory in a unit test, emptied for each; the real one with `integration`.
+
+    Autouse: every inbound message reads its conversation's row since
+    CHAT-TASK-032, and a unit test has no database. Asked for by name, it is
+    the stand-in itself, to look at the rows or make them fail.
+    """
+    if request.node.get_closest_marker("integration"):
+        yield None
+        return
+    fake = FakeConversationStore()
+    with patch.object(conversation_store, "get", fake.get), \
+            patch.object(conversation_store, "change", fake.change), \
+            patch.object(conversation_store, "in_progress", fake.in_progress), \
+            patch.object(conversation_store, "end_expired", fake.end_expired), \
+            patch.object(conversation_store, "insert_if_absent", fake.insert_if_absent):
+        yield fake
 
 
 @pytest.fixture

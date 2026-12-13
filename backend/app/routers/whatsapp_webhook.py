@@ -530,7 +530,17 @@ def dispatch_message(message: dict, contact: dict | None = None) -> list[dict]:
     """Process one raw Meta message object and return the reply payload(s) to send.
 
     Builds payloads rather than calling whatsapp.send_* itself: the caller sends them.
+
+    Run as a turn of `handover`'s own, so the check after the model answers can
+    tell a round this message's turn started itself from one a person started
+    meanwhile (see `handover.turn`). One message inside another's turn gets its own.
     """
+    with handover.turn():
+        return _dispatch_message(message, contact)
+
+
+def _dispatch_message(message: dict, contact: dict | None) -> list[dict]:
+    """`dispatch_message`, in its handover turn."""
     message_id = message.get("id")
     sender = _identify(message, contact or {})
     if not message_id or sender is None:
@@ -1058,11 +1068,15 @@ def _handle_text_message(
         # model was called: this object has been in hand the whole time and knows
         # nothing about it. Found by a cold review of task 20.
         #
-        # Unless this turn handed over itself: `request_human_help` sets the flag
-        # on `profile`, and then the reply is the "passing you to a colleague"
-        # line the customer must still get. Task 26's phone run lost exactly that.
+        # Unless this turn handed over itself: `request_human_help` is given
+        # `profile`, and then the reply is the "passing you to a colleague" line
+        # the customer must still get. Task 26's phone run lost exactly that.
+        # Both copies read the conversation's one row now (CHAT-TASK-032), so
+        # which turn started the round is asked of `handover`, which remembers
+        # the record objects this turn's `begin` was given. No round before the
+        # model was called: the check above returned if there was one.
         taken = user_store.get(sender.key)
-        if handover.active(taken) and not handover.active(profile):
+        if handover.active(taken) and not handover.begun_this_turn(profile):
             logger.info("dropping the bot's answer to %s: a person took over mid-turn", sender.key)
             # Written onto the record as it is NOW, not onto the copy this turn
             # has been holding. The first version saved the stale copy and was

@@ -25,6 +25,7 @@ from app.routers import internal_crm
 from app.routers.whatsapp_webhook import dispatch_message
 from app.services import crm_events, handover, llm, whatsapp
 from app.services.user_store import user_store
+from app.tenancy import resolve
 
 client = TestClient(app)
 
@@ -95,10 +96,16 @@ def _changes(queue) -> list[dict]:
     return [event for event in queue if event["type"] == "handover_changed"]
 
 
+def _state(conversations, identifier: str = PHONE) -> str | None:
+    """Who has the visitor's conversation, as its row in conftest's stand-in says (CHAT-TASK-032)."""
+    row = conversations.row(resolve.filing_channel().id, identifier)
+    return None if row is None else row.state
+
+
 # --- ended ----------------------------------------------------------------------
 
 
-def test_handing_back_a_held_conversation_ends_it_and_says_when(queue):
+def test_handing_back_a_held_conversation_ends_it_and_says_when(queue, conversations):
     _held()
     queue.clear()
 
@@ -109,8 +116,8 @@ def test_handing_back_a_held_conversation_ends_it_and_says_when(queue):
     assert body["result"] == "ended"
     assert body["handover"]["active"] is False
     assert body["handover"]["expires_at"] is None
-    profile = user_store.get(PHONE)
-    assert (profile.handover_since, profile.handover_active_at) == (0.0, 0.0)
+    row = conversations.row(resolve.filing_channel().id, PHONE)
+    assert (row.state, row.since, row.last_human_at, row.expires_at) == ("ai", None, None, None)
     (changed,) = _changes(queue)
     assert changed["handover"] == {"active": False, "expires_at": None}
     assert changed["occurred_at"] == body["handover"]["occurred_at"]
@@ -146,8 +153,8 @@ def test_after_handing_back_the_bot_answers_the_visitor_again(queue):
 
 
 def test_a_takeover_that_had_lapsed_is_still_ended_and_reported(queue):
-    """The contract ends whatever has `handover_since` set, lapsed or not, so
-    the CRM's stored state is put right either way."""
+    """The contract ends whatever is not with the AI, lapsed or not, so the
+    CRM's stored state is put right either way."""
     _held(idle_for=settings.handover_idle_seconds + 60)
     assert not handover.active(user_store.get(PHONE))
     queue.clear()
@@ -158,24 +165,24 @@ def test_a_takeover_that_had_lapsed_is_still_ended_and_reported(queue):
     assert len(_changes(queue)) == 1
 
 
-def test_a_visitor_known_only_by_bsuid_is_handed_back_by_it(queue):
+def test_a_visitor_known_only_by_bsuid_is_handed_back_by_it(queue, conversations):
     _held(BSUID)
     queue.clear()
     response = _post(_request(visitor={"phone": None, "bsuid": BSUID}))
     assert response.json()["result"] == "ended"
-    assert not user_store.get(BSUID).handover_since
+    assert _state(conversations, BSUID) == "ai"
 
 
-def test_both_keys_are_tried_when_the_number_has_no_takeover(queue):
+def test_both_keys_are_tried_when_the_number_has_no_takeover(queue, conversations):
     user_store.save(user_store.get_or_create(PHONE))
     _held(BSUID)
     queue.clear()
     response = _post(_request(visitor={"phone": PHONE, "bsuid": BSUID}))
     assert response.json()["result"] == "ended"
-    assert not user_store.get(BSUID).handover_since
+    assert _state(conversations, BSUID) == "ai"
 
 
-def test_two_records_both_held_are_both_ended_at_one_moment(queue):
+def test_two_records_both_held_are_both_ended_at_one_moment(queue, conversations):
     _held(PHONE)
     _held(BSUID)
     queue.clear()
@@ -184,8 +191,8 @@ def test_two_records_both_held_are_both_ended_at_one_moment(queue):
     changes = _changes(queue)
     assert len(changes) == 2
     assert {change["occurred_at"] for change in changes} == {response.json()["handover"]["occurred_at"]}
-    assert not user_store.get(PHONE).handover_since
-    assert not user_store.get(BSUID).handover_since
+    assert _state(conversations, PHONE) == "ai"
+    assert _state(conversations, BSUID) == "ai"
 
 
 # --- not active -----------------------------------------------------------------
@@ -271,12 +278,12 @@ def test_the_console_no_longer_holds_it_after_a_crm_hand_back(queue):
     assert reply.status_code == 409
 
 
-def test_with_the_events_switched_off_it_still_hands_back():
+def test_with_the_events_switched_off_it_still_hands_back(conversations):
     """No `queue` fixture: CRM_EVENTS_ENABLED stays false."""
     _held()
     response = _post()
     assert response.json()["result"] == "ended"
-    assert not user_store.get(PHONE).handover_since
+    assert _state(conversations) == "ai"
 
 
 def test_nothing_is_sent_to_the_visitor(configured, queue):
@@ -348,23 +355,40 @@ def test_a_visitor_store_that_cannot_be_read_is_503_not_nobody_held(flaky, queue
     assert handover.active(user_store.get(PHONE)), "still held, and the CRM was not told otherwise"
 
 
-def test_a_hand_back_whose_save_fails_is_503_and_can_be_retried(flaky, queue):
+def test_a_hand_back_whose_write_fails_is_503_and_can_be_retried(queue, conversations):
     _held()
     queue.clear()
-    flaky.fail_writes = True
+    conversations.fail_writes = True
 
     response = _post()
 
     assert response.status_code == 503
+    assert response.json() == {"result": "unavailable"}
     # Not "ended" by the back door either: the CRM stores whatever the queue
     # says, and a 503 beside an `active=false` event is two answers, the
     # second one false (round 2 of the cold review).
     assert _changes(queue) == []
-    _back_up(flaky)
-    assert handover.active(user_store.get(PHONE)), "the copy in Redis is still held"
+    conversations.fail_writes = False
+    assert handover.active(user_store.get(PHONE)), "the row is still held"
     retried = _post()
     assert retried.json()["result"] == "ended"
-    assert not user_store.get(PHONE).handover_since
+    assert _state(conversations) == "ai"
+
+
+def test_a_conversation_that_cannot_be_read_is_503_not_nobody_held(queue, conversations):
+    """The same as a visitor store that cannot be read: not knowing whether a
+    person has them is not "not active"."""
+    _held()
+    queue.clear()
+    conversations.fail_reads = True
+
+    response = _post()
+
+    assert response.status_code == 503
+    assert response.json() == {"result": "unavailable"}
+    assert queue == []
+    conversations.fail_reads = False
+    assert handover.active(user_store.get(PHONE))
 
 
 def test_with_redis_up_a_visitor_not_on_file_is_still_not_active(flaky, queue):
@@ -373,15 +397,15 @@ def test_with_redis_up_a_visitor_not_on_file_is_still_not_active(flaky, queue):
     assert response.json() == {"result": "not_active", "handover": None}
 
 
-def test_a_takeover_that_only_reached_memory_is_not_reported_to_the_crm(flaky, queue):
+def test_a_takeover_that_was_not_written_is_not_reported_to_the_crm(queue, conversations):
     """The same rule for every change, not just a hand-back: a takeover the
-    store could not write is gone again once Redis is read, so the CRM is not
-    told it began."""
+    database did not take is not there to be read, so the CRM is not told it
+    began."""
     profile = user_store.get_or_create(PHONE)
     user_store.save(profile)
-    flaky.fail_writes = True
+    conversations.fail_writes = True
 
-    handover.begin(user_store.get(PHONE))
+    assert handover.begin(user_store.get(PHONE)) is False
 
     assert _changes(queue) == []
 

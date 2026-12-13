@@ -29,9 +29,11 @@ from tests.test_crm_send import (  # noqa: F401
     REQUEST_ID,
     SECRET,
     UNDELIVERABLE,
+    _at,
     _meta,
     _meta_answers,
     _post as _post_text,
+    _row,
     _stored,
     audit_log,
     client,
@@ -182,10 +184,10 @@ def test_a_template_goes_to_meta_with_the_trimmed_values(redis, queue):
     }
 
 
-def test_the_answer_is_sends_with_the_rendered_body(redis, queue):
+def test_the_answer_is_sends_with_the_rendered_body(redis, queue, conversations):
     response = _sent()
 
-    taken = user_store.get(PHONE).handover_active_at
+    taken = _row(conversations).last_human_at.timestamp()
     assert response.json() == {
         "result": "sent",
         "wa_message_id": "wamid.SENT1",
@@ -326,7 +328,7 @@ def test_a_template_starts_a_takeover(redis, queue):
     assert response.json()["handover"]["occurred_at"] == changed["occurred_at"]
 
 
-def test_a_template_while_taken_over_renews_it(redis, queue):
+def test_a_template_while_taken_over_renews_it(redis, queue, conversations):
     base = time.time()
     profile = user_store.get_or_create(PHONE)
     with patch("app.services.handover.time.time", return_value=base):
@@ -334,9 +336,9 @@ def test_a_template_while_taken_over_renews_it(redis, queue):
     with patch("app.services.handover.time.time", return_value=base + 120):
         response = _sent()
 
-    after = user_store.get(PHONE)
-    assert after.handover_since == base, "a renewal is not a new takeover"
-    assert after.handover_active_at == base + 120
+    after = _row(conversations)
+    assert after.since == _at(base), "a renewal is not a new takeover"
+    assert after.last_human_at == _at(base + 120)
     assert response.json()["handover"]["expires_at"] == _expiry(base + 120)
 
 

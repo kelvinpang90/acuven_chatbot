@@ -24,6 +24,7 @@ from app.routers.whatsapp_webhook import _handle_incoming_message, dispatch_mess
 from app.services import crm_events, handover, llm, notify, transcribe, whatsapp, whatsapp_media
 from app.services.user_store import user_store
 from app.session_store import session_store
+from app.tenancy import resolve
 from app.tools import realestate
 
 client = TestClient(app)
@@ -346,23 +347,27 @@ def _expiry_after(moment: float) -> str:
     return crm_events.utc(moment + settings.handover_idle_seconds)
 
 
-def test_asking_for_a_person_starts_a_takeover_with_its_expiry(queue):
+def _taken_at(conversations) -> float:
+    """When the takeover began, as the conversation's row in conftest's stand-in has it (CHAT-TASK-032)."""
+    return conversations.row(resolve.filing_channel().id, PHONE).since.timestamp()
+
+
+def test_asking_for_a_person_starts_a_takeover_with_its_expiry(queue, conversations):
     _customer()
     with _meta(), patch.object(llm, "get_reply", return_value="(the bot should not answer)"):
         _handle_incoming_message(_text(HUMAN_PLEASE))
 
     (changed,) = _of(queue(), "handover_changed")
-    profile = user_store.get(PHONE)
-    assert changed["handover"] == {"active": True, "expires_at": _expiry_after(profile.handover_active_at)}
+    assert changed["handover"] == {"active": True, "expires_at": _expiry_after(_taken_at(conversations))}
     assert changed["visitor"]["phone"] == PHONE
 
 
-def test_the_console_taking_over_renewing_and_giving_back(queue, console_token):
+def test_the_console_taking_over_renewing_and_giving_back(queue, console_token, conversations):
     _customer()
     headers = {"X-Console-Token": TOKEN}
 
     client.post("/console/handover", json={"key_id": PHONE, "active": True}, headers=headers)
-    taken = user_store.get(PHONE).handover_active_at
+    taken = _taken_at(conversations)
     with patch.object(whatsapp_media, "send_message", side_effect=_meta_accepts), \
             patch("app.services.handover.time.time", return_value=taken + 120):
         client.post("/console/reply", json={"key_id": PHONE, "text": "hi"}, headers=headers)

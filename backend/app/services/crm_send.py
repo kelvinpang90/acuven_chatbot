@@ -49,6 +49,7 @@ import time
 
 from app.console import events
 from app.config import CrmTemplate
+from app.conversations.store import ConversationUnavailable
 from app.services import audit, crm_events, crm_templates, handover, whatsapp
 from app.services.user_store import user_store
 from app.tenancy import resolve
@@ -408,10 +409,12 @@ def hand_back(
     about the other. One moment for all of them, so the answer carries the same
     `occurred_at` as each `handover_changed` it queues.
 
-    "Held" is `handover_since` being set, lapsed or not -- the contract's own
-    test, and it puts the CRM's stored state right either way. Nothing is sent
-    to the visitor and nobody is filed: a visitor we do not know is simply not
-    held. Naturally idempotent; a second call finds nothing held.
+    "Held" is the conversation not being with the AI, lapsed or not
+    (`handover.held`) -- the contract's own test, and it puts the CRM's stored
+    state right either way. Nothing is sent to the visitor and nobody is filed:
+    a visitor we do not know is simply not held. Naturally idempotent; a second
+    call finds nothing held. A conversation that cannot be read is the offline
+    store's answer too.
 
     In a turn on the CRM inbox channel, as a send is: nothing goes to the
     visitor, but the `handover_changed` events do. Without exactly one such
@@ -435,10 +438,10 @@ def _hand_back(
     agent_name: str,
 ) -> tuple[int, dict]:
     """`hand_back`, in a turn on the CRM inbox channel."""
-    held = [
+    on_file = [
         profile
         for profile in (user_store.get(identifier) for identifier in (phone, bsuid) if identifier)
-        if profile is not None and profile.handover_since
+        if profile is not None
     ]
     who = _tail(phone) if phone else bsuid
     # Read while Redis is being skipped, "nothing held" only means "nothing in
@@ -449,6 +452,12 @@ def _hand_back(
     if user_store.offline():
         logger.error("crm handback %s: the visitor store is offline, so not answering for %s", request_id, who)
         return 503, {"result": "unavailable"}
+    # The same for a conversation that cannot be read: not knowing is not "not held".
+    try:
+        held = [profile for profile in on_file if handover.held(profile)]
+    except ConversationUnavailable as error:
+        logger.error("crm handback %s: cannot read the conversation of %s, so not answering (%s)", request_id, who, error)
+        return 503, {"result": "unavailable"}
     if not held:
         logger.info(
             "crm handback %s: %s was not held; asked by %s (%s)", request_id, who, agent_name, agent_id
@@ -457,18 +466,19 @@ def _hand_back(
 
     at = _now()
     # A list, not a generator in `all()`: every held record is released even
-    # if an earlier one did not reach Redis.
-    reached = [handover.release(profile, at) for profile in held]
-    # One that did not reach Redis ended in memory only: the copy in Redis is
-    # still held and comes back with it. Not ended, as far as anybody should be
-    # told -- and `handover` has not told the CRM either. A retry is harmless.
-    if not all(reached):
-        logger.error("crm handback %s: the hand-back of %s did not reach the visitor store", request_id, who)
+    # if an earlier one was not written.
+    released = [handover.release(profile, at) for profile in held]
+    # One that was not written is still held. Not ended, as far as anybody
+    # should be told -- and `handover` has not told the CRM either. A retry is
+    # harmless.
+    if any(state is None for state in released):
+        logger.error("crm handback %s: the hand-back of %s was not written", request_id, who)
         return 503, {"result": "unavailable"}
     logger.info("crm handback %s: %s handed back to the bot by %s (%s)", request_id, who, agent_name, agent_id)
+    # The state as the release committed it, not read again after the events went out.
     return 200, {
         "result": "ended",
-        "handover": {**handover.crm_state(held[0]), "occurred_at": crm_events.utc(at)},
+        "handover": {**released[0], "occurred_at": crm_events.utc(at)},
     }
 
 
@@ -489,21 +499,21 @@ def _record_for(phone: str, bsuid: str | None):
 def _take_over(profile, reason: str, request_id: str) -> dict | None:
     """Start or renew the takeover; what changed, for the response. None if it failed.
 
-    None too when the change reached memory only: `handover` did not queue an
-    event for it, and the answer must not tell the CRM what the event does not
-    -- one value from both, or none (contract R3; round 3 of task 42.1's cold
-    review). The contract's own word for this step failing is a null handover.
+    `hold`'s own answer, which is the value `handover_changed` was queued with,
+    so the CRM gets one value from both (contract R3). None when the database
+    did not take the change: `handover` did not queue an event for it, and the
+    answer must not tell the CRM what the event does not -- one value from both,
+    or none (round 3 of task 42.1's cold review). The contract's own word for
+    this step failing is a null handover.
     """
     try:
-        if not handover.hold(profile, reason=reason):
-            logger.error("crm send %s: sent, but the takeover reached memory only; not reporting it", request_id)
-            return None
-        # The moment the record carries is the one `handover_changed` was
-        # queued with, so the CRM gets one value from both (contract R3).
-        return {**handover.crm_state(profile), "occurred_at": crm_events.utc(profile.handover_active_at)}
+        taken = handover.hold(profile, reason=reason)
     except Exception:
         logger.exception("crm send %s: sent, but the takeover did not change", request_id)
         return None
+    if taken is None:
+        logger.error("crm send %s: sent, but the takeover was not written; not reporting it", request_id)
+    return taken
 
 
 def _file(
