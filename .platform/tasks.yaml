@@ -961,7 +961,7 @@ tasks:
       明确不碰：顾客消息的处理与白名单（018）；手机回音与顾客对话里的 #bot（CHAT-TASK-038）；其他调用方的 via 与状态变化的订阅（CHAT-TASK-021）；031 的规则；迁移与模型；user_store.py；运营命令；部署配置。
       本任务新写的日志都不写顾客号码、管理号码、消息编号（编号里含号码）与消息内容；handover.py 里 032 保留下来的日志照旧（所有调用方都一样，改它们不在本任务）。
       实现提示：回调测试沿用 test_webhook_allowlist.py 已有的造渠道与签名做法；接手状态用 032 在 conftest.py 里的替身；测试里的假号码用一看就是示例的值。动到真库的测试标 integration，只在 integration 跑。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-018
       - CHAT-TASK-032
