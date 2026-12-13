@@ -4,7 +4,9 @@ DESIGN.md section 3, history on disk, and section 13, CHAT-023: a change whose
 field is one of `coexistence.SYNC_FIELDS`, on an active channel in
 coexistence, is written by `coexistence.record` before anything of the call is
 queued, whoever the channel answers. A write that fails is a 500 with nothing
-queued, so Meta sends the whole call again.
+queued, so Meta sends the whole call again. An echo is never written down: it
+is handed to `echo.handle` on a channel in coexistence and to nothing on one
+that is not (CHAT-TASK-038, test_webhook_echo.py).
 
 Every call goes through the app, signed as Meta signs; the channels are of one
 Meta App and stand in for the database. Written under a temporary
@@ -239,15 +241,48 @@ def test_a_bad_signature_writes_nothing(channels, root, handled):
     assert _files(root) == []
 
 
-def test_another_field_is_not_written(channels, root, handled):
-    echoes = {
+def _echoes(phone_number_id: str) -> dict:
+    """A colleague's reply from the phone, one item of a callback entry's `changes`."""
+    return {
         "field": "smb_message_echoes",
-        "value": {"messaging_product": "whatsapp", "metadata": _metadata(QUIET.phone_number_id)},
+        "value": {
+            "messaging_product": "whatsapp",
+            "metadata": _metadata(phone_number_id),
+            "message_echoes": [
+                {
+                    "from": "60100000000",
+                    "to": PHONE,
+                    "id": "wamid.echo.1",
+                    "timestamp": "1760000200",
+                    "type": "text",
+                    "text": {"body": "陈先生，明天见"},
+                }
+            ],
+        },
     }
 
-    assert _post(echoes).status_code == 200
+
+def test_another_field_is_not_written(channels, root, handled):
+    with patch.object(whatsapp_webhook.echo, "handle") as handle:
+        assert _post(_echoes(OPEN.phone_number_id)).status_code == 200
 
     assert _files(root) == []
+    handle.assert_called_once()
+
+
+def test_a_channel_not_in_coexistence_does_not_handle_its_echoes(channels, root, handled, caplog):
+    caplog.set_level(logging.WARNING, logger=whatsapp_webhook.logger.name)
+
+    with patch.object(whatsapp_webhook.echo, "handle") as handle:
+        assert _post(_echoes(PLAIN.phone_number_id)).status_code == 200
+
+    handle.assert_not_called()
+    assert _files(root) == []
+    assert PLAIN.phone_number_id in caplog.text
+    assert "smb_message_echoes" in caplog.text
+    assert PHONE not in caplog.text
+    assert "wamid.echo.1" not in caplog.text
+    assert "陈先生" not in caplog.text
 
 
 # --- a write that fails

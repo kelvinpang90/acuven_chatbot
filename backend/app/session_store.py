@@ -132,6 +132,29 @@ class SessionStore:
         self._seen_message_ids[key] = time.time()
         return False
 
+    def forget_message(self, message_id: str) -> None:
+        """Take back `is_duplicate_message`'s mark, so the same id is handled again (CHAT-TASK-038).
+
+        For a message whose handling failed after it was marked: Meta sends it
+        again, and the retry must not be skipped as a repeat. Dropped from
+        memory and from Redis both, since the mark may be in either. A Redis
+        that fails here is raised after the memory is cleared: the mark is then
+        still in Redis, and the caller decides what that costs. While Redis is
+        being skipped only the memory is cleared, which is where a mark made
+        meanwhile went.
+        """
+        channel = resolve.filing_channel()
+        key = f"{SEEN_PREFIX}{settings.chatbot_env}:{channel.id}:{message_id}"
+        self._seen_message_ids.pop(key, None)
+        client = self._redis()
+        if client is None:
+            return
+        try:
+            client.delete(key)
+        except Exception:
+            self._go_offline("forgetting a message failed")
+            raise
+
     def mark_sent(self, channel: resolve.ResolvedChannel, message_id: str) -> None:
         """Remember that we sent `message_id` on `channel`."""
         key = f"{SENT_PREFIX}{settings.chatbot_env}:{channel.id}:{message_id}"
