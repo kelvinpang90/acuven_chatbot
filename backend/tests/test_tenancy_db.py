@@ -21,16 +21,21 @@ from app.tenancy import db
 from app.tenancy.models import INSTANCES, Base
 from tests.test_migrations import (
     AUDIT_TABLES,
+    LATER,
     MOMENT,
     VERSION_TABLE,
+    account_row,
     bot_row,
     channel_row,
     conversation_row,
     empty,
     insert,
+    login_attempt_row,
     meta_app_row,
     migrate,
+    notice_row,
     raw,
+    session_row,
     tenant_row,
 )
 
@@ -51,10 +56,16 @@ REFUSED = [
     ("bot", "status", "closed"),
     ("customer_conversation", "state", "closed"),
     ("customer_conversation", "via", "email"),
+    ("workbench_account", "role", "admin"),
+    ("workbench_account", "presence", "busy"),
+    ("workbench_login_attempt", "outcome", "expired"),
+    ("workbench_notice", "kind", "group_deleted"),
 ]
-# The two CHECKs across columns of customer_conversation, tested on their own below.
+# The CHECKs across columns, tested on their own below.
 AI_NO_ROUND = "ck_customer_conversation_ai_no_round"
 ROUND_TIMES = "ck_customer_conversation_round_times"
+STAFF_EXPIRY = "ck_workbench_account_platform_staff_expires_at"
+SESSION_TIMES = "ck_workbench_session_expires_after_created"
 # A conversation in a round: what keeps a refused `state` or `via` clear of the two above.
 IN_A_ROUND = {"state": "requested", "via": "customer", "since": MOMENT, "expires_at": MOMENT}
 
@@ -157,7 +168,7 @@ def test_every_check_is_named_after_its_table():
 def test_every_check_is_exercised_below():
     exercised = {f"ck_{table}_{column}" for table, column, _ in REFUSED}
     exercised |= {"ck_chatbot_instance_singleton", "ck_chatbot_instance_env"}
-    exercised |= {AI_NO_ROUND, ROUND_TIMES}
+    exercised |= {AI_NO_ROUND, ROUND_TIMES, STAFF_EXPIRY, SESSION_TIMES}
     assert set(_checks()) == exercised
 
 
@@ -235,11 +246,15 @@ def test_a_value_outside_a_check_is_refused(migrated, table, column, value):
         tenant = insert(conn, "tenant", tenant_row("acuven"))
         app = insert(conn, "meta_app", meta_app_row())
         channel = insert(conn, "channel", channel_row(tenant, app, "333"))
+        account = insert(conn, "workbench_account", account_row(tenant, "alice"))
         rows = {
             "tenant": tenant_row("other"),
             "channel": channel_row(tenant, app, "111"),
             "bot": bot_row(tenant),
             "customer_conversation": conversation_row(tenant, channel, **IN_A_ROUND),
+            "workbench_account": account_row(tenant, "bob"),
+            "workbench_login_attempt": login_attempt_row(),
+            "workbench_notice": notice_row(tenant, account),
         }
         # What keeps a second row clear of the first one's unique key.
         second = {
@@ -247,6 +262,9 @@ def test_a_value_outside_a_check_is_refused(migrated, table, column, value):
             "channel": {"phone_number_id": "222"},
             "bot": {"bot_key": "food"},
             "customer_conversation": {"customer_ref": "60100000002"},
+            "workbench_account": {"username": "carol"},
+            "workbench_login_attempt": {},
+            "workbench_notice": {},
         }
         # The row with a value the CHECK allows goes in, so the refusal below
         # is the CHECK's and nothing else's.
@@ -298,6 +316,48 @@ def test_a_round_has_a_start_and_an_end(migrated):
 
     assert error.args[0] == ER_CHECK_CONSTRAINT_VIOLATED
     assert ROUND_TIMES in str(error)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("allowed", "refused"),
+    [
+        # Acuven staff's account without an expiry.
+        ({"platform_staff": True, "expires_at": LATER}, {"platform_staff": True, "expires_at": None}),
+        # A colleague's account with one.
+        ({"platform_staff": False, "expires_at": None}, {"platform_staff": False, "expires_at": LATER}),
+    ],
+    ids=["staff-without-expiry", "colleague-with-expiry"],
+)
+def test_only_acuven_staff_accounts_expire_and_they_always_do(migrated, allowed, refused):
+    conn = raw(migrated)
+    try:
+        tenant = insert(conn, "tenant", tenant_row("acuven"))
+        insert(conn, "workbench_account", account_row(tenant, "alice", **allowed))
+        error = _refused(conn, "workbench_account", account_row(tenant, "bob", **refused))
+    finally:
+        conn.close()
+
+    assert error.args[0] == ER_CHECK_CONSTRAINT_VIOLATED
+    assert STAFF_EXPIRY in str(error)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("expires_at", [MOMENT, "2026-12-06 09:59:59.999"], ids=["at-start", "before-start"])
+def test_a_session_ends_after_it_begins(migrated, expires_at):
+    conn = raw(migrated)
+    try:
+        tenant = insert(conn, "tenant", tenant_row("acuven"))
+        account = insert(conn, "workbench_account", account_row(tenant))
+        insert(conn, "workbench_session", session_row(tenant, account, "a" * 64))
+        error = _refused(
+            conn, "workbench_session", session_row(tenant, account, "b" * 64, expires_at=expires_at)
+        )
+    finally:
+        conn.close()
+
+    assert error.args[0] == ER_CHECK_CONSTRAINT_VIOLATED
+    assert SESSION_TIMES in str(error)
 
 
 @pytest.mark.integration
