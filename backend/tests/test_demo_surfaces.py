@@ -108,6 +108,12 @@ def _hold(channel, phone=PHONE):
         handover.begin(user_store.get(phone), reason="taken over in the test")
 
 
+def _held_on(channel, phone=PHONE):
+    """Whether a person has the customer's conversation on `channel`, where its row is (CHAT-TASK-032)."""
+    with resolve.serving(channel):
+        return handover.active(user_store.get(phone))
+
+
 # --- the web chat
 
 
@@ -364,7 +370,7 @@ def test_the_handover_switch_looks_for_the_channel_once_for_the_switch_and_the_l
 
     assert response.status_code == 200
     assert [row["key_id"] for row in response.json()["customers"]] == [PHONE]
-    assert handover.active(_on(DEMO))
+    assert _held_on(DEMO)
     assert demo.call_count == 1
 
 
@@ -374,8 +380,8 @@ def test_the_handover_switch_gives_back_on_the_industry_demo_channel(demo):
     with resolve.serving(None):
         assert _switch(active=False).json()["customers"] == []
 
-    assert not handover.active(_on(DEMO))
-    assert handover.active(_on(OTHER))
+    assert not _held_on(DEMO)
+    assert _held_on(OTHER)
 
 
 def test_a_console_reply_is_read_and_sent_on_the_industry_demo_channel(demo):

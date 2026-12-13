@@ -6,11 +6,18 @@ and the customer never sees the join -- which is why nothing here sends the
 customer an announcement on the way in or out. The only message they get is the
 one a person wrote.
 
-Where the flag lives is the one decision worth reading twice. The plan put it in
-`session_store`, and it is on the customer's record instead: `session_store` is
-this process's own memory, and a redeploy mid-demo would drop the flag and set
-the bot talking over whoever was mid-sentence on the second screen. The record is
-in Redis and survives that.
+Where the state lives is the one decision worth reading twice. It rode on the
+customer's record in Redis (`handover_since`, `handover_active_at`) until
+CHAT-TASK-032; it is now the conversation's row in `customer_conversation`, one
+row per customer on a channel, read and written through `app.conversations`
+(DESIGN_WORKBENCH.md D-1). The row is found by the record's `key_id` on the
+turn's channel, `resolve.filing_channel`. The two fields on the record are no
+longer written or read here: they are left for the command that moves them into
+the table (CHAT-TASK-033).
+
+The database is a hard dependency from here on. A row that cannot be read is
+read as a person holding the conversation, and the bot does not answer that
+message -- better silent than talking over a colleague (D-1).
 
 The demo number is a pure Cloud API number with no WhatsApp Business App behind
 it, so -- unlike the company's own service line -- there is no phone anybody can
@@ -21,12 +28,21 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from datetime import datetime
+from functools import partial
 
 from app.config import settings
 from app.console import events
+from app.conversations import rules, store
+from app.conversations.rules import Handover
+from app.conversations.store import ConversationUnavailable
 from app.services import crm_events
 from app.services.language import Localized
-from app.services.user_store import user_store
+from app.services.user_store import MAX_ENUMERATED, user_store
+from app.tenancy import resolve
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +50,13 @@ logger = logging.getLogger(__name__)
 # is: the room sees the line appear the moment the bot goes quiet, which is the
 # half of scene 3 that happens on the big screen rather than on the phone.
 HANDOVER_TOOL = "handover"
+
+# Who started a round, as the row records it. `begin` is the customer's way in,
+# and also the tool's and the console's until CHAT-021 has each caller name its
+# own; `touch` is the console's reply, `hold` the CRM's.
+VIA_CUSTOMER = "customer"
+VIA_CONSOLE = "console"
+VIA_CRM = "crm"
 
 # How long a takeover survives without the person doing anything.
 #
@@ -55,8 +78,9 @@ HANDOVER_TOOL = "handover"
 #
 # The number itself lives in `settings.handover_idle_seconds` (env
 # HANDOVER_IDLE_SECONDS) so the VPS can change it with a restart rather than a
-# deploy. Read at each call rather than bound to a module constant, so a test
-# can move it without reloading this module.
+# deploy. The expiry it gives is worked out when a round starts or a colleague
+# acts, and written on the row (DESIGN_WORKBENCH.md 7.3): a new value applies
+# from the next takeover or the next action, not to the ones already running.
 
 # What the customer is told when they ask for a person, in the language they
 # asked in (task 38.1: "找人工客服" used to get all three) -- and the only line
@@ -68,44 +92,102 @@ HANDED_OVER_MESSAGE = Localized(
     ms="Baik, saya sambungkan anda kepada rakan sekerja saya, sekejap ya.",
 )
 
+# The record objects `begin` was given in the inbound message being handled;
+# None outside one. See `turn`.
+_begun: ContextVar[list | None] = ContextVar("handover_begun", default=None)
+
+
+@contextmanager
+def turn() -> Iterator[None]:
+    """Run the block as one inbound message's turn, remembering what it hands over itself.
+
+    The webhook re-reads the conversation after the model answers, to drop an
+    answer a person took over from meanwhile. With the state in one row, the
+    copy it re-reads and the copy it held read the same thing, so the row
+    cannot say whether this turn's own `request_human_help` started the round
+    -- the record object can: the tool is given the very object the turn
+    holds, and the console reads its own. What was set before is back on the
+    way out, so a turn inside a turn keeps its own.
+    """
+    token = _begun.set([])
+    try:
+        yield
+    finally:
+        _begun.reset(token)
+
+
+def begun_this_turn(profile) -> bool:
+    """Whether `begin` succeeded on this very record object in the turn in progress."""
+    begun = _begun.get()
+    return profile is not None and begun is not None and any(entry is profile for entry in begun)
+
+
+def _remember_begun(profile) -> None:
+    begun = _begun.get()
+    if begun is not None:
+        begun.append(profile)
+
+
+def _now() -> float:
+    """Unix seconds now: every moment written here is read from this one clock."""
+    return time.time()
+
+
+def _local(seconds: float) -> datetime:
+    """Unix seconds as the table keeps a moment: the container's local time, no timezone."""
+    return datetime.fromtimestamp(seconds)
+
+
+def _seconds(moment: datetime) -> float:
+    """A moment off the row, back in Unix seconds."""
+    return moment.timestamp()
+
+
+def _row(profile) -> Handover | None:
+    """The conversation's row on the turn's channel, or None when it has none. Raises ConversationUnavailable."""
+    return store.get(resolve.filing_channel(), profile.key_id)
+
+
+def _change(profile, rule, at: float) -> tuple[Handover, Handover]:
+    """`rule` applied to the conversation's locked row as of `at`. Raises ConversationUnavailable."""
+    return store.change(resolve.filing_channel(), profile.key_id, rule, _local(at))
+
+
+def _started(before: Handover, after: Handover) -> bool:
+    return after.round_no != before.round_no
+
 
 def begin(profile, reason: str = "") -> bool:
-    """Take this conversation off the bot. False if there is nobody on file.
-
-    Takes the caller's own record object rather than a key, and that is not a
-    convenience. The router is holding a copy of this customer for the length of
-    the turn and saves it when the turn ends; a version of this that re-read the
-    record, set the flag on that second copy and saved it would have the router
-    write the first copy back over the top a moment later -- the flag gone, the
-    bot answering, and nothing in any log to say why. Caught by
-    `test_asking_for_a_person_hands_it_over_and_says_so_once` before it ever ran
-    on a phone. Setting it on the object the caller already has is what makes the
-    two writes agree.
+    """Take this conversation off the bot. False if there is nobody on file, or
+    if the database did not take it.
 
     Already in a person's hands is not an error and not a second event: a
-    customer who asks twice while waiting has not asked for anything new.
-    A takeover that has lapsed is not in anybody's hands, though, even with
-    `handover_since` still on the record (see `active`): asking again starts a
-    new one. Task 40.0 -- the old check read the stale field and did nothing.
+    customer who asks twice while waiting has not asked for anything new. A
+    takeover that has lapsed is not in anybody's hands, though, even before
+    anything has ended it: asking again starts a new one. Task 40.0.
+
+    True is remembered against this record object for the turn in progress
+    (see `turn`).
     """
     if profile is None:
         logger.warning("asked to hand over a customer who is not on file")
         return False
-    if active(profile):
-        return True
-    _start(profile, reason)
+    rule = partial(rules.request, via=VIA_CUSTOMER, idle_seconds=settings.handover_idle_seconds)
+    try:
+        before, after = _change(profile, rule, _now())
+    except ConversationUnavailable as error:
+        logger.error("handover of %s not started, the conversation was not written: %s", profile.key_id, error)
+        return False
+    _remember_begun(profile)
+    if _started(before, after):
+        _announce_start(profile, after, _seconds(after.since), reason)
     return True
 
 
-def _start(profile, reason: str) -> bool:
-    """Take it over. Returns whether that reached the store (see `hold`)."""
+def _announce_start(profile, row: Handover, at: float, reason: str) -> None:
+    """Tell the CRM, the console and the log that a round began, as `row` has it."""
     key_id = profile.key_id
-    now = time.time()
-    profile.handover_since = now
-    # Taking it over is itself the first sign of life.
-    profile.handover_active_at = now
-    stored = user_store.save(profile)
-    _tell_crm(profile, now, stored)
+    _tell_crm(profile, at, row)
     events.emit(
         type=events.TOOL_START,
         tool=HANDOVER_TOOL,
@@ -116,31 +198,35 @@ def _start(profile, reason: str) -> bool:
         key_id=key_id,
     )
     logger.info("handover started for %s: %s", key_id, reason or "(no reason given)")
-    return stored
 
 
 def end(profile) -> bool:
-    """Give it back to the bot. False if it never left. See `begin` for why this
-    takes the record rather than a key.
+    """Give it back to the bot. False if nobody held it, or if the database did not take it.
 
-    The customer is told nothing. They were never told a robot had them in the
-    first place, and "the machine is back now" is the one sentence that would
-    turn a seamless handover into a visible one.
+    Held is the row not being with the AI, lapsed or not. The customer is told
+    nothing. They were never told a robot had them in the first place, and
+    "the machine is back now" is the one sentence that would turn a seamless
+    handover into a visible one.
     """
-    if profile is None or not profile.handover_since:
+    if profile is None:
         return False
-    _finish(profile, time.time())
+    at = _now()
+    try:
+        before, after = _change(profile, rules.end, at)
+    except ConversationUnavailable as error:
+        logger.error("handover of %s not ended, the conversation was not written: %s", profile.key_id, error)
+        return False
+    if not rules.held(before):
+        return False
+    _announce_end(profile, before, after, at)
     return True
 
 
-def _finish(profile, now: float) -> bool:
-    """Give it back as of `now`. Returns whether that reached the store."""
+def _announce_end(profile, before: Handover, after: Handover, at: float) -> None:
+    """Tell the CRM, the console and the log that the round `before` ended at `at`."""
     key_id = profile.key_id
-    held_for = max(0, int(now - profile.handover_since))
-    profile.handover_since = 0.0
-    profile.handover_active_at = 0.0
-    stored = user_store.save(profile)
-    _tell_crm(profile, now, stored)
+    held_for = max(0, int(at - _seconds(before.since))) if before.since is not None else 0
+    _tell_crm(profile, at, after)
     events.emit(
         type=events.TOOL_END,
         tool=HANDOVER_TOOL,
@@ -151,130 +237,178 @@ def _finish(profile, now: float) -> bool:
         key_id=key_id,
     )
     logger.info("handover ended for %s after %ss", key_id, held_for)
-    return stored
 
 
-def touch(profile) -> None:
+def touch(profile) -> bool:
     """Record that the person holding this conversation is still here.
 
-    Called when they send something, and by nothing else. The clock this feeds
-    is the answer to "is anybody still reading?", and only their own actions are
-    evidence of that -- see `settings.handover_idle_seconds`.
+    Called when they send something from the console, and by nothing else. The
+    clock this feeds is the answer to "is anybody still reading?", and only
+    their own actions are evidence of that -- see `settings.handover_idle_seconds`.
+
+    Only a round in progress is renewed, and that is decided on the row as it
+    is locked, not on an earlier read: a takeover that lapsed or was handed back
+    in between is not taken over again by a reply that was meant for the old
+    one. True if it was renewed; False if there was nothing to renew or the
+    database did not take it.
     """
-    if profile is None or not profile.handover_since:
-        return
-    _renew(profile)
+    if profile is None:
+        return False
+    idle_seconds = settings.handover_idle_seconds
+    renewed = [False]
+
+    def renew_in_progress(row: Handover, now: datetime) -> Handover:
+        # Set on every call: a transaction run again after a deadlock calls it again.
+        renewed[0] = rules.in_progress(row, now)
+        return rules.act(row, now, VIA_CONSOLE, idle_seconds) if renewed[0] else row
+
+    try:
+        _, after = _change(profile, renew_in_progress, _now())
+    except ConversationUnavailable as error:
+        logger.error("handover of %s not renewed, the conversation was not written: %s", profile.key_id, error)
+        return False
+    if not renewed[0]:
+        return False
+    # Told even when the rule left the row as it was: a renewal, as each always was.
+    _tell_crm(profile, _seconds(after.last_human_at), after)
+    return True
 
 
-def _renew(profile) -> bool:
-    profile.handover_active_at = time.time()
-    stored = user_store.save(profile)
-    _tell_crm(profile, profile.handover_active_at, stored)
-    return stored
-
-
-def hold(profile, reason: str = "") -> bool:
+def hold(profile, reason: str = "") -> dict | None:
     """Start a takeover, or renew the one in progress, for a person replying
     from outside the console -- the CRM (task 41.3).
 
-    `begin` alone would not do: on a conversation already in a person's hands it
-    returns without touching anything, and a reply has to push the expiry out.
-    Returns whether the change reached the store everyone reads. A caller that
-    reports the takeover to another system must not report one that did not:
-    it lives in this process's memory for thirty seconds and is then read back
-    from Redis as it was (task 42.1, round 3 of its cold review).
+    Returns the takeover as the CRM is told it, `crm_state` plus `occurred_at`
+    (the row's `last_human_at`), worked out from the row as it was committed --
+    the very value `handover_changed` was queued with, so the answer and the
+    event agree (contract R3). None when the database did not take it: then no
+    event was queued either, and the answer must not report one.
     """
-    return _renew(profile) if active(profile) else _start(profile, reason)
+    if profile is None:
+        return None
+    rule = partial(rules.act, via=VIA_CRM, idle_seconds=settings.handover_idle_seconds)
+    try:
+        before, after = _change(profile, rule, _now())
+    except ConversationUnavailable as error:
+        logger.error("handover of %s not held, the conversation was not written: %s", profile.key_id, error)
+        return None
+    occurred_at = _seconds(after.last_human_at)
+    if _started(before, after):
+        _announce_start(profile, after, occurred_at, reason)
+    else:
+        _tell_crm(profile, occurred_at, after)
+    return {**_crm_state(after), "occurred_at": crm_events.utc(occurred_at)}
 
 
-def release(profile, at: float) -> bool:
+def release(profile, at: float) -> dict | None:
     """Give a held conversation back as of `at`, for the CRM's hand-back.
 
-    `at` is the caller's: the record keeps nothing once it is cleared, and the
-    hand-back answers with the same moment the event carries (task 42.1).
-    Returns whether that reached the store, as `hold` does.
+    `at` is the caller's: the hand-back answers with the same moment the event
+    carries (task 42.1). Not checked first -- the caller has -- so it always
+    ends as of `at` and always tells the CRM, even when someone else ended it
+    a moment before. Returns `crm_state` as the committed row has it, or None
+    when the database did not take it.
     """
-    return _finish(profile, at)
+    try:
+        before, after = _change(profile, rules.end, at)
+    except ConversationUnavailable as error:
+        logger.error("handover of %s not released, the conversation was not written: %s", profile.key_id, error)
+        return None
+    _announce_end(profile, before, after, at)
+    return _crm_state(after)
 
 
 def crm_state(profile) -> dict:
-    """This customer's takeover as the CRM is told it: `active` and `expires_at`."""
-    if profile.handover_since:
-        expires_at = crm_events.utc(profile.handover_active_at + settings.handover_idle_seconds)
-        return {"active": True, "expires_at": expires_at}
+    """This customer's takeover as the CRM is told it: `active` and `expires_at`.
+
+    Read off the row. Raises ConversationUnavailable when it cannot be read.
+    """
+    return _crm_state(_row(profile))
+
+
+def _crm_state(row: Handover | None) -> dict:
+    """`row` as the CRM is told it: held, lapsed or not, and the expiry on the row."""
+    if rules.held(row):
+        return {"active": True, "expires_at": crm_events.utc(_seconds(row.expires_at))}
     return {"active": False, "expires_at": None}
 
 
-def _tell_crm(profile, at: float, stored: bool) -> None:
+def _tell_crm(profile, at: float, row: Handover) -> None:
     """Queue this customer's takeover state for the CRM (task 40.2).
 
     Called where the state really changes -- a takeover starting, being renewed,
-    ending -- and nowhere else. A takeover that lapses is not pushed: nothing
-    runs at that moment (see `active`), and the contract has the CRM read
-    `expires_at` rather than wait to be told.
+    ending -- and nowhere else, and only once the database has committed it: a
+    change that did not land is not told. A takeover that lapses is not pushed
+    from here: the contract has the CRM read `expires_at` rather than wait to be
+    told.
 
-    `at` is the moment of the change, the one already written on the record.
-    Letting the queue read its own clock instead was a second reading that
-    could land in the next second -- and a CRM send answers with this moment
-    and the event must carry the same one (task 41.3, contract section 5).
-
-    Only what reached Redis is told: `stored` is `user_store.save`'s answer for
-    this very write. A save that fell back lands in memory alone; the copy in
-    Redis is unchanged and is what everyone reads again thirty seconds later.
-    Telling the CRM about the memory copy -- "handed back", say, for a visitor
-    Redis still holds -- leaves it showing a state the bot will not be in, with
-    no error anywhere to retry. The event queue has its own Redis client, so it
-    can succeed where the save failed. Found by round 2 of task 42.1's cold
-    review; round 3 had it asked of this write rather than of `offline()`,
-    which another thread's failure can flip after a write that did land.
+    `at` is the moment of the change, the one written on the row. Letting the
+    queue read its own clock instead was a second reading that could land in
+    the next second -- and a CRM send answers with this moment and the event
+    must carry the same one (task 41.3, contract section 5). `row` is the row
+    as committed, so the state told is the state stored.
     """
-    if not stored:
-        logger.error(
-            "crm events: %s's takeover changed in memory only, Redis is offline; not telling the CRM",
-            profile.key_id,
-        )
-        return
     crm_events.enqueue(
-        "handover_changed", crm_events.visitor_for(profile), occurred_at=at, handover=crm_state(profile)
+        "handover_changed", crm_events.visitor_for(profile), occurred_at=at, handover=_crm_state(row)
     )
+
+
+def held(profile) -> bool:
+    """Whether the conversation is not with the AI, lapsed or not: what the CRM's hand-back checks.
+
+    False for nobody on file, without reading. Raises ConversationUnavailable
+    when the row cannot be read.
+    """
+    if profile is None:
+        return False
+    return rules.held(_row(profile))
 
 
 def active(profile) -> bool:
     """Whether this customer's conversation is in a person's hands right now.
 
-    Lapsed takeovers read as false rather than being cleaned up here: this is
-    asked on the hot path of every inbound message, and a read that writes is a
-    read that can fail. The row is dropped from the console's list by `waiting`
-    and the fields are cleared the next time anything saves the record.
+    Lapsed takeovers read as false rather than being ended here: this is asked
+    on the hot path of every inbound message, and a read that writes is a read
+    that can fail. A row that cannot be read is true, and said in the log: the
+    bot stays silent rather than answer over a colleague (D-1).
     """
-    if profile is None or not profile.handover_since:
+    if profile is None:
         return False
-    # Records written before the idle clock existed have no activity stamp; the
-    # moment they were taken over is the best thing to measure from, which is
-    # exactly what the previous version did for everybody.
-    since = profile.handover_active_at or profile.handover_since
-    return (time.time() - since) < settings.handover_idle_seconds
+    try:
+        row = _row(profile)
+    except ConversationUnavailable as error:
+        logger.error("cannot tell whether %s is in a person's hands, so the bot stays quiet: %s", profile.key_id, error)
+        return True
+    return rules.in_progress(row, _local(_now()))
 
 
 def waiting() -> list[dict]:
-    """Everyone a person has taken over, for the console to show and answer.
+    """Everyone a person has taken over on the turn's channel, for the console to show and answer.
 
-    Read off the store rather than kept as a second list beside it: two places
+    Read off the table rather than kept as a second list beside it: two places
     holding the same truth is how a customer ends up on a screen that says the
-    bot is silent while the bot is answering them.
+    bot is silent while the bot is answering them. At most
+    `user_store.MAX_ENUMERATED`; the name, number and bot from each customer's
+    record, and the key alone for one no longer on file. A table that cannot be
+    read is an empty list and a line in the log, not an error on the console.
     """
+    try:
+        rows = store.in_progress(resolve.filing_channel(), _local(_now()), MAX_ENUMERATED)
+    except ConversationUnavailable as error:
+        logger.error("cannot list the conversations in a person's hands: %s", error)
+        return []
     held = []
-    for profile in user_store.everyone():
-        if active(profile):
-            held.append(
-                {
-                    "key_id": profile.key_id,
-                    "display_name": profile.display_name,
-                    "phone": profile.phone,
-                    "bot_id": profile.bot_id,
-                    "since": profile.handover_since,
-                }
-            )
+    for key_id, row in rows:
+        profile = user_store.get(key_id)
+        held.append(
+            {
+                "key_id": key_id,
+                "display_name": profile.display_name if profile else None,
+                "phone": profile.phone if profile else None,
+                "bot_id": profile.bot_id if profile else None,
+                "since": _seconds(row.since),
+            }
+        )
     # Newest first. Ascending put the console's default -- `held[0]` -- on the
     # oldest one, which is whichever conversation somebody forgot to hand back
     # last week: every line the owner typed in front of the room would have gone

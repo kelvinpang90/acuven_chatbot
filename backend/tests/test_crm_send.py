@@ -15,6 +15,7 @@ import hashlib
 import hmac
 import json
 import time
+from datetime import datetime
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -469,13 +470,24 @@ def _expiry(moment: float) -> str:
     return crm_events.utc(moment + settings.handover_idle_seconds)
 
 
-def test_a_first_reply_to_a_visitor_never_seen_files_them_and_takes_over(redis, queue):
+def _row(conversations, key: str = PHONE):
+    """The visitor's conversation row, as conftest's stand-in holds it (CHAT-TASK-032)."""
+    return conversations.row(resolve.filing_channel().id, key)
+
+
+def _at(seconds: float) -> datetime:
+    """Unix seconds as the row keeps a moment: local time, cut to the millisecond."""
+    moment = datetime.fromtimestamp(seconds)
+    return moment.replace(microsecond=moment.microsecond // 1000 * 1000)
+
+
+def test_a_first_reply_to_a_visitor_never_seen_files_them_and_takes_over(redis, queue, conversations):
     response = _sent()
 
     profile = user_store.get(PHONE)
     assert profile is not None and profile.phone == PHONE
     assert handover.active(profile)
-    taken = profile.handover_active_at
+    taken = _row(conversations).last_human_at.timestamp()
     assert response.json() == {
         "result": "sent",
         "wa_message_id": "wamid.SENT1",
@@ -496,7 +508,7 @@ def test_the_response_and_the_event_carry_the_same_moment_even_across_a_second(r
     assert changed["handover"]["active"] is True
 
 
-def test_a_reply_while_already_taken_over_renews_it(redis, queue):
+def test_a_reply_while_already_taken_over_renews_it(redis, queue, conversations):
     # Near the real clock: patching `handover.time.time` moves `time.time` for
     # everyone, and a record saved a year ago has expired from the store.
     base = time.time()
@@ -506,15 +518,15 @@ def test_a_reply_while_already_taken_over_renews_it(redis, queue):
     with patch("app.services.handover.time.time", return_value=base + 120):
         response = _sent()
 
-    after = user_store.get(PHONE)
-    assert after.handover_since == base, "a renewal is not a new takeover"
-    assert after.handover_active_at == base + 120
+    after = _row(conversations)
+    assert after.since == _at(base), "a renewal is not a new takeover"
+    assert after.last_human_at == _at(base + 120)
     assert response.json()["handover"] == {
         "active": True, "expires_at": _expiry(base + 120), "occurred_at": crm_events.utc(base + 120),
     }
 
 
-def test_a_reply_after_a_takeover_lapsed_starts_a_new_one(redis, queue):
+def test_a_reply_after_a_takeover_lapsed_starts_a_new_one(redis, queue, conversations):
     base = time.time() - settings.handover_idle_seconds - 60
     profile = user_store.get_or_create(PHONE)
     with patch("app.services.handover.time.time", return_value=base):
@@ -522,9 +534,9 @@ def test_a_reply_after_a_takeover_lapsed_starts_a_new_one(redis, queue):
     later = time.time()
     with patch("app.services.handover.time.time", return_value=later):
         _sent()
-    after = user_store.get(PHONE)
-    assert after.handover_since == later
-    assert after.handover_active_at == later
+    after = _row(conversations)
+    assert after.since == _at(later)
+    assert after.last_human_at == _at(later)
 
 
 def test_a_visitor_filed_under_their_bsuid_is_found_by_it(redis, queue):
@@ -601,15 +613,16 @@ def test_the_console_shows_who_replied(redis, queue):
     assert spans[0].key_id == PHONE
 
 
-def test_a_duplicate_queues_nothing_and_touches_nothing(redis, queue):
+def test_a_duplicate_queues_nothing_and_touches_nothing(redis, queue, conversations):
     _sent()
     before = user_store.get(PHONE)
+    held = _row(conversations)
     queued = len(queue())
-    with patch("app.services.handover.time.time", return_value=before.handover_active_at + 60):
+    with patch("app.services.handover.time.time", return_value=held.last_human_at.timestamp() + 60):
         _sent()
     after = user_store.get(PHONE)
     assert len(queue()) == queued
-    assert after.handover_active_at == before.handover_active_at
+    assert _row(conversations).last_human_at == held.last_human_at
     assert len(after.history) == len(before.history)
 
 
@@ -669,42 +682,14 @@ def test_the_console_sees_a_crm_takeover_and_can_answer_in_it(redis, queue):
     assert reply.status_code == 200
 
 
-# --- a takeover that reaches memory only (task 42.1, round 3 of its cold review) --
+# --- a takeover the database did not take (task 42.1, round 3 of its cold review;
+# the conversation's row since CHAT-TASK-032) -------------------------------------
 
 
-class _WriteFailingStore:
-    """A Redis for `user_store` whose writes fail and whose reads work."""
-
-    def __init__(self):
-        self.data = {}
-        self.fail_writes = False
-
-    def get(self, key):
-        return self.data.get(key)
-
-    def set(self, key, value, ex=None):
-        if self.fail_writes:
-            raise ConnectionError("redis is down")
-        self.data[key] = value
-
-    def delete(self, key):
-        self.data.pop(key, None)
-
-
-@pytest.fixture
-def store_redis():
-    fake = _WriteFailingStore()
-    user_store.reset()
-    with patch.object(user_store, "_url", "redis://stand-in:6379/16"), \
-            patch.object(user_store, "_client_factory", lambda url: fake):
-        yield fake
-    user_store.reset()
-
-
-def test_a_takeover_that_reached_memory_only_is_not_reported_in_the_answer(redis, queue, store_redis):
+def test_a_takeover_that_was_not_written_is_not_reported_in_the_answer(redis, queue, conversations):
     """Neither channel tells the CRM about it: no `handover_changed`, and no
     `handover` in the answer -- one value from both, or none (R3)."""
-    store_redis.fail_writes = True
+    conversations.fail_writes = True
 
     response = _sent()
 
@@ -713,10 +698,10 @@ def test_a_takeover_that_reached_memory_only_is_not_reported_in_the_answer(redis
     assert [event["type"] for event in queue()] == ["agent_reply"]
 
 
-def test_a_renewal_that_reached_memory_only_is_not_reported_in_the_answer(redis, queue, store_redis):
+def test_a_renewal_that_was_not_written_is_not_reported_in_the_answer(redis, queue, conversations):
     user_store.save(user_store.get_or_create(PHONE))
     handover.begin(user_store.get(PHONE))
-    store_redis.fail_writes = True
+    conversations.fail_writes = True
     queued = len(queue())
 
     response = _sent()

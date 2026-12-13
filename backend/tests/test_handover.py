@@ -5,8 +5,15 @@ cope?". What these guard is the state machine and the one property the acceptanc
 criterion is written in terms of -- the customer never sees the join. So there is
 no announcement on the way back, and while a person holds the conversation the
 bot sends nothing at all, not even an apology.
+
+Since CHAT-TASK-032 the state is the conversation's row in `customer_conversation`;
+the unit tests read and age it in conftest's in-memory stand-in (`conversations`),
+and the ones marked integration at the end run against a real MySQL.
 """
+import logging
 import time
+from dataclasses import replace
+from datetime import datetime, timedelta
 from unittest.mock import patch
 
 import pytest
@@ -16,17 +23,32 @@ from app.bots import registry
 from app.bots.registry import get_bot
 from app.config import Settings, settings
 from app.console import events
+from app.conversations import store as conversation_store
 from app.main import app
 from app.routers.whatsapp_webhook import _asked_for_a_person, dispatch_message
 from app.services import audit, crm_events, handover, llm, notify
+from app.tenancy import resolve
 from app.tools import human, local
 from app.services.user_store import user_store
 from app.session_store import session_store
+from tests.test_audit_tenant_migration import _tenant_with_channels
+from tests.test_migrations import empty, migrate
 
 client = TestClient(app)
 
 PHONE = "60123456789"
 TOKEN = "console-token-for-tests"
+
+
+def _row(conversations, phone: str = PHONE):
+    """The conversation's row on the turn's channel, as the stand-in holds it."""
+    return conversations.row(resolve.filing_channel().id, phone)
+
+
+def _at(seconds: float) -> datetime:
+    """Unix seconds as the row keeps a moment: local time, cut to the millisecond."""
+    moment = datetime.fromtimestamp(seconds)
+    return moment.replace(microsecond=moment.microsecond // 1000 * 1000)
 
 
 @pytest.fixture
@@ -79,16 +101,16 @@ def test_taking_it_over_and_giving_it_back():
     assert handover.active(user_store.get(PHONE)) is False
 
 
-def test_taking_over_twice_is_not_a_second_takeover():
+def test_taking_over_twice_is_not_a_second_takeover(conversations):
     """A customer who asks again while waiting has not asked for anything new,
     and the console would otherwise show the clock restarting."""
     _customer()
     _take_over(PHONE)
-    first = user_store.get(PHONE).handover_since
+    first = _row(conversations)
 
-    _take_over(PHONE)
+    assert _take_over(PHONE) is True
 
-    assert user_store.get(PHONE).handover_since == first
+    assert _row(conversations) == first
 
 
 def test_giving_back_something_nobody_took_changes_nothing():
@@ -104,13 +126,14 @@ def test_a_stranger_cannot_be_handed_over():
 
 
 def test_it_survives_the_process_that_started_it():
-    """The reason this lives on the record and not in `session_store`, which is
-    where the plan put it: a redeploy mid-demo would drop the flag and set the
-    bot talking over whoever was mid-sentence on the second screen."""
+    """The reason this was never kept in `session_store`, which is where the
+    plan put it: a redeploy mid-demo would drop the flag and set the bot talking
+    over whoever was mid-sentence on the second screen. It is the conversation's
+    row in the database now, not anything on the record."""
     _customer()
     _take_over(PHONE)
 
-    # Everything this process was holding, gone. The record is not.
+    # Every record this process was holding, gone and read back.
     stored = user_store._memory.copy()
     user_store.reset()
     user_store._memory.update(stored)
@@ -127,7 +150,8 @@ def test_the_console_is_told_who_is_being_held_and_since_when():
     waiting = handover.waiting()
     assert [row["key_id"] for row in waiting] == [PHONE]
     assert waiting[0]["display_name"] == "Kelvin Peng"
-    assert waiting[0]["since"] >= before
+    # The row keeps the millisecond, not the rest.
+    assert waiting[0]["since"] >= before - 0.001
 
 
 def test_the_room_sees_it_happen_and_sees_it_end():
@@ -343,9 +367,9 @@ def test_the_reason_reaches_the_colleague_picking_it_up():
 
 
 def test_the_flag_lands_on_the_record_the_router_is_about_to_save():
-    """The bug this shape exists to prevent: the tool runs mid-turn while the
-    router holds the record, and the router saves it when the turn ends. A flag
-    set on any other copy is one that copy is about to overwrite."""
+    """The bug this shape was built to prevent: the tool runs mid-turn while the
+    router holds the record, and the router saves it when the turn ends. With
+    the state on the conversation's row, that save cannot undo it either."""
     profile = _customer("60129998012")
 
     with local.serving(get_bot("retail"), profile):
@@ -722,14 +746,22 @@ def test_a_message_that_arrived_while_the_model_thought_is_not_erased():
     assert "Sorry, I'm not sure." not in said
 
 
-def _idle_for(phone: str, seconds: float) -> None:
-    """Age the takeover so the person has been quiet for `seconds`."""
-    profile = user_store.get(phone)
-    profile.handover_active_at = time.time() - seconds
-    user_store.save(profile)
+def _idle_for(conversations, phone: str, seconds: float) -> None:
+    """Age the takeover so the person has been quiet for `seconds`: every moment
+    on its row moved back by the same amount, the expiry with them -- and cut to
+    the millisecond, as DATETIME(3) would keep them, or the next write would."""
+    key = (resolve.filing_channel().id, phone)
+    row = conversations.rows[key]
+    shift = (row.last_human_at or row.since) - (datetime.now() - timedelta(seconds=seconds))
+    conversations.rows[key] = conversation_store._stored(replace(
+        row,
+        since=row.since - shift,
+        last_human_at=row.last_human_at - shift if row.last_human_at else None,
+        expires_at=row.expires_at - shift,
+    ))
 
 
-def test_a_takeover_nobody_is_attending_lapses_on_its_own():
+def test_a_takeover_nobody_is_attending_lapses_on_its_own(conversations):
     """A1, the root the review pressed on in the confrontation pass: both
     round-one findings trace back to a flag with no ceiling, and the mitigation
     recorded for it -- the console banner -- is visible only to somebody with a
@@ -738,23 +770,23 @@ def test_a_takeover_nobody_is_attending_lapses_on_its_own():
     _customer(phone)
     _take_over(phone)
 
-    _idle_for(phone, settings.handover_idle_seconds + 60)
+    _idle_for(conversations, phone, settings.handover_idle_seconds + 60)
 
     assert handover.active(user_store.get(phone)) is False
     assert [row["key_id"] for row in handover.waiting()] == []
 
 
-def test_a_takeover_somebody_is_still_working_holds():
+def test_a_takeover_somebody_is_still_working_holds(conversations):
     phone = "60129998034"
     _customer(phone)
     _take_over(phone)
 
-    _idle_for(phone, settings.handover_idle_seconds - 600)
+    _idle_for(conversations, phone, settings.handover_idle_seconds - 600)
 
     assert handover.active(user_store.get(phone)) is True
 
 
-def test_a_colleague_who_keeps_replying_never_runs_out_of_time(_console_token):
+def test_a_colleague_who_keeps_replying_never_runs_out_of_time(_console_token, conversations):
     """The reason the clock is idle-based rather than absolute. A ceiling on the
     whole takeover would drop a colleague mid-sentence at two hours and one
     minute, and the customer would watch the bot take over the conversation they
@@ -763,7 +795,7 @@ def test_a_colleague_who_keeps_replying_never_runs_out_of_time(_console_token):
     _customer(phone)
     _take_over(phone)
     # Nearly out of time, in the way somebody who stepped away for coffee is.
-    _idle_for(phone, settings.handover_idle_seconds - 60)
+    _idle_for(conversations, phone, settings.handover_idle_seconds - 60)
 
     with patch.object(notify, "send_now"):
         response = client.post(
@@ -774,19 +806,21 @@ def test_a_colleague_who_keeps_replying_never_runs_out_of_time(_console_token):
 
     assert response.status_code == 200
     # Back to zero: not "an hour and fifty-nine minutes used up".
-    fresh = user_store.get(phone)
-    assert time.time() - fresh.handover_active_at < 5
-    assert handover.active(fresh) is True
+    fresh = _row(conversations, phone)
+    assert time.time() - fresh.last_human_at.timestamp() < 5
+    assert fresh.expires_at == fresh.last_human_at + timedelta(seconds=settings.handover_idle_seconds)
+    assert fresh.state == "human"
+    assert handover.active(user_store.get(phone)) is True
 
 
-def test_once_it_has_lapsed_the_console_has_to_take_it_over_again(_console_token):
+def test_once_it_has_lapsed_the_console_has_to_take_it_over_again(_console_token, conversations):
     """The bot is answering this conversation again. Somebody typing into it
     from the console would be the second voice all over again, so the reply is
     refused rather than quietly delivered beside the bot's."""
     phone = "60129998038"
     _customer(phone)
     _take_over(phone)
-    _idle_for(phone, settings.handover_idle_seconds + 60)
+    _idle_for(conversations, phone, settings.handover_idle_seconds + 60)
 
     with patch.object(notify, "send_now") as sent:
         response = client.post(
@@ -799,15 +833,15 @@ def test_once_it_has_lapsed_the_console_has_to_take_it_over_again(_console_token
     sent.assert_not_called()
 
 
-def test_asking_for_a_person_again_after_it_lapsed_gets_one():
-    """Task 40.0. A lapsed takeover still carries its `handover_since`, and
+def test_asking_for_a_person_again_after_it_lapsed_gets_one(conversations):
+    """Task 40.0. A lapsed takeover nobody has ended is still on the row, and
     `begin` used to read that as "already in a person's hands" and do nothing:
     the customer was told a colleague was coming and the bot answered the very
     next message."""
     phone = "60129998044"
     _customer(phone)
     _take_over(phone)
-    _idle_for(phone, settings.handover_idle_seconds + 60)
+    _idle_for(conversations, phone, settings.handover_idle_seconds + 60)
 
     with patch.object(llm, "get_reply", return_value="(the bot should not answer)") as get_reply:
         sent = dispatch_message(_said(phone, "can I speak to a human please", seq=44))
@@ -819,13 +853,13 @@ def test_asking_for_a_person_again_after_it_lapsed_gets_one():
     get_reply.assert_not_called()
 
 
-def test_once_it_has_lapsed_the_console_can_take_it_over_again(_console_token):
+def test_once_it_has_lapsed_the_console_can_take_it_over_again(_console_token, conversations):
     """The other half of the test above: "has to take it over again" is only
     fair if taking it over again works."""
     phone = "60129998045"
     _customer(phone)
     _take_over(phone)
-    _idle_for(phone, settings.handover_idle_seconds + 60)
+    _idle_for(conversations, phone, settings.handover_idle_seconds + 60)
 
     taken = client.post(
         "/console/handover",
@@ -844,122 +878,106 @@ def test_once_it_has_lapsed_the_console_can_take_it_over_again(_console_token):
     assert response.status_code == 200
 
 
-def test_asking_again_before_it_lapses_still_changes_nothing():
+def test_asking_again_before_it_lapses_still_changes_nothing(conversations):
     """The fix for the two tests above must not turn a customer who asks twice
     into a second takeover -- including late in the idle window, where a fresh
     one would quietly hand the person a whole new idle window."""
     phone = "60129998046"
     _customer(phone)
     _take_over(phone)
-    _idle_for(phone, settings.handover_idle_seconds - 60)
-    before = user_store.get(phone)
+    _idle_for(conversations, phone, settings.handover_idle_seconds - 60)
+    before = _row(conversations, phone)
 
     _take_over(phone)
 
-    after = user_store.get(phone)
-    assert after.handover_since == before.handover_since
-    assert after.handover_active_at == before.handover_active_at
+    after = _row(conversations, phone)
+    assert after == before
+    assert (after.since, after.last_human_at, after.expires_at) == (
+        before.since, before.last_human_at, before.expires_at
+    )
 
 
-def test_a_customer_typing_into_the_silence_does_not_keep_it_alive():
+def test_a_customer_typing_into_the_silence_does_not_keep_it_alive(conversations):
     """Only the person's own actions count. Somebody still writing to a
     conversation nobody is reading is the failure this ceiling exists for, not
     evidence against it."""
     phone = "60129998036"
     _customer(phone)
     _take_over(phone)
-    _idle_for(phone, settings.handover_idle_seconds - 30)
+    _idle_for(conversations, phone, settings.handover_idle_seconds - 30)
 
     with patch.object(llm, "get_reply", return_value="(the bot should not answer)"):
         dispatch_message(_said(phone, "hello? anyone there?", seq=36))
 
-    _idle_for(phone, settings.handover_idle_seconds + 60)
+    _idle_for(conversations, phone, settings.handover_idle_seconds + 60)
     assert handover.active(user_store.get(phone)) is False
 
 
-def test_a_record_from_before_the_idle_clock_still_expires():
-    """Written while the ceiling measured from the takeover itself. There is no
-    activity stamp on it, and the moment it began is the honest thing to measure
-    from -- which is exactly what the previous version did for everybody."""
-    phone = "60129998037"
-    _customer(phone)
-    _take_over(phone)
-
-    old = user_store.get(phone)
-    old.handover_active_at = 0.0
-    old.handover_since = time.time() - settings.handover_idle_seconds - 60
-    user_store.save(old)
-
-    assert handover.active(user_store.get(phone)) is False
-
-
-def test_a_fresh_takeover_already_counts_as_a_sign_of_life():
-    """Taking it over is itself the person doing something. Without the stamp the
-    clock would lean on the compatibility fallback for every new takeover, which
-    would make that fallback load-bearing instead of what it is."""
+def test_a_fresh_takeover_already_counts_as_a_sign_of_life(conversations):
+    """Taking it over is itself the person doing something: the idle time is
+    counted from the moment it began, and the expiry is on the row from then."""
     phone = "60129998039"
     _customer(phone)
 
     _take_over(phone)
 
-    fresh = user_store.get(phone)
-    assert time.time() - fresh.handover_active_at < 5
+    fresh = _row(conversations, phone)
+    assert time.time() - fresh.since.timestamp() < 5
+    assert fresh.expires_at == fresh.since + timedelta(seconds=settings.handover_idle_seconds)
 
 
-def test_a_record_from_before_the_idle_clock_is_still_held_if_it_is_recent():
-    """The other half of the fallback, and the half that matters: a takeover
-    written by the previous build has no activity stamp, and reading that as
-    "idle since 1970" would hand every one of them back to the bot at once."""
-    phone = "60129998040"
-    _customer(phone)
-    _take_over(phone)
-
-    old = user_store.get(phone)
-    old.handover_active_at = 0.0
-    old.handover_since = time.time() - 60
-    user_store.save(old)
-
-    assert handover.active(user_store.get(phone)) is True
-
-
-def test_handing_back_leaves_nothing_behind_on_the_record():
-    """Both fields, not just the one `active` happens to read first. Stale data
-    left on a record is how the next bug gets built."""
+def test_handing_back_leaves_nothing_behind_on_the_row(conversations):
+    """Every column of the round, not just the one `active` happens to read
+    first. Stale data left on a row is how the next bug gets built."""
     phone = "60129998041"
     _customer(phone)
     _take_over(phone)
 
     _give_back(phone)
 
-    fresh = user_store.get(phone)
-    assert fresh.handover_since == 0.0
-    assert fresh.handover_active_at == 0.0
+    fresh = _row(conversations, phone)
+    assert fresh.state == "ai"
+    assert (fresh.via, fresh.since, fresh.last_human_at, fresh.expires_at, fresh.hold) == (
+        None, None, None, None, False
+    )
 
 
-def test_touching_a_conversation_the_bot_still_has_stamps_nothing():
+def test_touching_a_conversation_the_bot_still_has_stamps_nothing(conversations):
     """`touch` says "the person holding this is still here". There is no person
     holding this one."""
     phone = "60129998042"
     _customer(phone)
 
-    handover.touch(user_store.get(phone))
+    assert handover.touch(user_store.get(phone)) is False
 
-    assert user_store.get(phone).handover_active_at == 0.0
+    row = _row(conversations, phone)
+    assert row is None or (row.state, row.last_human_at) == ("ai", None)
 
 
-def test_the_idle_ceiling_can_be_changed_without_a_deploy():
+def test_a_new_idle_ceiling_applies_from_the_next_takeover_or_action(conversations):
     """A judgement about how a room behaves, not a technical constant -- and one
     you want to be able to turn down to a minute while rehearsing, or up when a
-    service desk leaves conversations open over lunch."""
+    service desk leaves conversations open over lunch. The expiry is written on
+    the row when a takeover starts or a colleague acts (DESIGN_WORKBENCH.md 7.3),
+    so a new value applies from the next of those, not to a takeover running."""
     phone = "60129998043"
     _customer(phone)
-    _take_over(phone)
-    _idle_for(phone, 90)
+    with patch.object(settings, "handover_idle_seconds", 600):
+        _take_over(phone)
+    _idle_for(conversations, phone, 90)
 
     with patch.object(settings, "handover_idle_seconds", 60):
-        assert handover.active(user_store.get(phone)) is False
-    with patch.object(settings, "handover_idle_seconds", 600):
+        # Ninety seconds quiet, and still the 600 it was given when it began.
         assert handover.active(user_store.get(phone)) is True
+        # A colleague's next action counts the new time from itself.
+        assert handover.touch(user_store.get(phone)) is True
+        renewed = _row(conversations, phone)
+        assert renewed.expires_at == renewed.last_human_at + timedelta(seconds=60)
+        # And a takeover begun now is given it from the start.
+        _customer("60129998047")
+        _take_over("60129998047")
+        fresh = _row(conversations, "60129998047")
+        assert fresh.expires_at == fresh.since + timedelta(seconds=60)
 
 
 # -- the default ceiling is a day (task 42.2) ------------------------------------
@@ -979,32 +997,314 @@ def test_the_default_ceiling_is_24_hours():
     assert DEFAULT_IDLE == A_DAY
 
 
-def test_with_the_default_a_takeover_holds_for_just_under_a_day():
+def test_with_the_default_a_takeover_holds_for_just_under_a_day(conversations):
     phone = "60129998090"
     _customer(phone)
-    _take_over(phone)
     with patch.object(settings, "handover_idle_seconds", DEFAULT_IDLE):
-        _idle_for(phone, A_DAY - 60)
+        _take_over(phone)
+        _idle_for(conversations, phone, A_DAY - 60)
         assert handover.active(user_store.get(phone)) is True
 
 
 def test_with_the_default_a_takeover_lapses_at_exactly_a_day():
     """`<`, so the 24th hour itself is lapsed -- the CRM's reply window closes
-    at exactly 24 hours too (contract section 14, item 2)."""
+    at exactly 24 hours too (contract section 14, item 2). Asked for a person
+    and nobody came: back with the bot a day later."""
     phone = "60129998091"
+    profile = _customer(phone)
+    with patch.object(settings, "handover_idle_seconds", DEFAULT_IDLE):
+        with patch("app.services.handover.time.time", return_value=1_000_000.0):
+            assert handover.begin(profile) is True
+        with patch("app.services.handover.time.time", return_value=1_000_000.0 + A_DAY - 1):
+            assert handover.active(profile) is True
+        with patch("app.services.handover.time.time", return_value=1_000_000.0 + A_DAY):
+            assert handover.active(profile) is False
+
+
+def test_with_the_default_the_crm_is_told_a_day_from_the_last_reply(conversations):
+    _customer("60129998092")
+    with patch.object(settings, "handover_idle_seconds", DEFAULT_IDLE):
+        _take_over("60129998092")
+    taken = _row(conversations, "60129998092").since.timestamp()
+
+    state = handover.crm_state(user_store.get("60129998092"))
+
+    assert state == {"active": True, "expires_at": crm_events.utc(taken + A_DAY)}
+
+
+# -- the conversation's row: what is read, what is written (CHAT-TASK-032) -------
+
+
+def test_a_conversation_that_cannot_be_read_is_not_answered(conversations, caplog):
+    """D-1: better silent than talking over a colleague the bot cannot see."""
+    phone = "60129998060"
+    _customer(phone)
+    conversations.fail_reads = True
+
+    with patch.object(llm, "get_reply", return_value="(the bot should not answer)") as get_reply, \
+            caplog.at_level(logging.ERROR, logger="app.services.handover"):
+        sent = dispatch_message(_said(phone, "how much are they?", seq=60))
+
+    assert sent == []
+    get_reply.assert_not_called()
+    assert any(record.levelname == "ERROR" for record in caplog.records)
+
+
+def test_nobody_on_file_is_neither_active_nor_held_and_nothing_is_read(conversations):
+    conversations.fail_reads = True
+
+    assert handover.active(None) is False
+    assert handover.held(None) is False
+
+
+def test_held_and_crm_state_say_when_the_row_cannot_be_read(conversations):
+    """Only `active` and `waiting` swallow a failed read; these two have callers
+    that must not mistake "cannot tell" for "not held"."""
+    profile = _customer("60129998061")
+    conversations.fail_reads = True
+
+    with pytest.raises(conversation_store.ConversationUnavailable):
+        handover.held(profile)
+    with pytest.raises(conversation_store.ConversationUnavailable):
+        handover.crm_state(profile)
+
+
+def test_the_console_list_is_empty_rather_than_an_error_when_the_table_cannot_be_read(conversations):
+    _customer("60129998062")
+    _take_over("60129998062")
+    conversations.fail_reads = True
+
+    assert handover.waiting() == []
+
+
+def test_the_console_list_names_a_customer_no_longer_on_file_by_key(conversations):
+    _customer("60129998063")
+    _take_over("60129998063")
+    user_store.reset()
+
+    assert handover.waiting() == [
+        {
+            "key_id": "60129998063",
+            "display_name": None,
+            "phone": None,
+            "bot_id": None,
+            "since": _row(conversations, "60129998063").since.timestamp(),
+        }
+    ]
+
+
+def test_a_change_the_database_did_not_take_is_told_to_nobody(conversations):
+    phone = "60129998064"
     _customer(phone)
     _take_over(phone)
-    with patch.object(settings, "handover_idle_seconds", DEFAULT_IDLE), \
-            patch("app.services.handover.time.time", return_value=1_000_000.0 + A_DAY):
-        profile = user_store.get(phone)
-        profile.handover_active_at = 1_000_000.0
-        assert handover.active(profile) is False
+    before = _row(conversations, phone)
+    _customer("60129998065")
+    conversations.fail_writes = True
+
+    with patch.object(crm_events, "enqueue") as told:
+        assert handover.begin(user_store.get("60129998065")) is False
+        assert handover.touch(user_store.get(phone)) is False
+        assert handover.end(user_store.get(phone)) is False
+        assert handover.hold(user_store.get(phone)) is None
+        assert handover.release(user_store.get(phone), time.time()) is None
+
+    told.assert_not_called()
+    assert _row(conversations, phone) == before
+    assert _row(conversations, "60129998065") is None
 
 
-def test_with_the_default_the_crm_is_told_a_day_from_the_last_reply():
-    profile = _customer("60129998092")
-    _take_over("60129998092")
-    profile = user_store.get("60129998092")
-    with patch.object(settings, "handover_idle_seconds", DEFAULT_IDLE):
-        state = handover.crm_state(profile)
-    assert state == {"active": True, "expires_at": crm_events.utc(profile.handover_active_at + A_DAY)}
+def test_a_reply_does_not_take_over_again_what_was_handed_back(conversations):
+    """`touch` decides on the row it has locked: a reply meant for a takeover
+    that has just been given back is not a new one."""
+    phone = "60129998066"
+    _customer(phone)
+    _take_over(phone)
+    _give_back(phone)
+
+    with patch.object(crm_events, "enqueue") as told:
+        assert handover.touch(user_store.get(phone)) is False
+
+    told.assert_not_called()
+    assert _row(conversations, phone).state == "ai"
+    assert handover.active(user_store.get(phone)) is False
+
+
+def test_a_reply_does_not_take_over_again_what_lapsed(conversations):
+    phone = "60129998067"
+    _customer(phone)
+    _take_over(phone)
+    _idle_for(conversations, phone, settings.handover_idle_seconds + 60)
+    lapsed = _row(conversations, phone)
+
+    assert handover.touch(user_store.get(phone)) is False
+
+    assert _row(conversations, phone) == lapsed
+    assert handover.active(user_store.get(phone)) is False
+
+
+def test_only_the_record_object_this_turn_handed_over_counts_as_its_own():
+    """What the mid-turn check asks: `request_human_help` is given the object
+    the turn holds; the console, the CRM and the seed have objects of their own,
+    and outside a turn nothing is remembered at all."""
+    phone = "60129998068"
+    held_by_the_turn = _customer(phone)
+
+    assert handover.begin(held_by_the_turn) is True
+    assert handover.begun_this_turn(held_by_the_turn) is False
+    _give_back(phone)
+
+    with handover.turn():
+        assert handover.begin(held_by_the_turn) is True
+        assert handover.begun_this_turn(held_by_the_turn) is True
+        assert handover.begun_this_turn(user_store.get(phone)) is False
+        with handover.turn():
+            assert handover.begun_this_turn(held_by_the_turn) is False
+        assert handover.begun_this_turn(held_by_the_turn) is True
+    assert handover.begun_this_turn(held_by_the_turn) is False
+
+
+def test_a_begin_the_database_did_not_take_is_not_this_turns_own(conversations):
+    phone = "60129998069"
+    held_by_the_turn = _customer(phone)
+    conversations.fail_writes = True
+
+    with handover.turn():
+        assert handover.begin(held_by_the_turn) is False
+        assert handover.begun_this_turn(held_by_the_turn) is False
+
+
+def test_the_row_is_the_turns_channels():
+    """Found on the channel the turn serves, and outside a turn on none, as the
+    record itself is (`resolve.filing_channel`)."""
+    profile = _customer("60129998070")
+    with resolve.serving(None), pytest.raises(resolve.ChannelUnavailable):
+        handover.active(profile)
+
+
+# -- against a real MySQL (CHAT-TASK-032) -----------------------------------------
+#
+# The same rules on the real store: an empty database migrated to head, one
+# tenant with one channel, and `handover`'s clock in the test's hands rather
+# than `time.time` moved for everyone.
+
+DATABASE_PHONE = "60100000001"
+
+
+@pytest.fixture
+def on_a_database(mysql_url, monkeypatch):
+    """A turn on a channel of a freshly migrated database; yields `handover`'s clock to set."""
+    empty(mysql_url)
+    migrate(monkeypatch, mysql_url, "demo")
+    tenant, [channel_id] = _tenant_with_channels(mysql_url, "first-example", "100000000000001")
+    channel = resolve.ResolvedChannel(
+        id=channel_id,
+        phone_number_id="100000000000001",
+        status="active",
+        tenant_id=tenant,
+        tenant_slug="first-example",
+        tenant_status="active",
+        app_id="1000000001",
+        business_token="not-a-real-token",
+        app_secret="not-a-real-secret",
+    )
+    clock = [float(int(time.time()))]
+    with patch.object(settings, "mysql_url", mysql_url), \
+            patch.object(settings, "handover_idle_seconds", A_DAY), \
+            patch.object(handover, "_now", lambda: clock[0]), \
+            resolve.serving(channel):
+        yield clock
+
+
+def _stored(phone: str = DATABASE_PHONE):
+    return conversation_store.get(resolve.filing_channel(), phone)
+
+
+@pytest.mark.integration
+def test_on_the_database_asking_for_a_person_silences_the_bot_and_a_quiet_day_gives_it_back(on_a_database):
+    clock = on_a_database
+    profile = _customer(DATABASE_PHONE)
+
+    assert handover.begin(profile, reason="wants a person") is True
+
+    row = _stored()
+    assert (row.state, row.via, row.since, row.round_no) == ("requested", "customer", _at(clock[0]), 1)
+    assert row.expires_at == _at(clock[0]) + timedelta(seconds=A_DAY)
+    clock[0] += A_DAY - 1
+    assert handover.active(profile) is True
+    clock[0] += 1
+    assert handover.active(profile) is False
+    # Lapsed, not yet ended: the CRM's hand-back still counts it as held.
+    assert handover.held(profile) is True
+
+
+@pytest.mark.integration
+def test_on_the_database_a_colleagues_reply_renews_the_day(on_a_database):
+    clock = on_a_database
+    profile = _customer(DATABASE_PHONE)
+    handover.begin(profile)
+    clock[0] += A_DAY - 60
+
+    assert handover.touch(profile) is True
+
+    row = _stored()
+    assert (row.state, row.last_human_at) == ("human", _at(clock[0]))
+    assert row.expires_at == _at(clock[0]) + timedelta(seconds=A_DAY)
+    clock[0] += A_DAY - 60
+    assert handover.active(profile) is True
+
+
+@pytest.mark.integration
+def test_on_the_database_a_reply_does_not_take_over_again_what_ended_or_lapsed(on_a_database):
+    clock = on_a_database
+    profile = _customer(DATABASE_PHONE)
+    handover.begin(profile)
+    assert handover.end(profile) is True
+
+    assert handover.touch(profile) is False
+    assert _stored().state == "ai"
+
+    handover.begin(profile)
+    lapsed_at = clock[0] + A_DAY + 1
+    clock[0] = lapsed_at
+    before = _stored()
+
+    assert handover.touch(profile) is False
+    assert _stored() == before
+    assert handover.active(profile) is False
+
+
+@pytest.mark.integration
+def test_on_the_database_a_crm_hold_and_release_answer_with_the_committed_row(on_a_database):
+    clock = on_a_database
+    profile = _customer(DATABASE_PHONE)
+
+    taken = handover.hold(profile, reason="replied from the CRM")
+
+    assert taken == {
+        "active": True,
+        "expires_at": crm_events.utc(clock[0] + A_DAY),
+        "occurred_at": crm_events.utc(clock[0]),
+    }
+    assert _stored().via == "crm"
+    assert handover.release(profile, clock[0] + 60) == {"active": False, "expires_at": None}
+    assert _stored().state == "ai"
+
+
+@pytest.mark.integration
+def test_on_an_unreachable_database_the_bot_does_not_answer():
+    channel = resolve.ResolvedChannel(
+        id=1,
+        phone_number_id="100000000000001",
+        status="active",
+        tenant_id=1,
+        tenant_slug="first-example",
+        tenant_status="active",
+        app_id="1000000001",
+        business_token="not-a-real-token",
+        app_secret="not-a-real-secret",
+    )
+    with patch.object(settings, "mysql_url", "mysql://app:pw@127.0.0.1:1/chatbot"), resolve.serving(channel):
+        profile = _customer(DATABASE_PHONE)
+        assert handover.active(profile) is True
+        assert handover.waiting() == []
+        assert handover.begin(profile) is False
