@@ -1059,7 +1059,7 @@ tasks:
       有意接受的风险（与 aichat 相同，不按回音时间排序）：一条回音处理失败、在它重投之前同事又发了 #bot 交还，重投到达时会把对话再接手一次、把那句话写进历史；24 小时后到期，或再发一次 #bot。
       明确不碰：同步字段的处理（023 的行为，只在它的测试文件里改掉「回音不处理」的断言）；管理号码的指令（019）；031 的规则；对话表结构；CRM 事件的格式；发送；部署配置。
       实现提示：回调测试沿用 test_webhook_coexistence.py（023 新建）的造渠道与签名做法；接手状态用 032 在 conftest.py 里的替身；测试里的假号码用一看就是示例的值。动到真库的测试标 integration，只在 integration 跑。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-021
       - CHAT-TASK-023
