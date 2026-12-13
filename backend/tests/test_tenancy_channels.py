@@ -213,6 +213,18 @@ def test_a_configuration_that_is_not_a_botconfig_is_refused(config, says):
         service.check_bot_config(config)
 
 
+def test_a_bots_tools_are_checked_against_the_instances_catalogue():
+    demo_only = _config(tools=["erp_get_inventory", "request_human_help"])
+
+    assert service.check_bot_tools(demo_only, "demo") == service.check_bot_config(demo_only)
+    assert service.check_bot_tools(_config(tools=["request_human_help"]), "production")[0] == "retail"
+    with pytest.raises(service.Refused, match="production instance does not have: erp_get_inventory") as refused:
+        service.check_bot_tools(demo_only, "production")
+    assert "Known tools: request_human_help." in str(refused.value)
+    with pytest.raises(service.Refused, match="BotConfig"):
+        service.check_bot_tools({"id": "retail"}, "demo")
+
+
 def test_a_channel_says_how_it_chooses_its_bot():
     assert service.check_bot_choice("single", "retail") == ("single", "retail")
     assert service.check_bot_choice("menu", None) == ("menu", None)
@@ -466,7 +478,7 @@ def test_a_bot_is_imported_active_and_recorded_with_every_column_it_wrote(engine
 @pytest.mark.integration
 def test_importing_again_replaces_the_configuration_whole_and_keeps_the_status(engine, migrated):
     ids = _world(migrated, bots=())
-    _run(engine, service.import_bot, actor=ACTOR, slug="acuven", config=_config(tools=["check_stock"]))
+    _run(engine, service.import_bot, actor=ACTOR, slug="acuven", config=_config(tools=["erp_get_inventory"]))
     _execute(migrated, "UPDATE bot SET status = 'disabled'")
     [before] = _bots(migrated)
 
@@ -531,6 +543,74 @@ def test_a_refused_import_writes_nothing(engine, migrated, arguments, error):
         _run(engine, service.import_bot, actor=ACTOR, **arguments)
 
     assert _everything(migrated) == before
+
+
+@pytest.mark.integration
+def test_a_new_bot_declaring_a_tool_the_instance_does_not_have_is_refused_and_nothing_written(engine, migrated):
+    _world(migrated, bots=())
+    before = _everything(migrated)
+
+    config = _config(tools=["erp_get_inventory", "check_stock"])
+
+    with pytest.raises(service.Refused, match="demo instance does not have: check_stock") as refused:
+        _run(engine, service.import_bot, actor=ACTOR, slug="acuven", config=config)
+
+    # check_tools' own message: the unknown name, and the known ones.
+    known = str(refused.value).split("Known tools:")[1]
+    assert "erp_get_inventory" in known and "check_stock" not in known
+    assert _everything(migrated) == before
+
+
+@pytest.mark.integration
+def test_replacing_a_bots_configuration_with_an_unknown_tool_is_refused_and_it_stays_as_it_was(engine, migrated):
+    _world(migrated, bots=())
+    _run(engine, service.import_bot, actor=ACTOR, slug="acuven", config=_config(tools=["erp_get_inventory"]))
+    before = _everything(migrated)
+
+    with pytest.raises(service.Refused, match="check_stock"):
+        _run(engine, service.import_bot, actor=ACTOR, slug="acuven", config=_config(tools=["check_stock"]))
+
+    assert _everything(migrated) == before
+    assert before["bot"][0]["config"]["tools"] == ["erp_get_inventory"]
+
+
+@pytest.mark.integration
+def test_without_an_instance_record_no_bot_is_imported(engine, migrated):
+    _world(migrated, bots=())
+    _execute(migrated, "DELETE FROM chatbot_instance")
+    before = _everything(migrated)
+
+    with pytest.raises(service.Refused, match="no chatbot_instance record"):
+        _run(engine, service.import_bot, actor=ACTOR, slug="acuven", config=_config())
+
+    assert _everything(migrated) == before
+
+
+@pytest.fixture
+def production(mysql_url, monkeypatch):
+    empty(mysql_url)
+    migrate(monkeypatch, mysql_url, "production")
+    monkeypatch.setenv("CHATBOT_ENV", "production")
+    engine = db.engine_from_url(mysql_url, feature="the channel tests")
+    yield engine
+    engine.dispose()
+
+
+@pytest.mark.integration
+def test_the_production_instance_takes_only_the_tools_it_has(production, mysql_url):
+    _world(mysql_url, bots=())
+    before = _everything(mysql_url)
+
+    with pytest.raises(service.Refused, match="production instance does not have: erp_get_inventory"):
+        _run(production, service.import_bot, actor=ACTOR, slug="acuven", config=_config(tools=["erp_get_inventory"]))
+    assert _everything(mysql_url) == before
+
+    outcome = _run(production, service.import_bot, actor=ACTOR, slug="acuven", config=_config(tools=["request_human_help"]))
+
+    [row] = _bots(mysql_url)
+    assert outcome == service.Outcome(row["id"], True)
+    assert row["config"]["tools"] == ["request_human_help"]
+    assert [record["action"] for record in _records(mysql_url)] == ["bot.import"]
 
 
 @pytest.mark.integration

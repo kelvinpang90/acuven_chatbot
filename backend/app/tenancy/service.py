@@ -431,6 +431,24 @@ def check_bot_config(config: object) -> tuple[str, dict[str, Any]]:
     return check_bot_key(bot.id), bot.model_dump(mode="json")
 
 
+def check_bot_tools(config: object, env: str) -> tuple[str, dict[str, Any]]:
+    """`check_bot_config`'s result, once every tool the bot declares is in the instance `env`'s catalogue.
+
+    The same check the app makes at start and at each call (CHAT-TASK-027), made
+    here so a bot the instance could not run is refused before it is written.
+    """
+    # Imported here: at the top it would pull every tool and the sending modules
+    # into the operator commands.
+    from app.tools.registry import check_tools
+
+    bot_key, stored = check_bot_config(config)
+    try:
+        check_tools(BotConfig.model_validate(stored), env)
+    except ValueError as error:
+        raise Refused(str(error)) from None
+    return bot_key, stored
+
+
 def check_bot_choice(bot_selection: object, bot_key: object) -> tuple[str, str | None]:
     """How a channel chooses its bot: one bot_key with `single`, none with `menu`."""
     bot_selection = check_choice(bot_selection, BOT_SELECTIONS, "bot selection")
@@ -524,9 +542,14 @@ def _lock_meta_app(connection: Connection, app_id: str) -> int:
     return found
 
 
+def _recorded_instance(connection: Connection) -> str | None:
+    """The instance the database's own record names, or None without one; CHATBOT_ENV is not asked."""
+    return db.recorded_env(connection) if db.has_instance_table(connection) else None
+
+
 def _require_demo_instance(connection: Connection) -> None:
     """The database's own instance record says demo; the process's CHATBOT_ENV is not asked."""
-    recorded = db.recorded_env(connection) if db.has_instance_table(connection) else None
+    recorded = _recorded_instance(connection)
     if recorded != DEMO:
         where = (
             f"this database has no {INSTANCE_TABLE} record" if recorded is None
@@ -828,12 +851,20 @@ def _change(
 def import_bot(connection: Connection, *, actor: str, slug: str, config: Any) -> Outcome:
     """The tenant's bot `config["id"]`, new and active, or its configuration replaced whole.
 
-    Replacing leaves the bot's status as it is. Whether its tools exist is
-    CHAT-011's to check, not this.
+    Replacing leaves the bot's status as it is. A bot declaring a tool the
+    instance the database is recorded as does not have is refused (CHAT-TASK-035),
+    as is any import into a database without an instance record.
     """
     actor = check_actor(actor)
     slug = check_slug(slug)
-    bot_key, stored = check_bot_config(config)
+    check_bot_config(config)
+    env = _recorded_instance(connection)
+    if env is None:
+        raise Refused(
+            f"this database has no {INSTANCE_TABLE} record, so which tools its instance has is not known; "
+            "no bot is imported"
+        )
+    bot_key, stored = check_bot_tools(config, env)
     tenant = _lock_tenant(connection, slug)
     row = _lock_bot(connection, tenant, bot_key)
     if row is not None:

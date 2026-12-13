@@ -92,7 +92,11 @@ def _given(value: Any, name: str, needed_for: str, check: Callable[[Any], Any]) 
 
 
 def _bot_files(bots_dir: Path) -> list[tuple[str, Any]]:
-    """Each JSON file's name and content, by name, each checked as the service will check it."""
+    """Each JSON file's name and content, by name, each checked as the service will check it.
+
+    Its tools too, against the Demo's catalogue: the seed only writes into the
+    Demo instance, and import_bot refuses a tool the instance does not have.
+    """
     paths = sorted(bots_dir.glob("*.json"))
     if not paths:
         raise service.Refused(f"there are no bot configuration files (*.json) in {bots_dir}")
@@ -104,7 +108,7 @@ def _bot_files(bots_dir: Path) -> list[tuple[str, Any]]:
             raise service.Refused(f"the bot configuration file {path.name} is not valid UTF-8 JSON") from None
         try:
             # Checked before anything is written; import_bot checks it again.
-            service.check_bot_config(config)
+            service.check_bot_tools(config, service.DEMO)
         except service.Refused as error:
             raise service.Refused(f"{path.name}: {error}") from None
         found.append((path.name, config))
