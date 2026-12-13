@@ -904,7 +904,7 @@ tasks:
       明确不碰：回调；resolve；whatsapp_onboard.py；数据库结构；其他已有命令的行为（channel exchange 的提示文字除外）；部署配置。
       实现提示：服务层每个带 connection 与 actor 两个参数的公开函数都要恰好对应一条命令（test_tenancy_cli.py 的守卫）；test_tenancy_onboarding.py 里按名字列出的写操作与假 Graph 的方法清单要补上新的。
       测试里的假令牌、密钥用短的、一看就是示例的值。动到真库的测试标 integration，只在 integration 跑。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-023
       - CHAT-TASK-030
