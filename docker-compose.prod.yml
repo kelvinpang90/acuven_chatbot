@@ -44,6 +44,11 @@ services:
       # happened. vps_infra sets this on all four of its containers; this one had
       # simply never needed a clock before.
       - TZ=Asia/Kuala_Lumpur
+    # A coexistence number's sync is written here (CHAT-TASK-023), and Meta
+    # sends it once: on the container's own disk it would go with the next
+    # deploy. The path is COEXISTENCE_DIR's default in backend/app/config.py.
+    volumes:
+      - coexistence_data:/data/coexistence
     networks:
       - default
       - proxy_net
@@ -64,3 +69,6 @@ networks:
   # to reach it. Created by vps_infra, same as proxy_net.
   data_net:
     external: true
+
+volumes:
+  coexistence_data:

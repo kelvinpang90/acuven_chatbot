@@ -110,6 +110,15 @@ def test_the_reply_fields_come_after_the_daily_limit():
     assert names[start:start + 2] == ["reply_scope", "reply_numbers"]
 
 
+def test_coexistence_comes_after_the_reply_fields_and_is_false_unless_given():
+    """CHAT-TASK-023: only a coexistence channel's sync is written down."""
+    names = [field.name for field in dataclasses.fields(resolve.ResolvedChannel)]
+
+    assert names[names.index("reply_numbers") + 1] == "coexistence"
+    assert _channel().coexistence is False
+    assert _channel(coexistence=True).coexistence is True
+
+
 def test_the_fields_come_first_in_this_order_and_later_ones_go_after():
     assert [field.name for field in dataclasses.fields(resolve.ResolvedChannel)][:9] == [
         "id",
@@ -423,6 +432,18 @@ def test_the_reply_scope_and_numbers_are_read_and_a_change_seen_once_the_cache_h
     assert channel.reply_numbers == (LISTED_NUMBER, OTHER_LISTED_NUMBER)
     for number in (LISTED_NUMBER, OTHER_LISTED_NUMBER):
         assert number not in repr(channel)
+
+
+@pytest.mark.integration
+def test_the_coexistence_flag_is_read_and_a_change_seen_once_the_cache_has_expired(seeded, clock):
+    """CHAT-TASK-023: the demo seed's channel is not in coexistence; one set so is read as true."""
+    assert resolve.find_channel(PNID).coexistence is False
+
+    _execute(seeded, "UPDATE channel SET coexistence = 1 WHERE phone_number_id = %s", (PNID,))
+    assert resolve.find_channel(PNID).coexistence is False
+    clock.now += resolve.CACHE_SECONDS
+
+    assert resolve.find_channel(PNID).coexistence is True
 
 
 @pytest.mark.integration

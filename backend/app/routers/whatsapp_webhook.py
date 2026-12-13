@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import hmac
 import json
 import logging
@@ -11,7 +12,7 @@ from fastapi import APIRouter, BackgroundTasks, Request, Response
 from fastapi.concurrency import run_in_threadpool
 
 from app.bots.registry import BotConfig, get_bot, list_bots
-from app.channels import allowlist
+from app.channels import allowlist, coexistence
 from app.config import settings
 from app.console import events
 from app.services import (
@@ -184,11 +185,17 @@ MAX_NUMBERS_PER_CALL = 10
 
 @dataclass(frozen=True)
 class _Change:
-    """One change of a webhook call: the number it came in on and what it carries."""
+    """One change of a webhook call: the number it came in on and what it carries.
+
+    `field` is the change's own, empty when it is not a string; `raw` is the
+    change as Meta sent it, which is what a coexistence sync keeps.
+    """
 
     phone_number_id: str
     messages: list[tuple[dict, dict]]
     statuses: list[dict]
+    field: str = ""
+    raw: dict = dataclasses.field(default_factory=dict)
 
 
 @router.post("")
@@ -202,7 +209,9 @@ async def receive_webhook(request: Request, background_tasks: BackgroundTasks) -
     call with no known channel at all is a 200 with nothing done, so Meta stops
     retrying it. Nothing is queued, written or emitted before the signature
     holds. A message from a customer its channel does not answer is not queued
-    at all (CHAT-TASK-018); the rest of the call is handled as ever.
+    at all (CHAT-TASK-018); the rest of the call is handled as ever. A
+    coexistence channel's sync is written to disk before anything is queued,
+    and a write that fails is a 500 with nothing queued (CHAT-TASK-023).
     """
     raw_body = await request.body()
     try:
@@ -240,6 +249,32 @@ async def receive_webhook(request: Request, background_tasks: BackgroundTasks) -
     if not app_secret or not whatsapp.verify_signature(raw_body, signature, app_secret):
         logger.warning("Rejected WhatsApp webhook call with invalid signature")
         return Response(status_code=401)
+
+    # A coexistence number's sync (CHAT-TASK-023) is written whole before
+    # anything is queued: Meta sends each sync once, so a write that fails is a
+    # 500 with nothing queued, and Meta sends the whole call again. Whoever the
+    # channel answers, its sync is kept.
+    for change in changes:
+        channel = found.get(change.phone_number_id)
+        if channel is None or change.field not in coexistence.SYNC_FIELDS:
+            continue
+        if not channel.coexistence:
+            logger.warning(
+                "Did not keep a WhatsApp %s change for %r: its channel is not in coexistence",
+                change.field,
+                channel.phone_number_id,
+            )
+            continue
+        try:
+            await run_in_threadpool(coexistence.record, change.field, change.raw, channel)
+        except Exception as failure:
+            # The number and the kind of failure only: the change is customers' chats.
+            logger.error(
+                "Could not keep a coexistence sync for %r (%s); answering 500 so Meta sends it again",
+                channel.phone_number_id,
+                type(failure).__name__,
+            )
+            return Response(status_code=500)
 
     for change in changes:
         channel = found.get(change.phone_number_id)
@@ -297,11 +332,14 @@ def _changes(payload) -> list[_Change]:
                 value = {}
             metadata = value.get("metadata")
             number = metadata.get("phone_number_id") if isinstance(metadata, dict) else None
+            field = change.get("field")
             found.append(
                 _Change(
                     phone_number_id=number if isinstance(number, str) else "",
                     messages=_messages_of(value),
                     statuses=_dicts(value.get("statuses")),
+                    field=field if isinstance(field, str) else "",
+                    raw=change,
                 )
             )
     return found
