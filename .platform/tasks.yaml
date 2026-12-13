@@ -1351,6 +1351,7 @@ tasks:
       对话的 group_id 与 group_set 记录由调用方（定组、转给组，W-06、W-08）先写好，封装只读不改。
       封装在调用方给的连接与事务里运行、不自己提交，好让定组、转给组、超时收回在同一个事务里接着选人；它先锁该租户的 assignment_settings 行，再锁并重读对话行，
       行已不是「这一轮由顾客引起、没有手机回复、组已定、还没分给人、在定组或在队列」时什么都不做并如实回答。
+      调用方的事务可能早于设置行的锁就开始了，所以锁住设置行之后读候选人的状态、手上对话数、这一轮的记录与最大的 last_auto_assigned_at，都用加锁读，不用事务开头的快照。
       名额空出来的批量自己开事务，每段对话一个事务、各自先锁设置行。
       分配记录：分到写 assigned，to_account_id 是被分到的人，reason 为 last_agent、round_robin 或 least_busy；进队列写 queued，to_group_id 是对话的组，reason 为空；两种的 actor_kind 都是 auto。
       写给被分到者的 last_auto_assigned_at 取调用方的时刻与「该租户账号里最大的 last_auto_assigned_at 加 1 毫秒」两者中较晚的（在设置行的锁里读，所以跨事务也严格递增），
