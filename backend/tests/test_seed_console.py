@@ -270,8 +270,11 @@ def test_every_row_is_filed_under_the_turn_channel_and_its_customer(batch, mysql
 
 def test_outside_a_turn_on_a_channel_the_rows_have_none(batch, mysql):
     conn = FakeConnection()
-    with resolve.serving(None):
+    # The profiles that follow the commit are filed under a channel too, and
+    # outside one that is ChannelUnavailable (CHAT-TASK-015): the rows are in.
+    with resolve.serving(None), pytest.raises(resolve.ChannelUnavailable):
         seed_console.reseed(batch[:1], connect=lambda dsn: conn)
+    assert conn.events == ["begin", "commit", "close"]
     inserts = [params for sql, params in conn.statements if sql.startswith("INSERT")]
     assert inserts and all(params[-3:] == (None, None, batch[0].key_id) for params in inserts)
 
