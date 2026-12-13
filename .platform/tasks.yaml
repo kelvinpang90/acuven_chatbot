@@ -1130,3 +1130,182 @@ tasks:
     - lint.check
     creates_branch: true
     creates_pull_request: true
+  - id: CHAT-TASK-041
+    title: 工作台登录、会话与改密码的服务层，含锁定规则与登录记录
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.4 第 4.1、4.2、5.1 至 5.3 节与第 14 节 W-02 的连库部分，
+      新增 backend/app/workbench/sessions.py，建在 CHAT-TASK-040 的 auth.py 之上：登录（租户代号、用户名、密码、来源地址原文）、
+      按会话令牌取当前账号、退出、改自己的密码；锁定规则与登录记录的读写；临时密码与账号到期在登录和取会话时的效果。
+      账号的开通、重设、停用等管理操作与运营命令留给 CHAT-TASK-043；接口、cookie、请求头、来源地址的取法、摘要计算的并发上限留给 CHAT-TASK-044。
+      明确不碰：数据库结构与迁移、模型、auth.py 已有函数的行为（只可新增）、接口与应用启动流程、配置项、部署配置。
+      当前时间由调用方传入，不读系统时钟。密码、摘要、令牌的原文不进日志、异常信息、登录记录与对象的 repr。
+    status: ready
+    depends_on:
+      - CHAT-TASK-040
+    acceptance_criteria:
+      - 登录：租户代号先转小写并按 slug 字符集校验、用户名按 auth 的规则规范化；代号或用户名不合法、租户不存在或已 closed、用户名不存在时都不核对真摘要而照算一次假摘要，记 unknown_user；租户 active 或 suspended 才能登录；密码错与临时密码过期记 bad_password；账号已停用或已到期记 disabled；成功记 success 并建会话；各有测试
+      - 登录的结果只分成功、锁定、失败三种给调用方，失败不带是哪一种（种类只进登录记录），使接口能对它们一律回同一个 401；有测试
+      - 锁定：60 分钟滑动窗口内，同一来源加规范后的租户代号加用户名失败满 10 次、或同一来源失败满 30 次，之后的登录直接判为锁定、记 locked、不核对密码；窗口滑过后自动解除；throttle_key 与 source_key 都是 64 位十六进制摘要，登录记录里不存来源、代号与用户名原文；各有测试
+      - 会话：成功登录发一个新令牌，库里只存它的摘要，自登录起 12 小时到期、使用中不延长；按令牌取会话时，过期、已撤销、账号停用或到期、租户 closed 都当作没有会话；返回账号编号、租户编号、用户名、当前角色（每次读账号行）、是否仍是临时密码；退出撤销本会话；各有测试
+      - 改密码：要当前密码，当前密码错时本会话的 bad_password_count 加一，满 5 次撤销本会话；新密码按 auth 的规则校验；成功后写新摘要、清空临时密码到期时刻、更新 password_updated_at、撤销该账号其余会话、保留本会话；各有测试
+      - 报错、登录记录与对象的 repr 里都不出现密码、摘要与令牌原文，有测试断言
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/workbench/sessions.py
+      - backend/app/workbench/auth.py
+      - backend/tests/test_workbench_sessions.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-042
+    title: 分配用的七张新表与模型及迁移
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.4 第 5.4、5.5、5.6、5.9、5.11 节、5.12 节的 channel_template 与第 14 节 W-04 的新表部分，
+      新增迁移 0006，建 assignment_settings、agent_group、agent_group_member、conversation_category、assignment_event、agent_outbound、channel_template 七张表，
+      并在 backend/app/tenancy/models.py 写好对应模型。通用约定照 docs/product/SCHEMA_PHASE0.md 第 2 节。
+      W-04 里给已有表加列的部分（对话行的分配列与约束、channel 与 chat_messages 各一列、提醒表的两列）是 CHAT-TASK-045。
+      设计写明由服务层在锁内校验的（未删除的组不重名、类别最多 10 个、组与账号同租户、默认组非空）不在库里做。
+      迁移只加不删、不改已有表，让上一版代码仍能跑。明确不碰：已有迁移 0001 至 0005 与已有的表、任何业务规则与服务、接口与命令、运行时代码、部署配置。
+    status: ready
+    depends_on:
+      - CHAT-TASK-039
+    acceptance_criteria:
+      - 迁移 0006 的上一版是 0005；七张表的列、类型、可空、默认值逐项照设计；设置表以租户为主键，成员表以组加账号为联合主键；唯一（回复的对话加幂等键、模板的渠道加名称加语言）、CHECK（基础分法、记录种类、操作者种类、回复状态、模板用途与状态）、外键 RESTRICT 逐项照设计
+      - 同一渠道上两种提醒用途各自只能有一条启用的模板，在库里守住（例如生成列加唯一索引）；有测试插入第二条启用的被拒、停用的不受限、agent_reply 不受限
+      - 模型与迁移一致：有测试用 Alembic 自动比对核对，除已有表与版本表外没有差异；比对查不出的 CHECK 与上一条的约束，另有测试插入非法值断言被拒
+      - 迁移降级只删这七张表；0001 至 0005 建的表与数据在升级前后不变，有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、已有迁移；不装依赖
+      - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
+    allowed_change_paths:
+      - backend/migrations/versions/0006_assignment_tables.py
+      - backend/app/tenancy/models.py
+      - backend/tests/test_assignment_migration.py
+      - backend/tests/test_tenancy_db.py
+      - backend/tests/test_migrations.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-043
+    title: 工作台账号的开通、重设、停用等管理服务与对应的运营命令
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.4 第 4.2、4.3、5.1、5.4、5.10 节与第 14 节 W-02 的账号服务、W-03 的运营命令部分，
+      新增 backend/app/workbench/accounts.py：开账号、重设为临时密码、停用、启用、重设到期、改角色、登记或清空主管的提醒号码；
+      并在 CHAT-010 的命令行 backend/app/tenancy/cli.py 加 workbench-account 一组七条命令（create、reset-password、disable、enable、set-expiry、set-role、set-notify-number）。
+      每次成功写一条 config_change，操作原因记进 changes 里的 reason 键（不改表）；给该租户每位启用的主管写一条 account_changed 页面内提醒；
+      开通该租户第一个账号时建它的 assignment_settings 行（全用默认值）。停用、重设密码时撤销该账号全部会话，用 CHAT-TASK-041 的会话服务。
+      留给 W-07 的：停用时按 R-9.25 收回名下的对话、R-9.5 最后一位主管的校验、账号到期的批量处理。
+      明确不碰：数据库结构与迁移、模型、登录与会话的规则、接口、已有命令与 tenancy 服务层的行为、部署配置。
+      当前时间由调用方传入或在命令入口取一次。密码、摘要、号码不进 config_change、日志、输出与报错。
+    status: ready
+    depends_on:
+      - CHAT-TASK-041
+      - CHAT-TASK-042
+    acceptance_criteria:
+      - create：用户名按 auth 的规则规范化、租户内不重复；角色只能是 agent 或 supervisor；新账号是离开状态，临时密码 72 小时到期；带 platform-staff 时必须带 expires-in-days（1 至 30）并写到期时刻，不带 platform-staff 时不接受它；开通该租户第一个账号时建默认值的 assignment_settings 行，已有时不动；各有测试
+      - reset-password 设新的临时密码并撤销全部会话；disable 写停用时刻并撤销全部会话；enable 清停用时刻，已到期的 Acuven 人员账号要先 set-expiry 才能启用；set-expiry 只对 Acuven 人员账号、从现在起 1 至 30 天；set-role 只在两种角色间改；set-notify-number 只对主管，号码只存数字，可以清空；各有测试
+      - 临时密码只从终端交互输入两次且两次一致才收，不接受命令行参数、环境变量或管道以外的来源，按 auth 的密码规则校验；有测试
+      - 每条命令都要 tenant、actor、reason 三个参数；成功写一条 config_change（reason 在 changes 里），内容不含密码、摘要、号码；给该租户每位启用的主管写一条 account_changed 提醒，subject_account_id 是被改的账号；各有测试
+      - 账号的每个公开管理函数恰好对应一条命令，有守卫测试，做法同 test_tenancy_cli.py 对 tenancy 服务层的守卫；输出与报错里不出现密码与摘要
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖
+      - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/workbench/accounts.py
+      - backend/app/tenancy/cli.py
+      - backend/tests/test_workbench_accounts.py
+      - backend/tests/test_tenancy_cli.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-044
+    title: 工作台登录、会话、退出与改密码的接口，以及工作台总开关配置项
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.4 第 4.1、4.2、8 节与第 14 节 W-03 的接口部分，新增 backend/app/routers/workbench.py：
+      POST、GET、DELETE /api/workbench/session 与 POST /api/workbench/password，建在 CHAT-TASK-041 的会话服务之上；
+      backend/app/config.py 加配置项 WORKBENCH_ENABLED（默认关，backend/.env.example 已由登记 PR 写好），backend/app/main.py 只在它打开时挂上这组接口，两个实例都挂。
+      cookie、防跨站、登录请求的限制、摘要计算的并发上限照设计 4.1。来源地址只取请求头 X-Real-IP：恰好一个且是合法的 IP 地址时用它，否则退回连接的对端地址。
+      前端 nginx 的转发规则与上线前的来源地址实测是 W-17，本任务不改。临时密码会话只能用这四个接口，这条判断做成可复用的依赖，之后的工作台接口照用。
+      明确不碰：会话服务的规则、数据库结构、账号命令、前端与 nginx、已有接口、部署配置。
+    status: ready
+    depends_on:
+      - CHAT-TASK-041
+    acceptance_criteria:
+      - WORKBENCH_ENABLED 默认关，关时这四个路径都不存在（404），开时可用，两个实例一样；有测试
+      - 登录只收 JSON，请求体超过 4096 字节、Sec-Fetch-Site 为 cross-site、字段校验失败各回固定的错误且不回显密码；成功回 200 并设 cookie，名字带 __Host- 前缀，HttpOnly、Secure、SameSite=Strict、Path=/，不设 Domain；锁定回 429，其余失败一律回同一个 401；各有测试
+      - 同时最多两个摘要计算，进行中的登录满 10 个回 503；有测试
+      - GET 返回用户名、角色、是否必须改密码、防跨站令牌；DELETE 与改密码都要防跨站请求头，缺了或不对回 403；DELETE 撤销会话并清 cookie；没有有效会话回 401；改密码的当前密码错、新密码不合规、会话因填错满 5 次被撤销各有固定回应；各有测试
+      - 临时密码的会话访问这四个以外的工作台接口回 403，由一个可复用的依赖判断，有测试（测试里临时挂一个接口验证）；来源地址的取法有测试（一个合法头、缺失、多个、不合法）
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、前端与 nginx；不装依赖
+      - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/routers/workbench.py
+      - backend/app/main.py
+      - backend/app/config.py
+      - backend/tests/test_workbench_api.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-045
+    title: 对话行的分配列与约束，渠道、消息、提醒三表各加列的迁移
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.4 第 5.7 节、5.8 节下半、5.10 节、5.12 节的 chat_messages 一列与第 14 节 W-04 的加列部分，新增迁移 0007：
+      customer_conversation 加分配用的十一列（round_origin 至 last_agent_id）、库里强制的五条约束与索引；channel 加 assignment_enabled；
+      chat_messages 加 agent_account_id；workbench_notice 加 customer_conversation_id 与 group_id 两列；模型同步（chat_messages 照 migrations/env.py 的现状不建模）。
+      新列都可空或有默认值，现有代码写对话行时不用改就满足新约束。
+      明确不碰：迁移 0001 至 0006、已有的列、接手的状态逻辑与其它运行时代码、写入新列的任何业务规则、部署配置。
+    status: ready
+    depends_on:
+      - CHAT-TASK-042
+    acceptance_criteria:
+      - 迁移 0007 的上一版是 0006；各新列的类型、可空、默认值、外键 RESTRICT 照设计；索引照 5.8 末尾（租户加名下同事、租户加进队时刻、租户加更新时刻、三个到期时刻各一）
+      - 5.8 的五条库约束与 state 为 ai 时 round_origin 为空，都在库里守住；每条有测试插入违反的行被拒、合法的行通过
+      - 迁移前已有的对话行升级后满足全部新约束、接手相关各列的值不变，有测试；现有的接手测试不改照样通过
+      - 模型与迁移一致：有测试用 Alembic 自动比对核对；chat_messages 照旧不建模，它的新列另有测试
+      - 迁移降级只撤这些列、约束与索引，已有数据不丢，有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、已有迁移；不装依赖
+      - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
+    allowed_change_paths:
+      - backend/migrations/versions/0007_assignment_columns.py
+      - backend/app/tenancy/models.py
+      - backend/tests/test_assignment_columns_migration.py
+      - backend/tests/test_tenancy_db.py
+      - backend/tests/test_migrations.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-046
+    title: 分配的选人规则：候选人、上一位同事、两种基础分法、上限与队列
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.4 第 7.2 节（含 5.4、5.8、5.9 节相关的列）与第 14 节 W-05，新增 backend/app/workbench/assignment.py：
+      不碰数据库的选人函数（给定组成员的账号状态、上线状态、手上对话数、这一轮的收回与转出记录、上一位同事、基础分法与上限，选出一人或进队列），
+      它的事务封装（先锁该租户的 assignment_settings 行，再读候选人、写对话行与一条分配记录），以及「有名额空出来时」把该租户队列里的对话按 since 逐段再选的函数。
+      只处理已经定了组、在等分配的对话；开始一轮、定组、超时收回、手动操作、后台循环、提醒、接口都留给 W-06 至 W-13。
+      明确不碰：数据库结构与迁移、模型、接手的状态逻辑与入站流程、账号与会话服务、部署配置。当前时间由调用方传入，不读系统时钟。
+    status: ready
+    depends_on:
+      - CHAT-TASK-045
+    acceptance_criteria:
+      - 候选人照 7.2：组成员里账号启用且没到期、上线、手上对话数小于上限、这一轮没被收回过也没自己转出过（主管从他那里指定走的不算转出，例 9）；纯函数有测试
+      - 上一位同事在候选人里就选他；否则 round_robin 选 last_auto_assigned_at 最早的（为空排最前，再按 created_at、id），least_busy 选手上对话最少的（一样多时按前一种的顺序）；没有候选人则进组的队列；需求 REQUIREMENTS_ASSIGNMENT.md 第 5 节例 1、2、10 各有对应测试
+      - 事务封装先锁 assignment_settings 行再读写；分到时写 assignee_id、assigned_at、reply_due_at（分到时刻加当时的超时时间）并清空 queued_at，更新被分到者的 last_auto_assigned_at，写一条 assigned 记录（reason 为 last_agent、round_robin 或 least_busy）；进队列时写 queued_at 与一条 queued 记录；写完的行满足 5.8 的库约束；有 integration 测试
+      - 名额空出来时，该租户在队列里的对话按 since 从早到晚（相同按 id）逐段选人，直到没有在线同事还有名额；例 8 有对应测试（交还一段由测试直接改行模拟）
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖
+      - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/workbench/assignment.py
+      - backend/tests/test_workbench_assignment.py
+      - backend/tests/test_workbench_assignment_db.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
