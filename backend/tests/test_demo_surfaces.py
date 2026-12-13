@@ -371,6 +371,8 @@ def test_the_handover_switch_looks_for_the_channel_once_for_the_switch_and_the_l
     assert response.status_code == 200
     assert [row["key_id"] for row in response.json()["customers"]] == [PHONE]
     assert _held_on(DEMO)
+    with resolve.serving(DEMO):
+        assert handover.mode(user_store.get(PHONE)) == handover.MODE_HUMAN
     assert demo.call_count == 1
 
 
@@ -413,12 +415,13 @@ def test_without_the_industry_demo_channel_the_console_writes_are_a_503_and_send
     with resolve.serving(None), _meta() as post, \
             patch.object(user_store, "get") as read, \
             patch.object(handover, "begin") as begun, \
+            patch.object(handover, "hold") as held, \
             patch.object(handover, "end") as ended:
         response = call()
 
     assert response.status_code == 503
     assert NO_DEMO in response.json()["detail"]
-    for untouched in (post, read, begun, ended):
+    for untouched in (post, read, begun, held, ended):
         untouched.assert_not_called()
 
 

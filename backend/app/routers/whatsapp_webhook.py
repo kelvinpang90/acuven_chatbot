@@ -561,7 +561,7 @@ def _say_instead_of_the_form(payload: dict, fallback: Localized, refused: Except
         return
 
     profile = user_store.get(to)
-    if handover.active(profile):
+    if _person_has_it(profile):
         # The same rule `_canned` keeps: a person has this conversation, and a
         # canned line from the bot is the join made visible.
         logger.info("not sending the form fallback to %s: a person has it", to)
@@ -717,7 +717,7 @@ def _dispatch_message(message: dict, contact: dict | None) -> list[dict]:
         # wrong first thing to tell a person we have never spoken to. Read with
         # `get`, never `get_or_create`: like "hi", it must leave no record.
         profile = user_store.get(sender.key)
-        if not handover.active(profile) and (profile is None or profile.bot_id is None):
+        if not _person_has_it(profile) and (profile is None or profile.bot_id is None):
             return _menu(sender, _customer_message_body(message, ""), audit.TEXT)
         return _canned(sender, UNSUPPORTED_TYPE_MESSAGE)
 
@@ -996,6 +996,18 @@ def _remember_identity(profile, sender: Sender) -> None:
         profile.display_name = sender.username
 
 
+def _person_has_it(profile) -> bool:
+    """Whether a person has this conversation, so the bot says nothing: the one
+    place every path through this module asks (CHAT-TASK-021).
+
+    Phase 0 has no assignment, so it is whether a round is in progress. A
+    channel that assigns conversations to colleagues changes this function and
+    nothing else here -- the timed pushes in `notify` and the console's reply
+    keep checks of their own.
+    """
+    return handover.active(profile)
+
+
 def _canned(sender: "Sender", message: Localized, their_words: str = "") -> list[dict]:
     """One of the bot's own apologies -- unless a person has the conversation.
 
@@ -1013,7 +1025,7 @@ def _canned(sender: "Sender", message: Localized, their_words: str = "") -> list
     these paths keep no record, and a stranger over the daily cap is still one.
     """
     profile = user_store.get(sender.key)
-    if handover.active(profile):
+    if _person_has_it(profile):
         logger.info("swallowing a canned reply to %s: a person has it", sender.key)
         return []
     known = language.detect(their_words) or (profile.language if profile else None)
@@ -1073,7 +1085,7 @@ def _handle_text_message(
     # language this very message was written in.
     language.remember(profile, text if their_words is None else their_words)
 
-    if handover.active(profile):
+    if _person_has_it(profile):
         # A person has this conversation. The message is filed so the transcript
         # is whole and so the bot has read it when it gets the conversation back,
         # and then nothing is sent: whoever is typing on the console is the only
@@ -1131,7 +1143,7 @@ def _handle_text_message(
         # the record objects this turn's `begin` was given. No round before the
         # model was called: the check above returned if there was one.
         taken = user_store.get(sender.key)
-        if handover.active(taken) and not handover.begun_this_turn(profile):
+        if _person_has_it(taken) and not handover.begun_this_turn(profile):
             logger.info("dropping the bot's answer to %s: a person took over mid-turn", sender.key)
             # Written onto the record as it is NOW, not onto the copy this turn
             # has been holding. The first version saved the stale copy and was
@@ -1191,7 +1203,7 @@ def _handle_interactive_reply(sender: Sender, interactive: dict) -> list[dict]:
     profile = user_store.get_or_create(sender.key)
     _remember_identity(profile, sender)
 
-    if handover.active(profile):
+    if _person_has_it(profile):
         # The seventh leak, and the only one that is not an apology: a customer
         # taken over before they had picked a demo taps one off the list, and the
         # bot sends the greeting and the quick-question buttons over the top of
@@ -1249,7 +1261,7 @@ def _handle_flow_reply(sender: Sender, nfm_reply: dict) -> list[dict]:
     profile = user_store.get_or_create(sender.key)
     _remember_identity(profile, sender)
 
-    if handover.active(profile):
+    if _person_has_it(profile):
         # Same leak the tapped-button path closed: a person is typing, and the
         # bot must not answer over them. The booking is still filed -- it is the
         # customer's, not the bot's -- and the colleague sees it on the screen.

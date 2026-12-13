@@ -1272,6 +1272,187 @@ def test_the_mode_says_when_the_row_cannot_be_read(conversations):
         handover.mode(profile)
 
 
+# -- who started it, and who is told (CHAT-TASK-021) -------------------------------
+
+
+def test_a_customer_asking_in_their_own_words_is_recorded_as_the_customer(conversations):
+    phone = "60129998081"
+    _customer(phone)
+
+    with patch.object(llm, "get_reply", return_value="(the bot should not answer)"):
+        dispatch_message(_said(phone, "can I speak to a human please", seq=81))
+
+    row = _row(conversations, phone)
+    assert (row.state, row.via) == ("requested", "customer")
+
+
+def test_the_bot_handing_over_is_recorded_as_the_tool(conversations):
+    phone = "60129998082"
+    profile = _customer(phone)
+
+    with local.serving(get_bot("retail"), profile):
+        assert human.request_human_help("needs a manager") == human.HANDED_OVER
+
+    row = _row(conversations, phone)
+    assert (row.state, row.via) == ("requested", "tool")
+
+
+def test_the_console_taking_over_is_a_colleague_already_on_it(_console_token, conversations):
+    phone = "60129998083"
+    _customer(phone)
+    events.clear()
+
+    with patch.object(crm_events, "enqueue") as told:
+        taken = client.post(
+            "/console/handover", json={"key_id": phone, "active": True}, headers={"X-Console-Token": TOKEN}
+        )
+
+    row = _row(conversations, phone)
+    assert taken.status_code == 200
+    assert taken.json() == {
+        "customers": [{"key_id": phone, "display_name": "Kelvin Peng", "bot_id": "retail", "since": row.since.timestamp()}]
+    }
+    assert (row.state, row.via, row.round_no) == ("human", "console", 1)
+    assert row.last_human_at == row.since
+    told.assert_called_once()
+    assert told.call_args.args[0] == "handover_changed"
+    assert told.call_args.kwargs["occurred_at"] == row.since.timestamp()
+    assert told.call_args.kwargs["handover"] == {
+        "active": True,
+        "expires_at": crm_events.utc(row.since.timestamp() + settings.handover_idle_seconds),
+    }
+    started = [e for e in events.since(0) if e.tool == handover.HANDOVER_TOOL]
+    assert [e.type for e in started] == [events.TOOL_START]
+    assert started[0].input["reason"] == "taken over from the console"
+    events.clear()
+
+
+def test_taking_over_again_on_the_console_renews_the_round(_console_token, conversations):
+    """An accepted change: pressing it again on a conversation already taken
+    used to do nothing; it is a colleague's action now, and renews the round."""
+    phone = "60129998084"
+    _customer(phone)
+    client.post("/console/handover", json={"key_id": phone, "active": True}, headers={"X-Console-Token": TOKEN})
+    _idle_for(conversations, phone, 600)
+    before = _row(conversations, phone)
+    events.clear()
+
+    with patch.object(crm_events, "enqueue") as told:
+        client.post("/console/handover", json={"key_id": phone, "active": True}, headers={"X-Console-Token": TOKEN})
+
+    after = _row(conversations, phone)
+    assert (after.round_no, after.since, after.via) == (before.round_no, before.since, "console")
+    assert after.last_human_at > before.last_human_at
+    assert after.expires_at == after.last_human_at + timedelta(seconds=settings.handover_idle_seconds)
+    told.assert_called_once()
+    assert told.call_args.kwargs["handover"] == {
+        "active": True,
+        "expires_at": crm_events.utc(after.expires_at.timestamp()),
+    }
+    # A renewal, not a start: the console's span is already open.
+    assert [e for e in events.since(0) if e.tool == handover.HANDOVER_TOOL] == []
+    events.clear()
+
+
+def test_the_console_taking_over_what_a_customer_asked_for_keeps_their_via(_console_token, conversations):
+    """031's rule for a colleague acting on a round in progress: it is theirs now, started by whoever started it."""
+    phone = "60129998085"
+    _customer(phone)
+    _take_over(phone)
+
+    client.post("/console/handover", json={"key_id": phone, "active": True}, headers={"X-Console-Token": TOKEN})
+
+    row = _row(conversations, phone)
+    assert (row.state, row.via, row.round_no) == ("human", "customer", 1)
+
+
+@pytest.fixture
+def subscribers():
+    """The subscriber list, put back as it was after the test."""
+    with patch.object(handover, "_subscribers", list(handover._subscribers)):
+        yield
+
+
+def test_every_committed_change_is_told_to_the_subscribers(subscribers, conversations):
+    phone = "60129998086"
+    profile = _customer(phone)
+    heard = []
+    handover.subscribe(heard.append)
+
+    assert handover.begin(profile, reason="wants a person") is True
+    assert handover.begin(profile) is True  # a round already: no change told
+    assert handover.touch(profile) is True
+    held = handover.hold(profile, reason="from the CRM")
+    assert handover.park(profile, reason="#hold") is True
+    assert handover.end(profile) is True
+    assert handover.end(profile) is False  # nobody held it: no change told
+    handover.hold(profile)
+    released_at = time.time()
+    assert handover.release(profile, released_at) == {"active": False, "expires_at": None}
+
+    assert [change.function for change in heard] == ["begin", "touch", "hold", "park", "end", "hold", "release"]
+    begun = heard[0]
+    assert begun.profile is profile
+    assert (begun.before.round_no, begun.after.round_no, begun.after.state) == (0, 1, "requested")
+    assert begun.at == begun.after.since.timestamp()
+    assert begun.reason == "wants a person"
+    assert heard[2].at == heard[2].after.last_human_at.timestamp()
+    assert crm_events.utc(heard[2].at) == held["occurred_at"]
+    assert heard[2].reason == "from the CRM"
+    assert heard[4].before.state == "human" and heard[4].after.state == "ai"
+    assert heard[6].at == released_at
+    assert heard[6].after == _row(conversations, phone)
+
+
+def test_a_change_that_was_not_committed_is_told_to_no_subscriber(subscribers, conversations):
+    profile = _customer("60129998087")
+    heard = []
+    handover.subscribe(heard.append)
+    conversations.fail_writes = True
+
+    handover.begin(profile)
+    handover.hold(profile)
+    handover.park(profile)
+    handover.release(profile, time.time())
+
+    assert heard == []
+
+
+def test_a_subscriber_that_fails_stops_neither_the_others_nor_the_answer(subscribers, caplog):
+    phone = "60129998088"
+    profile = _customer(phone)
+    heard = []
+
+    def fails(change):
+        raise RuntimeError(f"cannot reach {change.profile.key_id}")
+
+    handover.subscribe(fails)
+    handover.subscribe(heard.append)
+
+    with patch.object(crm_events, "enqueue") as told, \
+            caplog.at_level(logging.ERROR, logger="app.services.handover"):
+        assert handover.begin(profile, reason="wants a person") is True
+
+    assert [change.function for change in heard] == ["begin"]
+    told.assert_called_once()
+    failures = [record.getMessage() for record in caplog.records if record.levelname == "ERROR"]
+    assert len(failures) == 1
+    assert phone not in failures[0]
+
+
+def test_a_crm_hand_back_of_a_round_already_ended_is_held_for_nothing(conversations):
+    """The console's closing span counts from the round's start; with none left, from nothing."""
+    phone = "60129998089"
+    profile = _customer(phone)
+    events.clear()
+
+    handover.release(profile, time.time())
+
+    (ended,) = [e for e in events.since(0) if e.tool == handover.HANDOVER_TOOL]
+    assert (ended.type, ended.duration_ms) == (events.TOOL_END, 0)
+    events.clear()
+
+
 # -- against a real MySQL (CHAT-TASK-032) -----------------------------------------
 #
 # The same rules on the real store: an empty database migrated to head, one

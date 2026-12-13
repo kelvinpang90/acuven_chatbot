@@ -19,6 +19,10 @@ The database is a hard dependency from here on. A row that cannot be read is
 read as a person holding the conversation, and the bot does not answer that
 message -- better silent than talking over a colleague (D-1).
 
+Each committed change is told once, as a `Change` handed to every subscriber
+(`subscribe`, CHAT-TASK-021): the CRM's `handover_changed` and the console's
+span are two of them, registered at the bottom of this module.
+
 The demo number is a pure Cloud API number with no WhatsApp Business App behind
 it, so -- unlike the company's own service line -- there is no phone anybody can
 pick up to answer it. The person types on the console. `routers/console.py` is
@@ -29,9 +33,10 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
 
@@ -52,11 +57,12 @@ logger = logging.getLogger(__name__)
 # half of scene 3 that happens on the big screen rather than on the phone.
 HANDOVER_TOOL = "handover"
 
-# Who started a round, as the row records it. `begin` is the customer's way in,
-# and also the tool's and the console's until CHAT-021 has each caller name its
-# own; `touch` is the console's reply, `hold` the CRM's, `park` a management
-# number's `#hold` (CHAT-TASK-019).
+# Who started a round, as the row records it (CHAT-TASK-021). `begin` is the
+# customer's way in, and the tool's, each naming itself; `touch` is the
+# console's reply, `hold` the CRM's and the console's takeover, `park` a
+# management number's `#hold` (CHAT-TASK-019).
 VIA_CUSTOMER = "customer"
+VIA_TOOL = "tool"
 VIA_CONSOLE = "console"
 VIA_CRM = "crm"
 VIA_ADMIN = "admin"
@@ -116,6 +122,44 @@ HANDED_OVER_MESSAGE = Localized(
 _begun: ContextVar[list | None] = ContextVar("handover_begun", default=None)
 
 
+@dataclass(frozen=True)
+class Change:
+    """One committed change to a conversation's takeover, as its subscribers are told it.
+
+    `function` is the one that made it: `begin`, `touch`, `hold`, `release`,
+    `end` or `park`. `before` is the row as it was, `after` as committed. `at`
+    is the moment the CRM is told: `release`'s caller's, the moment the round
+    ended for `end`, the start for `begin`, the colleague's action for the rest.
+    """
+
+    function: str
+    profile: object
+    before: Handover
+    after: Handover
+    at: float
+    reason: str = ""
+
+
+# Everyone told of a change, in the order they subscribed (DESIGN.md 8.1: one
+# internal event per change, each channel subscribing to what it needs).
+_subscribers: list[Callable[[Change], None]] = []
+
+
+def subscribe(subscriber: Callable[[Change], None]) -> None:
+    """Tell `subscriber` every change committed from here on, after those already subscribed."""
+    _subscribers.append(subscriber)
+
+
+def _notify(change: Change) -> None:
+    """Hand `change` to each subscriber in turn; one that fails is a line in the log, not the caller's problem."""
+    for subscriber in list(_subscribers):
+        try:
+            subscriber(change)
+        except Exception as error:
+            # The type only, and no key: the customer is somebody's number.
+            logger.error("a handover subscriber failed on %s: %s", change.function, type(error).__name__)
+
+
 @contextmanager
 def turn() -> Iterator[None]:
     """Run the block as one inbound message's turn, remembering what it hands over itself.
@@ -173,12 +217,16 @@ def _change(profile, rule, at: float) -> tuple[Handover, Handover]:
 
 
 def _started(before: Handover, after: Handover) -> bool:
-    return after.round_no != before.round_no
+    """Whether the change began a round: a lapsed one nobody had ended, begun again, included."""
+    return after.round_no > before.round_no
 
 
-def begin(profile, reason: str = "") -> bool:
-    """Take this conversation off the bot. False if there is nobody on file, or
-    if the database did not take it.
+def begin(profile, reason: str = "", *, via: str = VIA_CUSTOMER) -> bool:
+    """Take this conversation off the bot, waiting for a colleague. False if
+    there is nobody on file, or if the database did not take it.
+
+    `via` is who asked: the customer in their own words, or `VIA_TOOL` for the
+    model's `request_human_help`.
 
     Already in a person's hands is not an error and not a second event: a
     customer who asks twice while waiting has not asked for anything new. A
@@ -191,7 +239,7 @@ def begin(profile, reason: str = "") -> bool:
     if profile is None:
         logger.warning("asked to hand over a customer who is not on file")
         return False
-    rule = partial(rules.request, via=VIA_CUSTOMER, idle_seconds=settings.handover_idle_seconds)
+    rule = partial(rules.request, via=via, idle_seconds=settings.handover_idle_seconds)
     try:
         before, after = _change(profile, rule, _now())
     except ConversationUnavailable as error:
@@ -199,14 +247,13 @@ def begin(profile, reason: str = "") -> bool:
         return False
     _remember_begun(profile)
     if _started(before, after):
-        _announce_start(profile, after, _seconds(after.since), reason)
+        _notify(Change("begin", profile, before, after, _seconds(after.since), reason))
     return True
 
 
-def _announce_start(profile, row: Handover, at: float, reason: str) -> None:
-    """Tell the CRM, the console and the log that a round began, as `row` has it."""
+def _console_on_start(profile, reason: str) -> None:
+    """Tell the console and the log that a round began."""
     key_id = profile.key_id
-    _tell_crm(profile, at, row)
     events.emit(
         type=events.TOOL_START,
         tool=HANDOVER_TOOL,
@@ -237,15 +284,18 @@ def end(profile) -> bool:
         return False
     if not rules.held(before):
         return False
-    _announce_end(profile, before, after, at)
+    _notify(Change("end", profile, before, after, at))
     return True
 
 
-def _announce_end(profile, before: Handover, after: Handover, at: float) -> None:
-    """Tell the CRM, the console and the log that the round `before` ended at `at`."""
+def _console_on_end(profile, before: Handover, at: float) -> None:
+    """Tell the console and the log that the round `before` ended at `at`.
+
+    How long it was held is counted from `before.since`, and is 0 where there
+    is none -- a CRM hand-back of a conversation somebody had just ended.
+    """
     key_id = profile.key_id
     held_for = max(0, int(at - _seconds(before.since))) if before.since is not None else 0
-    _tell_crm(profile, at, after)
     events.emit(
         type=events.TOOL_END,
         tool=HANDOVER_TOOL,
@@ -282,20 +332,21 @@ def touch(profile) -> bool:
         return rules.act(row, now, VIA_CONSOLE, idle_seconds) if renewed[0] else row
 
     try:
-        _, after = _change(profile, renew_in_progress, _now())
+        before, after = _change(profile, renew_in_progress, _now())
     except ConversationUnavailable as error:
         logger.error("handover of %s not renewed, the conversation was not written: %s", profile.key_id, error)
         return False
     if not renewed[0]:
         return False
     # Told even when the rule left the row as it was: a renewal, as each always was.
-    _tell_crm(profile, _seconds(after.last_human_at), after)
+    _notify(Change("touch", profile, before, after, _seconds(after.last_human_at)))
     return True
 
 
-def hold(profile, reason: str = "") -> dict | None:
-    """Start a takeover, or renew the one in progress, for a person replying
-    from outside the console -- the CRM (task 41.3).
+def hold(profile, reason: str = "", *, via: str = VIA_CRM) -> dict | None:
+    """Start a takeover already with a colleague, or renew the one in progress:
+    a person replying from the CRM (task 41.3), or taking it over on the
+    console (`VIA_CONSOLE`, CHAT-TASK-021).
 
     Returns the takeover as the CRM is told it, `crm_state` plus `occurred_at`
     (the row's `last_human_at`), worked out from the row as it was committed --
@@ -305,17 +356,14 @@ def hold(profile, reason: str = "") -> dict | None:
     """
     if profile is None:
         return None
-    rule = partial(rules.act, via=VIA_CRM, idle_seconds=settings.handover_idle_seconds)
+    rule = partial(rules.act, via=via, idle_seconds=settings.handover_idle_seconds)
     try:
         before, after = _change(profile, rule, _now())
     except ConversationUnavailable as error:
         logger.error("handover of %s not held, the conversation was not written: %s", profile.key_id, error)
         return None
     occurred_at = _seconds(after.last_human_at)
-    if _started(before, after):
-        _announce_start(profile, after, occurred_at, reason)
-    else:
-        _tell_crm(profile, occurred_at, after)
+    _notify(Change("hold", profile, before, after, occurred_at, reason))
     return {**_crm_state(after), "occurred_at": crm_events.utc(occurred_at)}
 
 
@@ -337,11 +385,7 @@ def park(profile, reason: str = "") -> bool:
         # Not the customer: the command's caller logs nobody's number.
         logger.error("a management hold was not written: %s", error)
         return False
-    occurred_at = _seconds(after.last_human_at)
-    if _started(before, after):
-        _announce_start(profile, after, occurred_at, reason)
-    else:
-        _tell_crm(profile, occurred_at, after)
+    _notify(Change("park", profile, before, after, _seconds(after.last_human_at), reason))
     return True
 
 
@@ -359,7 +403,7 @@ def release(profile, at: float) -> dict | None:
     except ConversationUnavailable as error:
         logger.error("handover of %s not released, the conversation was not written: %s", profile.key_id, error)
         return None
-    _announce_end(profile, before, after, at)
+    _notify(Change("release", profile, before, after, at))
     return _crm_state(after)
 
 
@@ -396,6 +440,32 @@ def _tell_crm(profile, at: float, row: Handover) -> None:
     crm_events.enqueue(
         "handover_changed", crm_events.visitor_for(profile), occurred_at=at, handover=_crm_state(row)
     )
+
+
+# What the two subscribers below are told of, by the function that made the
+# change. Every change is the CRM's -- a round starting, renewed or ending; the
+# console is shown a round starting and a round ending, never a renewal.
+_CRM_TOLD = ("begin", "touch", "hold", "park", "end", "release")
+_STARTS = ("begin", "hold", "park")
+_ENDS = ("end", "release")
+
+
+def _crm_subscriber(change: Change) -> None:
+    """The CRM's `handover_changed`, at the change's moment and with the row as committed."""
+    if change.function in _CRM_TOLD:
+        _tell_crm(change.profile, change.at, change.after)
+
+
+def _console_subscriber(change: Change) -> None:
+    """The console's span: opened when a round begins, closed when one ends."""
+    if change.function in _STARTS and _started(change.before, change.after):
+        _console_on_start(change.profile, change.reason)
+    elif change.function in _ENDS:
+        _console_on_end(change.profile, change.before, change.at)
+
+
+subscribe(_crm_subscriber)
+subscribe(_console_subscriber)
 
 
 def held(profile) -> bool:

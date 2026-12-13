@@ -380,6 +380,26 @@ def test_the_console_taking_over_renewing_and_giving_back(queue, console_token, 
     ]
 
 
+def test_the_console_taking_over_what_it_already_has_renews_it(queue, console_token, conversations):
+    """CHAT-TASK-021: the takeover is a colleague's action now, so pressing it
+    again on a round already theirs renews it and says so, where it used to do nothing."""
+    _customer()
+    headers = {"X-Console-Token": TOKEN}
+
+    client.post("/console/handover", json={"key_id": PHONE, "active": True}, headers=headers)
+    taken = _taken_at(conversations)
+    with patch("app.services.handover.time.time", return_value=taken + 300):
+        client.post("/console/handover", json={"key_id": PHONE, "active": True}, headers=headers)
+
+    changes = _of(queue(), "handover_changed")
+    assert [event["handover"] for event in changes] == [
+        {"active": True, "expires_at": _expiry_after(taken)},
+        {"active": True, "expires_at": _expiry_after(taken + 300)},
+    ]
+    assert changes[0]["occurred_at"] == crm_events.utc(taken)
+    assert changes[1]["occurred_at"] == crm_events.utc(taken + 300)
+
+
 def test_menu_ends_a_takeover(queue):
     _customer()
     handover.begin(user_store.get(PHONE))
