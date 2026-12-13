@@ -693,7 +693,10 @@ def _set_handover(key_id: str, active: bool) -> HandoverList:
     if profile is None:
         raise HTTPException(status_code=404, detail="Nobody on file under that number")
     if active:
-        handover.begin(profile, reason="taken over from the console")
+        # A colleague's own action (CHAT-TASK-021): the round starts with them,
+        # not waiting for one, and pressing it again on a round already theirs
+        # renews it as a reply would.
+        handover.hold(profile, reason="taken over from the console", via=handover.VIA_CONSOLE)
     else:
         handover.end(profile)
     return _handovers()

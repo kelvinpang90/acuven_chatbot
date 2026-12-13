@@ -64,7 +64,7 @@ def request_human_help(reason: str) -> str:
     # The record the router is holding for this turn, not a copy of it: the
     # router saves that object when the turn ends, and a flag set on anything
     # else is a flag that object is about to overwrite. See `handover.begin`.
-    if not handover.begin(customer, reason=str(reason or "").strip()):
+    if not handover.begin(customer, reason=str(reason or "").strip(), via=handover.VIA_TOOL):
         return NO_ONE_TO_HAND_TO
     return HANDED_OVER
 
