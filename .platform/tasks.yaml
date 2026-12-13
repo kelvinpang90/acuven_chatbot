@@ -844,7 +844,7 @@ tasks:
       有一处有意接受的行为变化：到期的接手被清掉之后，CRM 再来交还时回 not_active、不推事件（现在是 ended 加一条 handover_changed）。按合同 CRM 本来就按 expires_at 判断到期，那时它显示的已经是没人接手。
       明确不碰：CRM 事件的格式；导演台；回调；迁移与模型；031 的规则。
       实现提示：测试里的假号码用一看就是示例的值。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-032
     acceptance_criteria:
