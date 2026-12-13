@@ -726,7 +726,7 @@ tasks:
       同一版迁移照 CHAT-TASK-017 的约定，把 0003 跑完到容器切换之间旧容器写下、没有渠道的审计行再补一次归属。
       明确不碰：应用代码；Redis；部署脚本；审计表的结构；config_change。
       实现提示：测试里的假号码用一看就是示例的值。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-017
     acceptance_criteria:
