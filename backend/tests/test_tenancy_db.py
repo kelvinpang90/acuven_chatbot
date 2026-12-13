@@ -25,6 +25,7 @@ from tests.test_migrations import (
     VERSION_TABLE,
     bot_row,
     channel_row,
+    conversation_row,
     empty,
     insert,
     meta_app_row,
@@ -48,7 +49,14 @@ REFUSED = [
     ("channel", "bot_selection", "random"),
     ("channel", "status", "suspended"),
     ("bot", "status", "closed"),
+    ("customer_conversation", "state", "closed"),
+    ("customer_conversation", "via", "email"),
 ]
+# The two CHECKs across columns of customer_conversation, tested on their own below.
+AI_NO_ROUND = "ck_customer_conversation_ai_no_round"
+ROUND_TIMES = "ck_customer_conversation_round_times"
+# A conversation in a round: what keeps a refused `state` or `via` clear of the two above.
+IN_A_ROUND = {"state": "requested", "via": "customer", "since": MOMENT, "expires_at": MOMENT}
 
 
 def _checks() -> dict[str, str]:
@@ -149,6 +157,7 @@ def test_every_check_is_named_after_its_table():
 def test_every_check_is_exercised_below():
     exercised = {f"ck_{table}_{column}" for table, column, _ in REFUSED}
     exercised |= {"ck_chatbot_instance_singleton", "ck_chatbot_instance_env"}
+    exercised |= {AI_NO_ROUND, ROUND_TIMES}
     assert set(_checks()) == exercised
 
 
@@ -225,16 +234,19 @@ def test_a_value_outside_a_check_is_refused(migrated, table, column, value):
     try:
         tenant = insert(conn, "tenant", tenant_row("acuven"))
         app = insert(conn, "meta_app", meta_app_row())
+        channel = insert(conn, "channel", channel_row(tenant, app, "333"))
         rows = {
             "tenant": tenant_row("other"),
             "channel": channel_row(tenant, app, "111"),
             "bot": bot_row(tenant),
+            "customer_conversation": conversation_row(tenant, channel, **IN_A_ROUND),
         }
         # What keeps a second row clear of the first one's unique key.
         second = {
             "tenant": {"slug": "another"},
             "channel": {"phone_number_id": "222"},
             "bot": {"bot_key": "food"},
+            "customer_conversation": {"customer_ref": "60100000002"},
         }
         # The row with a value the CHECK allows goes in, so the refusal below
         # is the CHECK's and nothing else's.
@@ -245,6 +257,47 @@ def test_a_value_outside_a_check_is_refused(migrated, table, column, value):
 
     assert error.args[0] == ER_CHECK_CONSTRAINT_VIOLATED
     assert f"ck_{table}_{column}" in str(error)
+
+
+def _a_channel(conn) -> tuple[int, int]:
+    tenant = insert(conn, "tenant", tenant_row("acuven"))
+    app = insert(conn, "meta_app", meta_app_row())
+    return tenant, insert(conn, "channel", channel_row(tenant, app, "111"))
+
+
+@pytest.mark.integration
+def test_a_conversation_with_the_ai_keeps_nothing_of_a_round(migrated):
+    conn = raw(migrated)
+    try:
+        tenant, channel = _a_channel(conn)
+        # With the AI and nothing else set: accepted, so the refusal below is the CHECK's.
+        insert(conn, "customer_conversation", conversation_row(tenant, channel, "60100000001"))
+        error = _refused(
+            conn, "customer_conversation", conversation_row(tenant, channel, "60100000002", via="customer")
+        )
+    finally:
+        conn.close()
+
+    assert error.args[0] == ER_CHECK_CONSTRAINT_VIOLATED
+    assert AI_NO_ROUND in str(error)
+
+
+@pytest.mark.integration
+def test_a_round_has_a_start_and_an_end(migrated):
+    conn = raw(migrated)
+    try:
+        tenant, channel = _a_channel(conn)
+        insert(conn, "customer_conversation", conversation_row(tenant, channel, "60100000001", **IN_A_ROUND))
+        error = _refused(
+            conn,
+            "customer_conversation",
+            conversation_row(tenant, channel, "60100000002", **{**IN_A_ROUND, "expires_at": None}),
+        )
+    finally:
+        conn.close()
+
+    assert error.args[0] == ER_CHECK_CONSTRAINT_VIOLATED
+    assert ROUND_TIMES in str(error)
 
 
 @pytest.mark.integration
