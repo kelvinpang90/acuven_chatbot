@@ -28,12 +28,16 @@ BACKEND = Path(__file__).resolve().parents[1]
 AUDIT_TABLES = ("chat_messages", "tool_calls", "model_usage")
 # What migration 0003 adds to each audit table.
 OWNER_COLUMNS = ("tenant_id", "channel_id", "customer_ref")
-HEAD = "0004"
+HEAD = "0005"
 TENANCY_TABLES = ("chatbot_instance", "tenant", "meta_app", "bot", "channel", "config_change")
 # Migration 0004's.
 CONVERSATION_TABLE = "customer_conversation"
+# Migration 0005's.
+WORKBENCH_TABLES = ("workbench_account", "workbench_session", "workbench_login_attempt", "workbench_notice")
 VERSION_TABLE = "alembic_version"
 MOMENT = "2026-12-06 10:00:00.000"
+# Twelve hours on: when a session that began at MOMENT ends.
+LATER = "2026-12-06 22:00:00.000"
 
 
 # Shared with test_tenancy_db.py, which imports these helpers (not fixtures).
@@ -144,6 +148,52 @@ def conversation_row(tenant_id: int, channel_id: int, customer_ref: str = "60100
         "channel_id": channel_id,
         "customer_ref": customer_ref,
         "updated_at": MOMENT,
+    }
+    return {**row, **overrides}
+
+
+def account_row(tenant_id: int, username: str = "alice", **overrides) -> dict:
+    """A colleague's account, not Acuven staff's, away, with a password of its own."""
+    row = {
+        "tenant_id": tenant_id,
+        "username": username,
+        # Stand-in text: the column only ever holds a scrypt digest.
+        "password_hash": "scrypt$not-a-digest",
+        "role": "agent",
+        "created_at": MOMENT,
+        "password_updated_at": MOMENT,
+    }
+    return {**row, **overrides}
+
+
+def session_row(tenant_id: int, account_id: int, token_hash: str = "a" * 64, **overrides) -> dict:
+    row = {
+        "tenant_id": tenant_id,
+        "account_id": account_id,
+        "token_hash": token_hash,
+        "created_at": MOMENT,
+        "expires_at": LATER,
+    }
+    return {**row, **overrides}
+
+
+def login_attempt_row(**overrides) -> dict:
+    """An attempt that named no tenant or account it could be told apart by."""
+    row = {
+        "occurred_at": MOMENT,
+        "throttle_key": "c" * 64,
+        "source_key": "d" * 64,
+        "outcome": "unknown_user",
+    }
+    return {**row, **overrides}
+
+
+def notice_row(tenant_id: int, account_id: int, **overrides) -> dict:
+    row = {
+        "tenant_id": tenant_id,
+        "account_id": account_id,
+        "kind": "account_changed",
+        "created_at": MOMENT,
     }
     return {**row, **overrides}
 
@@ -311,7 +361,7 @@ def test_example_1_the_demo_database_keeps_every_audit_row(database, monkeypatch
             conn.close()
     assert after[VERSION_TABLE][1] == [(HEAD,)]
     assert [(row[0], row[1]) for row in after["chatbot_instance"][1]] == [(1, "demo")]
-    for table in (*TENANCY_TABLES, CONVERSATION_TABLE):
+    for table in (*TENANCY_TABLES, CONVERSATION_TABLE, *WORKBENCH_TABLES):
         if table != "chatbot_instance":
             assert after[table][1] == [], f"{table} should be empty"
 
@@ -321,7 +371,9 @@ def test_example_2_an_empty_database_gets_every_table(database, monkeypatch):
     migrate(monkeypatch, database, "production")
     finished = datetime.now()
 
-    assert _tables(database) == {*AUDIT_TABLES, *TENANCY_TABLES, CONVERSATION_TABLE, VERSION_TABLE}
+    assert _tables(database) == {
+        *AUDIT_TABLES, *TENANCY_TABLES, CONVERSATION_TABLE, *WORKBENCH_TABLES, VERSION_TABLE
+    }
     [(singleton, env, created_at)] = _rows(database, "chatbot_instance")
     assert (singleton, env) == (1, "production")
     # The migrating process's local time, to the millisecond, as the audit rows are.

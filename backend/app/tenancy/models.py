@@ -2,8 +2,10 @@
 
 docs/product/SCHEMA_PHASE0.md sections 2 and 3 are the source; migration 0002
 builds the same tables (and 0004 `customer_conversation`, from
-DESIGN_WORKBENCH.md section 5.8), and tests/test_tenancy_db.py compares them with
-Alembic's autogenerate so neither can drift from the other unnoticed. The
+DESIGN_WORKBENCH.md section 5.8; 0005 the workbench accounts, sessions, login
+record and notices, from sections 5.1 to 5.3 and 5.10), and
+tests/test_tenancy_db.py compares them with Alembic's autogenerate so neither
+can drift from the other unnoticed. The
 migration does not import this module: a migration is frozen once it has run,
 and these classes will keep changing with later ones.
 
@@ -20,6 +22,7 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import (
+    CHAR,
     JSON,
     VARBINARY,
     Boolean,
@@ -48,6 +51,11 @@ ON_OFF = ("active", "disabled")
 CONVERSATION_STATES = ("ai", "requested", "human")
 # Who started the current round (DESIGN.md section 8.1).
 CONVERSATION_VIAS = ("customer", "tool", "phone_app", "crm", "workbench", "console", "admin")
+WORKBENCH_ROLES = ("agent", "supervisor")
+PRESENCES = ("online", "away")
+# An expired temporary password is a `bad_password`; an expired account, `disabled`.
+LOGIN_OUTCOMES = ("success", "bad_password", "unknown_user", "disabled", "locked")
+NOTICE_KINDS = ("queue_waiting", "reply_timeout", "reclaimed_from_you", "account_changed")
 
 ID = mysql.BIGINT(unsigned=True)
 # Written in the container's local time, as the audit tables are (services/clock.py).
@@ -271,3 +279,148 @@ class CustomerConversation(Base):
     last_message_at: Mapped[datetime | None] = mapped_column(MOMENT)
     # No database default: services/clock.py says why the writer gives it.
     updated_at: Mapped[datetime] = mapped_column(MOMENT)
+
+
+class WorkbenchAccount(Base):
+    """A colleague's workbench account (DESIGN_WORKBENCH.md section 5.1). Disabled, never deleted."""
+
+    __tablename__ = "workbench_account"
+    __table_args__ = (
+        # Unique within the tenant, not the instance (D-3).
+        UniqueConstraint("tenant_id", "username", name="uq_workbench_account_tenant_id_username"),
+        CheckConstraint(one_of("role", WORKBENCH_ROLES), name="ck_workbench_account_role"),
+        CheckConstraint(one_of("presence", PRESENCES), name="ck_workbench_account_presence"),
+        # An Acuven staff account always expires, and no other account does (D-5).
+        CheckConstraint(
+            "(platform_staff = 1 AND expires_at IS NOT NULL)"
+            " OR (platform_staff = 0 AND expires_at IS NULL)",
+            name="ck_workbench_account_platform_staff_expires_at",
+        ),
+        TABLE_OPTIONS,
+    )
+
+    id: Mapped[int] = mapped_column(ID, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(
+        ID, ForeignKey("tenant.id", name="fk_workbench_account_tenant_id", ondelete="RESTRICT")
+    )
+    username: Mapped[str] = mapped_column(String(32))
+    password_hash: Mapped[str] = mapped_column(String(255))
+    # Set: the password is a temporary one, good until then.
+    temp_password_expires_at: Mapped[datetime | None] = mapped_column(MOMENT)
+    role: Mapped[str] = mapped_column(String(16))
+    platform_staff: Mapped[bool] = mapped_column(Boolean, server_default="0")
+    expires_at: Mapped[datetime | None] = mapped_column(MOMENT)
+    # Digits only, as every number here.
+    notify_number: Mapped[str | None] = mapped_column(String(20))
+    presence: Mapped[str] = mapped_column(String(8), server_default="away")
+    idle_due_at: Mapped[datetime | None] = mapped_column(MOMENT)
+    last_seen_at: Mapped[datetime | None] = mapped_column(MOMENT)
+    last_auto_assigned_at: Mapped[datetime | None] = mapped_column(MOMENT)
+    created_at: Mapped[datetime] = mapped_column(MOMENT)
+    password_updated_at: Mapped[datetime] = mapped_column(MOMENT)
+    disabled_at: Mapped[datetime | None] = mapped_column(MOMENT)
+
+
+class WorkbenchSession(Base):
+    """A signed-in session (section 5.2). Only the token's SHA-256 is kept."""
+
+    __tablename__ = "workbench_session"
+    __table_args__ = (
+        UniqueConstraint("token_hash", name="uq_workbench_session_token_hash"),
+        Index("idx_workbench_session_tenant_id", "tenant_id"),
+        Index("idx_workbench_session_account_id", "account_id"),
+        CheckConstraint("expires_at > created_at", name="ck_workbench_session_expires_after_created"),
+        TABLE_OPTIONS,
+    )
+
+    id: Mapped[int] = mapped_column(ID, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(
+        ID, ForeignKey("tenant.id", name="fk_workbench_session_tenant_id", ondelete="RESTRICT")
+    )
+    account_id: Mapped[int] = mapped_column(
+        ID,
+        ForeignKey(
+            "workbench_account.id", name="fk_workbench_session_account_id", ondelete="RESTRICT"
+        ),
+    )
+    token_hash: Mapped[str] = mapped_column(CHAR(64))
+    created_at: Mapped[datetime] = mapped_column(MOMENT)
+    expires_at: Mapped[datetime] = mapped_column(MOMENT)
+    revoked_at: Mapped[datetime | None] = mapped_column(MOMENT)
+    # Wrong current passwords given to change the password in this session.
+    bad_password_count: Mapped[int] = mapped_column(mysql.TINYINT, server_default="0")
+
+
+class WorkbenchLoginAttempt(Base):
+    """One login attempt (section 5.3). Insert-only; the keys are digests, never the source or name."""
+
+    __tablename__ = "workbench_login_attempt"
+    __table_args__ = (
+        Index("idx_workbench_login_attempt_throttle_key_occurred_at", "throttle_key", "occurred_at"),
+        Index("idx_workbench_login_attempt_source_key_occurred_at", "source_key", "occurred_at"),
+        Index("idx_workbench_login_attempt_tenant_id", "tenant_id"),
+        Index("idx_workbench_login_attempt_account_id", "account_id"),
+        CheckConstraint(one_of("outcome", LOGIN_OUTCOMES), name="ck_workbench_login_attempt_outcome"),
+        TABLE_OPTIONS,
+    )
+
+    id: Mapped[int] = mapped_column(ID, primary_key=True)
+    occurred_at: Mapped[datetime] = mapped_column(MOMENT)
+    throttle_key: Mapped[str] = mapped_column(CHAR(64))
+    source_key: Mapped[str] = mapped_column(CHAR(64))
+    # Empty when the attempt names no tenant or account that could be told apart.
+    tenant_id: Mapped[int | None] = mapped_column(
+        ID,
+        ForeignKey("tenant.id", name="fk_workbench_login_attempt_tenant_id", ondelete="RESTRICT"),
+    )
+    account_id: Mapped[int | None] = mapped_column(
+        ID,
+        ForeignKey(
+            "workbench_account.id",
+            name="fk_workbench_login_attempt_account_id",
+            ondelete="RESTRICT",
+        ),
+    )
+    outcome: Mapped[str] = mapped_column(String(16))
+
+
+class WorkbenchNotice(Base):
+    """A notice on the workbench page (section 5.10).
+
+    Without its conversation and group columns for now: W-04 adds them with the
+    tables they point at.
+    """
+
+    __tablename__ = "workbench_notice"
+    __table_args__ = (
+        Index("idx_workbench_notice_tenant_id", "tenant_id"),
+        Index("idx_workbench_notice_account_id", "account_id"),
+        Index("idx_workbench_notice_subject_account_id", "subject_account_id"),
+        CheckConstraint(one_of("kind", NOTICE_KINDS), name="ck_workbench_notice_kind"),
+        TABLE_OPTIONS,
+    )
+
+    id: Mapped[int] = mapped_column(ID, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(
+        ID, ForeignKey("tenant.id", name="fk_workbench_notice_tenant_id", ondelete="RESTRICT")
+    )
+    # Who the notice is for.
+    account_id: Mapped[int] = mapped_column(
+        ID,
+        ForeignKey(
+            "workbench_account.id", name="fk_workbench_notice_account_id", ondelete="RESTRICT"
+        ),
+    )
+    kind: Mapped[str] = mapped_column(String(32))
+    # The account a notice is about, such as one whose password was reset.
+    subject_account_id: Mapped[int | None] = mapped_column(
+        ID,
+        ForeignKey(
+            "workbench_account.id",
+            name="fk_workbench_notice_subject_account_id",
+            ondelete="RESTRICT",
+        ),
+    )
+    created_at: Mapped[datetime] = mapped_column(MOMENT)
+    read_at: Mapped[datetime | None] = mapped_column(MOMENT)
+    whatsapp_sent_at: Mapped[datetime | None] = mapped_column(MOMENT)
