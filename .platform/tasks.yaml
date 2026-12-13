@@ -758,7 +758,7 @@ tasks:
       本任务没有调用方：handover.py 换到这里是 CHAT-TASK-032，搬线上数据是 CHAT-TASK-033，后台结束到期的接手是 CHAT-TASK-034。规则按现在的行为写：要人工或同事动过之后 24 小时没有同事动作就回到 AI（时长是 settings.handover_idle_seconds，由调用方传入），顾客自己发消息不算同事动作。
       明确不碰：handover.py 与它的调用方；回调；Redis；迁移与模型；CRM 推送；导演台事件；后台循环（034）；管理指令与回音的识别（CHAT-019、CHAT-021）。
       实现提示：测试里的假号码用一看就是示例的值。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-020
     acceptance_criteria:
