@@ -1,0 +1,288 @@
+"""The handover state in `customer_conversation`, read and written (CHAT-TASK-031).
+
+Through the runtime engine of app.tenancy.db. `change` is the one way the state
+is written while the app runs: in one transaction it makes sure the row is
+there, locks it, applies the caller's rule to what it locked and writes the
+result back. The rule is any function of (row, now) -- the caller binds the
+rest, `functools.partial(rules.request, via="customer", idle_seconds=...)` --
+and this module knows none of them by name.
+
+The row is made sure of with INSERT ... ON DUPLICATE KEY UPDATE of an
+assignment that changes nothing, not INSERT IGNORE: on a duplicate key IGNORE
+takes a shared lock, which the FOR UPDATE after it then has to upgrade, and
+three connections writing one conversation for the first time at once
+deadlock on that. A deadlock that happens all the same runs the whole
+transaction again, at most `DEADLOCK_RETRIES` more times.
+
+Moments are naive datetimes in the container's local time, as
+services/clock.py writes them, stored in DATETIME(3). The caller's moment is
+cut to the millisecond (cut, not rounded, as migration 0002's `_now`) before a
+rule sees it, and every moment of a row is cut the same way before it is
+written, so the row returned is the row stored. Every comparison is with the
+caller's moment, never the database's NOW().
+
+Any database error is raised as `ConversationUnavailable`, which names neither
+the customer nor MySQL's own words -- those can quote a number -- and is raised
+`from None`. A ValueError of a rule is raised as it is, and nothing is written.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import replace
+from datetime import datetime
+
+import sqlalchemy as sa
+from sqlalchemy.engine import Connection
+
+from app.conversations import rules
+from app.conversations.rules import Handover
+from app.tenancy import db as tenancy_db
+from app.tenancy.resolve import ResolvedChannel
+
+TABLE = "customer_conversation"
+# MySQL's error numbers.
+ER_DUP_ENTRY = 1062
+ER_LOCK_DEADLOCK = 1213
+# How many more times a transaction that deadlocked is run.
+DEADLOCK_RETRIES = 2
+
+# A rule as `change` applies it: the locked row and the moment, to the row as it should be.
+Rule = Callable[[Handover, datetime], Handover]
+
+_COLUMNS = "state, via, since, last_human_at, expires_at, hold, round_no"
+
+_ENSURE = sa.text(
+    f"INSERT INTO {TABLE} (tenant_id, channel_id, customer_ref, state, hold, round_no, updated_at)"
+    " VALUES (:tenant_id, :channel_id, :customer_ref, 'ai', 0, 0, :updated_at)"
+    " ON DUPLICATE KEY UPDATE id = id"
+)
+_LOCK = sa.text(
+    f"SELECT id, {_COLUMNS} FROM {TABLE}"
+    " WHERE channel_id = :channel_id AND customer_ref = :customer_ref FOR UPDATE"
+)
+_LOCK_BY_ID = sa.text(f"SELECT id, {_COLUMNS} FROM {TABLE} WHERE id = :id FOR UPDATE")
+_GET = sa.text(
+    f"SELECT {_COLUMNS} FROM {TABLE} WHERE channel_id = :channel_id AND customer_ref = :customer_ref"
+)
+_UPDATE = sa.text(
+    f"UPDATE {TABLE} SET state = :state, via = :via, since = :since, last_human_at = :last_human_at,"
+    " expires_at = :expires_at, hold = :hold, round_no = :round_no, updated_at = :updated_at"
+    " WHERE id = :id"
+)
+_IN_PROGRESS = sa.text(
+    f"SELECT customer_ref, {_COLUMNS} FROM {TABLE}"
+    " WHERE channel_id = :channel_id AND state <> 'ai' AND expires_at > :now"
+    " ORDER BY since DESC, id DESC LIMIT :limit"
+)
+_EXPIRED = sa.text(
+    f"SELECT id FROM {TABLE} WHERE state <> 'ai' AND expires_at <= :now"
+    " ORDER BY expires_at, id LIMIT :limit"
+)
+_INSERT = sa.text(
+    f"INSERT INTO {TABLE} (tenant_id, channel_id, customer_ref, {_COLUMNS}, updated_at)"
+    " VALUES (:tenant_id, :channel_id, :customer_ref, :state, :via, :since, :last_human_at,"
+    " :expires_at, :hold, :round_no, :updated_at)"
+)
+
+
+class ConversationUnavailable(RuntimeError):
+    """The conversation could not be read or written; nothing was changed.
+
+    The message names what was being done, the exception's type and MySQL's
+    error number, and never the customer or MySQL's own words.
+    """
+
+
+def _moment(at: datetime | None) -> datetime | None:
+    """`at` cut to the millisecond, as DATETIME(3) keeps it."""
+    if at is None:
+        return None
+    if at.tzinfo is not None:
+        raise ValueError("moments are the container's local time, without a timezone")
+    return at.replace(microsecond=at.microsecond // 1000 * 1000)
+
+
+def _stored(row: Handover) -> Handover:
+    """`row` with every moment cut to the millisecond: as it will read back."""
+    return replace(
+        row,
+        since=_moment(row.since),
+        last_human_at=_moment(row.last_human_at),
+        expires_at=_moment(row.expires_at),
+    )
+
+
+def _limit(limit: int) -> int:
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+        raise ValueError(f"the limit must be a whole number above 0, not {limit!r}")
+    return limit
+
+
+def _handover(row) -> Handover:
+    return Handover(
+        state=row.state,
+        via=row.via,
+        since=row.since,
+        last_human_at=row.last_human_at,
+        expires_at=row.expires_at,
+        hold=bool(row.hold),
+        round_no=row.round_no,
+    )
+
+
+def _values(row: Handover) -> dict:
+    return {
+        "state": row.state,
+        "via": row.via,
+        "since": row.since,
+        "last_human_at": row.last_human_at,
+        "expires_at": row.expires_at,
+        "hold": row.hold,
+        "round_no": row.round_no,
+    }
+
+
+def _error_code(error: Exception) -> int | None:
+    args = getattr(getattr(error, "orig", None), "args", ())
+    return args[0] if args and isinstance(args[0], int) else None
+
+
+def _transaction(what: str, work: Callable[[Connection], object]):
+    """`work` in one transaction, run again on a deadlock; any database error as ConversationUnavailable."""
+    for attempt in range(1 + DEADLOCK_RETRIES):
+        try:
+            with tenancy_db.runtime_engine().begin() as connection:
+                return work(connection)
+        except tenancy_db.InstanceError:
+            raise ConversationUnavailable(f"cannot {what}: no usable database is configured") from None
+        except sa.exc.SQLAlchemyError as error:
+            code = _error_code(error)
+            if code == ER_LOCK_DEADLOCK and attempt < DEADLOCK_RETRIES:
+                continue
+            cause = type(getattr(error, "orig", None) or error).__name__
+            raise ConversationUnavailable(f"cannot {what} ({cause}, MySQL error {code})") from None
+
+
+def _update(connection: Connection, row_id: int, row: Handover, now: datetime) -> None:
+    connection.execute(_UPDATE, {**_values(row), "updated_at": now, "id": row_id})
+
+
+def get(channel: ResolvedChannel, customer_ref: str) -> Handover | None:
+    """The conversation's handover state on `channel`, or None when it has no row."""
+
+    def work(connection: Connection) -> Handover | None:
+        found = connection.execute(
+            _GET, {"channel_id": channel.id, "customer_ref": customer_ref}
+        ).first()
+        return None if found is None else _handover(found)
+
+    return _transaction("read the conversation", work)
+
+
+def change(
+    channel: ResolvedChannel, customer_ref: str, rule: Rule, now: datetime
+) -> tuple[Handover, Handover]:
+    """Apply `rule` to the conversation's locked row; the row before and after.
+
+    A conversation without a row gets one with the AI first, and that is the
+    row before. The row is written, with `updated_at`, only if the rule
+    changed it; a rule that changes nothing is a change that succeeded.
+    """
+    now = _moment(now)
+
+    def work(connection: Connection) -> tuple[Handover, Handover]:
+        key = {"channel_id": channel.id, "customer_ref": customer_ref}
+        connection.execute(_ENSURE, {**key, "tenant_id": channel.tenant_id, "updated_at": now})
+        locked = connection.execute(_LOCK, key).one()
+        before = _handover(locked)
+        after = _stored(rule(before, now))
+        if after != before:
+            _update(connection, locked.id, after, now)
+        return before, after
+
+    return _transaction("change the conversation", work)
+
+
+def in_progress(channel: ResolvedChannel, now: datetime, limit: int) -> list[tuple[str, Handover]]:
+    """The conversations on `channel` with a round in progress at `now`, latest started first.
+
+    At most `limit`, each as (customer_ref, row).
+    """
+    now = _moment(now)
+    limit = _limit(limit)
+
+    def work(connection: Connection) -> list[tuple[str, Handover]]:
+        found = connection.execute(
+            _IN_PROGRESS, {"channel_id": channel.id, "now": now, "limit": limit}
+        ).all()
+        return [(row.customer_ref, _handover(row)) for row in found]
+
+    return _transaction("list the conversations in progress", work)
+
+
+def _end_if_expired(row_id: int, now: datetime) -> bool:
+    """End the round of row `row_id` if, locked, it is still one that has expired at `now`."""
+
+    def work(connection: Connection) -> bool:
+        locked = connection.execute(_LOCK_BY_ID, {"id": row_id}).first()
+        if locked is None:
+            return False
+        row = _handover(locked)
+        if not rules.held(row) or rules.in_progress(row, now):
+            return False
+        _update(connection, row_id, rules.end(row, now), now)
+        return True
+
+    return _transaction("end an expired conversation", work)
+
+
+def _expired(now: datetime, limit: int) -> list[int]:
+    """The ids of at most `limit` rows whose round has expired at `now`, earliest expiry first."""
+
+    def work(connection: Connection) -> list[int]:
+        return [row.id for row in connection.execute(_EXPIRED, {"now": now, "limit": limit})]
+
+    return _transaction("find the expired conversations", work)
+
+
+def end_expired(now: datetime, limit: int) -> int:
+    """End at most `limit` rounds that have expired at `now`, on every channel; how many were ended.
+
+    Each row is locked and checked again in a transaction of its own, so one a
+    colleague renewed after it was found, or another process ended, is left.
+    """
+    now = _moment(now)
+    limit = _limit(limit)
+    return sum(_end_if_expired(row_id, now) for row_id in _expired(now, limit))
+
+
+def insert_if_absent(
+    tenant_id: int, channel_id: int, customer_ref: str, row: Handover, now: datetime
+) -> bool:
+    """Insert `row` for the conversation unless it has one already; whether it was inserted.
+
+    For moving the state in from elsewhere (CHAT-TASK-033), so the round may
+    have begun before `now`. A row already there is left exactly as it is.
+    """
+    now = _moment(now)
+    row = _stored(row)
+
+    def work(connection: Connection) -> bool:
+        try:
+            connection.execute(
+                _INSERT,
+                {
+                    **_values(row),
+                    "tenant_id": tenant_id,
+                    "channel_id": channel_id,
+                    "customer_ref": customer_ref,
+                    "updated_at": now,
+                },
+            )
+        except sa.exc.IntegrityError as error:
+            if _error_code(error) == ER_DUP_ENTRY:
+                return False
+            raise
+        return True
+
+    return _transaction("insert the conversation", work)

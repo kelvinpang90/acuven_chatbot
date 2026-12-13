@@ -1,0 +1,278 @@
+"""The conversation store against a real MySQL (CHAT-TASK-031).
+
+Each test starts from an empty database migrated to head, with one tenant and
+two channels, and reads and writes through the app's runtime engine. Numbers
+are plainly examples.
+
+Runs in CI's integration job (see conftest's `mysql_url`).
+"""
+import threading
+from datetime import datetime, timedelta
+from functools import partial
+from unittest.mock import patch
+
+import pytest
+
+from app.config import settings
+from app.conversations import rules, store
+from app.conversations.rules import Handover
+from app.tenancy.resolve import ResolvedChannel
+from tests.test_audit_tenant_migration import _select, _tenant_with_channels
+from tests.test_migrations import empty, migrate
+
+pytestmark = pytest.mark.integration
+
+NOW = datetime(2026, 12, 13, 10, 0, 0, 123456)
+# NOW as DATETIME(3) keeps it.
+NOW_MS = datetime(2026, 12, 13, 10, 0, 0, 123000)
+DAY = 86400.0
+CUSTOMER = "60100000001"
+OTHER_CUSTOMER = "60100000002"
+UPPER = "state, via, since, last_human_at, expires_at, hold, round_no"
+
+
+def _channel(channel_id: int, tenant_id: int, phone_number_id: str) -> ResolvedChannel:
+    return ResolvedChannel(
+        id=channel_id,
+        phone_number_id=phone_number_id,
+        status="active",
+        tenant_id=tenant_id,
+        tenant_slug="first-example",
+        tenant_status="active",
+        app_id="1000000001",
+        business_token="not-a-real-token",
+        app_secret="not-a-real-secret",
+    )
+
+
+@pytest.fixture
+def channels(mysql_url, monkeypatch):
+    """The url, and two channels of one tenant, in a database migrated to head."""
+    empty(mysql_url)
+    migrate(monkeypatch, mysql_url, "demo")
+    numbers = ("100000000000001", "100000000000002")
+    tenant, ids = _tenant_with_channels(mysql_url, "first-example", *numbers)
+    with patch.object(settings, "mysql_url", mysql_url):
+        yield mysql_url, [_channel(i, tenant, number) for i, number in zip(ids, numbers)]
+
+
+def _stored(url, channel: ResolvedChannel, customer_ref: str) -> Handover | None:
+    rows = _select(
+        url,
+        f"SELECT {UPPER} FROM customer_conversation WHERE channel_id = %s AND customer_ref = %s",
+        (channel.id, customer_ref),
+    )
+    if not rows:
+        return None
+    [(state, via, since, last_human_at, expires_at, hold, round_no)] = rows
+    return Handover(state, via, since, last_human_at, expires_at, bool(hold), round_no)
+
+
+def _request(idle=DAY):
+    return partial(rules.request, via="customer", idle_seconds=idle)
+
+
+def _act(idle=DAY):
+    return partial(rules.act, via="crm", idle_seconds=idle)
+
+
+def test_the_first_change_makes_the_row(channels):
+    url, [channel, _] = channels
+    assert store.get(channel, CUSTOMER) is None
+
+    before, after = store.change(channel, CUSTOMER, _request(), NOW)
+
+    assert before == Handover(state="ai", round_no=0)
+    assert after == Handover(
+        state="requested", via="customer", since=NOW_MS, expires_at=NOW_MS + timedelta(seconds=DAY), round_no=1
+    )
+    assert store.get(channel, CUSTOMER) == after
+    [(tenant_id, updated_at)] = _select(
+        url, "SELECT tenant_id, updated_at FROM customer_conversation WHERE customer_ref = %s", (CUSTOMER,)
+    )
+    assert (tenant_id, updated_at) == (channel.tenant_id, NOW_MS)
+
+
+def test_a_rule_that_changes_nothing_writes_nothing(channels):
+    url, [channel, _] = channels
+    store.change(channel, CUSTOMER, _request(), NOW)
+
+    before, after = store.change(channel, CUSTOMER, _request(), NOW + timedelta(hours=1))
+
+    assert before == after
+    [(updated_at,)] = _select(url, "SELECT updated_at FROM customer_conversation")
+    assert updated_at == NOW_MS
+
+
+def test_the_ai_with_no_round_is_a_row_too(channels):
+    _, [channel, _] = channels
+
+    before, after = store.change(channel, CUSTOMER, rules.end, NOW)
+
+    assert before == after == Handover(state="ai", round_no=0)
+    assert store.get(channel, CUSTOMER) == Handover(state="ai", round_no=0)
+
+
+def test_the_row_returned_is_the_row_stored(channels):
+    url, [channel, _] = channels
+    # An idle time with a fraction of a millisecond, so the expiry has to be cut too.
+    idle = DAY + 0.0007
+
+    _, requested = store.change(channel, CUSTOMER, _request(idle), NOW)
+    assert requested == _stored(url, channel, CUSTOMER) == store.get(channel, CUSTOMER)
+    _, acted = store.change(channel, CUSTOMER, _act(idle), NOW + timedelta(microseconds=999))
+    assert acted == _stored(url, channel, CUSTOMER) == store.get(channel, CUSTOMER)
+    _, held = store.change(
+        channel, CUSTOMER, partial(rules.hold, via="phone_app", idle_seconds=idle), NOW + timedelta(seconds=1)
+    )
+    assert held == _stored(url, channel, CUSTOMER) == store.get(channel, CUSTOMER)
+    for moment in (held.since, held.last_human_at, held.expires_at):
+        assert moment.microsecond % 1000 == 0
+
+
+def test_a_rules_value_error_is_raised_as_it_is_and_nothing_is_written(channels):
+    _, [channel, _] = channels
+
+    with pytest.raises(ValueError):
+        store.change(channel, CUSTOMER, partial(rules.request, via="nobody", idle_seconds=DAY), NOW)
+    with pytest.raises(ValueError):
+        store.change(channel, CUSTOMER, partial(rules.request, via="customer", idle_seconds=0.0), NOW)
+
+    assert store.get(channel, CUSTOMER) is None
+
+
+def test_three_connections_requesting_at_once_start_one_round(channels):
+    url, [channel, _] = channels
+    barrier = threading.Barrier(3)
+    results, errors = [], []
+
+    def ask():
+        try:
+            barrier.wait(timeout=10)
+            results.append(store.change(channel, CUSTOMER, _request(), NOW))
+        except Exception as error:
+            # Collected, and asserted on below: a thread's own raise would go unseen.
+            errors.append(error)
+
+    threads = [threading.Thread(target=ask) for _ in range(3)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60)
+
+    assert errors == []
+    assert len(results) == 3
+    started = [after for before, after in results if before.state == "ai"]
+    assert len(started) == 1
+    assert started[0].round_no == 1
+    assert all(after == started[0] for _, after in results)
+    assert _select(url, "SELECT COUNT(*) FROM customer_conversation") == [(1,)]
+    assert store.get(channel, CUSTOMER).round_no == 1
+
+
+def test_the_same_number_on_two_channels_is_two_conversations(channels):
+    _, [first, second] = channels
+
+    store.change(first, CUSTOMER, _request(), NOW)
+    store.change(second, CUSTOMER, _act(), NOW)
+    store.change(first, CUSTOMER, rules.end, NOW + timedelta(minutes=1))
+
+    assert store.get(first, CUSTOMER) == Handover(state="ai", round_no=1)
+    assert store.get(second, CUSTOMER).state == "human"
+
+
+def test_insert_if_absent_inserts_once_and_then_changes_nothing(channels):
+    url, [channel, _] = channels
+    since = datetime(2026, 12, 12, 9, 30, 0, 456789)
+    moved = Handover(
+        state="human", via="phone_app", since=since, last_human_at=since,
+        expires_at=since + timedelta(seconds=DAY), round_no=1,
+    )
+
+    assert store.insert_if_absent(channel.tenant_id, channel.id, CUSTOMER, moved, NOW) is True
+    stored = _stored(url, channel, CUSTOMER)
+    assert stored.since == datetime(2026, 12, 12, 9, 30, 0, 456000)
+    assert stored == store.get(channel, CUSTOMER)
+
+    other = Handover(state="requested", via="customer", since=NOW_MS, expires_at=NOW_MS + timedelta(hours=1),
+                     round_no=9)
+    assert store.insert_if_absent(channel.tenant_id, channel.id, CUSTOMER, other, NOW) is False
+    assert _stored(url, channel, CUSTOMER) == stored
+
+
+def test_insert_if_absent_leaves_a_row_change_made(channels):
+    url, [channel, _] = channels
+    _, made = store.change(channel, CUSTOMER, _request(), NOW)
+
+    assert store.insert_if_absent(channel.tenant_id, channel.id, CUSTOMER, Handover(), NOW) is False
+    assert _stored(url, channel, CUSTOMER) == made
+
+
+def test_in_progress_lists_the_rounds_under_way_latest_first(channels):
+    _, [first, second] = channels
+    store.change(first, CUSTOMER, _request(), NOW - timedelta(hours=2))
+    store.change(first, OTHER_CUSTOMER, _act(), NOW - timedelta(hours=1))
+    store.change(first, "60100000003", _request(), NOW - timedelta(days=2))  # expired
+    store.change(first, "60100000004", rules.end, NOW)  # the AI
+    store.change(second, "60100000005", _request(), NOW)  # another channel
+
+    listed = store.in_progress(first, NOW, 10)
+
+    assert [ref for ref, _ in listed] == [OTHER_CUSTOMER, CUSTOMER]
+    assert listed[0][1] == store.get(first, OTHER_CUSTOMER)
+    assert [ref for ref, _ in store.in_progress(first, NOW, 1)] == [OTHER_CUSTOMER]
+
+
+def test_end_expired_ends_only_the_expired(channels):
+    _, [first, second] = channels
+    store.change(first, CUSTOMER, _request(), NOW - timedelta(days=2))
+    store.change(second, OTHER_CUSTOMER, _act(), NOW - timedelta(days=3))
+    store.change(first, "60100000003", _request(), NOW - timedelta(hours=1))
+    store.change(first, "60100000004", rules.end, NOW)
+
+    assert store.end_expired(NOW, 10) == 2
+
+    assert store.get(first, CUSTOMER) == Handover(state="ai", round_no=1)
+    assert store.get(second, OTHER_CUSTOMER) == Handover(state="ai", round_no=1)
+    assert store.get(first, "60100000003").state == "requested"
+    assert store.get(first, "60100000004") == Handover(state="ai", round_no=0)
+    assert store.end_expired(NOW, 10) == 0
+
+
+def test_end_expired_leaves_a_round_renewed_after_it_was_found(channels):
+    _, [channel, _] = channels
+    # Expires one second before NOW.
+    store.change(channel, CUSTOMER, _request(), NOW - timedelta(seconds=DAY + 1))
+    found = store._expired
+
+    def found_then_renewed(now, limit):
+        ids = found(now, limit)
+        # A colleague's reply, at a moment the round was still under way.
+        store.change(channel, CUSTOMER, _act(), NOW - timedelta(seconds=2))
+        return ids
+
+    with patch.object(store, "_expired", found_then_renewed):
+        assert store.end_expired(NOW, 10) == 0
+
+    row = store.get(channel, CUSTOMER)
+    assert (row.state, row.round_no) == ("human", 1)
+    assert row.expires_at > NOW
+
+
+def test_an_unreachable_database_is_conversation_unavailable_without_the_number():
+    with patch.object(settings, "mysql_url", "mysql://app:pw@127.0.0.1:1/chatbot"):
+        channel = _channel(1, 1, "100000000000001")
+        calls = [
+            lambda: store.get(channel, CUSTOMER),
+            lambda: store.change(channel, CUSTOMER, _request(), NOW),
+            lambda: store.in_progress(channel, NOW, 10),
+            lambda: store.end_expired(NOW, 10),
+            lambda: store.insert_if_absent(1, 1, CUSTOMER, Handover(), NOW),
+        ]
+        for call in calls:
+            with pytest.raises(store.ConversationUnavailable) as refused:
+                call()
+            error = refused.value
+            assert CUSTOMER not in str(error) and CUSTOMER not in repr(error.args)
+            assert "pw" not in str(error)
+            assert error.__cause__ is None and error.__suppress_context__
