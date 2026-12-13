@@ -1,7 +1,8 @@
 """The instance record and the phase-0 tenant tables, column for column.
 
 docs/product/SCHEMA_PHASE0.md sections 2 and 3 are the source; migration 0002
-builds the same tables, and tests/test_tenancy_db.py compares the two with
+builds the same tables (and 0004 `customer_conversation`, from
+DESIGN_WORKBENCH.md section 5.8), and tests/test_tenancy_db.py compares them with
 Alembic's autogenerate so neither can drift from the other unnoticed. The
 migration does not import this module: a migration is frozen once it has run,
 and these classes will keep changing with later ones.
@@ -24,6 +25,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     ForeignKey,
+    Index,
     String,
     UniqueConstraint,
     text,
@@ -43,6 +45,9 @@ CHANNEL_KINDS = ("whatsapp",)
 REPLY_SCOPES = ("nobody", "listed", "everyone")
 BOT_SELECTIONS = ("single", "menu")
 ON_OFF = ("active", "disabled")
+CONVERSATION_STATES = ("ai", "requested", "human")
+# Who started the current round (DESIGN.md section 8.1).
+CONVERSATION_VIAS = ("customer", "tool", "phone_app", "crm", "workbench", "console", "admin")
 
 ID = mysql.BIGINT(unsigned=True)
 # Written in the container's local time, as the audit tables are (services/clock.py).
@@ -208,3 +213,61 @@ class ConfigChange(Base):
     # {"column": {"from": ..., "to": ...}}; an encrypted column only ever "changed".
     changes: Mapped[dict[str, Any]] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(MOMENT)
+
+
+class CustomerConversation(Base):
+    """One conversation: one customer on one channel, and its handover state.
+
+    DESIGN_WORKBENCH.md section 5.8, top half (D-1). Not the audit tables'
+    `conversation_id`, which counts a demo or a restart; the two meet on
+    `channel_id` and `customer_ref`. That `tenant_id` is the channel's tenant is
+    the writer's to keep: no constraint checks it.
+    """
+
+    __tablename__ = "customer_conversation"
+    __table_args__ = (
+        UniqueConstraint(
+            "channel_id", "customer_ref", name="uq_customer_conversation_channel_id_customer_ref"
+        ),
+        Index("idx_customer_conversation_tenant_id_updated_at", "tenant_id", "updated_at"),
+        Index("idx_customer_conversation_expires_at", "expires_at"),
+        CheckConstraint(
+            one_of("state", CONVERSATION_STATES), name="ck_customer_conversation_state"
+        ),
+        # A NULL passes an IN check, so `via` may also be empty.
+        CheckConstraint(one_of("via", CONVERSATION_VIAS), name="ck_customer_conversation_via"),
+        # With the AI, no round: nothing of one is left over.
+        CheckConstraint(
+            "state <> 'ai' OR (via IS NULL AND since IS NULL AND last_human_at IS NULL"
+            " AND expires_at IS NULL AND hold = 0)",
+            name="ck_customer_conversation_ai_no_round",
+        ),
+        # In a round, it began and will end: the expiry is always there to wait for.
+        CheckConstraint(
+            "state = 'ai' OR (since IS NOT NULL AND expires_at IS NOT NULL)",
+            name="ck_customer_conversation_round_times",
+        ),
+        TABLE_OPTIONS,
+    )
+
+    id: Mapped[int] = mapped_column(ID, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(
+        ID,
+        ForeignKey("tenant.id", name="fk_customer_conversation_tenant_id", ondelete="RESTRICT"),
+    )
+    channel_id: Mapped[int] = mapped_column(
+        ID,
+        ForeignKey("channel.id", name="fk_customer_conversation_channel_id", ondelete="RESTRICT"),
+    )
+    # The number or BSUID, as the audit tables' column of the same name.
+    customer_ref: Mapped[str] = mapped_column(String(64))
+    state: Mapped[str] = mapped_column(String(16), server_default="ai")
+    via: Mapped[str | None] = mapped_column(String(16))
+    since: Mapped[datetime | None] = mapped_column(MOMENT)
+    last_human_at: Mapped[datetime | None] = mapped_column(MOMENT)
+    expires_at: Mapped[datetime | None] = mapped_column(MOMENT)
+    hold: Mapped[bool] = mapped_column(Boolean, server_default="0")
+    round_no: Mapped[int] = mapped_column(mysql.INTEGER(unsigned=True), server_default="0")
+    last_message_at: Mapped[datetime | None] = mapped_column(MOMENT)
+    # No database default: services/clock.py says why the writer gives it.
+    updated_at: Mapped[datetime] = mapped_column(MOMENT)

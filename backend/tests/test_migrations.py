@@ -28,8 +28,10 @@ BACKEND = Path(__file__).resolve().parents[1]
 AUDIT_TABLES = ("chat_messages", "tool_calls", "model_usage")
 # What migration 0003 adds to each audit table.
 OWNER_COLUMNS = ("tenant_id", "channel_id", "customer_ref")
-HEAD = "0003"
+HEAD = "0004"
 TENANCY_TABLES = ("chatbot_instance", "tenant", "meta_app", "bot", "channel", "config_change")
+# Migration 0004's.
+CONVERSATION_TABLE = "customer_conversation"
 VERSION_TABLE = "alembic_version"
 MOMENT = "2026-12-06 10:00:00.000"
 
@@ -130,6 +132,17 @@ def channel_row(tenant_id: int, meta_app_id: int, phone_number_id: str, **overri
         "display_number": "60123456789",
         "business_token_enc": b"\x00not-a-ciphertext",
         "created_at": MOMENT,
+        "updated_at": MOMENT,
+    }
+    return {**row, **overrides}
+
+
+def conversation_row(tenant_id: int, channel_id: int, customer_ref: str = "60100000001", **overrides) -> dict:
+    """A conversation with the AI, as nothing has yet happened to it."""
+    row = {
+        "tenant_id": tenant_id,
+        "channel_id": channel_id,
+        "customer_ref": customer_ref,
         "updated_at": MOMENT,
     }
     return {**row, **overrides}
@@ -298,7 +311,7 @@ def test_example_1_the_demo_database_keeps_every_audit_row(database, monkeypatch
             conn.close()
     assert after[VERSION_TABLE][1] == [(HEAD,)]
     assert [(row[0], row[1]) for row in after["chatbot_instance"][1]] == [(1, "demo")]
-    for table in TENANCY_TABLES:
+    for table in (*TENANCY_TABLES, CONVERSATION_TABLE):
         if table != "chatbot_instance":
             assert after[table][1] == [], f"{table} should be empty"
 
@@ -308,7 +321,7 @@ def test_example_2_an_empty_database_gets_every_table(database, monkeypatch):
     migrate(monkeypatch, database, "production")
     finished = datetime.now()
 
-    assert _tables(database) == {*AUDIT_TABLES, *TENANCY_TABLES, VERSION_TABLE}
+    assert _tables(database) == {*AUDIT_TABLES, *TENANCY_TABLES, CONVERSATION_TABLE, VERSION_TABLE}
     [(singleton, env, created_at)] = _rows(database, "chatbot_instance")
     assert (singleton, env) == (1, "production")
     # The migrating process's local time, to the millisecond, as the audit rows are.
