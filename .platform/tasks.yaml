@@ -1030,7 +1030,7 @@ tasks:
       依赖 CHAT-TASK-023：渠道对象上的 coexistence 由它加。
       明确不碰：回调；回音的处理（038）；发送的其他行为（报错、重试、输入中提示）；去重与限额的键；部署配置。
       实现提示：whatsapp.py 导入 session_store 若出现循环导入，在 send_raw 里导入。测试里的假号码与消息编号用一看就是示例的值。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-023
     acceptance_criteria:
