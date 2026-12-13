@@ -1130,3 +1130,254 @@ tasks:
     - lint.check
     creates_branch: true
     creates_pull_request: true
+  - id: CHAT-TASK-041
+    title: 工作台登录、会话与改密码的服务层，含锁定规则与登录记录
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.4 第 4.1、4.2、5.1 至 5.3 节与第 14 节 W-02 的连库部分，
+      新增 backend/app/workbench/sessions.py，建在 CHAT-TASK-040 的 auth.py 之上：登录（租户代号、用户名、密码、来源地址原文）、
+      按会话令牌取当前账号、退出、撤销某账号的全部会话、改自己的密码；锁定规则与登录记录的读写；临时密码与账号到期在登录和取会话时的效果。
+      设计 4.1 说取值照 Stock Core 的 ADMIN_AUTH 0.3，那份文档不在本仓库，用到的规则已逐条写进下面的验收标准，以验收标准为准。
+      账号的开通、重设、停用等管理操作是 CHAT-TASK-043；接口、cookie、请求头、来源地址原文的取法、摘要计算的并发上限是 CHAT-TASK-045。
+      新函数（含来源规范化）都放在 sessions.py；auth.py 不改，它有只许标准库白名单模块的守卫测试，加 ipaddress 之类的导入会让该测试变红。
+      明确不碰：数据库结构与迁移、模型、auth.py、接口与应用启动流程、配置项、部署配置。
+      当前时间由调用方传入，不读系统时钟。密码、摘要、令牌的原文不进日志、异常信息、登录记录与对象的 repr。
+      登录记录的 tenant_id：查过租户且代号存在时填上，账号认得出时填 account_id；锁定时什么都不查，两列都为空；租户已 closed 时不再查账号，account_id 为空。
+      来源规范化的细节：/64 网段写成带 /64 后缀的规范文本；带区域标识的 IPv6 与其它不合法的文本原样；来源不是非空字符串时当作 unknown。
+      临时密码过期之后，用它登录建的会话也一并失效（取会话时当作没有会话），同事要请人重设密码，与「过期按密码错处理」一致。
+      改密码收会话令牌，在锁住账号行之后重新确认会话仍有效，失效时回答「没有会话」。失败计数在锁账号行之前读，并行的登录可能让失败多出一两条，照 Core 接受，不为此加锁；
+      摘要计算的并发上限由 CHAT-TASK-045 把整次登录与整次改密码放进同一个容量为 2 的限制里实现，本任务的函数是同步的普通函数。
+    status: ready
+    depends_on:
+      - CHAT-TASK-040
+    acceptance_criteria:
+      - 来源规范化与两个键：合法 IPv4 取规范文本，IPv4 映射的 IPv6 取其中的 IPv4，其他合法 IPv6 取所在 /64 网段的规范文本，其余原样；source_key 是规范来源的 SHA-256 十六进制，throttle_key 是规范来源、转小写的租户代号、转小写的用户名以换行连接后的 SHA-256 十六进制（代号或用户名不合法时同样这样算，编码时用 UTF-8 的 replace 模式）；登录记录里不存来源、代号与用户名原文；纯函数有测试
+      - 锁定：失败指 bad_password、unknown_user、disabled 三种，locked 不算失败，success 不清零；窗口是现在减 60 分钟（不含）到现在（含）；登录一开始先数同一 source_key 的失败满 30 条、再数同一 throttle_key 的满 10 条，任一满了写 locked、不查账号、不核对密码；窗口滑过后自动解除；有测试，含窗口边界、换一个来源不受影响、大小写不同的用户名算同一个键
+      - 登录的其余顺序：代号或用户名不合法、租户不存在或已 closed、账号不存在时照算一次假摘要，记 unknown_user；查到账号时锁住账号行到事务提交；先核对密码（临时密码过期按密码错），不通过记 bad_password；再看账号已停用或已到期，是则记 disabled；都通过才建会话、记 success；租户 active 或 suspended 才能登录；每次登录恰好写一条记录；给调用方的结果只有成功、锁定、失败三种，失败不带是哪一种；成功时带回会话令牌原文与「取会话」返回的同一组字段；各有测试
+      - 会话：令牌随机生成，库里只存摘要，自登录起 12 小时到期、使用中不延长（到期时刻要求严格晚于现在）；按令牌取会话时，过期、已撤销、账号停用或到期、临时密码已过期、租户 closed 都当作没有会话，令牌不是非空字符串时也是没有、不抛异常；有效时返回会话编号、账号编号、租户编号、用户名、当前角色（每次读账号行）、是否仍是临时密码、会话到期时刻；退出撤销本会话，再撤销不改原值；另有公开函数撤销某账号全部未撤销的会话，不自己提交，供 CHAT-TASK-043 在改账号的同一事务里调用；各有测试
+      - 改密码：先锁账号行；先核对当前密码（临时密码已过期的会话在重新确认时已当作没有会话，走不到这里），不对时本会话的 bad_password_count 加一，满 5 次撤销本会话；当前密码对了再按 auth 的规则校验新密码；成功后写新摘要、清空临时密码到期时刻、更新 password_updated_at、本会话的 bad_password_count 归零、撤销该账号其余会话、保留本会话；结果分成功、没有会话、当前密码不对、当前密码不对且会话已撤销、新密码不合规五种；各有测试
+      - 报错、登录记录与返回对象的 repr 里都不出现密码、摘要与令牌原文，有测试断言
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/workbench/sessions.py
+      - backend/tests/test_workbench_sessions.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-042
+    title: 分配用的七张新表与模型及迁移
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.4 第 5.4、5.5、5.6、5.9、5.11 节、5.12 节的 channel_template 与第 14 节 W-04 的新表部分，
+      新增迁移 0006，建 assignment_settings、agent_group、agent_group_member、conversation_category、assignment_event、agent_outbound、channel_template 七张表，
+      并在 backend/app/tenancy/models.py 写好对应模型。通用约定照 docs/product/SCHEMA_PHASE0.md 第 2 节，迁移的写法照 0004、0005（一条 CREATE TABLE 一张表、半途失败可续跑）。
+      设计没写类型、可空或默认值的列，照第 2 节与已有表的同类列定：取值有限的列用 VARCHAR 加 CHECK 且非空，状态列给默认值（回复 pending、模板 active），名称与语言非空，
+      agent_outbound.sent_at 可空，round_no 与 0004 的同名列同型；所定的逐一列在 PR 正文里。agent_group_member 与 channel_template 照设计不加 tenant_id，租户隔离经组与渠道的外键。
+      W-04 里给已有表加列的部分（对话行的分配列与约束、channel 与 chat_messages 各一列、提醒表的两列）是 CHAT-TASK-046。
+      设计写明由服务层在锁内校验的（未删除的组不重名、类别最多 10 个、组与账号同租户、默认组非空）不在库里做。
+      迁移只加不删、不改已有表，让上一版代码仍能跑。明确不碰：已有迁移 0001 至 0005 与已有的表、任何业务规则与服务、接口与命令、运行时代码、部署配置。
+    status: ready
+    depends_on:
+      - CHAT-TASK-039
+    acceptance_criteria:
+      - 迁移 0006 的上一版是 0005；七张表的列、类型、可空、默认值照设计与上面定下的规矩；设置表以租户为主键，成员表以组加账号为联合主键；唯一（回复的对话加幂等键、模板的渠道加名称加语言）、CHECK（基础分法、记录种类、操作者种类、回复状态、模板用途与状态）、外键 RESTRICT 逐项照设计
+      - 每个外键列照 0005 的做法，要么有显式命名的索引，要么是某个写出的索引的最左列，不留 MySQL 为外键自动建的索引；有测试逐表核对索引
+      - 同一渠道上两种提醒用途各自只能有一条启用的模板，在库里守住（例如生成列加唯一索引）；有测试插入第二条启用的被拒，停用的与 agent_reply 用途不受限
+      - 模型与迁移一致：有测试用 Alembic 自动比对核对，除已有表与版本表外没有差异；比对查不出的 CHECK 与上一条的约束，另有测试插入非法值断言被拒
+      - 迁移降级只删这七张表；0001 至 0005 建的表与数据在升级前后不变，有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、已有迁移；不装依赖
+      - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
+    allowed_change_paths:
+      - backend/migrations/versions/0006_assignment_tables.py
+      - backend/app/tenancy/models.py
+      - backend/tests/test_assignment_migration.py
+      - backend/tests/test_tenancy_db.py
+      - backend/tests/test_migrations.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-043
+    title: 工作台账号的管理服务：开通、重设密码、停用、启用、到期、角色与提醒号码
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.4 第 4.2、4.3、5.1、5.4、5.10 节、第 10 节与第 14 节 W-02 的账号服务部分，
+      新增 backend/app/workbench/accounts.py：开账号、重设为临时密码、停用、启用、重设到期、改角色、登记或清空主管的提醒号码，七个改动的公开函数，
+      外加一个只读的查询函数（按租户代号与用户名，回答租户在不在、是否 closed、账号在不在），供命令在提示输入密码之前用。
+      七个改动函数的锁顺序：该租户的 assignment_settings 行没有就先插入（INSERT IGNORE，全用默认值）→ 锁住它 → 以共享锁读租户行 → 锁账号行，在一个事务里改完。
+      不用排他锁锁租户行：登录写会话与登录记录时，外键检查要拿租户行的共享锁，排他锁住租户行会与登录互相死锁（冷审在 MySQL 8.0 上实测）。
+      这个顺序与选人（CHAT-TASK-047）、设计 D-8 的「先设置行」一致，同一租户上的账号操作因此串行，之后 W-07 在停用时收回对话也不会反序。
+      运营命令是 CHAT-TASK-044，本任务只做服务层与它的测试。
+      没有改变的调用（已停用再停用、已启用再启用、改成原来的角色或号码）照样成功，但什么都不写、不发提醒，结果标明没有改变。
+      租户 closed 时只拒绝开账号，其余操作照常（停用、重设等在关停的租户上仍可能需要）。重设到期取「从现在起的整天数」1 至 30，与开账号的 expires-in-days 相同。
+      账号到期之后是否由后台写停用时刻，归 W-07、W-09；本任务里，没停用的账号重设到期后就能登录。
+      提醒号码原样用 tenancy 服务层的 check_number 校验（含位数与不以 0 开头），它的拒绝转成本模块固定的错误种类 invalid_number；
+      test_tenancy_service.py 里限定谁能引用服务层的守卫，相应放行本模块。
+      到期的判法是到期时刻不晚于现在；已到期但没停用的账号调启用时拒绝（要先重设到期），不当作「没有改变」。
+      给已到期的账号重设到期时，一并撤销它全部会话，免得到期前的旧会话随之复活。给没有提醒号码的账号清空号码是「没有改变」，不论角色。
+      每次成功写一条 config_change：操作人照传入的写；changes 照 SCHEMA_PHASE0 的列名加 from、to 格式，另加一项 reason 记操作原因原文（config_change 没有原因列，不改表）；
+      不写密码、摘要、号码：密码摘要与提醒号码的变化照密文列的做法只记 changed。
+      提醒：4.3 说每条命令都给主管提醒，第 10 节与 D-5 列的是其中五种，七种都发同时满足两处；收件人在改动之后取，是该租户启用且没到期的主管，所以新开的主管也收到自己的这条。
+      开通该租户第一个账号时建它的 assignment_settings 行（全用默认值，由上面锁顺序的第一步完成）。重设密码、停用时撤销该账号全部会话，用 CHAT-TASK-041 撤销全部会话的函数、在同一事务里。
+      已到期但没停用的 Acuven 人员账号：启用要先重设到期时刻（4.3），重设到期后即恢复登录并发提醒。降为同事时一并清空提醒号码（只对主管有意义），记进同一条 config_change。
+      留给 W-07 的：停用时按 R-9.25 收回名下的对话、R-9.5 最后一位主管的校验、账号到期的批量处理。
+      明确不碰：数据库结构与迁移、模型、登录与会话的规则、命令行、接口、tenancy 服务层的行为、部署配置。当前时间由调用方传入。
+    status: ready
+    depends_on:
+      - CHAT-TASK-041
+      - CHAT-TASK-042
+    acceptance_criteria:
+      - 开账号：租户要存在且不是 closed；用户名按 auth 的规则规范化、租户内不重复；角色只能是 agent 或 supervisor；临时密码按 auth 的密码规则校验，72 小时到期；新账号是离开状态；标为 Acuven 人员时必须给 1 至 30 天的到期，不是时不能给；开通该租户第一个账号时建默认值的 assignment_settings 行，已有时不动；各有测试
+      - 重设密码设新的临时密码并撤销全部会话；停用写停用时刻并撤销全部会话；启用清停用时刻，账号已到期时拒绝并说要先重设到期；重设到期只对 Acuven 人员账号、从现在起 1 至 30 天；改角色只在两种角色间改，降为同事时清空提醒号码；提醒号码只对主管，只存数字，可以清空；各有测试
+      - 每个函数成功后写一条 config_change，changes 照列名加 from、to 格式并有 reason，密码摘要与号码只记 changed；给改动后该租户启用且没到期的每位主管写一条 account_changed 提醒，subject_account_id 是被改的账号；各有测试
+      - 七个改动函数照上面的锁顺序；停用、重设密码与同一账号上的登录串行，两种先后顺序（登录先锁住账号行、命令先开始）都不死锁，撤销全部会话之后不会再冒出有效会话；改一位同事时，另一位主管正在登录也不死锁；没有改变的调用什么都不写、不发提醒；只读查询函数能回答租户与账号在不在；各有测试，并发的那条用 integration 测试
+      - 报错与返回对象里不出现密码、摘要；业务错误用固定的错误种类（含 invalid_number），命令行据它给出提示
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖
+      - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/workbench/accounts.py
+      - backend/tests/test_workbench_accounts.py
+      - backend/tests/test_tenancy_service.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-044
+    title: 工作台账号的七条运营命令，接在现有的租户命令行上
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.4 第 4.3 节与第 14 节 W-03 的运营命令部分，在 CHAT-010 的命令行 backend/app/tenancy/cli.py 加 workbench-account 一组七条命令：
+      create、reset-password、disable、enable、set-expiry、set-role、set-notify-number，各调 CHAT-TASK-043 的一个函数，不另写规则或查询。
+      每条都要 tenant、actor、reason 三个参数，照现有命令核对实例；create 带用户名、角色，可带 platform-staff 与 expires-in-days；set-notify-number 带号码或明确的清空选项。
+      临时密码只用不回显的交互输入读两次、两次一致才收，按原样交给服务层（不去掉首尾空白，不经现有的 read_credentials），不接受命令行参数或环境变量；
+      create 先校验用户名并用 CHAT-TASK-043 的只读查询函数确认租户可用、租户内没有这个用户名，reset-password 先用它确认账号存在，都在提示输入密码之前；
+      标准输入不是终端时直接报错、不提示也不写库（不回退到带回显地读管道）；输入时遇到结束符或中断，什么都不写，退出码照现有命令执行失败时的做法。
+      服务层回答「没有改变」时照样以成功退出，输出说明没有改变。
+      输出只有规范用户名、账号编号与结果，不打印密码与摘要；退出码与错误的输出去向照现有命令。
+      明确不碰：账号服务与会话服务的规则、已有命令的行为、数据库结构、接口、部署配置。
+    status: ready
+    depends_on:
+      - CHAT-TASK-043
+    acceptance_criteria:
+      - 七条命令各对应 CHAT-TASK-043 的一个公开函数，有守卫测试，做法同 test_tenancy_cli.py 对 tenancy 服务层的守卫；没有参数、帮助、组下缺命令的行为与现有各组一致
+      - 每条命令缺 tenant、actor 或 reason 时是参数错误、不碰库；reason 原样交给服务层；有测试
+      - 临时密码只经不回显的交互输入两次，不一致即报错不写库；首尾空白原样保留；命令行参数与环境变量里给的密码不被接受；标准输入不是终端时报错不写库；create 的用户名不合法或已存在、租户不存在或 closed，reset-password 的账号不存在时，在提示输入密码之前就报错；输入时遇到结束符或中断，什么都不写；各有测试
+      - 标准输出与标准错误里都不出现密码与摘要；成功的输出含规范用户名；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置；不装依赖
+      - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/tenancy/cli.py
+      - backend/tests/test_tenancy_cli.py
+      - backend/tests/test_workbench_account_cli.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-045
+    title: 工作台登录、会话、退出与改密码的接口，以及工作台总开关配置项
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.4 第 4.1、4.2、8 节与第 14 节 W-03 的接口部分，新增 backend/app/routers/workbench.py：
+      POST、GET、DELETE /api/workbench/session 与 POST /api/workbench/password，建在 CHAT-TASK-041 的会话服务之上；
+      backend/app/config.py 加配置项 WORKBENCH_ENABLED（默认关，backend/.env.example 已由登记 PR 写好），backend/app/main.py 只在它打开时挂上这组接口，两个实例都挂。
+      设计 4.1 说取值照 Stock Core 的 ADMIN_AUTH 0.3，那份文档不在本仓库，用到的规则已写进下面的验收标准，以验收标准为准。
+      来源地址只取请求头 X-Real-IP：恰好一个且是合法 IP 地址时用它，否则退回连接的对端地址，再没有时用 unknown；原文交给会话服务规范化。
+      前端 nginx 的转发规则与上线前的来源地址实测是 W-17，本任务不改。临时密码会话只能用这四个接口，这条判断做成可复用的依赖，之后的工作台接口照用。
+      查库与摘要计算都不在事件循环线程上跑；摘要计算的上限是把整次登录与整次改密码放进同一个容量为 2 的限制里。
+      请求体字段：登录是 tenant（1 至 64 个字符）、username（1 至 64）、password（1 至 256）；改密码是 current_password 与 new_password（各 1 至 256）；多出来的字段忽略。
+      会话的到期时刻与「这次填错导致会话被撤销」都取自 CHAT-TASK-041 的返回，接口不另写查询。
+      改密码接口的判定顺序：没有有效会话回 401，防跨站头不对回 403，之后的媒体类型、4096 字节与请求体校验照登录接口（415、422 invalid_request）。
+      登录成功与 GET 的回应字段是 username、role、must_change_password、expires_at、csrf_token；expires_at 由库里的容器本地时间按 services/clock.py 的约定转成带时区偏移的 ISO 8601。明确不碰：会话服务的规则、数据库结构、账号服务与命令、前端与 nginx、已有接口、部署配置。
+    status: ready
+    depends_on:
+      - CHAT-TASK-041
+    acceptance_criteria:
+      - WORKBENCH_ENABLED 默认关，关时这四个路径都不存在（404），开时可用，两个实例一样；有测试
+      - 登录按顺序判定，前几步不写登录记录：Sec-Fetch-Site 为 cross-site 回 403 cross_site_request（没有这个头或是 same-site 时放行）；媒体类型不是 application/json 回 415；请求体超过 4096 字节、不是 JSON 对象、缺字段、不是字符串或超长回 422 invalid_request，不用框架默认的 422（它会回显密码）；进行中的登录满 10 个回 503 login_busy；摘要计算同时最多两个，其余等着而不占线程；之后成功回 200，锁定回 429 login_locked，其余失败一律回 401 invalid_credentials；各有测试
+      - 成功登录设 cookie：名字 __Host-workbench_session，HttpOnly、Secure、SameSite=Strict、Path=/、Max-Age 为 12 小时，不设 Domain；请求带着仍有效的旧会话 cookie 时撤销旧会话，这一步出错不改变 200；退出用同名同属性、Max-Age 为 0 清除；有测试
+      - GET 返回用户名、角色、是否必须改密码、到期时刻与防跨站令牌；DELETE 与改密码都要请求头 X-CSRF-Token，缺了或不对回 403 csrf_failed；没有有效会话回 401 not_authenticated；DELETE 成功回 204；各有测试
+      - 改密码走与登录同一个最多两个摘要计算的限制（等待，不回 503，不算进登录的 10 个）；当前密码不对回 403 bad_current_password，因满 5 次撤销了会话时回 401 not_authenticated 并清除 cookie，新密码不合规回 422 weak_password，成功回 204；各有测试
+      - 临时密码的会话访问这四个以外的工作台接口回 403 password_change_required，由一个可复用的依赖判断，有测试（测试里临时挂一个接口验证）；来源地址的取法有测试；本节所有回应带 Cache-Control no-store，查库出错回 503 database_unreachable 且不含异常内容
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、前端与 nginx；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/routers/workbench.py
+      - backend/app/main.py
+      - backend/app/config.py
+      - backend/tests/test_workbench_api.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-046
+    title: 对话行的分配列与约束，渠道、消息、提醒三表各加列的迁移
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.4 第 5.7 节、5.8 节下半、5.10 节、5.12 节的 chat_messages 一列与第 14 节 W-04 的加列部分，新增迁移 0007：
+      customer_conversation 加分配用的十一列（round_origin 至 last_agent_id）、库里强制的五条约束与索引；channel 加 assignment_enabled；
+      chat_messages 加 agent_account_id；workbench_notice 加 customer_conversation_id 与 group_id 两列；模型同步（chat_messages 照 migrations/env.py 的现状不建模）。
+      索引：5.8 末尾列的六个里，租户加更新时刻与 expires_at 的已由 0004 建好，不重建、降级也不动；本迁移加租户加名下同事、租户加进队时刻、grouping_due_at、reply_due_at 四个。
+      每个新的外键列照 0005 的做法，要么有显式命名的索引，要么是某个写出的索引的最左列，不留 MySQL 自动建的索引。
+      新列都可空或有默认值，现有代码写对话行时不用改就满足新约束。
+      MySQL 每条 DDL 各自提交，所以照 0004、0005 的做法半途失败可续跑：每加一列、一条约束、一个索引之前先查 information_schema，已在的跳过；失败时报出哪一步、异常类型与错误号。
+      明确不碰：迁移 0001 至 0006、已有的列与索引、接手的状态逻辑与其它运行时代码、写入新列的任何业务规则、部署配置。
+    status: ready
+    depends_on:
+      - CHAT-TASK-042
+    acceptance_criteria:
+      - 迁移 0007 的上一版是 0006；各新列的类型、可空、默认值、外键 RESTRICT 照设计；索引照上面所定，有测试逐表核对索引
+      - 5.8 的五条库约束与 state 为 ai 时 round_origin 为空，都在库里守住；每条有测试插入违反的行被拒、合法的行通过
+      - 迁移前已有的对话行升级后满足全部新约束、接手相关各列的值不变，有测试；现有的接手测试不改照样通过
+      - 模型与迁移一致：有测试用 Alembic 自动比对核对；chat_messages 照旧不建模，它的新列另有测试
+      - 迁移降级只撤本迁移加的列、约束与索引，0004 的索引与已有数据不丢，有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、已有迁移；不装依赖
+      - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
+    allowed_change_paths:
+      - backend/migrations/versions/0007_assignment_columns.py
+      - backend/app/tenancy/models.py
+      - backend/tests/test_assignment_columns_migration.py
+      - backend/tests/test_tenancy_db.py
+      - backend/tests/test_migrations.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-047
+    title: 分配的选人规则：候选人、上一位同事、两种基础分法、上限与队列
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.4 第 7.2 节（含 5.4、5.8、5.9 节相关的列）与第 14 节 W-05，新增 backend/app/workbench/assignment.py：
+      不碰数据库的选人函数（给定组成员的账号状态、上线状态、手上对话数、这一轮的收回与转出记录、上一位同事、基础分法与上限，选出一人或进队列），
+      它的事务封装，以及有名额空出来时把该租户队列里的对话逐段再选的函数。
+      封装处理两种行：刚定好组、还在定组状态的（grouping_due_at 非空，同一条更新里清掉它与 menu_options 并写分到或进队列，所以 5.8 第一、第五条约束始终成立），与在队列里的。
+      在队列里的又分两种，由调用方用一个参数说明：一是调用方刚把它放进队列（转给组、超时收回、停用收回等，W-06、W-07、W-09 先在同一事务里清掉 assignee_id、写好 queued_at 为现在与它们自己的记录），
+      这时没有候选人要补写一条 queued 记录；二是早已在排队、只是再选一次（名额空出来、后台兜底），没有候选人时什么都不写。
+      对话的 group_id 与 group_set 记录由调用方（定组、转给组，W-06、W-08）先写好，封装只读不改。
+      封装在调用方给的连接与事务里运行、不自己提交，好让定组、转给组、超时收回在同一个事务里接着选人；它先锁该租户的 assignment_settings 行，再锁并重读对话行，
+      行已不是「这一轮由顾客引起、没有手机回复、组已定、还没分给人、在定组或在队列」时什么都不做并如实回答。
+      调用方的事务可能早于设置行的锁就开始了，所以锁住设置行之后读候选人的状态、手上对话数、这一轮的记录与最大的 last_auto_assigned_at，都用加锁读，不用事务开头的快照：候选人的账号行与对话计数用共享锁读，只对选中的那一位加排他锁（全用排他锁会与账号命令、登录同类地死锁）。
+      名额空出来的批量自己开事务，每段对话一个事务、各自先锁设置行。
+      分配记录：分到写 assigned，to_account_id 是被分到的人，reason 为 last_agent、round_robin 或 least_busy；进队列写 queued，to_group_id 是对话的组，reason 为空；两种的 actor_kind 都是 auto。
+      写给被分到者的 last_auto_assigned_at 取调用方的时刻与「该租户账号里最大的 last_auto_assigned_at 加 1 毫秒」两者中较晚的（在设置行的锁里读，所以跨事务也严格递增），
+      否则同一时刻的平局会让建得早的人连续分到，违背轮流；assigned_at 与 reply_due_at 仍用调用方的时刻。
+      早已在排队的对话这次仍没有候选人时，什么都不写（不写分配记录、不动 updated_at）：状态没有变，就不算 6.3 开头说的「一次操作」，后台每轮的兜底因此不会刷出记录。
+      开始一轮、定组、超时收回、手动操作、后台循环、提醒、接口都留给 W-06 至 W-13。
+      明确不碰：数据库结构与迁移、模型、接手的状态逻辑与入站流程、账号与会话服务、部署配置。当前时间由调用方传入，不读系统时钟。
+    status: ready
+    depends_on:
+      - CHAT-TASK-046
+    acceptance_criteria:
+      - 候选人照 7.2：组成员里账号启用且没到期、上线、手上对话数小于上限、这一轮没被收回过也没自己转出过（主管从他那里指定走的不算转出，例 9）；纯函数有测试
+      - 上一位同事在候选人里就选他；否则 round_robin 选 last_auto_assigned_at 最早的（为空排最前，再按 created_at、id），least_busy 选手上对话最少的（一样多时按前一种的顺序）；没有候选人则进组的队列；需求 REQUIREMENTS_ASSIGNMENT.md 第 5 节例 1、2、10 各有对应测试
+      - 事务封装先锁 assignment_settings 行再读写；分到时写 assignee_id、assigned_at、reply_due_at（分到时刻加当时的超时时间）、清空 grouping_due_at、menu_options 与 queued_at，更新被分到者的 last_auto_assigned_at；定组状态的进队列时清空 grouping_due_at 与 menu_options、写 queued_at；调用方刚放进队列的没有候选人时补一条 queued 记录、不改 queued_at；分配记录照上面所定；封装不自己提交；重读后不该选人的行原样不动；写完的行满足 5.8 的库约束；有 integration 测试
+      - 名额空出来时，该租户在队列里的对话按 since 从早到晚（相同按 id）逐段选人，没有候选人的留在队列、接着看下一段，所有启用、没到期、在线的同事都没有名额时提前停；仍没有候选人的那些行一列都不改；同一批里与先后两个事务里连续分到的都仍按轮流；例 8 有对应测试（交还一段由测试直接改行模拟）
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖
+      - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/workbench/assignment.py
+      - backend/tests/test_workbench_assignment.py
+      - backend/tests/test_workbench_assignment_db.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
