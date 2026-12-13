@@ -21,6 +21,7 @@ from app.routers.whatsapp_webhook import dispatch_message
 from app.services import audit, crm_events, handover, llm, transcribe, whatsapp_media
 from app.services.audit import AuditStore, Turn
 from app.services.user_store import UserProfile, user_store
+from app.tenancy import resolve
 
 URL = "mysql://demo:pw@db:3306/ai_chatbot"
 
@@ -107,12 +108,45 @@ def test_an_empty_url_means_the_log_is_off():
 # --- writing -----------------------------------------------------------------
 
 
-def test_the_schema_is_created_once_not_per_write():
+def test_the_store_creates_no_table():
+    """The tables are the migrations' (Q-15); the store only ever inserts and reads."""
     store, conn = _store()
     store.record_message(turn=_turn(), role="user", content="one")
     store.record_message(turn=_turn(), role="user", content="two")
-    creates = [sql for sql, _ in conn.statements if sql.startswith("CREATE TABLE")]
-    assert len(creates) == len(audit.SCHEMA)
+    assert [sql.split()[0] for sql, _ in conn.statements] == ["INSERT", "INSERT"]
+    assert not hasattr(audit, "SCHEMA")
+
+
+def test_every_row_ends_with_its_tenant_channel_and_customer():
+    store, conn = _store()
+    turn = _turn(tenant_id=3, channel_id=7)
+    store.record_message(turn=turn, role="user", content="hi")
+    store.record_tool_call(
+        turn=turn, tool="t", tool_use_id="tu", input=None, output=None, duration_ms=None, status="ok"
+    )
+    store.record_usage(
+        turn=turn,
+        model="m",
+        input_tokens=1,
+        output_tokens=1,
+        cache_write_tokens=0,
+        cache_read_tokens=0,
+        cost_myr=0.0,
+    )
+    for table in ("chat_messages", "tool_calls", "model_usage"):
+        [(sql, params)] = conn.writes(table)
+        assert sql.split("(")[1].split(")")[0].replace(" ", "").endswith(
+            "created_at,tenant_id,channel_id,customer_ref"
+        ), table
+        assert params[-3:] == (3, 7, "60173948123"), table
+        assert sql.count("%s") == len(params), table
+
+
+def test_a_turn_with_no_channel_is_written_with_none():
+    store, conn = _store()
+    store.record_message(turn=_turn(), role="user", content="hi")
+    _, params = conn.writes("chat_messages")[0]
+    assert params[-3:] == (None, None, "60173948123")
 
 
 def test_a_message_is_written_with_its_whole_turn():
@@ -309,6 +343,39 @@ def test_begin_for_keeps_an_id_the_profile_already_has():
     audit.begin_for(profile, audit.WEB)
     assert audit.current().conversation_id == "c-existing"
     audit.close()
+
+
+def _channel(channel_id: int, tenant_id: int) -> resolve.ResolvedChannel:
+    return resolve.ResolvedChannel(
+        id=channel_id,
+        phone_number_id="100000000000001",
+        status="active",
+        tenant_id=tenant_id,
+        tenant_slug="industry-demo",
+        tenant_status="active",
+        app_id="1000000001",
+        business_token="example-token",
+        app_secret="example-secret",
+    )
+
+
+def test_a_turn_is_filed_under_the_channel_it_is_served_on():
+    store, conn = _store()
+    with patch.object(audit, "audit_store", store), resolve.serving(_channel(7, 3)):
+        audit.begin(conversation_id="c-1", key_id="60173948123", channel="web", bot_id="retail")
+        assert (audit.current().tenant_id, audit.current().channel_id) == (3, 7)
+        audit.record_message("user", "ada stock?")
+        audit.close()
+    assert conn.writes("chat_messages")[0][1][-3:] == (3, 7, "60173948123")
+
+
+def test_a_turn_on_no_channel_is_still_written():
+    store, conn = _store()
+    with patch.object(audit, "audit_store", store), resolve.serving(None):
+        audit.begin(conversation_id="c-1", key_id="60173948123", channel="web", bot_id="retail")
+        audit.record_message("user", "ada stock?")
+        audit.close()
+    assert conn.writes("chat_messages")[0][1][-3:] == (None, None, "60173948123")
 
 
 def test_a_customer_with_no_bot_yet_still_opens_a_turn():

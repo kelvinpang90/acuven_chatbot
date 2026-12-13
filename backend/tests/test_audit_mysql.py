@@ -1,15 +1,16 @@
 """The audit log against a real MySQL, not a stand-in.
 
 test_audit.py covers the store's logic with a fake connection; what only a real
-server can say is whether the three CREATE TABLE statements and the hand-written
-INSERTs are valid MySQL, and whether what goes in comes back out -- utf8mb4
-text, JSON input, DECIMAL cost. Runs in CI's integration job (see conftest's
-`mysql_url`).
+server can say is whether the hand-written INSERTs are valid MySQL against the
+tables the migrations build, and whether what goes in comes back out -- utf8mb4
+text, JSON input, DECIMAL cost, the tenant and channel a row is filed under.
+Runs in CI's integration job (see conftest's `mysql_url`).
 
-It also pins the state CHAT-006's baseline migration has to take over: a
-database where the store has already created these tables at run time.
+The store creates no table (Q-15): a database the migrations have not run on
+loses the row, the way any failed write does.
 """
 import json
+import logging
 from datetime import datetime
 from decimal import Decimal
 
@@ -17,36 +18,39 @@ import pytest
 
 from app.services import audit
 from app.services.audit import AuditStore, Turn
-from app.services.mysql_url import connect, dsn
+from tests.test_migrations import (
+    AUDIT_TABLES,
+    channel_row,
+    empty,
+    insert,
+    meta_app_row,
+    migrate,
+    raw,
+    tenant_row,
+)
 
 pytestmark = pytest.mark.integration
 
-TABLES = ("chat_messages", "tool_calls", "model_usage")
 # A moment with milliseconds in it, the part a plain DATETIME would drop.
 AT = 1789000000.938
 
 
-def _raw(url):
-    return connect(dsn(url, feature="the integration tests"))
-
-
 @pytest.fixture
-def empty_database(mysql_url):
-    """No audit tables, so the store has to create them itself."""
-    conn = _raw(mysql_url)
-    try:
-        with conn.cursor() as cursor:
-            for table in TABLES:
-                cursor.execute(f"DROP TABLE IF EXISTS {table}")
-    finally:
-        conn.close()
+def empty_database(mysql_url, monkeypatch):
+    """The audit tables as the migrations build them, with nothing in them.
+
+    The whole database is emptied first: with alembic_version left behind, the
+    migrations would take it for up to date and build nothing.
+    """
+    empty(mysql_url)
+    migrate(monkeypatch, mysql_url, "demo", target="0003")
     return mysql_url
 
 
 def _turn(**overrides) -> Turn:
     values = {
         "conversation_id": audit.new_conversation_id(),
-        "key_id": "whatsapp:60120000001",
+        "key_id": "60100000001",
         "channel": audit.WHATSAPP,
         "bot_id": "retail",
     }
@@ -55,7 +59,7 @@ def _turn(**overrides) -> Turn:
 
 
 def _tables(url) -> set[str]:
-    conn = _raw(url)
+    conn = raw(url)
     try:
         with conn.cursor() as cursor:
             cursor.execute("SHOW TABLES")
@@ -64,15 +68,19 @@ def _tables(url) -> set[str]:
         conn.close()
 
 
-def test_the_first_write_creates_the_three_tables(empty_database):
-    assert not _tables(empty_database) & set(TABLES)
+def test_without_the_tables_a_row_is_dropped_and_none_is_created(mysql_url, caplog):
+    empty(mysql_url)
+    store = AuditStore(mysql_url)
 
-    row_id = AuditStore(empty_database).record_message(
-        turn=_turn(), role="user", content="ada stock?"
-    )
+    with caplog.at_level(logging.WARNING, logger="app.services.audit"):
+        assert store.record_message(turn=_turn(), role="user", content="ada stock?") is None
+        # The circuit is open: the next row is dropped without another try.
+        assert store.record_message(turn=_turn(), role="user", content="again") is None
 
-    assert isinstance(row_id, int)
-    assert set(TABLES) <= _tables(empty_database)
+    assert not _tables(mysql_url) & set(AUDIT_TABLES)
+    warnings = [r for r in caplog.records if r.name == "app.services.audit"]
+    assert len(warnings) == 1
+    assert "write failed" in warnings[0].getMessage()
 
 
 def test_a_turn_reads_back_from_a_second_connection(empty_database):
@@ -124,21 +132,45 @@ def test_a_turn_reads_back_from_a_second_connection(empty_database):
     assert usage[0]["message_id"] == turn.message_id
     assert usage[0]["cost_myr"] == Decimal("0.012345")
     assert usage[0]["cache_read_tokens"] == 900
+    # A turn on no channel is written all the same, with only its customer.
+    for row in (*messages, *calls, *usage):
+        assert (row["tenant_id"], row["channel_id"], row["customer_ref"]) == (None, None, "60100000001")
 
 
-def test_tables_already_there_are_left_as_they_are(empty_database):
-    """A restart runs the CREATE TABLE statements again over live tables."""
-    first = _turn()
-    AuditStore(empty_database).record_message(turn=first, role="user", content="before")
+def test_a_turn_on_a_channel_is_filed_under_it(empty_database):
+    conn = raw(empty_database)
+    try:
+        tenant_id = insert(conn, "tenant", tenant_row("industry-demo", kind="demo"))
+        app_id = insert(conn, "meta_app", meta_app_row())
+        channel_id = insert(conn, "channel", channel_row(tenant_id, app_id, "100000000000001"))
+    finally:
+        conn.close()
+    turn = _turn(tenant_id=tenant_id, channel_id=channel_id)
+    store = AuditStore(empty_database)
 
-    # A fresh store has not checked the schema yet, as after a container restart.
-    second = _turn()
-    AuditStore(empty_database).record_message(turn=second, role="user", content="after")
-
-    rows = AuditStore(empty_database).query(
-        "SELECT conversation_id, content FROM chat_messages ORDER BY id"
+    turn.message_id = store.record_message(turn=turn, role="user", content="ada stock?")
+    store.record_tool_call(
+        turn=turn, tool="t", tool_use_id="tu", input=None, output=None, duration_ms=None, status="ok"
     )
-    assert [(r["conversation_id"], r["content"]) for r in rows] == [
-        (first.conversation_id, "before"),
-        (second.conversation_id, "after"),
-    ]
+    store.record_usage(
+        turn=turn,
+        model="m",
+        input_tokens=1,
+        output_tokens=1,
+        cache_write_tokens=0,
+        cache_read_tokens=0,
+        cost_myr=0.0,
+    )
+
+    for table in AUDIT_TABLES:
+        rows = store.query(f"SELECT tenant_id, channel_id, customer_ref FROM {table}")
+        assert rows == [
+            {"tenant_id": tenant_id, "channel_id": channel_id, "customer_ref": "60100000001"}
+        ], table
+
+
+def test_a_channel_that_does_not_exist_is_refused_and_the_row_dropped(empty_database):
+    """The foreign keys hold: a row cannot claim a channel the instance has not got."""
+    store = AuditStore(empty_database)
+    assert store.record_message(turn=_turn(channel_id=999), role="user", content="hi") is None
+    assert AuditStore(empty_database).query("SELECT id FROM chat_messages") == []

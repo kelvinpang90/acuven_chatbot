@@ -13,6 +13,7 @@ from app.config import settings
 from app.services.clock import sql_timestamp
 from app.services.mysql_url import connect as _default_connect
 from app.services.mysql_url import dsn as _mysql_dsn
+from app.tenancy import resolve
 
 if TYPE_CHECKING:
     from app.services.user_store import UserProfile
@@ -53,68 +54,10 @@ MAX_TOOL_OUTPUT_CHARS = 64_000
 # timeout on every message and try again in half a minute.
 RETRY_AFTER_SECONDS = 30.0
 
-SCHEMA = (
-    """
-    CREATE TABLE IF NOT EXISTS chat_messages (
-        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-        conversation_id CHAR(36) NOT NULL,
-        key_id VARCHAR(64) NOT NULL,
-        channel VARCHAR(16) NOT NULL,
-        bot_id VARCHAR(32) NOT NULL,
-        role VARCHAR(16) NOT NULL,
-        content MEDIUMTEXT NOT NULL,
-        source VARCHAR(16) NOT NULL DEFAULT 'text',
-        created_at DATETIME(3) NOT NULL,
-        PRIMARY KEY (id),
-        KEY idx_key (key_id, id),
-        KEY idx_conversation (conversation_id, id),
-        KEY idx_created (created_at)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS tool_calls (
-        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-        conversation_id CHAR(36) NOT NULL,
-        key_id VARCHAR(64) NOT NULL,
-        message_id BIGINT UNSIGNED NULL,
-        tool VARCHAR(64) NOT NULL,
-        tool_use_id VARCHAR(64) NOT NULL,
-        input JSON NULL,
-        output MEDIUMTEXT NULL,
-        duration_ms INT NULL,
-        status VARCHAR(16) NOT NULL,
-        created_at DATETIME(3) NOT NULL,
-        PRIMARY KEY (id),
-        KEY idx_conversation (conversation_id, id),
-        KEY idx_message (message_id),
-        KEY idx_tool (tool, id)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS model_usage (
-        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-        conversation_id CHAR(36) NOT NULL,
-        key_id VARCHAR(64) NOT NULL,
-        message_id BIGINT UNSIGNED NULL,
-        bot_id VARCHAR(32) NOT NULL,
-        model VARCHAR(64) NOT NULL,
-        input_tokens INT NOT NULL DEFAULT 0,
-        output_tokens INT NOT NULL DEFAULT 0,
-        cache_write_tokens INT NOT NULL DEFAULT 0,
-        cache_read_tokens INT NOT NULL DEFAULT 0,
-        -- What this one call cost, priced by app/console/cost.py at the moment
-        -- it happened. Stored despite the rule that rates change, because that
-        -- is exactly why: re-pricing a two-month-old call at today's rate and
-        -- today's exchange rate would answer a question nobody asked. The token
-        -- counts beside it are what to re-price from if that is ever wanted.
-        cost_myr DECIMAL(12, 6) NOT NULL DEFAULT 0,
-        created_at DATETIME(3) NOT NULL,
-        PRIMARY KEY (id),
-        KEY idx_conversation (conversation_id, id),
-        KEY idx_message (message_id)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
-    """,
-)
+# The three tables are the migrations' (0001 builds them, 0003 adds whose tenant,
+# channel and customer each row is); nothing here creates them (Q-15). A
+# database without them fails a write like any other: one warning, the row
+# dropped, another try in half a minute.
 
 
 def new_conversation_id() -> str:
@@ -142,14 +85,27 @@ class Turn:
     # answered. Set when that message is written, so anything recorded before
     # then is unattached rather than attached to the wrong turn.
     message_id: int | None = None
+    # The tenant and channel the turn is served on (CHAT-TASK-017), from
+    # `resolve.turn_channel()`. None outside a turn on a channel, and the rows
+    # are written all the same. Whose customer it is goes in as `key_id`.
+    tenant_id: int | None = None
+    channel_id: int | None = None
 
 
 _turn: ContextVar[Turn | None] = ContextVar("audit_turn", default=None)
 
 
 def begin(*, conversation_id: str, key_id: str, channel: str, bot_id: str) -> None:
+    served = resolve.turn_channel()
     _turn.set(
-        Turn(conversation_id=conversation_id, key_id=key_id, channel=channel, bot_id=bot_id)
+        Turn(
+            conversation_id=conversation_id,
+            key_id=key_id,
+            channel=channel,
+            bot_id=bot_id,
+            tenant_id=served.tenant_id if served else None,
+            channel_id=served.id if served else None,
+        )
     )
 
 
@@ -211,7 +167,6 @@ class AuditStore:
         self._lock = threading.Lock()
         self._conn = None
         self._offline_until = 0.0
-        self._schema_ready = False
 
     @property
     def enabled(self) -> bool:
@@ -229,8 +184,9 @@ class AuditStore:
         """Write one side of an exchange; returns its row id, or None if unwritten."""
         return self._write(
             "INSERT INTO chat_messages"
-            " (conversation_id, key_id, channel, bot_id, role, content, source, created_at)"
-            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+            " (conversation_id, key_id, channel, bot_id, role, content, source, created_at,"
+            "  tenant_id, channel_id, customer_ref)"
+            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
             (
                 turn.conversation_id,
                 turn.key_id,
@@ -240,6 +196,7 @@ class AuditStore:
                 content[:MAX_CONTENT_CHARS],
                 source,
                 _timestamp(at),
+                *_owner(turn),
             ),
         )
 
@@ -258,8 +215,8 @@ class AuditStore:
         self._write(
             "INSERT INTO tool_calls"
             " (conversation_id, key_id, message_id, tool, tool_use_id, input, output,"
-            "  duration_ms, status, created_at)"
-            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            "  duration_ms, status, created_at, tenant_id, channel_id, customer_ref)"
+            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
             (
                 turn.conversation_id,
                 turn.key_id,
@@ -271,6 +228,7 @@ class AuditStore:
                 duration_ms,
                 status,
                 _timestamp(at),
+                *_owner(turn),
             ),
         )
 
@@ -289,8 +247,9 @@ class AuditStore:
         self._write(
             "INSERT INTO model_usage"
             " (conversation_id, key_id, message_id, bot_id, model, input_tokens,"
-            "  output_tokens, cache_write_tokens, cache_read_tokens, cost_myr, created_at)"
-            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            "  output_tokens, cache_write_tokens, cache_read_tokens, cost_myr, created_at,"
+            "  tenant_id, channel_id, customer_ref)"
+            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
             (
                 turn.conversation_id,
                 turn.key_id,
@@ -303,6 +262,7 @@ class AuditStore:
                 cache_read_tokens,
                 cost_myr,
                 _timestamp(at),
+                *_owner(turn),
             ),
         )
 
@@ -327,7 +287,6 @@ class AuditStore:
         with self._lock:
             self._conn = None
             self._offline_until = 0.0
-            self._schema_ready = False
 
     def _write(self, sql: str, params: tuple) -> int | None:
         with self._lock:
@@ -366,15 +325,6 @@ class AuditStore:
         except Exception as failure:
             self._go_offline("ping failed", failure)
             return None
-        if not self._schema_ready:
-            try:
-                with self._conn.cursor() as cursor:
-                    for statement in SCHEMA:
-                        cursor.execute(statement)
-                self._schema_ready = True
-            except Exception as failure:
-                self._go_offline("could not create the audit tables", failure)
-                return None
         return self._conn
 
     def _go_offline(self, reason: str, failure: Exception | None = None) -> None:
@@ -388,7 +338,6 @@ class AuditStore:
         pymysql.
         """
         self._conn = None
-        self._schema_ready = False
         self._offline_until = time.time() + RETRY_AFTER_SECONDS
         logger.warning(
             "audit log unavailable, dropping rows: %s%s",
@@ -401,6 +350,11 @@ class AuditStore:
 # use it. The rule it carries moved to services/clock.py in task 23, where the
 # verticals share it rather than keeping a second copy to drift from.
 _timestamp = sql_timestamp
+
+
+def _owner(turn: Turn) -> tuple[int | None, int | None, str]:
+    """The last three values of every INSERT: tenant_id, channel_id, customer_ref."""
+    return (turn.tenant_id, turn.channel_id, turn.key_id)
 
 
 def _json_or_none(value: dict | None) -> str | None:

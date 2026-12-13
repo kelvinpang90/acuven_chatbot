@@ -9,6 +9,7 @@ Runs in CI's integration job (see conftest's `mysql_url`).
 """
 import json
 import re
+import runpy
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -18,7 +19,6 @@ from alembic import command
 from alembic.config import Config
 
 from app.services import audit
-from app.services.audit import AuditStore, Turn
 from app.services.mysql_url import connect, dsn
 from app.tenancy.db import InstanceError
 
@@ -26,6 +26,9 @@ pytestmark = pytest.mark.integration
 
 BACKEND = Path(__file__).resolve().parents[1]
 AUDIT_TABLES = ("chat_messages", "tool_calls", "model_usage")
+# What migration 0003 adds to each audit table.
+OWNER_COLUMNS = ("tenant_id", "channel_id", "customer_ref")
+HEAD = "0003"
 TENANCY_TABLES = ("chatbot_instance", "tenant", "meta_app", "bot", "channel", "config_change")
 VERSION_TABLE = "alembic_version"
 MOMENT = "2026-12-06 10:00:00.000"
@@ -192,35 +195,69 @@ def _rows(url, table: str) -> list[tuple]:
         conn.close()
 
 
+def _rows_before_0003(url, table: str) -> list[tuple]:
+    """Every row of an audit table, in the columns it had before migration 0003."""
+    conn = raw(url)
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(f"SELECT * FROM `{table}` ORDER BY 1")
+            names = [column[0] for column in cursor.description]
+            kept = [i for i, name in enumerate(names) if name not in OWNER_COLUMNS]
+            return [tuple(row[i] for i in kept) for row in cursor.fetchall()]
+    finally:
+        conn.close()
+
+
+def _baseline_tables(url) -> None:
+    """The audit tables as the running app made them before 006: 0001's frozen statements, run by hand."""
+    schema = runpy.run_path(str(BACKEND / "migrations" / "versions" / "0001_baseline.py"))["SCHEMA"]
+    conn = raw(url)
+    try:
+        with conn.cursor() as cursor:
+            for statement in schema:
+                cursor.execute(statement)
+    finally:
+        conn.close()
+
+
 def _demo_database_today(url) -> None:
-    """The Demo database as it is before 006: the audit log made the tables, and wrote to them."""
-    store = AuditStore(url)
-    turn = Turn(
-        conversation_id=audit.new_conversation_id(),
-        key_id="whatsapp:60120000001",
-        channel=audit.WHATSAPP,
-        bot_id="retail",
-    )
-    turn.message_id = store.record_message(turn=turn, role="user", content="Ada stok? 有货吗")
-    store.record_message(turn=turn, role="assistant", content="Ada, 12 unit.")
-    store.record_tool_call(
-        turn=turn,
-        tool="erp.stock",
-        tool_use_id="toolu_01",
-        input={"sku": "EB-01"},
-        output="12 in stock",
-        duration_ms=42,
-        status="ok",
-    )
-    store.record_usage(
-        turn=turn,
-        model="claude-sonnet-5-5",
-        input_tokens=1200,
-        output_tokens=80,
-        cache_write_tokens=0,
-        cache_read_tokens=900,
-        cost_myr=0.012345,
-    )
+    """The Demo database as it is before 006: the audit log made the tables, and wrote to them.
+
+    Written with the INSERTs of that time, which name none of 0003's columns.
+    """
+    _baseline_tables(url)
+    conversation_id = audit.new_conversation_id()
+    head = {"conversation_id": conversation_id, "key_id": "whatsapp:60100000001"}
+    conn = raw(url)
+    try:
+        message_id = insert(
+            conn,
+            "chat_messages",
+            {**head, "channel": audit.WHATSAPP, "bot_id": "retail", "role": "user",
+             "content": "Ada stok? 有货吗", "source": audit.TEXT, "created_at": MOMENT},
+        )
+        insert(
+            conn,
+            "chat_messages",
+            {**head, "channel": audit.WHATSAPP, "bot_id": "retail", "role": "assistant",
+             "content": "Ada, 12 unit.", "source": audit.TEXT, "created_at": MOMENT},
+        )
+        insert(
+            conn,
+            "tool_calls",
+            {**head, "message_id": message_id, "tool": "erp.stock", "tool_use_id": "toolu_01",
+             "input": json.dumps({"sku": "EB-01"}), "output": "12 in stock", "duration_ms": 42,
+             "status": "ok", "created_at": MOMENT},
+        )
+        insert(
+            conn,
+            "model_usage",
+            {**head, "message_id": message_id, "bot_id": "retail", "model": "claude-sonnet-5-5",
+             "input_tokens": 1200, "output_tokens": 80, "cache_write_tokens": 0,
+             "cache_read_tokens": 900, "cost_myr": 0.012345, "created_at": MOMENT},
+        )
+    finally:
+        conn.close()
     for table in AUDIT_TABLES:
         assert _rows(url, table), f"{table} should have rows"
 
@@ -244,22 +281,29 @@ def test_example_1_the_demo_database_keeps_every_audit_row(database, monkeypatch
     _demo_database_today(database)
     before = _snapshot(database)
     assert set(before) == set(AUDIT_TABLES)
+    rows_before = {table: _rows_before_0003(database, table) for table in AUDIT_TABLES}
 
     migrate(monkeypatch, database, "demo")
 
     after = _snapshot(database)
     for table in AUDIT_TABLES:
-        assert after[table] == before[table], f"{table} changed"
-    assert after[VERSION_TABLE][1] == [("0002",)]
+        assert _rows_before_0003(database, table) == rows_before[table], f"{table} changed"
+        # A database with no industry demo tenant yet: each row's customer, and no channel.
+        conn = raw(database)
+        try:
+            with conn.cursor() as cursor:
+                cursor.execute(f"SELECT tenant_id, channel_id, customer_ref FROM {table}")
+                assert set(cursor.fetchall()) == {(None, None, "whatsapp:60100000001")}, table
+        finally:
+            conn.close()
+    assert after[VERSION_TABLE][1] == [(HEAD,)]
     assert [(row[0], row[1]) for row in after["chatbot_instance"][1]] == [(1, "demo")]
     for table in TENANCY_TABLES:
         if table != "chatbot_instance":
             assert after[table][1] == [], f"{table} should be empty"
 
 
-def test_example_2_an_empty_database_gets_the_audit_tables_as_the_app_makes_them(
-    database, monkeypatch
-):
+def test_example_2_an_empty_database_gets_every_table(database, monkeypatch):
     started = datetime.now() - timedelta(seconds=1)
     migrate(monkeypatch, database, "production")
     finished = datetime.now()
@@ -270,19 +314,9 @@ def test_example_2_an_empty_database_gets_the_audit_tables_as_the_app_makes_them
     # The migrating process's local time, to the millisecond, as the audit rows are.
     assert started <= created_at <= finished
     assert created_at.microsecond % 1000 == 0
-
-    migrated = _structure(database, AUDIT_TABLES)
-    conn = raw(database)
-    try:
-        with conn.cursor() as cursor:
-            for table in AUDIT_TABLES:
-                cursor.execute(f"DROP TABLE {table}")
-    finally:
-        conn.close()
-    # The audit log's own run-time CREATE TABLE, as the running app still does it.
-    AuditStore(database).query("SELECT 1")
-
-    assert _structure(database, AUDIT_TABLES) == migrated
+    for table, structure in _structure(database, AUDIT_TABLES).items():
+        for column in OWNER_COLUMNS:
+            assert f"`{column}`" in structure, (table, column)
 
 
 def test_example_3_the_other_instance_is_refused_and_nothing_changes(example_1, monkeypatch):
@@ -385,8 +419,9 @@ def test_a_database_before_0002_is_upgraded_without_a_record_to_check(database, 
 
 
 def test_downgrading_the_baseline_keeps_the_audit_tables_and_their_rows(example_1, monkeypatch):
-    before = {table: _rows(example_1, table) for table in AUDIT_TABLES}
+    before = {table: _rows_before_0003(example_1, table) for table in AUDIT_TABLES}
 
     migrate(monkeypatch, example_1, "demo", action="downgrade", target="base")
 
+    # 0003's columns go; every row, in every column it had before, stays.
     assert {table: _rows(example_1, table) for table in AUDIT_TABLES} == before

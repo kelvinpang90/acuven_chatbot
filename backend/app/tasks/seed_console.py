@@ -851,13 +851,15 @@ _TABLES = ("chat_messages", "tool_calls", "model_usage")
 def reseed(customers: list[Customer], *, connect=_default_connect, users: UserStore = user_store) -> Counts:
     """Replace last night's batch with this one. Raises on any failure."""
     counts = Counts()
+    # The rows are the turn channel's, as `main` sets it (CHAT-TASK-017).
+    owner = _owner(resolve.turn_channel())
     conn = _open(connect)
     try:
         conn.begin()
         with conn.cursor() as cursor:
             counts.cleared_rows = _delete_rows(cursor)
             for customer in customers:
-                _insert_customer(cursor, customer, counts)
+                _insert_customer(cursor, customer, counts, owner)
         conn.commit()
     except Exception:
         conn.rollback()
@@ -881,13 +883,15 @@ def _open(connect):
     conn_dsn = _mysql_dsn(settings.mysql_url, feature="the console seed")
     if conn_dsn is None:
         raise RuntimeError("MYSQL_URL is not a usable mysql:// url, so there is no audit log to seed")
-    conn = connect(conn_dsn)
-    with conn.cursor() as cursor:
-        # The tables create themselves on the first real message; a fresh
-        # database that has not had one yet is still somewhere to seed.
-        for statement in audit.SCHEMA:
-            cursor.execute(statement)
-    return conn
+    # The tables are the migrations'; a database without them fails the clear.
+    return connect(conn_dsn)
+
+
+def _owner(channel: resolve.ResolvedChannel | None) -> tuple[int | None, int | None]:
+    """The tenant_id and channel_id every row is filed under; both None outside a turn on a channel."""
+    if channel is None:
+        return (None, None)
+    return (channel.tenant_id, channel.id)
 
 
 def _delete_rows(cursor) -> int:
@@ -897,7 +901,9 @@ def _delete_rows(cursor) -> int:
     return deleted
 
 
-def _insert_customer(cursor, customer: Customer, counts: Counts) -> None:
+def _insert_customer(cursor, customer: Customer, counts: Counts, owner: tuple[int | None, int | None]) -> None:
+    # tenant_id, channel_id, customer_ref: last in every INSERT, as audit.py writes them.
+    tail = (*owner, customer.key_id)
     for conversation in customer.conversations:
         head = (conversation.conversation_id, customer.key_id)
         message_id = None
@@ -906,9 +912,19 @@ def _insert_customer(cursor, customer: Customer, counts: Counts) -> None:
             if row.kind == "message":
                 cursor.execute(
                     "INSERT INTO chat_messages"
-                    " (conversation_id, key_id, channel, bot_id, role, content, source, created_at)"
-                    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
-                    (*head, audit.WHATSAPP, conversation.bot_id, v["role"], v["content"], audit.TEXT, sql_timestamp(row.at)),
+                    " (conversation_id, key_id, channel, bot_id, role, content, source, created_at,"
+                    "  tenant_id, channel_id, customer_ref)"
+                    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    (
+                        *head,
+                        audit.WHATSAPP,
+                        conversation.bot_id,
+                        v["role"],
+                        v["content"],
+                        audit.TEXT,
+                        sql_timestamp(row.at),
+                        *tail,
+                    ),
                 )
                 counts.messages += 1
                 if v["role"] == "user":
@@ -918,8 +934,8 @@ def _insert_customer(cursor, customer: Customer, counts: Counts) -> None:
                 cursor.execute(
                     "INSERT INTO tool_calls"
                     " (conversation_id, key_id, message_id, tool, tool_use_id, input, output,"
-                    "  duration_ms, status, created_at)"
-                    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    "  duration_ms, status, created_at, tenant_id, channel_id, customer_ref)"
+                    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                     (
                         *head,
                         message_id,
@@ -930,6 +946,7 @@ def _insert_customer(cursor, customer: Customer, counts: Counts) -> None:
                         v["duration_ms"],
                         v["status"],
                         sql_timestamp(row.at),
+                        *tail,
                     ),
                 )
                 counts.tool_calls += 1
@@ -937,8 +954,9 @@ def _insert_customer(cursor, customer: Customer, counts: Counts) -> None:
                 cursor.execute(
                     "INSERT INTO model_usage"
                     " (conversation_id, key_id, message_id, bot_id, model, input_tokens,"
-                    "  output_tokens, cache_write_tokens, cache_read_tokens, cost_myr, created_at)"
-                    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    "  output_tokens, cache_write_tokens, cache_read_tokens, cost_myr, created_at,"
+                    "  tenant_id, channel_id, customer_ref)"
+                    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                     (
                         *head,
                         message_id,
@@ -950,6 +968,7 @@ def _insert_customer(cursor, customer: Customer, counts: Counts) -> None:
                         v["cache_read_tokens"],
                         v["cost_myr"],
                         sql_timestamp(row.at),
+                        *tail,
                     ),
                 )
                 counts.usage += 1
