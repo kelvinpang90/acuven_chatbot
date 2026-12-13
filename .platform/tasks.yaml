@@ -1110,7 +1110,7 @@ tasks:
   - id: CHAT-TASK-040
     title: 工作台密码摘要、用户名与密码校验、会话令牌的纯函数
     purpose: 按已批准设计 docs/product/DESIGN_WORKBENCH.md 第 4.1、4.2 节与第 14 节 W-02 的不连库部分，新增 backend/app/workbench/auth.py： 用户名与密码的校验、scrypt 摘要的生成与核对、会话令牌与它的 SHA-256、由会话令牌算出的防跨站令牌、临时密码有效期的判断。 W-02 的账号与会话服务（读写数据库）留给之后的任务，建在本任务之上。 明确不碰：数据库与模型、迁移、接口与 cookie、锁定规则与登录记录的读写、运营命令、应用启动流程与现有运行时代码、配置项、部署配置。 密码、摘要、令牌的原文不进日志、异常信息与对象的 repr。
-    status: ready
+    status: done
     depends_on:
     - CHAT-TASK-039
     acceptance_criteria:
