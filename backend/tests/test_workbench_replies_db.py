@@ -431,6 +431,21 @@ def test_a_disabled_or_expired_colleague_replies_to_nothing(world, engine):
     assert _everything(world.url) == before
 
 
+@pytest.mark.parametrize("channel", ["channel", "quiet"])
+def test_a_colleague_not_there_is_refused_as_such_and_a_key_taken_first(world, engine, channel):
+    conversation = _held(world, world.jia) if channel == "channel" else _conversation(world, channel=world.quiet)
+    before = _everything(world.url)
+    for actor in (world.other_account, 999999):
+        assert _record(engine, world, conversation, actor, key="k-9").refused == "actor_not_found"
+    assert _everything(world.url) == before
+
+    assert _record(engine, world, conversation, world.jia).done
+    before = _everything(world.url)
+    for actor in (world.other_account, 999999):
+        assert _record(engine, world, conversation, actor).refused == "key_taken"
+    assert _everything(world.url) == before
+
+
 def test_another_tenants_conversation_or_reply_is_not_there(world, engine):
     theirs = _conversation(world, tenant=world.other_tenant, channel=world.other_channel)
     before = _everything(world.url)

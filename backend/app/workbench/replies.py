@@ -22,7 +22,9 @@ that before anything else. The key is looked up after the conversation's row
 is locked, without a gap lock: the reply is inserted, and the one already
 there read when the key is taken. When the precondition then does not hold
 the insert is rolled back with the rest -- no `pending` is left behind, or the
-key would be taken for one being sent ever after.
+key would be taken for one being sent ever after. A replier who is no account
+of the tenant's inserts nothing (its foreign key would fail): the key is then
+read with a locking read, refused as taken when it is, else as not found.
 
 A reply's status (5.11, D-28): `pending` becomes `sent`, `failed` or
 `unknown`; one the loop marked `unknown` becomes `sent` when it turns out it
@@ -55,7 +57,8 @@ and no record is written. With no round going on, `record` starts one first
 with conversations/rules.py's `act` (via `workbench`, as claiming does where
 the channel assigns); one going on is left. A reply sent renews it with
 `act` while it is the same round. The idle time is the handover's
-(settings.handover_idle_seconds). A round over on a channel that assigns is
+(settings.handover_idle_seconds). `report` tells such a round by the
+conversation's row as locked, as `record` does. A round over on a channel that assigns is
 claimed, not this.
 
 The locks are CHAT-TASK-049's (`operations.lock`), and a deadlock runs the
@@ -195,6 +198,12 @@ _START = sa.text(
 _REPLIED = sa.text(
     "UPDATE customer_conversation SET state = :state, last_human_at = :last_human_at, expires_at = :expires_at,"
     " reply_due_at = :reply_due_at, round_last_replier_id = :round_last_replier_id,"
+    " last_message_at = GREATEST(COALESCE(last_message_at, :now), :now), updated_at = GREATEST(updated_at, :now)"
+    " WHERE id = :id"
+)
+# A reply sent in a round not assigned (section 8, D-23): the top half alone.
+_ACTED = sa.text(
+    "UPDATE customer_conversation SET state = :state, last_human_at = :last_human_at, expires_at = :expires_at,"
     " last_message_at = GREATEST(COALESCE(last_message_at, :now), :now), updated_at = GREATEST(updated_at, :now)"
     " WHERE id = :id"
 )
@@ -452,6 +461,21 @@ def record(
         before = held.conversation
         if before is None:
             return Recorded(conversation_id, refused=CONVERSATION_NOT_FOUND)
+        actor = held.accounts.get(account_id)
+        if actor is None:
+            # Not the tenant's account: nothing inserted (its foreign key would fail), the key looked up all the
+            # same, since another colleague's key is refused before anything else.
+            looked_up = {"conversation_id": conversation_id, "key": key}
+            existing = connection.execute(_LOCK_KEY, looked_up).mappings().first()
+            taken = existing is not None and existing["account_id"] != account_id
+            return Recorded(
+                conversation_id,
+                refused=KEY_TAKEN if taken else ACTOR_NOT_FOUND,
+                assignee_id=before["assignee_id"],
+                assigned_at=before["assigned_at"],
+                before=before,
+                after=before,
+            )
         outbound_id, existing = _insert_or_find(
             connection,
             {
@@ -499,9 +523,6 @@ def record(
             if existing["status"] == UNKNOWN:
                 return refuse(REPLY_UNKNOWN)
 
-        actor = held.accounts.get(account_id)
-        if actor is None:
-            return refuse(ACTOR_NOT_FOUND)
         if actor["disabled_at"] is not None:
             return refuse(ACTOR_DISABLED)
         if _expired(actor, now):
@@ -687,30 +708,47 @@ def report(
         connection.execute(_SENT, {"id": outbound_id, "now": now})
 
         row = operations.rules_row(before)
+        assigned = held.assigning and not operations.unassigned_round(row, now)
         renewed = None
-        if held.assigning:
-            replier = operations.rules_account(held.accounts[reply["account_id"]])
-            replied = rounds.reply_sent(
-                row,
-                now,
-                replier,
-                operations.rules_settings(held.settings),
-                round_no=reply["round_no"],
-                assignee_id=assignee_id,
-                assigned_at=assigned_at,
-            )
-            if replied.refused is None:
-                renewed = replied.row
+        if assigned:
+            account = held.accounts.get(reply["account_id"])
+            if account is None:
+                logger.warning(
+                    "the colleague of reply %s of conversation %s is not found; its round is not renewed",
+                    outbound_id,
+                    conversation_id,
+                )
+            else:
+                replied = rounds.reply_sent(
+                    row,
+                    now,
+                    operations.rules_account(account),
+                    operations.rules_settings(held.settings),
+                    round_no=reply["round_no"],
+                    assignee_id=assignee_id,
+                    assigned_at=assigned_at,
+                )
+                if replied.refused is None:
+                    renewed = replied.row
         else:
+            # Not assigned (section 8, D-23): the same round, still going on, renewed by `act`; no bottom half.
             top = _handover(before)
             if handover_rules.in_progress(top, now) and top.round_no == reply["round_no"]:
                 acted = handover_rules.act(top, now, rounds.VIA_WORKBENCH, app_settings.handover_idle_seconds)
-                renewed = replace(
-                    row, state=acted.state, last_human_at=acted.last_human_at, expires_at=acted.expires_at
+                connection.execute(
+                    _ACTED,
+                    {
+                        "id": conversation_id,
+                        "now": now,
+                        "state": acted.state,
+                        "last_human_at": acted.last_human_at,
+                        "expires_at": acted.expires_at,
+                    },
                 )
+                renewed = acted
         if renewed is None:
             connection.execute(_MESSAGED, {"id": conversation_id, "now": now})
-        else:
+        elif assigned:
             connection.execute(
                 _REPLIED,
                 {
