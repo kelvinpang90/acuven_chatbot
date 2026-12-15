@@ -12,9 +12,11 @@ Opt-in rather than autouse on purpose: a fixture that quietly handed every test
 a logged-in client would only move the problem, and a test that wants the
 no-credentials path (there is one) has to be able to ask for it.
 """
+import functools
 import json
 import os
 from unittest.mock import patch
+from urllib.parse import urlparse
 
 import pytest
 
@@ -29,6 +31,7 @@ from app.console import events  # noqa: E402
 from app.conversations import rules as conversation_rules  # noqa: E402
 from app.conversations import store as conversation_store  # noqa: E402
 from app.services import audit, crm_client, doc_store, erp_client, handover, notify, outbox  # noqa: E402
+from app.services import mysql_url as mysql_url_parser  # noqa: E402
 from app.services.user_store import user_store  # noqa: E402
 from app.session_store import session_store  # noqa: E402
 from app.tenancy import db as tenancy_db  # noqa: E402
@@ -367,6 +370,20 @@ def _no_expiry_loop():
         yield
 
 
+@functools.cache
+def _database_of(url, worker):
+    """The URL of this process's own database, created the first time."""
+    kwargs = mysql_url_parser.dsn(url, feature="the integration tests")
+    name = f"{kwargs['database']}_{worker}"
+    conn = mysql_url_parser.connect(kwargs)
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(f"CREATE DATABASE IF NOT EXISTS `{name}`")
+    finally:
+        conn.close()
+    return urlparse(url)._replace(path=f"/{name}").geturl()
+
+
 @pytest.fixture
 def mysql_url():
     """The throwaway MySQL the integration tests write to.
@@ -374,10 +391,14 @@ def mysql_url():
     Skipped on a laptop without one, so the full suite still runs there. Under CI
     a missing URL fails instead: the integration job exists to run these, and a
     job where every test skipped would show green having checked nothing.
+
+    Run in parallel (pytest-xdist), each process has a database of its own, named
+    after the URL's: these tests empty the one they are given.
     """
     url = os.environ.get("CHATBOT_TEST_MYSQL_URL", "")
     if url:
-        return url
+        worker = os.environ.get("PYTEST_XDIST_WORKER")
+        return _database_of(url, worker) if worker else url
     if os.environ.get("CI"):
         pytest.fail("CHATBOT_TEST_MYSQL_URL is not set; the integration job must set it")
     pytest.skip("CHATBOT_TEST_MYSQL_URL is not set; this test needs a real MySQL")
