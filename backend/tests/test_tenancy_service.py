@@ -244,7 +244,8 @@ def test_a_malformed_previous_key_is_the_vaults_error_not_a_refusal():
 
 
 def test_only_the_cli_uses_the_service():
-    """CHAT-010's command line and CHAT-011's demo seed are the callers; elsewhere a comment may name it, no import may."""
+    """CHAT-010's command line and CHAT-011's demo seed are the callers, and CHAT-043's workbench
+    accounts take its checks and its refusal; elsewhere a comment may name it, no import may."""
     imports = re.compile(
         r"^\s*(from\s+app\.tenancy\s+import\s.*\bservice\b|(from|import)\s+app\.tenancy\.service\b)",
         re.MULTILINE,
@@ -254,7 +255,7 @@ def test_only_the_cli_uses_the_service():
         for path in (BACKEND / "app").rglob("*.py")
         if imports.search(path.read_text(encoding="utf-8"))
     ]
-    assert sorted(users) == ["app/tenancy/cli.py", "app/tenancy/seed_demo.py"]
+    assert sorted(users) == ["app/tenancy/cli.py", "app/tenancy/seed_demo.py", "app/workbench/accounts.py"]
 
 
 def test_config_change_is_only_ever_inserted_into():
