@@ -20,10 +20,16 @@ on. The Graph requests are `app.tenancy.whatsapp_onboard`'s.
 Before any command, CHATBOT_ENV has to name an instance and the database's
 instance record has to say the same one (`app.tenancy.db`), or nothing is done.
 
+The `workbench-account` commands (CHAT-TASK-044, DESIGN_WORKBENCH.md section
+4.3) are the seven operations of `app.workbench.accounts`, each with --tenant,
+--actor and --reason, the reason passed on as given.
+
 Credentials are never arguments, where the shell's history and the process
 list would keep them: they are read from standard input, without echo when it
-is a terminal and one per line when it is not. No output or error here carries
-one, nor the connection string. Phone numbers are printed only by the commands
+is a terminal and one per line when it is not. A workbench account's temporary
+password is stricter: typed twice at a terminal without echo, and taken exactly
+as typed, or refused; never piped in, nor read from the environment. No output
+or error here carries one, nor a digest, nor the connection string. Phone numbers are printed only by the commands
 that show a tenant and by channel check, which shows the number's display
 number, as SCHEMA_PHASE0.md allows; none is ever logged.
 
@@ -40,6 +46,7 @@ import os
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +54,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
 from app.tenancy import db, seed_demo, service, vault, whatsapp_onboard
+from app.workbench import accounts
 
 PROG = "python -m app.tenancy.cli"
 FEATURE = "the operator commands"
@@ -69,7 +77,9 @@ GROUPS = {
     "channel": "a tenant's WhatsApp channels",
     "credentials": "the encrypted credentials: re-encrypting and checking them",
     "demo": "the Demo instance's own industry demo tenant",
+    "workbench-account": "a tenant's workbench accounts",
 }
+WORKBENCH_ACCOUNT = "workbench-account"
 
 
 class Failure(Exception):
@@ -680,6 +690,153 @@ def _channel_check(engine: Engine, args: argparse.Namespace, inputs: dict[str, A
     return Result([f"{name}: {_status_value(status.get(name))}" for name in whatsapp_onboard.STATUS_FIELDS])
 
 
+# --- workbench accounts (CHAT-TASK-044)
+
+PASSWORD = "temporary password"
+NOTHING_WRITTEN = "nothing was written"
+PASSWORD_DESCRIPTION = (
+    f"The {PASSWORD} is typed twice at a terminal, without echo, and taken exactly as typed, surrounding "
+    "spaces included; it is never an argument or an environment variable, and standard input that is not a "
+    "terminal is refused. Everything that can be checked is checked before it is asked for."
+)
+
+
+def read_new_password() -> str:
+    """A temporary password typed twice without echo, exactly as typed; only ever at a terminal."""
+    if not sys.stdin.isatty():
+        raise Failure(
+            f"standard input is not a terminal: the {PASSWORD} is only typed at one, twice without echo; "
+            f"{NOTHING_WRITTEN}"
+        )
+    try:
+        first = getpass.getpass(f"{PASSWORD}: ")
+        second = getpass.getpass(f"{PASSWORD}, again: ")
+    except EOFError:
+        raise Failure(f"the input ended before the {PASSWORD} was typed twice; {NOTHING_WRITTEN}") from None
+    except KeyboardInterrupt:
+        raise Failure(f"interrupted while the {PASSWORD} was typed; {NOTHING_WRITTEN}") from None
+    if first != second:
+        raise Failure(f"the two {PASSWORD}s typed differ; {NOTHING_WRITTEN}")
+    return first
+
+
+def _now() -> datetime:
+    """The moment, in the container's local time, as app.workbench.accounts takes it."""
+    return datetime.now()
+
+
+def _account_arguments(parser: argparse.ArgumentParser) -> None:
+    # --actor is build_parser's, as for every command that changes something.
+    parser.add_argument("--tenant", required=True, help="the tenant's slug")
+    parser.add_argument("--reason", required=True, help="why this change is made, as config_change records it")
+    parser.add_argument("--username", required=True, help="the account's username")
+
+
+def _account_create_arguments(parser: argparse.ArgumentParser) -> None:
+    _account_arguments(parser)
+    parser.add_argument("--role", required=True, help="agent or supervisor")
+    parser.add_argument(
+        "--platform-staff", action="store_true", help="an Acuven staff account; needs --expires-in-days"
+    )
+    parser.add_argument(
+        "--expires-in-days", type=int, default=None,
+        help=f"an Acuven staff account's expiry, {accounts.MIN_EXPIRY_DAYS} to {accounts.MAX_EXPIRY_DAYS} days from now",
+    )
+
+
+def _account_reported(change: accounts.AccountChange, args: argparse.Namespace, says: str) -> Result:
+    """The username as stored, the account's id and what became of it; never a password, digest or number."""
+    account = f"workbench account {accounts.check_username(args.username)!r} (id {change.account_id})"
+    if not change.changed:
+        return Result([f"nothing changed: {account}: {says} already; nothing recorded"])
+    return Result([
+        f"{says}: {account}; {change.sessions_revoked} sessions revoked, {change.notices} supervisor notices; "
+        "recorded in config_change"
+    ])
+
+
+def _account_common(args: argparse.Namespace) -> dict[str, Any]:
+    return {"actor": args.actor, "reason": args.reason, "slug": args.tenant, "username": args.username}
+
+
+def _before_the_password(engine: Engine, args: argparse.Namespace, *, creating: bool) -> None:
+    """Everything the password is not needed for, checked before it is asked for: so no one types it in vain."""
+    service.check_actor(args.actor)
+    accounts.check_reason(args.reason)
+    username = accounts.check_username(args.username)
+    if creating:
+        accounts.check_role(args.role)
+        if args.expires_in_days is not None:
+            accounts.check_expiry_days(args.expires_in_days)
+    with engine.begin() as connection:
+        found = accounts.find_account(connection, slug=args.tenant, username=args.username)
+    if not found.tenant_found:
+        raise Failure(f"no tenant has the slug {args.tenant!r}; {NOTHING_WRITTEN}")
+    if creating and found.tenant_closed:
+        raise Failure(f"the tenant {args.tenant!r} is {accounts.CLOSED}: no account is opened in it; {NOTHING_WRITTEN}")
+    if creating and found.account_found:
+        raise Failure(f"the tenant {args.tenant!r} already has an account {username!r}; {NOTHING_WRITTEN}")
+    if not creating and not found.account_found:
+        raise Failure(f"the tenant {args.tenant!r} has no account {username!r}; {NOTHING_WRITTEN}")
+
+
+def _account_create(engine: Engine, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
+    # The lookup's transaction is over before the prompt: none is held open while the operator types.
+    _before_the_password(engine, args, creating=True)
+    password = read_new_password()
+    with engine.begin() as connection:
+        change = accounts.create_account(
+            connection,
+            **_account_common(args),
+            role=args.role,
+            password=password,
+            now=_now(),
+            platform_staff=args.platform_staff,
+            expires_in_days=args.expires_in_days,
+        )
+    return _account_reported(change, args, "created")
+
+
+def _account_reset_password(engine: Engine, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
+    _before_the_password(engine, args, creating=False)
+    password = read_new_password()
+    with engine.begin() as connection:
+        change = accounts.reset_password(connection, **_account_common(args), password=password, now=_now())
+    return _account_reported(change, args, f"{PASSWORD} set")
+
+
+def _account_write(
+    name: str,
+    help: str,
+    operation: Callable[..., accounts.AccountChange],
+    arguments: Callable[[argparse.ArgumentParser], None],
+    values: Callable[[argparse.Namespace], dict[str, Any]],
+    says: Callable[[argparse.Namespace], str],
+) -> Command:
+    """A workbench-account command that is one operation, in one transaction, with no password."""
+
+    def run(connection: Connection, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
+        change = operation(connection, **_account_common(args), now=_now(), **values(args))
+        return _account_reported(change, args, says(args))
+
+    return Command(WORKBENCH_ACCOUNT, name, help, arguments, run, operation=operation)
+
+
+def _account_with(*more: Callable[[argparse.ArgumentParser], Any]) -> Callable[[argparse.ArgumentParser], None]:
+    def arguments(parser: argparse.ArgumentParser) -> None:
+        _account_arguments(parser)
+        for add in more:
+            add(parser)
+
+    return arguments
+
+
+def _notify_number_arguments(parser: argparse.ArgumentParser) -> None:
+    which = parser.add_mutually_exclusive_group(required=True)
+    which.add_argument("--number", help="the supervisor's notify number, country code first")
+    which.add_argument("--clear", action="store_true", help="clear the notify number")
+
+
 COMMANDS: list[Command] = [
     # tenant
     _write(
@@ -919,13 +1076,63 @@ COMMANDS: list[Command] = [
             "a tenant, Meta App or channel already there is left as it is."
         ),
     ),
+    # workbench-account
+    Command(
+        WORKBENCH_ACCOUNT, "create", "open a workbench account, away, with a temporary password good for 72 hours",
+        _account_create_arguments, _account_create,
+        operation=accounts.create_account, own_transactions=True, description=PASSWORD_DESCRIPTION,
+    ),
+    Command(
+        WORKBENCH_ACCOUNT, "reset-password",
+        "give a workbench account a new temporary password, and revoke all its sessions",
+        _account_arguments, _account_reset_password,
+        operation=accounts.reset_password, own_transactions=True, description=PASSWORD_DESCRIPTION,
+    ),
+    _account_write(
+        "disable", "disable a workbench account, and revoke all its sessions",
+        accounts.disable_account, _account_arguments,
+        lambda args: {},
+        lambda args: "disabled",
+    ),
+    _account_write(
+        "enable", "enable a workbench account again; one past its expiry needs set-expiry first",
+        accounts.enable_account, _account_arguments,
+        lambda args: {},
+        lambda args: "enabled",
+    ),
+    _account_write(
+        "set-expiry", "set an Acuven staff account's expiry, in days from now",
+        accounts.set_expiry,
+        _account_with(lambda parser: parser.add_argument(
+            "--expires-in-days", type=int, required=True,
+            help=f"{accounts.MIN_EXPIRY_DAYS} to {accounts.MAX_EXPIRY_DAYS} days from now",
+        )),
+        lambda args: {"expires_in_days": args.expires_in_days},
+        lambda args: f"expiry {args.expires_in_days} days from now",
+    ),
+    _account_write(
+        "set-role", "make a workbench account an agent or a supervisor",
+        accounts.set_role,
+        _account_with(lambda parser: parser.add_argument("--role", required=True, help="agent or supervisor")),
+        lambda args: {"role": args.role},
+        lambda args: f"role {args.role}",
+    ),
+    _account_write(
+        "set-notify-number", "set or clear a supervisor's notify number",
+        accounts.set_notify_number, _account_with(_notify_number_arguments),
+        lambda args: {"number": None if args.clear else args.number},
+        lambda args: "notify number cleared" if args.clear else "notify number set",
+    ),
 ]
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=PROG,
-        description="Configure this instance's tenants, Meta Apps, bots and channels (DESIGN.md section 5.4).",
+        description=(
+            "Configure this instance's tenants, Meta Apps, bots and channels (DESIGN.md section 5.4), "
+            "and its workbench accounts (DESIGN_WORKBENCH.md section 4.3)."
+        ),
         epilog=(
             f"Connects to {db.URL_VAR}, after checking {db.ENV_VAR} against the database's instance record. "
             "Every command that changes something needs --actor, who is making the change."
