@@ -415,8 +415,8 @@ def _result(conversation_id: int, before: dict[str, Any], after: dict[str, Any],
     )
 
 
-def _unassigned_round(row: rounds.Conversation, now: datetime) -> bool:
-    """A round going on that began before the channel assigned (D-23)."""
+def unassigned_round(row: rounds.Conversation, now: datetime) -> bool:
+    """A round going on that began before the channel assigned (D-23); replies.py's too."""
     return row.state != rounds.AI and row.round_origin is None and rounds.in_progress(row, now)
 
 
@@ -466,7 +466,7 @@ def _operate(
             return _result(conversation_id, before, before, refused=reason)
 
         row = rules_row(before)
-        if locked.channel is None or not locked.channel["assignment_enabled"] or _unassigned_round(row, now):
+        if locked.channel is None or not locked.channel["assignment_enabled"] or unassigned_round(row, now):
             return refuse(NOT_ASSIGNING)
         actor = locked.accounts.get(actor_id)
         if actor is None:
