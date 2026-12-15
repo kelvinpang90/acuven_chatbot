@@ -1400,7 +1400,7 @@ tasks:
       起因从 staff 改成 customer 另写一条 origin_changed；手机回音写 phone_reply、actor_kind 是 system，hold 指令同种、actor_kind 是 admin_number；收回写 reclaimed，原因与 actor_kind 由调用方给（遇到已到期的行只写结束那一条），没有组而用默认组的另写一条 group_set、原因 default_group，不是顾客要的再写一条 round_ended、原因与收回相同；结束写 round_ended，原因与操作者由调用方给，带 from_account_id。
       回复成功不写分配记录：取值里没有对应的种类，谁在什么时候回的由 chat_messages 的 agent_account_id 与回复表记着，归属也没有变。
       明确不碰：数据库、迁移与模型、选人规则、conversations 包、接手服务与入站流程、接口、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-047
     acceptance_criteria:
