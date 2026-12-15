@@ -298,7 +298,7 @@ def test_the_keys_and_indexes(migrated, table):
 def test_every_foreign_key_leads_an_index_written_for_it(migrated, table):
     """MySQL makes an index of its own, named after the key, only when none leads with the column."""
     indexes = _indexes(migrated, table)
-    leading = {columns[0] for columns in indexes.values()}
+    leading = {columns[0] for _, columns in indexes.values()}
 
     for column, _ in FOREIGN_KEYS[table]:
         assert column in leading, column

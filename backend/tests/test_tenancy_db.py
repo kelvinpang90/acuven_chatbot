@@ -200,6 +200,12 @@ def _modelled(name, type_, parent_names) -> bool:
     return not (type_ == "table" and name in {*AUDIT_TABLES, VERSION_TABLE})
 
 
+def _not_computed(object_, name, type_, reflected, compare_to) -> bool:
+    """Generated columns, whose expression Alembic only warns about and whose server default its
+    user comparator cannot read; test_assignment_migration pins them instead."""
+    return not (type_ == "column" and object_.computed is not None)
+
+
 def _normal(default: str | None) -> str | None:
     """A server default as text, minus the quotes and parentheses MySQL adds or drops."""
     if default is None:
@@ -225,6 +231,7 @@ def test_the_models_match_the_migrated_database(migrated):
                     "compare_type": True,
                     "compare_server_default": _defaults_differ,
                     "include_name": _modelled,
+                    "include_object": _not_computed,
                 },
             )
             differences = compare_metadata(context, Base.metadata)
