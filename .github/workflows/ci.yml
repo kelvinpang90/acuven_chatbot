@@ -72,7 +72,10 @@ jobs:
           MYSQL_PASSWORD: ci
         ports:
           - 3306:3306
+        # The data directory is in memory: every migration test rebuilds the
+        # schema from empty, and on disk each DDL statement waits for an fsync.
         options: >-
+          --tmpfs /var/lib/mysql
           --health-cmd="mysqladmin ping -h 127.0.0.1 -uci -pci"
           --health-interval=5s
           --health-timeout=5s
