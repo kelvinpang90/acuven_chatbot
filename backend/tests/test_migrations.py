@@ -28,12 +28,22 @@ BACKEND = Path(__file__).resolve().parents[1]
 AUDIT_TABLES = ("chat_messages", "tool_calls", "model_usage")
 # What migration 0003 adds to each audit table.
 OWNER_COLUMNS = ("tenant_id", "channel_id", "customer_ref")
-HEAD = "0005"
+HEAD = "0006"
 TENANCY_TABLES = ("chatbot_instance", "tenant", "meta_app", "bot", "channel", "config_change")
 # Migration 0004's.
 CONVERSATION_TABLE = "customer_conversation"
 # Migration 0005's.
 WORKBENCH_TABLES = ("workbench_account", "workbench_session", "workbench_login_attempt", "workbench_notice")
+# Migration 0006's, in the order it builds them.
+ASSIGNMENT_TABLES = (
+    "agent_group",
+    "agent_group_member",
+    "conversation_category",
+    "assignment_settings",
+    "assignment_event",
+    "agent_outbound",
+    "channel_template",
+)
 VERSION_TABLE = "alembic_version"
 MOMENT = "2026-12-06 10:00:00.000"
 # Twelve hours on: when a session that began at MOMENT ends.
@@ -194,6 +204,65 @@ def notice_row(tenant_id: int, account_id: int, **overrides) -> dict:
         "account_id": account_id,
         "kind": "account_changed",
         "created_at": MOMENT,
+    }
+    return {**row, **overrides}
+
+
+def group_row(tenant_id: int, name: str = "Sales", **overrides) -> dict:
+    row = {"tenant_id": tenant_id, "name": name, "created_at": MOMENT}
+    return {**row, **overrides}
+
+
+def member_row(group_id: int, account_id: int, **overrides) -> dict:
+    row = {"group_id": group_id, "account_id": account_id, "created_at": MOMENT}
+    return {**row, **overrides}
+
+
+def category_row(tenant_id: int, group_id: int, name: str = "Orders", **overrides) -> dict:
+    row = {"tenant_id": tenant_id, "name": name, "group_id": group_id, "position": 1}
+    return {**row, **overrides}
+
+
+def settings_row(tenant_id: int, **overrides) -> dict:
+    """A tenant's settings, every one at its default."""
+    row = {"tenant_id": tenant_id, "updated_at": MOMENT}
+    return {**row, **overrides}
+
+
+def event_row(tenant_id: int, conversation_id: int, **overrides) -> dict:
+    """The first round of a conversation, begun by the customer."""
+    row = {
+        "tenant_id": tenant_id,
+        "customer_conversation_id": conversation_id,
+        "round_no": 1,
+        "kind": "round_started",
+        "actor_kind": "system",
+        "created_at": MOMENT,
+    }
+    return {**row, **overrides}
+
+
+def outbound_row(tenant_id: int, conversation_id: int, account_id: int, key: str = "k-1", **overrides) -> dict:
+    row = {
+        "tenant_id": tenant_id,
+        "customer_conversation_id": conversation_id,
+        "account_id": account_id,
+        "idempotency_key": key,
+        "body": "Hello, this is Alice.",
+        "round_no": 1,
+        "created_at": MOMENT,
+    }
+    return {**row, **overrides}
+
+
+def template_row(channel_id: int, name: str = "agent_followup", purpose: str = "agent_reply", **overrides) -> dict:
+    row = {
+        "channel_id": channel_id,
+        "purpose": purpose,
+        "name": name,
+        "language": "en",
+        "body": "Hello {{1}}, we are following up.",
+        "slot_count": 1,
     }
     return {**row, **overrides}
 
@@ -361,7 +430,7 @@ def test_example_1_the_demo_database_keeps_every_audit_row(database, monkeypatch
             conn.close()
     assert after[VERSION_TABLE][1] == [(HEAD,)]
     assert [(row[0], row[1]) for row in after["chatbot_instance"][1]] == [(1, "demo")]
-    for table in (*TENANCY_TABLES, CONVERSATION_TABLE, *WORKBENCH_TABLES):
+    for table in (*TENANCY_TABLES, CONVERSATION_TABLE, *WORKBENCH_TABLES, *ASSIGNMENT_TABLES):
         if table != "chatbot_instance":
             assert after[table][1] == [], f"{table} should be empty"
 
@@ -372,7 +441,8 @@ def test_example_2_an_empty_database_gets_every_table(database, monkeypatch):
     finished = datetime.now()
 
     assert _tables(database) == {
-        *AUDIT_TABLES, *TENANCY_TABLES, CONVERSATION_TABLE, *WORKBENCH_TABLES, VERSION_TABLE
+        *AUDIT_TABLES, *TENANCY_TABLES, CONVERSATION_TABLE, *WORKBENCH_TABLES, *ASSIGNMENT_TABLES,
+        VERSION_TABLE,
     }
     [(singleton, env, created_at)] = _rows(database, "chatbot_instance")
     assert (singleton, env) == (1, "production")

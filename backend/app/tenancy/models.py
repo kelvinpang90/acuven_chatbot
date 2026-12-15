@@ -3,7 +3,9 @@
 docs/product/SCHEMA_PHASE0.md sections 2 and 3 are the source; migration 0002
 builds the same tables (and 0004 `customer_conversation`, from
 DESIGN_WORKBENCH.md section 5.8; 0005 the workbench accounts, sessions, login
-record and notices, from sections 5.1 to 5.3 and 5.10), and
+record and notices, from sections 5.1 to 5.3 and 5.10; 0006 the assignment
+settings, groups, members, categories, record, replies and templates, from
+sections 5.4 to 5.6, 5.9, 5.11 and 5.12), and
 tests/test_tenancy_db.py compares them with Alembic's autogenerate so neither
 can drift from the other unnoticed. The
 migration does not import this module: a migration is frozen once it has run,
@@ -24,9 +26,11 @@ from typing import Any
 from sqlalchemy import (
     CHAR,
     JSON,
+    TEXT,
     VARBINARY,
     Boolean,
     CheckConstraint,
+    Computed,
     ForeignKey,
     Index,
     String,
@@ -56,6 +60,27 @@ PRESENCES = ("online", "away")
 # An expired temporary password is a `bad_password`; an expired account, `disabled`.
 LOGIN_OUTCOMES = ("success", "bad_password", "unknown_user", "disabled", "locked")
 NOTICE_KINDS = ("queue_waiting", "reply_timeout", "reclaimed_from_you", "account_changed")
+# The base way of choosing a colleague (R-9.21).
+STRATEGIES = ("round_robin", "least_busy")
+ASSIGNMENT_EVENT_KINDS = (
+    "round_started",
+    "menu_sent",
+    "group_set",
+    "assigned",
+    "queued",
+    "transferred",
+    "reclaimed",
+    "unassigned",
+    "phone_reply",
+    "origin_changed",
+    "round_ended",
+)
+ACTOR_KINDS = ("agent", "supervisor", "auto", "timeout", "admin_number", "system")
+# `failed` only when Meta said no; no answer at all is `unknown` (D-18).
+OUTBOUND_STATUSES = ("pending", "sent", "failed", "unknown")
+TEMPLATE_PURPOSES = ("agent_reply", "queue_reminder", "timeout_reminder")
+# The purposes a channel has at most one active template for.
+REMINDER_PURPOSES = ("queue_reminder", "timeout_reminder")
 
 ID = mysql.BIGINT(unsigned=True)
 # Written in the container's local time, as the audit tables are (services/clock.py).
@@ -424,3 +449,226 @@ class WorkbenchNotice(Base):
     created_at: Mapped[datetime] = mapped_column(MOMENT)
     read_at: Mapped[datetime | None] = mapped_column(MOMENT)
     whatsapp_sent_at: Mapped[datetime | None] = mapped_column(MOMENT)
+
+
+def _fk(target: str, table: str, column: str) -> ForeignKey:
+    return ForeignKey(f"{target}.id", name=f"fk_{table}_{column}", ondelete="RESTRICT")
+
+
+class AgentGroup(Base):
+    """A group of colleagues (section 5.5). Deleted by marking, so the record still names it.
+
+    That no two groups of a tenant not deleted share a name is the service
+    layer's to keep, under the tenant's lock.
+    """
+
+    __tablename__ = "agent_group"
+    __table_args__ = (
+        Index("idx_agent_group_tenant_id", "tenant_id"),
+        TABLE_OPTIONS,
+    )
+
+    id: Mapped[int] = mapped_column(ID, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ID, _fk("tenant", __tablename__, "tenant_id"))
+    name: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(MOMENT)
+    deleted_at: Mapped[datetime | None] = mapped_column(MOMENT)
+
+
+class AgentGroupMember(Base):
+    """A colleague in a group (section 5.5).
+
+    The tenant is the group's; that the account's is the same is the service
+    layer's to keep.
+    """
+
+    __tablename__ = "agent_group_member"
+    __table_args__ = (
+        Index("idx_agent_group_member_account_id", "account_id"),
+        TABLE_OPTIONS,
+    )
+
+    group_id: Mapped[int] = mapped_column(
+        ID, _fk("agent_group", __tablename__, "group_id"), primary_key=True, autoincrement=False
+    )
+    account_id: Mapped[int] = mapped_column(
+        ID, _fk("workbench_account", __tablename__, "account_id"), primary_key=True, autoincrement=False
+    )
+    created_at: Mapped[datetime] = mapped_column(MOMENT)
+
+
+class ConversationCategory(Base):
+    """A kind of conversation and the group it goes to (section 5.6).
+
+    At most ten not deleted in a tenant: the service layer's to keep, under the
+    tenant's lock.
+    """
+
+    __tablename__ = "conversation_category"
+    __table_args__ = (
+        Index("idx_conversation_category_tenant_id_position", "tenant_id", "position"),
+        Index("idx_conversation_category_group_id", "group_id"),
+        TABLE_OPTIONS,
+    )
+
+    id: Mapped[int] = mapped_column(ID, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ID, _fk("tenant", __tablename__, "tenant_id"))
+    # Shown in the category menu (D-13).
+    name: Mapped[str] = mapped_column(String(24))
+    # One sentence for the model.
+    description: Mapped[str | None] = mapped_column(String(255))
+    group_id: Mapped[int] = mapped_column(ID, _fk("agent_group", __tablename__, "group_id"))
+    # The place in the menu.
+    position: Mapped[int] = mapped_column(mysql.SMALLINT)
+    deleted_at: Mapped[datetime | None] = mapped_column(MOMENT)
+
+
+class AssignmentSettings(Base):
+    """A tenant's assignment settings (section 5.4): one row, also the lock its assignments queue on (D-8)."""
+
+    __tablename__ = "assignment_settings"
+    __table_args__ = (
+        Index("idx_assignment_settings_default_group_id", "default_group_id"),
+        CheckConstraint(one_of("strategy", STRATEGIES), name="ck_assignment_settings_strategy"),
+        TABLE_OPTIONS,
+    )
+
+    tenant_id: Mapped[int] = mapped_column(
+        ID, _fk("tenant", __tablename__, "tenant_id"), primary_key=True, autoincrement=False
+    )
+    strategy: Mapped[str] = mapped_column(String(16), server_default="round_robin")
+    # Set by the service layer while any channel of the tenant assigns.
+    default_group_id: Mapped[int | None] = mapped_column(
+        ID, _fk("agent_group", __tablename__, "default_group_id")
+    )
+    menu_wait_seconds: Mapped[int] = mapped_column(mysql.SMALLINT(unsigned=True), server_default="120")
+    idle_away_seconds: Mapped[int] = mapped_column(mysql.SMALLINT(unsigned=True), server_default="900")
+    reply_timeout_seconds: Mapped[int] = mapped_column(mysql.SMALLINT(unsigned=True), server_default="300")
+    max_auto_assigned: Mapped[int] = mapped_column(mysql.SMALLINT(unsigned=True), server_default="5")
+    updated_at: Mapped[datetime] = mapped_column(MOMENT)
+
+
+class AssignmentEvent(Base):
+    """One step of a conversation's assignment (section 5.9, R-9.30). Insert-only."""
+
+    __tablename__ = "assignment_event"
+    __table_args__ = (
+        Index("idx_assignment_event_tenant_id_created_at", "tenant_id", "created_at"),
+        Index(
+            "idx_assignment_event_customer_conversation_id_round_no",
+            "customer_conversation_id",
+            "round_no",
+        ),
+        Index("idx_assignment_event_from_account_id", "from_account_id"),
+        Index("idx_assignment_event_to_account_id", "to_account_id"),
+        Index("idx_assignment_event_from_group_id", "from_group_id"),
+        Index("idx_assignment_event_to_group_id", "to_group_id"),
+        Index("idx_assignment_event_actor_account_id", "actor_account_id"),
+        Index("idx_assignment_event_category_id", "category_id"),
+        CheckConstraint(one_of("kind", ASSIGNMENT_EVENT_KINDS), name="ck_assignment_event_kind"),
+        CheckConstraint(one_of("actor_kind", ACTOR_KINDS), name="ck_assignment_event_actor_kind"),
+        TABLE_OPTIONS,
+    )
+
+    id: Mapped[int] = mapped_column(ID, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ID, _fk("tenant", __tablename__, "tenant_id"))
+    customer_conversation_id: Mapped[int] = mapped_column(
+        ID, _fk("customer_conversation", __tablename__, "customer_conversation_id")
+    )
+    round_no: Mapped[int] = mapped_column(mysql.INTEGER(unsigned=True))
+    kind: Mapped[str] = mapped_column(String(16))
+    from_account_id: Mapped[int | None] = mapped_column(
+        ID, _fk("workbench_account", __tablename__, "from_account_id")
+    )
+    to_account_id: Mapped[int | None] = mapped_column(
+        ID, _fk("workbench_account", __tablename__, "to_account_id")
+    )
+    from_group_id: Mapped[int | None] = mapped_column(
+        ID, _fk("agent_group", __tablename__, "from_group_id")
+    )
+    to_group_id: Mapped[int | None] = mapped_column(ID, _fk("agent_group", __tablename__, "to_group_id"))
+    actor_kind: Mapped[str] = mapped_column(String(16))
+    # Set when the actor is a colleague or a supervisor.
+    actor_account_id: Mapped[int | None] = mapped_column(
+        ID, _fk("workbench_account", __tablename__, "actor_account_id")
+    )
+    reason: Mapped[str | None] = mapped_column(String(32))
+    category_id: Mapped[int | None] = mapped_column(
+        ID, _fk("conversation_category", __tablename__, "category_id")
+    )
+    created_at: Mapped[datetime] = mapped_column(MOMENT)
+
+
+class AgentOutbound(Base):
+    """A colleague's reply, kept until it is sent (section 5.11, D-18).
+
+    The text moves to `chat_messages` once sent, and `body` is emptied.
+    """
+
+    __tablename__ = "agent_outbound"
+    __table_args__ = (
+        UniqueConstraint(
+            "customer_conversation_id",
+            "idempotency_key",
+            name="uq_agent_outbound_customer_conversation_id_idempotency_key",
+        ),
+        Index("idx_agent_outbound_tenant_id", "tenant_id"),
+        Index("idx_agent_outbound_account_id", "account_id"),
+        CheckConstraint(one_of("status", OUTBOUND_STATUSES), name="ck_agent_outbound_status"),
+        TABLE_OPTIONS,
+    )
+
+    id: Mapped[int] = mapped_column(ID, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ID, _fk("tenant", __tablename__, "tenant_id"))
+    customer_conversation_id: Mapped[int] = mapped_column(
+        ID, _fk("customer_conversation", __tablename__, "customer_conversation_id")
+    )
+    account_id: Mapped[int] = mapped_column(ID, _fk("workbench_account", __tablename__, "account_id"))
+    idempotency_key: Mapped[str] = mapped_column(String(64))
+    body: Mapped[str | None] = mapped_column(TEXT)
+    status: Mapped[str] = mapped_column(String(16), server_default="pending")
+    # The round it was written in.
+    round_no: Mapped[int] = mapped_column(mysql.INTEGER(unsigned=True))
+    created_at: Mapped[datetime] = mapped_column(MOMENT)
+    sent_at: Mapped[datetime | None] = mapped_column(MOMENT)
+
+
+class ChannelTemplate(Base):
+    """A template Meta approved for a channel (section 5.12), registered by Acuven staff.
+
+    The tenant is the channel's. MySQL has no partial unique index, so
+    `active_reminder` -- the purpose while the template is an active reminder,
+    empty otherwise -- is generated, and unique with the channel: at most one
+    active template for each reminder, any number of the rest.
+    """
+
+    __tablename__ = "channel_template"
+    __table_args__ = (
+        UniqueConstraint(
+            "channel_id", "name", "language", name="uq_channel_template_channel_id_name_language"
+        ),
+        UniqueConstraint(
+            "channel_id", "active_reminder", name="uq_channel_template_channel_id_active_reminder"
+        ),
+        CheckConstraint(one_of("purpose", TEMPLATE_PURPOSES), name="ck_channel_template_purpose"),
+        CheckConstraint(one_of("status", ON_OFF), name="ck_channel_template_status"),
+        TABLE_OPTIONS,
+    )
+
+    id: Mapped[int] = mapped_column(ID, primary_key=True)
+    channel_id: Mapped[int] = mapped_column(ID, _fk("channel", __tablename__, "channel_id"))
+    purpose: Mapped[str] = mapped_column(String(16))
+    # Meta's name for it, up to Meta's 512 characters.
+    name: Mapped[str] = mapped_column(String(512))
+    language: Mapped[str] = mapped_column(String(16))
+    # The approved text, written into the conversation as sent.
+    body: Mapped[str] = mapped_column(TEXT)
+    slot_count: Mapped[int] = mapped_column(mysql.TINYINT(unsigned=True), server_default="0")
+    status: Mapped[str] = mapped_column(String(16), server_default="active")
+    active_reminder: Mapped[str | None] = mapped_column(
+        String(16),
+        Computed(
+            f"CASE WHEN status = 'active' AND {one_of('purpose', REMINDER_PURPOSES)} THEN purpose END",
+            persisted=False,
+        ),
+    )

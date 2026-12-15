@@ -29,13 +29,17 @@ from tests.test_migrations import (
     channel_row,
     conversation_row,
     empty,
+    event_row,
     insert,
     login_attempt_row,
     meta_app_row,
     migrate,
     notice_row,
+    outbound_row,
     raw,
     session_row,
+    settings_row,
+    template_row,
     tenant_row,
 )
 
@@ -60,7 +64,16 @@ REFUSED = [
     ("workbench_account", "presence", "busy"),
     ("workbench_login_attempt", "outcome", "expired"),
     ("workbench_notice", "kind", "group_deleted"),
+    ("assignment_settings", "strategy", "random"),
+    ("assignment_event", "kind", "closed"),
+    ("assignment_event", "actor_kind", "customer"),
+    ("agent_outbound", "status", "queued"),
+    ("channel_template", "purpose", "marketing"),
+    ("channel_template", "status", "pending"),
 ]
+# What keeps a second active reminder of a channel out: no CHECK, so autogenerate
+# does not see what it holds.
+ONE_ACTIVE_REMINDER = "uq_channel_template_channel_id_active_reminder"
 # The CHECKs across columns, tested on their own below.
 AI_NO_ROUND = "ck_customer_conversation_ai_no_round"
 ROUND_TIMES = "ck_customer_conversation_round_times"
@@ -247,6 +260,9 @@ def test_a_value_outside_a_check_is_refused(migrated, table, column, value):
         app = insert(conn, "meta_app", meta_app_row())
         channel = insert(conn, "channel", channel_row(tenant, app, "333"))
         account = insert(conn, "workbench_account", account_row(tenant, "alice"))
+        conversation = insert(conn, "customer_conversation", conversation_row(tenant, channel, "60100000009"))
+        # A second tenant for a second settings row, whose key the tenant is.
+        beta = insert(conn, "tenant", tenant_row("beta"))
         rows = {
             "tenant": tenant_row("other"),
             "channel": channel_row(tenant, app, "111"),
@@ -255,6 +271,10 @@ def test_a_value_outside_a_check_is_refused(migrated, table, column, value):
             "workbench_account": account_row(tenant, "bob"),
             "workbench_login_attempt": login_attempt_row(),
             "workbench_notice": notice_row(tenant, account),
+            "assignment_settings": settings_row(tenant),
+            "assignment_event": event_row(tenant, conversation),
+            "agent_outbound": outbound_row(tenant, conversation, account),
+            "channel_template": template_row(channel),
         }
         # What keeps a second row clear of the first one's unique key.
         second = {
@@ -265,6 +285,10 @@ def test_a_value_outside_a_check_is_refused(migrated, table, column, value):
             "workbench_account": {"username": "carol"},
             "workbench_login_attempt": {},
             "workbench_notice": {},
+            "assignment_settings": {"tenant_id": beta},
+            "assignment_event": {},
+            "agent_outbound": {"idempotency_key": "k-2"},
+            "channel_template": {"name": "agent_second"},
         }
         # The row with a value the CHECK allows goes in, so the refusal below
         # is the CHECK's and nothing else's.
@@ -358,6 +382,81 @@ def test_a_session_ends_after_it_begins(migrated, expires_at):
 
     assert error.args[0] == ER_CHECK_CONSTRAINT_VIOLATED
     assert SESSION_TIMES in str(error)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("purpose", ["queue_reminder", "timeout_reminder"])
+def test_a_channel_has_one_active_template_for_each_reminder(migrated, purpose):
+    conn = raw(migrated)
+    try:
+        _, channel = _a_channel(conn)
+        insert(conn, "channel_template", template_row(channel, "reminder_one", purpose))
+        error = _refused(conn, "channel_template", template_row(channel, "reminder_two", purpose))
+    finally:
+        conn.close()
+
+    assert error.args[0] == ER_DUP_ENTRY
+    assert ONE_ACTIVE_REMINDER in str(error)
+
+
+@pytest.mark.integration
+def test_disabled_reminders_agent_replies_and_other_channels_are_not_limited(migrated):
+    conn = raw(migrated)
+    try:
+        tenant = insert(conn, "tenant", tenant_row("acuven"))
+        app = insert(conn, "meta_app", meta_app_row())
+        channel = insert(conn, "channel", channel_row(tenant, app, "111"))
+        other = insert(conn, "channel", channel_row(tenant, app, "222"))
+        for purpose in ("queue_reminder", "timeout_reminder"):
+            # One active of each, beside one another, and any number disabled.
+            insert(conn, "channel_template", template_row(channel, f"{purpose}_now", purpose))
+            for n in range(2):
+                insert(
+                    conn,
+                    "channel_template",
+                    template_row(channel, f"{purpose}_old_{n}", purpose, status="disabled"),
+                )
+            # The same purpose on another channel is that channel's own.
+            insert(conn, "channel_template", template_row(other, f"{purpose}_now", purpose))
+        for n in range(2):
+            insert(conn, "channel_template", template_row(channel, f"agent_reply_{n}"))
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "SELECT channel_id, purpose, status, COUNT(*) FROM channel_template"
+                " GROUP BY channel_id, purpose, status ORDER BY channel_id, purpose, status"
+            )
+            counts = list(cursor.fetchall())
+    finally:
+        conn.close()
+
+    assert counts == [
+        (channel, "agent_reply", "active", 2),
+        (channel, "queue_reminder", "active", 1),
+        (channel, "queue_reminder", "disabled", 2),
+        (channel, "timeout_reminder", "active", 1),
+        (channel, "timeout_reminder", "disabled", 2),
+        (other, "queue_reminder", "active", 1),
+        (other, "timeout_reminder", "active", 1),
+    ]
+
+
+@pytest.mark.integration
+def test_a_disabled_reminder_cannot_be_made_a_second_active_one(migrated):
+    conn = raw(migrated)
+    try:
+        _, channel = _a_channel(conn)
+        insert(conn, "channel_template", template_row(channel, "reminder_one", "queue_reminder"))
+        old = insert(
+            conn, "channel_template", template_row(channel, "reminder_two", "queue_reminder", status="disabled")
+        )
+        with pytest.raises(pymysql.err.MySQLError) as refused:
+            with conn.cursor() as cursor:
+                cursor.execute("UPDATE channel_template SET status = 'active' WHERE id = %s", (old,))
+    finally:
+        conn.close()
+
+    assert refused.value.args[0] == ER_DUP_ENTRY
+    assert ONE_ACTIVE_REMINDER in str(refused.value)
 
 
 @pytest.mark.integration
