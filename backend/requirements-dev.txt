@@ -1,5 +1,7 @@
 -r requirements.txt
 pytest>=8.0,<9.0
+# Runs CI's integration tests in parallel (`-n 4` in ci.yml).
+pytest-xdist>=3.6,<4.0
 # Pinned: CI and the OpenClaw Worker host must run the same ruff (lint.check).
 ruff==0.16.7
 # Tests only: reads back the invoice PDF the service writes by hand, so "it is a

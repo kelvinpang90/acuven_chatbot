@@ -57,8 +57,9 @@ jobs:
   integration:
     name: integration
     runs-on: ubuntu-latest
-    # Every migration test builds its database from empty, against a real
-    # MySQL: the suite alone runs past 15 minutes once 0007 is in.
+    # Most of these tests build their database from empty, against a real
+    # MySQL. OpenClaw's Worker waits about 20 minutes for a PR's checks, so the
+    # suite runs in parallel; the limit here is only for a job that hangs.
     timeout-minutes: 35
     # A throwaway database of the same major version as the shared infra_mysql;
     # the account exists only on this CI machine.
@@ -72,7 +73,10 @@ jobs:
           MYSQL_PASSWORD: ci
         ports:
           - 3306:3306
+        # The data directory is in memory: every migration test rebuilds the
+        # schema from empty, and on disk each DDL statement waits for an fsync.
         options: >-
+          --tmpfs /var/lib/mysql
           --health-cmd="mysqladmin ping -h 127.0.0.1 -uci -pci"
           --health-interval=5s
           --health-timeout=5s
@@ -90,13 +94,21 @@ jobs:
       - name: Install
         run: python -m pip install --disable-pip-version-check -r requirements-dev.txt
 
+      # The integration tests run in four processes, each in a database of its own
+      # (conftest's mysql_url); the service container grants the account only `ci`.
+      # At its default 100 MB the redo log fills up and the writers wait for it.
+      - name: Prepare MySQL for the parallel tests
+        run: >-
+          mysql -h 127.0.0.1 -uroot -pci -e
+          'GRANT ALL ON `ci\_gw%`.* TO ci; SET GLOBAL innodb_redo_log_capacity = 2147483648'
+
       # Only the tests marked integration. The URL points at the service
       # container above and nowhere else; without it these tests fail under CI
       # rather than skip, so a broken job cannot go green on zero tests.
       - name: Integration tests
         env:
           CHATBOT_TEST_MYSQL_URL: mysql://ci:ci@127.0.0.1:3306/ci
-        run: python -m pytest -q -p no:cacheprovider -m integration
+        run: python -m pytest -q -p no:cacheprovider -n 4 -m integration
 
       # The deploy's migrate-then-switch step (CHAT-007), run for real on this
       # machine's Docker: the committed docker-compose.prod.yml and
