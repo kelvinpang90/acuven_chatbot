@@ -1176,7 +1176,7 @@ tasks:
       W-04 里给已有表加列的部分（对话行的分配列与约束、channel 与 chat_messages 各一列、提醒表的两列）是 CHAT-TASK-046。
       设计写明由服务层在锁内校验的（未删除的组不重名、类别最多 10 个、组与账号同租户、默认组非空）不在库里做。
       迁移只加不删、不改已有表，让上一版代码仍能跑。明确不碰：已有迁移 0001 至 0005 与已有的表、任何业务规则与服务、接口与命令、运行时代码、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-039
     acceptance_criteria:
