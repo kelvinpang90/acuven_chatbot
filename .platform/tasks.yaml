@@ -1714,3 +1714,25 @@ tasks:
     - lint.check
     creates_branch: true
     creates_pull_request: true
+  - id: CHAT-TASK-059
+    title: 页面内提醒：队列有人、超时收回、被收回三种
+    purpose: 按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.4 第 10 节、5.10 节与第 14 节 W-10 的页面内提醒部分，新增 backend/app/workbench/notices.py： 写 workbench_notice 的函数，收调用方给的连接，在调用方的事务里写、不自己提交。三种：某个组的队列从空变成有对话时给该租户每位启用的主管（queue_waiting）； 每次超时收回给每位启用的主管（reply_timeout）与被收回的同事（reclaimed_from_you）。账号变动的 account_changed 已在 CHAT-TASK-043 写好，不动。 队列从空变成有对话的判断由调用方传入的结果决定，用 CHAT-TASK-053 与 CHAT-TASK-056 结果里已带的信息；本任务不改它们。 提醒不在线的留到下次登录，不删；WhatsApp 提醒与限流不在这里（W-10 的另一半，另登记）。 明确不碰：WhatsApp 发送、循环、接口、数据库结构与迁移、模型、部署配置。
+    status: ready
+    depends_on:
+    - CHAT-TASK-046
+    - CHAT-TASK-056
+    acceptance_criteria:
+    - 三种提醒的收件人照第 10 节：主管只含启用且没到期的，被收回的同事只收 reclaimed_from_you；没有收件人时什么都不写；各有测试
+    - 函数不自己提交，调用方回滚后什么都没留下；有 integration 测试
+    - 提醒的指向对话与组两列照 5.10 节写；提醒里不含顾客号码与消息内容；有测试
+    - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖
+    - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+    - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration
+    allowed_change_paths:
+    - backend/app/workbench/notices.py
+    - backend/tests/test_workbench_notices.py
+    - backend/tests/test_workbench_notices_db.py
+    allowed_commands:
+    - lint.check
+    creates_branch: true
+    creates_pull_request: true
