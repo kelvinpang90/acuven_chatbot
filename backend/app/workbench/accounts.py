@@ -1,41 +1,73 @@
 """Opening, resetting, disabling and enabling workbench accounts; their expiry, role and notify number (CHAT-TASK-043).
 
 DESIGN_WORKBENCH.md sections 4.2, 4.3, 5.1, 5.4, 5.10 and 10, W-02's account
-services. Seven operations change an account, and `find_account` only reads,
-for a command to ask before it prompts for a password. The operator commands
-are CHAT-TASK-044's; taking a disabled account's conversations back (R-9.25),
-the last supervisor's rule (R-9.5) and expiring accounts in bulk are W-07's.
+services; and W-07's account part (CHAT-TASK-052): a disabled account's
+conversations taken back (6.3 账号停用或到期, R-9.25), `expire_account` for the
+background loop (7.3), and the last supervisor's rule (R-9.5). Seven
+operations change an account, and `find_account` only reads, for a command to
+ask before it prompts for a password. The operator commands are
+CHAT-TASK-044's; the loop that calls `expire_account` is W-09's.
 
-Every operation runs on the caller's Connection, in the caller's transaction,
-and neither commits nor rolls back, as app.tenancy.service does: the change,
-its config_change record, the sessions revoked and the notices are kept or
-dropped together. No deadlock is retried here; by the order below none is
-expected.
+Every operation opens its own transaction on the Engine it is given, through
+CHAT-TASK-049's `operations.transaction`, and commits it: the change, its
+config_change record, the sessions revoked, the conversations taken back and
+the notices are kept or dropped together, and on a deadlock the whole of it
+is run again. A refusal rolls back everything, the settings row too.
 
 The order the seven take their locks in, the same as assignment's (D-8):
 
-1. The tenant's assignment_settings row, inserted first with every default
-   when it is not there (INSERT IGNORE), then locked. So operations on one
-   tenant's accounts run one after the other, and a tenant's first account
-   leaves its settings row behind. A plain read decides whether to insert:
-   INSERT IGNORE on a row that is there takes a shared lock, and two
-   operations upgrading theirs would deadlock.
+1. The tenant's assignment_settings row: inserted with every default when it
+   is not there, and when it is, the duplicate key turned into an update that
+   changes nothing (INSERT ... ON DUPLICATE KEY UPDATE), so the row is locked
+   exclusive at once and no gap is left locked; then read with a locking
+   read. So operations on one tenant's accounts and its assignment run one
+   after the other, and a tenant's first account leaves its settings row
+   behind. (INSERT IGNORE on a row that is there takes a shared lock, and two
+   operations upgrading theirs would deadlock.)
 2. The tenant's row, under a shared lock, never an exclusive one: a login
    writing its session and its login record takes a shared lock on it for
    the foreign key checks, and an exclusive one here would deadlock with it.
-3. The account's row, locked.
-4. Only when something changes: every account row of the tenant, under a
+3. The tenant's channel rows, shared: whether any of them assigns.
+4. Disabling only: the conversations in the account's hands, locked, smallest
+   id first. A locking read after the settings row's lock finds them as
+   committed: everything that gives a conversation to someone holds that
+   lock first. The account's id is a plain read before step 1; a row's id
+   never changes.
+5. The account's row, locked.
+6. Only when something changes: every account row of the tenant, under a
    shared lock, before any session is revoked. Revoking locks a range of
    workbench_session's account index, and another account's login, holding
    its own account row, can be waiting to insert into that range; the
    notices' foreign keys then wait on that account row. Locking the rows
    first makes this operation wait for such a login before it revokes, never
-   after. The notices are judged on these rows too, so they are the rows as
-   committed, not an earlier snapshot.
+   after. The notices and the last supervisor's rule are judged on these
+   rows too, so they are the rows as committed, not an earlier snapshot.
 
 A call that would change nothing -- disabling a disabled account, enabling an
 enabled one, the role or number it already has -- writes nothing, sends no
-notice and says so in its result. A closed tenant refuses only a new account.
+notice and says so in its result, before the last supervisor's rule is
+judged. A closed tenant refuses only a new account.
+
+Disabling, and an account expiring, write the account disabled and away (so
+it is not enabled again with its old presence), then take back each
+conversation in its hands as CHAT-TASK-048's `rounds.reclaim` does, reason
+`account_disabled`, `actor_kind` `system`: one a phone replied to this round
+is left with no one; the customer's round goes to its group (the default
+group when it had none) and is chosen for there in the same transaction, the
+queue when no one is a candidate; a round not the customer's ends; a round
+already over that the loop has not ended yet is ended as `idle_expired`, not
+given to anyone. The account is written disabled first, so the choice never
+falls on it. A conversation on a channel that does not assign is no one's,
+and is not touched. Afterwards nothing is in the account's hands. Telling
+the supervisors that a queue is no longer empty is W-10's; enabling an
+account or going online chooses nothing here, the loop does.
+
+The last supervisor (R-9.5, section 4.3): while a channel of the tenant
+assigns, disabling an enabled supervisor who is not Acuven staff's, or making
+one an agent, is refused as `LAST_SUPERVISOR` unless another such supervisor
+remains. Acuven staff's supervisors do not count, nor are they held by it;
+disabling an agent is not either. Two supervisors disabled at once run one
+after the other on the settings row's lock: the second is refused.
 
 Every change writes one config_change row: the actor as given, the columns as
 `{"from": ..., "to": ...}`, and `reason` the operator's words as given. A
@@ -43,10 +75,19 @@ digest and a notify number are only ever "changed". Each enabled supervisor of
 the tenant not past their expiry, judged after the change, gets one
 `account_changed` notice about the account, so a new supervisor gets their own.
 
+`expire_account` is no one's operation: it writes no config_change and
+notifies no supervisor (section 10 lists Acuven staff's operations only). It
+takes the account's id, and in a transaction of its own, under the same
+locks, checks again that the account is past its expiry and not disabled;
+then it writes the moment it was disabled at, revokes every session and takes
+the conversations back as disabling does. Once done, it does nothing again.
+Such an account comes back as 4.3 has it: its expiry set again, then enabled.
+
 A refusal raises `AccountRefused`, one of app.tenancy.service's refusals, with
-one of the fixed kinds below for the command to word its hint by, before
-anything is written. No password or digest goes into a refusal, a result or a
-record, and no notify number into a refusal or a record.
+one of the fixed kinds below for the command to word its hint by, and nothing
+is written. No password or digest goes into a refusal, a result or a record,
+no notify number into a refusal or a record, and no customer's number into
+either.
 
 The caller gives the moment; no clock is read here. Moments are naive
 datetimes in the container's local time, cut to the millisecond as
@@ -59,11 +100,11 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import sqlalchemy as sa
-from sqlalchemy.engine import Connection
+from sqlalchemy.engine import Connection, Engine
 
 from app.tenancy import service
 from app.tenancy.models import WORKBENCH_ROLES, ConfigChange, WorkbenchAccount
-from app.workbench import auth, sessions
+from app.workbench import assignment, auth, operations, rounds, sessions
 
 ACCOUNT = WorkbenchAccount.__table__
 CONFIG_CHANGE = ConfigChange.__table__
@@ -81,6 +122,8 @@ REASON = "reason"
 MIN_EXPIRY_DAYS = 1
 MAX_EXPIRY_DAYS = 30
 NUMBER = "notify number"
+# assignment_event.reason of a conversation taken back from a disabled or expired account (5.9).
+ACCOUNT_DISABLED = "account_disabled"
 
 # What an AccountRefused is about, for the command to word its hint by.
 INVALID_ACTOR = "invalid_actor"
@@ -99,6 +142,7 @@ USERNAME_TAKEN = "username_taken"
 NOT_PLATFORM_STAFF = "not_platform_staff"
 ACCOUNT_EXPIRED = "account_expired"
 NOT_SUPERVISOR = "not_supervisor"
+LAST_SUPERVISOR = "last_supervisor"
 KINDS = (
     INVALID_ACTOR,
     INVALID_REASON,
@@ -116,29 +160,45 @@ KINDS = (
     NOT_PLATFORM_STAFF,
     ACCOUNT_EXPIRED,
     NOT_SUPERVISOR,
+    LAST_SUPERVISOR,
 )
 
 ER_DUP_ENTRY = 1062
 
 _TENANT = sa.text("SELECT id, status FROM tenant WHERE slug = :slug")
-_HAS_SETTINGS = sa.text("SELECT COUNT(*) FROM assignment_settings WHERE tenant_id = :tenant_id")
-# Every column but the tenant and the moment left to its default (section 5.4).
-_ADD_SETTINGS = sa.text("INSERT IGNORE INTO assignment_settings (tenant_id, updated_at) VALUES (:tenant_id, :now)")
-_LOCK_SETTINGS = sa.text("SELECT tenant_id FROM assignment_settings WHERE tenant_id = :tenant_id FOR UPDATE")
+# Every column but the tenant and the moment left to its default (section 5.4); a row there is only locked.
+_ADD_SETTINGS = sa.text(
+    "INSERT INTO assignment_settings (tenant_id, updated_at) VALUES (:tenant_id, :now)"
+    " ON DUPLICATE KEY UPDATE tenant_id = tenant_id"
+)
+_LOCK_SETTINGS = sa.text(
+    "SELECT tenant_id, default_group_id FROM assignment_settings WHERE tenant_id = :tenant_id FOR UPDATE"
+)
 _SHARE_TENANT = sa.text("SELECT id, status FROM tenant WHERE id = :id FOR SHARE")
+_SHARE_CHANNELS = sa.text(
+    "SELECT id, assignment_enabled FROM channel WHERE tenant_id = :tenant_id ORDER BY id FOR SHARE"
+)
+# By the (tenant, assignee) index, so only those rows are locked; in its order, smallest id first.
+_LOCK_HELD = sa.text(
+    "SELECT * FROM customer_conversation FORCE INDEX (idx_customer_conversation_tenant_id_assignee_id)"
+    " WHERE tenant_id = :tenant_id AND assignee_id = :account_id ORDER BY id FOR UPDATE"
+)
 # Never the digest: nothing here needs to read it.
 _ACCOUNT_COLUMNS = (
-    "id, username, temp_password_expires_at, role, platform_staff, expires_at, notify_number,"
+    "id, tenant_id, username, temp_password_expires_at, role, platform_staff, expires_at, notify_number,"
     " password_updated_at, disabled_at"
 )
 _LOCK_ACCOUNT = sa.text(
     f"SELECT {_ACCOUNT_COLUMNS} FROM workbench_account WHERE tenant_id = :tenant_id AND username = :username"
     " FOR UPDATE"
 )
+_LOCK_ACCOUNT_BY_ID = sa.text(f"SELECT {_ACCOUNT_COLUMNS} FROM workbench_account WHERE id = :id FOR UPDATE")
 _SHARE_ACCOUNTS = sa.text(
-    "SELECT id, role, expires_at, disabled_at FROM workbench_account WHERE tenant_id = :tenant_id FOR SHARE"
+    "SELECT id, role, platform_staff, expires_at, disabled_at FROM workbench_account"
+    " WHERE tenant_id = :tenant_id FOR SHARE"
 )
 _FIND_ACCOUNT = sa.text("SELECT id FROM workbench_account WHERE tenant_id = :tenant_id AND username = :username")
+_ACCOUNT_TENANT = sa.text("SELECT tenant_id FROM workbench_account WHERE id = :id")
 _NOTICE = sa.text(
     "INSERT INTO workbench_notice (tenant_id, account_id, kind, subject_account_id, created_at)"
     " VALUES (:tenant_id, :account_id, :kind, :subject_account_id, :created_at)"
@@ -157,13 +217,15 @@ class AccountRefused(service.Refused):
 class AccountChange:
     """What an operation did: the account, whether it changed (and so was recorded), and what followed.
 
-    `sessions_revoked` the sessions it revoked, `notices` the supervisors' notices it wrote.
+    `sessions_revoked` the sessions it revoked, `notices` the supervisors' notices it wrote,
+    `reclaimed` the conversations it took back from the account, smallest id first.
     """
 
     account_id: int
     changed: bool
     sessions_revoked: int = 0
     notices: int = 0
+    reclaimed: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -273,6 +335,23 @@ def _notified(role: str, disabled_at: datetime | None, expires_at: datetime | No
     return role == SUPERVISOR and disabled_at is None and not _expired(expires_at, now)
 
 
+def _counted_supervisor(row: Any) -> bool:
+    """A supervisor R-9.5 counts: enabled, and not Acuven staff's (section 4.3)."""
+    return row.role == SUPERVISOR and row.disabled_at is None and not row.platform_staff
+
+
+def _last_supervisor(account: Any, others: list[Any], *, assigning: bool) -> bool:
+    """Whether disabling `account`, or making it an agent, leaves the tenant no supervisor R-9.5 counts.
+
+    Only while a channel of the tenant assigns, and only for an account that
+    is such a supervisor itself. `others` are the tenant's accounts; the
+    account itself among them is skipped.
+    """
+    if not assigning or not _counted_supervisor(account):
+        return False
+    return not any(row.id != account.id and _counted_supervisor(row) for row in others)
+
+
 def _recorded(value: Any) -> Any:
     """A value as `changes` keeps it: a moment spelled as services/clock.py spells one."""
     if isinstance(value, datetime):
@@ -289,38 +368,98 @@ def _change(before: Any, after: Any) -> dict[str, Any]:
 
 @dataclass(frozen=True)
 class _Locked:
+    """What steps 1 to 5 locked: the settings row, whether a channel assigns, the conversations, the account."""
+
     tenant_id: int
+    settings: sa.Row
+    assigning: bool
+    held: list[dict[str, Any]]
     account: sa.Row | None
 
 
-def _lock(connection: Connection, slug: str, username: str, now: datetime, *, creating: bool = False) -> _Locked:
-    """Steps 1 to 3 of the order: the settings row, the tenant's row shared, the account's row.
+def _lock_tenant(
+    connection: Connection,
+    tenant_id: int,
+    now: datetime,
+    *,
+    lock_account: sa.TextClause,
+    account_key: dict[str, Any],
+    reclaiming: bool = False,
+    holder_id: int | None = None,
+    refuse_closed: str | None = None,
+) -> _Locked:
+    """Steps 1 to 5 of the order.
+
+    `lock_account` and `account_key`: the account's row. `reclaiming`: the
+    conversations in its hands are locked too, by `holder_id`, its id as the
+    plain read before found it (None: not there). `refuse_closed`: the
+    tenant's slug, when a closed tenant is refused, as only a new account is.
+    """
+    connection.execute(_ADD_SETTINGS, {"tenant_id": tenant_id, "now": now})
+    settings = connection.execute(_LOCK_SETTINGS, {"tenant_id": tenant_id}).one()
+    tenant = connection.execute(_SHARE_TENANT, {"id": tenant_id}).one()
+    if refuse_closed is not None and tenant.status == CLOSED:
+        raise AccountRefused(TENANT_CLOSED, f"the tenant {refuse_closed!r} is {CLOSED}: no account is opened in it")
+    channels = connection.execute(_SHARE_CHANNELS, {"tenant_id": tenant_id}).all()
+    assigning = any(channel.assignment_enabled for channel in channels)
+    held = _lock_held(connection, tenant_id, holder_id) if reclaiming else []
+    account = connection.execute(lock_account, account_key).first()
+    if account is not None and account.tenant_id != tenant_id:
+        account = None
+    if reclaiming and account is not None and account.id != holder_id:
+        # Opened after the plain read, which found none: whatever it has is locked now.
+        held = _lock_held(connection, tenant_id, account.id)
+    return _Locked(tenant_id, settings, assigning, held, account)
+
+
+def _lock_held(connection: Connection, tenant_id: int, account_id: int | None) -> list[dict[str, Any]]:
+    """Step 4 of the order: the conversations in the account's hands, locked, smallest id first."""
+    if account_id is None:
+        return []
+    rows = connection.execute(_LOCK_HELD, {"tenant_id": tenant_id, "account_id": account_id}).mappings()
+    return [dict(row) for row in rows]
+
+
+def _lock(
+    connection: Connection,
+    slug: str,
+    username: str,
+    now: datetime,
+    *,
+    creating: bool = False,
+    reclaiming: bool = False,
+) -> _Locked:
+    """Steps 1 to 5 of the order, the tenant and the account found by slug and username.
 
     `creating`: a closed tenant is refused, as only a new account is.
+    `reclaiming`: the conversations in the account's hands are locked too.
     """
     found = connection.execute(_TENANT, {"slug": slug}).first()
     if found is None:
         raise AccountRefused(TENANT_NOT_FOUND, f"no tenant has the slug {slug!r}")
     tenant_id = found.id
-    if not connection.execute(_HAS_SETTINGS, {"tenant_id": tenant_id}).scalar_one():
-        connection.execute(_ADD_SETTINGS, {"tenant_id": tenant_id, "now": now})
-    connection.execute(_LOCK_SETTINGS, {"tenant_id": tenant_id}).one()
-    tenant = connection.execute(_SHARE_TENANT, {"id": tenant_id}).one()
-    if creating and tenant.status == CLOSED:
-        raise AccountRefused(TENANT_CLOSED, f"the tenant {slug!r} is {CLOSED}: no account is opened in it")
-    account = connection.execute(_LOCK_ACCOUNT, {"tenant_id": tenant_id, "username": username}).first()
-    return _Locked(tenant_id, account)
+    key = {"tenant_id": tenant_id, "username": username}
+    return _lock_tenant(
+        connection,
+        tenant_id,
+        now,
+        lock_account=_LOCK_ACCOUNT,
+        account_key=key,
+        reclaiming=reclaiming,
+        holder_id=connection.execute(_FIND_ACCOUNT, key).scalar() if reclaiming else None,
+        refuse_closed=slug if creating else None,
+    )
 
 
-def _lock_account(connection: Connection, slug: str, username: str, now: datetime) -> tuple[int, sa.Row]:
-    locked = _lock(connection, slug, username, now)
+def _lock_account(connection: Connection, slug: str, username: str, now: datetime, **more) -> _Locked:
+    locked = _lock(connection, slug, username, now, **more)
     if locked.account is None:
         raise AccountRefused(ACCOUNT_NOT_FOUND, f"the tenant {slug!r} has no account {username!r}")
-    return locked.tenant_id, locked.account
+    return locked
 
 
 def _share_accounts(connection: Connection, tenant_id: int) -> list[sa.Row]:
-    """Step 4 of the order: every account row of the tenant, under a shared lock."""
+    """Step 6 of the order: every account row of the tenant, under a shared lock."""
     return connection.execute(_SHARE_ACCOUNTS, {"tenant_id": tenant_id}).all()
 
 
@@ -383,23 +522,72 @@ def _record(
     )
 
 
+def _reclaim(connection: Connection, locked: _Locked, now: datetime) -> tuple[int, ...]:
+    """Each conversation in the account's hands taken back, as `rounds.reclaim` has it, and chosen for when it says.
+
+    The account is written disabled already, so the choice never falls on it.
+    """
+    for row in locked.held:
+        outcome = rounds.reclaim(
+            operations.rules_row(row),
+            now,
+            actor_kind=rounds.SYSTEM,
+            reason=ACCOUNT_DISABLED,
+            default_group_id=locked.settings.default_group_id,
+        )
+        if outcome.refused is not None:  # pragma: no cover - locked as the account's, so it has one
+            continue
+        operations.write(connection, tenant_id=locked.tenant_id, conversation_id=row["id"], outcome=outcome, now=now)
+        if outcome.choose:
+            assignment.assign(connection, conversation_id=row["id"], now=now, just_queued=True)
+    return tuple(row["id"] for row in locked.held)
+
+
+def _disabled(connection: Connection, locked: _Locked, now: datetime) -> tuple[int, tuple[int, ...]]:
+    """The account disabled and away, its conversations taken back, its sessions revoked; after step 6.
+
+    Returns the sessions revoked and the conversations taken back.
+    """
+    account = locked.account
+    _update(connection, account.id, {"disabled_at": now, "presence": AWAY})
+    reclaimed = _reclaim(connection, locked, now)
+    return sessions.revoke_account_sessions(connection, account.id, now), reclaimed
+
+
 def _changed(
     connection: Connection,
     *,
     actor: str,
     reason: str,
     operation: str,
-    tenant_id: int,
-    account: sa.Row,
+    locked: _Locked,
     values: dict[str, Any],
     changes: dict[str, Any],
     now: datetime,
     revoke: bool = False,
+    disable: bool = False,
+    keep_a_supervisor: bool = False,
 ) -> AccountChange:
-    """Step 4, then the account's columns set to `values`, its sessions revoked if asked, the notices and the record."""
+    """Step 6, then the account's columns set to `values`, its sessions revoked if asked, the notices and the record.
+
+    `disable`: `values` are `disabled_at` alone, and the account is disabled
+    as `_disabled` does. `keep_a_supervisor`: refused as `LAST_SUPERVISOR`
+    when the change leaves the tenant no supervisor R-9.5 counts.
+    """
+    tenant_id, account = locked.tenant_id, locked.account
     accounts = _share_accounts(connection, tenant_id)
-    _update(connection, account.id, values)
-    revoked = sessions.revoke_account_sessions(connection, account.id, now) if revoke else 0
+    if keep_a_supervisor and _last_supervisor(account, accounts, assigning=locked.assigning):
+        raise AccountRefused(
+            LAST_SUPERVISOR,
+            f"the account {account.username!r} is the last enabled supervisor of its tenant who is not Acuven "
+            "staff's, and a channel of the tenant assigns conversations",
+        )
+    reclaimed: tuple[int, ...] = ()
+    if disable:
+        revoked, reclaimed = _disabled(connection, locked, now)
+    else:
+        _update(connection, account.id, values)
+        revoked = sessions.revoke_account_sessions(connection, account.id, now) if revoke else 0
     after = {
         "role": account.role,
         "disabled_at": account.disabled_at,
@@ -419,14 +607,14 @@ def _changed(
         changes=changes,
         now=now,
     )
-    return AccountChange(account.id, True, revoked, notices)
+    return AccountChange(account.id, True, revoked, notices, reclaimed)
 
 
 # -- the seven operations ----------------------------------------------------------------
 
 
 def create_account(
-    connection: Connection,
+    engine: Engine,
     *,
     actor: str,
     reason: str,
@@ -462,191 +650,230 @@ def create_account(
     # Computed before any lock is taken: it costs a noticeable fraction of a second.
     digest = auth.hash_password(password)
 
-    locked = _lock(connection, slug, username, now, creating=True)
-    if locked.account is not None:
-        raise AccountRefused(USERNAME_TAKEN, f"the tenant {slug!r} already has an account {username!r}")
-    tenant_id = locked.tenant_id
-    accounts = _share_accounts(connection, tenant_id)
+    def work(connection: Connection) -> AccountChange:
+        locked = _lock(connection, slug, username, now, creating=True)
+        if locked.account is not None:
+            raise AccountRefused(USERNAME_TAKEN, f"the tenant {slug!r} already has an account {username!r}")
+        tenant_id = locked.tenant_id
+        accounts = _share_accounts(connection, tenant_id)
 
-    values = {
-        "tenant_id": tenant_id,
-        "username": username,
-        "password_hash": digest,
-        "temp_password_expires_at": auth.temp_password_expires_at(now),
-        "role": role,
-        "platform_staff": platform_staff,
-        "expires_at": now + timedelta(days=days) if platform_staff else None,
-        "presence": AWAY,
-    }
-    try:
-        account_id = connection.execute(
-            ACCOUNT.insert().values(**values, created_at=now, password_updated_at=now)
-        ).inserted_primary_key[0]
-    except sa.exc.IntegrityError as error:
-        # MySQL's message quotes the duplicate: not passed on, so `from None`.
-        if error.orig.args[:1] == (ER_DUP_ENTRY,):
-            raise AccountRefused(USERNAME_TAKEN, f"the tenant {slug!r} already has an account {username!r}") from None
-        raise
-    notices = _notify(connection, tenant_id, accounts, (account_id, role, None, values["expires_at"]), now)
-    changes = {
-        column: CHANGED if column == "password_hash" else _change(None, value) for column, value in values.items()
-    }
-    _record(
-        connection,
-        actor=actor,
-        reason=reason,
-        operation="create",
-        tenant_id=tenant_id,
-        account_id=account_id,
-        changes=changes,
-        now=now,
-    )
-    return AccountChange(account_id, True, 0, notices)
+        values = {
+            "tenant_id": tenant_id,
+            "username": username,
+            "password_hash": digest,
+            "temp_password_expires_at": auth.temp_password_expires_at(now),
+            "role": role,
+            "platform_staff": platform_staff,
+            "expires_at": now + timedelta(days=days) if platform_staff else None,
+            "presence": AWAY,
+        }
+        try:
+            account_id = connection.execute(
+                ACCOUNT.insert().values(**values, created_at=now, password_updated_at=now)
+            ).inserted_primary_key[0]
+        except sa.exc.IntegrityError as error:
+            # MySQL's message quotes the duplicate: not passed on, so `from None`.
+            if error.orig.args[:1] == (ER_DUP_ENTRY,):
+                raise AccountRefused(
+                    USERNAME_TAKEN, f"the tenant {slug!r} already has an account {username!r}"
+                ) from None
+            raise
+        notices = _notify(connection, tenant_id, accounts, (account_id, role, None, values["expires_at"]), now)
+        changes = {
+            column: CHANGED if column == "password_hash" else _change(None, value) for column, value in values.items()
+        }
+        _record(
+            connection,
+            actor=actor,
+            reason=reason,
+            operation="create",
+            tenant_id=tenant_id,
+            account_id=account_id,
+            changes=changes,
+            now=now,
+        )
+        return AccountChange(account_id, True, 0, notices)
+
+    return operations.transaction(engine, work)
 
 
 def reset_password(
-    connection: Connection, *, actor: str, reason: str, slug: str, username: str, password: str, now: datetime
+    engine: Engine, *, actor: str, reason: str, slug: str, username: str, password: str, now: datetime
 ) -> AccountChange:
     """A new temporary password, good for 72 hours, and every session of the account revoked. Always a change."""
     actor, reason, slug, username = _common(actor, reason, slug, username)
     check_password(password, username)
     now = _moment(now)
     digest = auth.hash_password(password)
-    tenant_id, account = _lock_account(connection, slug, username, now)
-    temp_expires_at = auth.temp_password_expires_at(now)
-    return _changed(
-        connection,
-        actor=actor,
-        reason=reason,
-        operation="reset_password",
-        tenant_id=tenant_id,
-        account=account,
-        values={"password_hash": digest, "temp_password_expires_at": temp_expires_at, "password_updated_at": now},
-        changes={
-            "password_hash": CHANGED,
-            "temp_password_expires_at": _change(account.temp_password_expires_at, temp_expires_at),
-            "password_updated_at": _change(account.password_updated_at, now),
-        },
-        now=now,
-        revoke=True,
-    )
+
+    def work(connection: Connection) -> AccountChange:
+        locked = _lock_account(connection, slug, username, now)
+        account = locked.account
+        temp_expires_at = auth.temp_password_expires_at(now)
+        return _changed(
+            connection,
+            actor=actor,
+            reason=reason,
+            operation="reset_password",
+            locked=locked,
+            values={"password_hash": digest, "temp_password_expires_at": temp_expires_at, "password_updated_at": now},
+            changes={
+                "password_hash": CHANGED,
+                "temp_password_expires_at": _change(account.temp_password_expires_at, temp_expires_at),
+                "password_updated_at": _change(account.password_updated_at, now),
+            },
+            now=now,
+            revoke=True,
+        )
+
+    return operations.transaction(engine, work)
 
 
 def disable_account(
-    connection: Connection, *, actor: str, reason: str, slug: str, username: str, now: datetime
+    engine: Engine, *, actor: str, reason: str, slug: str, username: str, now: datetime
 ) -> AccountChange:
-    """Disabled from now, every session revoked. One already disabled keeps the moment it was disabled at."""
+    """Disabled from now and away, every session revoked, every conversation in its hands taken back (R-9.25).
+
+    One already disabled keeps the moment it was disabled at. Refused as
+    `LAST_SUPERVISOR` when it is the last supervisor R-9.5 counts.
+    """
     actor, reason, slug, username = _common(actor, reason, slug, username)
     now = _moment(now)
-    tenant_id, account = _lock_account(connection, slug, username, now)
-    if account.disabled_at is not None:
-        return AccountChange(account.id, False)
-    return _changed(
-        connection,
-        actor=actor,
-        reason=reason,
-        operation="disable",
-        tenant_id=tenant_id,
-        account=account,
-        values={"disabled_at": now},
-        changes={"disabled_at": _change(None, now)},
-        now=now,
-        revoke=True,
-    )
+
+    def work(connection: Connection) -> AccountChange:
+        locked = _lock_account(connection, slug, username, now, reclaiming=True)
+        account = locked.account
+        if account.disabled_at is not None:
+            return AccountChange(account.id, False)
+        return _changed(
+            connection,
+            actor=actor,
+            reason=reason,
+            operation="disable",
+            locked=locked,
+            values={"disabled_at": now},
+            changes={"disabled_at": _change(None, now)},
+            now=now,
+            disable=True,
+            keep_a_supervisor=True,
+        )
+
+    return operations.transaction(engine, work)
 
 
 def enable_account(
-    connection: Connection, *, actor: str, reason: str, slug: str, username: str, now: datetime
+    engine: Engine, *, actor: str, reason: str, slug: str, username: str, now: datetime
 ) -> AccountChange:
-    """Enabled again. Refused for an account past its expiry, disabled or not: set its expiry first (section 4.3)."""
+    """Enabled again. Refused for an account past its expiry, disabled or not: set its expiry first (section 4.3).
+
+    Away, as it was left disabled; nothing is chosen for it here.
+    """
     actor, reason, slug, username = _common(actor, reason, slug, username)
     now = _moment(now)
-    tenant_id, account = _lock_account(connection, slug, username, now)
-    if _expired(account.expires_at, now):
-        raise AccountRefused(
-            ACCOUNT_EXPIRED,
-            f"the account {username!r} of the tenant {slug!r} is past its expiry: set its expiry again first",
+
+    def work(connection: Connection) -> AccountChange:
+        locked = _lock_account(connection, slug, username, now)
+        account = locked.account
+        if _expired(account.expires_at, now):
+            raise AccountRefused(
+                ACCOUNT_EXPIRED,
+                f"the account {username!r} of the tenant {slug!r} is past its expiry: set its expiry again first",
+            )
+        if account.disabled_at is None:
+            return AccountChange(account.id, False)
+        return _changed(
+            connection,
+            actor=actor,
+            reason=reason,
+            operation="enable",
+            locked=locked,
+            values={"disabled_at": None},
+            changes={"disabled_at": _change(account.disabled_at, None)},
+            now=now,
         )
-    if account.disabled_at is None:
-        return AccountChange(account.id, False)
-    return _changed(
-        connection,
-        actor=actor,
-        reason=reason,
-        operation="enable",
-        tenant_id=tenant_id,
-        account=account,
-        values={"disabled_at": None},
-        changes={"disabled_at": _change(account.disabled_at, None)},
-        now=now,
-    )
+
+    return operations.transaction(engine, work)
 
 
 def set_expiry(
-    connection: Connection, *, actor: str, reason: str, slug: str, username: str, expires_in_days: int, now: datetime
+    engine: Engine, *, actor: str, reason: str, slug: str, username: str, expires_in_days: int, now: datetime
 ) -> AccountChange:
     """An Acuven staff account's expiry, set to 1 to 30 whole days from now.
 
     Refused for anyone else's. An account already past its expiry has every
     session revoked too, so none from before it expired comes back; not
-    disabled, it can log in again at once.
+    disabled, it can log in again at once. One the loop has disabled as
+    expired is enabled after this, as section 4.3 has it.
     """
     actor, reason, slug, username = _common(actor, reason, slug, username)
     days = check_expiry_days(expires_in_days)
     now = _moment(now)
-    tenant_id, account = _lock_account(connection, slug, username, now)
-    if not account.platform_staff:
-        raise AccountRefused(
-            NOT_PLATFORM_STAFF,
-            f"the account {username!r} of the tenant {slug!r} is not Acuven staff's, and has no expiry",
+
+    def work(connection: Connection) -> AccountChange:
+        locked = _lock_account(connection, slug, username, now)
+        account = locked.account
+        if not account.platform_staff:
+            raise AccountRefused(
+                NOT_PLATFORM_STAFF,
+                f"the account {username!r} of the tenant {slug!r} is not Acuven staff's, and has no expiry",
+            )
+        expires_at = now + timedelta(days=days)
+        if expires_at == account.expires_at:
+            return AccountChange(account.id, False)
+        return _changed(
+            connection,
+            actor=actor,
+            reason=reason,
+            operation="set_expiry",
+            locked=locked,
+            values={"expires_at": expires_at},
+            changes={"expires_at": _change(account.expires_at, expires_at)},
+            now=now,
+            revoke=_expired(account.expires_at, now),
         )
-    expires_at = now + timedelta(days=days)
-    if expires_at == account.expires_at:
-        return AccountChange(account.id, False)
-    return _changed(
-        connection,
-        actor=actor,
-        reason=reason,
-        operation="set_expiry",
-        tenant_id=tenant_id,
-        account=account,
-        values={"expires_at": expires_at},
-        changes={"expires_at": _change(account.expires_at, expires_at)},
-        now=now,
-        revoke=_expired(account.expires_at, now),
-    )
+
+    return operations.transaction(engine, work)
 
 
 def set_role(
-    connection: Connection, *, actor: str, reason: str, slug: str, username: str, role: str, now: datetime
+    engine: Engine, *, actor: str, reason: str, slug: str, username: str, role: str, now: datetime
 ) -> AccountChange:
-    """Agent or supervisor. Made an agent, the account's notify number, only a supervisor's, is cleared with it."""
+    """Agent or supervisor. Made an agent, the account's notify number, only a supervisor's, is cleared with it.
+
+    Made an agent, refused as `LAST_SUPERVISOR` when it is the last
+    supervisor R-9.5 counts.
+    """
     actor, reason, slug, username = _common(actor, reason, slug, username)
     role = check_role(role)
     now = _moment(now)
-    tenant_id, account = _lock_account(connection, slug, username, now)
-    if account.role == role:
-        return AccountChange(account.id, False)
-    values: dict[str, Any] = {"role": role}
-    changes: dict[str, Any] = {"role": _change(account.role, role)}
-    if role == AGENT and account.notify_number is not None:
-        values["notify_number"] = None
-        changes["notify_number"] = CHANGED
-    return _changed(
-        connection,
-        actor=actor,
-        reason=reason,
-        operation="set_role",
-        tenant_id=tenant_id,
-        account=account,
-        values=values,
-        changes=changes,
-        now=now,
-    )
+
+    def work(connection: Connection) -> AccountChange:
+        locked = _lock_account(connection, slug, username, now)
+        account = locked.account
+        if account.role == role:
+            return AccountChange(account.id, False)
+        values: dict[str, Any] = {"role": role}
+        changes: dict[str, Any] = {"role": _change(account.role, role)}
+        if role == AGENT and account.notify_number is not None:
+            values["notify_number"] = None
+            changes["notify_number"] = CHANGED
+        return _changed(
+            connection,
+            actor=actor,
+            reason=reason,
+            operation="set_role",
+            locked=locked,
+            values=values,
+            changes=changes,
+            now=now,
+            keep_a_supervisor=True,
+        )
+
+    return operations.transaction(engine, work)
 
 
 def set_notify_number(
-    connection: Connection, *, actor: str, reason: str, slug: str, username: str, number: str | None, now: datetime
+    engine: Engine, *, actor: str, reason: str, slug: str, username: str, number: str | None, now: datetime
 ) -> AccountChange:
     """A supervisor's notify number, its digits only; None clears it.
 
@@ -656,25 +883,69 @@ def set_notify_number(
     actor, reason, slug, username = _common(actor, reason, slug, username)
     digits = None if number is None else check_number(number)
     now = _moment(now)
-    tenant_id, account = _lock_account(connection, slug, username, now)
-    if digits is not None and account.role != SUPERVISOR:
-        raise AccountRefused(
-            NOT_SUPERVISOR,
-            f"the account {username!r} of the tenant {slug!r} is not a supervisor's: only a supervisor has a {NUMBER}",
+
+    def work(connection: Connection) -> AccountChange:
+        locked = _lock_account(connection, slug, username, now)
+        account = locked.account
+        if digits is not None and account.role != SUPERVISOR:
+            raise AccountRefused(
+                NOT_SUPERVISOR,
+                f"the account {username!r} of the tenant {slug!r} is not a supervisor's: "
+                f"only a supervisor has a {NUMBER}",
+            )
+        if account.notify_number == digits:
+            return AccountChange(account.id, False)
+        return _changed(
+            connection,
+            actor=actor,
+            reason=reason,
+            operation="set_notify_number",
+            locked=locked,
+            values={"notify_number": digits},
+            changes={"notify_number": CHANGED},
+            now=now,
         )
-    if account.notify_number == digits:
-        return AccountChange(account.id, False)
-    return _changed(
-        connection,
-        actor=actor,
-        reason=reason,
-        operation="set_notify_number",
-        tenant_id=tenant_id,
-        account=account,
-        values={"notify_number": digits},
-        changes={"notify_number": CHANGED},
-        now=now,
-    )
+
+    return operations.transaction(engine, work)
+
+
+# -- an account past its expiry (7.3) ----------------------------------------------------
+
+
+def expire_account(engine: Engine, *, account_id: int, now: datetime) -> AccountChange:
+    """Disable an account past its expiry, for the background loop: as `disable_account`, but no one's operation.
+
+    In a transaction of its own, under the same locks, it checks again that
+    the account is past its expiry at `now` and not disabled; when it is not
+    -- or is not there -- nothing is done and `changed` is false. Otherwise it
+    is disabled at `now` and away, every session revoked and every
+    conversation in its hands taken back. No config_change, no notice.
+    """
+    now = _moment(now)
+    if isinstance(account_id, bool) or not isinstance(account_id, int):
+        raise TypeError("the account's id must be an int")
+
+    def work(connection: Connection) -> AccountChange:
+        tenant_id = connection.execute(_ACCOUNT_TENANT, {"id": account_id}).scalar()
+        if tenant_id is None:
+            return AccountChange(account_id, False)
+        locked = _lock_tenant(
+            connection,
+            tenant_id,
+            now,
+            lock_account=_LOCK_ACCOUNT_BY_ID,
+            account_key={"id": account_id},
+            reclaiming=True,
+            holder_id=account_id,
+        )
+        account = locked.account
+        if account is None or account.disabled_at is not None or not _expired(account.expires_at, now):
+            return AccountChange(account_id, False)
+        _share_accounts(connection, tenant_id)
+        revoked, reclaimed = _disabled(connection, locked, now)
+        return AccountChange(account_id, True, revoked, 0, reclaimed)
+
+    return operations.transaction(engine, work)
 
 
 # -- reading -------------------------------------------------------------------------

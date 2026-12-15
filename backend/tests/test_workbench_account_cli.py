@@ -20,7 +20,17 @@ import pytest
 
 from app.tenancy import cli, db, service
 from app.workbench import accounts, auth
-from tests.test_migrations import _snapshot, account_row, empty, insert, migrate, raw, tenant_row
+from tests.test_migrations import (
+    _snapshot,
+    account_row,
+    channel_row,
+    empty,
+    insert,
+    meta_app_row,
+    migrate,
+    raw,
+    tenant_row,
+)
 
 SLUG = "first-example"
 CLOSED_SLUG = "closed-example"
@@ -76,18 +86,25 @@ def _cli(capsys, monkeypatch, *argv, stdin=None):
 # --- the usage
 
 
+# Public functions of the account services that are no command: the background loop's (CHAT-TASK-052, W-09).
+NOT_COMMANDS = {accounts.expire_account}
+
+
 def test_every_operation_of_the_account_services_is_exactly_one_command():
+    # Each opens its own transaction on the engine it is given (CHAT-TASK-052).
     operations = {
         function
         for name, function in inspect.getmembers(accounts, inspect.isfunction)
         if function.__module__ == accounts.__name__
         and not name.startswith("_")
-        and {"connection", "actor"} <= set(inspect.signature(function).parameters)
+        and function not in NOT_COMMANDS
+        and {"engine", "actor"} <= set(inspect.signature(function).parameters)
     }
     commands = [command.operation for command in ACCOUNT_COMMANDS]
 
     assert len(commands) == len(set(commands)) == 7
     assert set(commands) == operations
+    assert not NOT_COMMANDS & set(commands)
     assert {command.name for command in ACCOUNT_COMMANDS} == set(SPECIFIC)
     # Every command that changes something is an operation of the tenant services or of these.
     assert all(
@@ -426,6 +443,55 @@ def test_a_password_not_typed_twice_alike_at_a_terminal_writes_nothing(migrated,
     if piped is not None:
         assert ran.prompts == 0
     assert _snapshot(migrated) == before
+
+
+def test_the_last_supervisors_refusal_says_why_and_no_other_does():
+    last = accounts.AccountRefused(accounts.LAST_SUPERVISOR, "the account 'boss' is the last enabled supervisor")
+    other = accounts.AccountRefused(accounts.NOT_SUPERVISOR, "the account 'alice' is not a supervisor's")
+
+    assert cli._refusal(last) == f"{last}: {cli.LAST_SUPERVISOR_HINT}"
+    assert "Acuven staff" in cli.LAST_SUPERVISOR_HINT and cli.NOTHING_WRITTEN in cli.LAST_SUPERVISOR_HINT
+    assert cli._refusal(other) == str(other)
+    assert cli._refusal(cli.Failure("no")) == "no"
+
+
+def _assigning_channel(url) -> None:
+    """A channel of the active tenant that assigns conversations."""
+    [tenant] = _rows(url, "SELECT id FROM tenant WHERE slug = %s", (SLUG,))
+    app = _insert(url, "meta_app", meta_app_row())
+    _insert(url, "channel", channel_row(tenant["id"], app, "111", assignment_enabled=1))
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "argv",
+    [_argv("disable", "boss"), [*_argv("set-role", "boss")[:-1], "agent"]],
+    ids=["disable", "set-role-agent"],
+)
+def test_the_last_supervisor_is_refused_on_standard_error_with_why(migrated, run, argv):
+    [tenant] = _rows(migrated, "SELECT id FROM tenant WHERE slug = %s", (SLUG,))
+    _insert(migrated, "workbench_account", account_row(tenant["id"], "boss", role="supervisor"))
+    _assigning_channel(migrated)
+    before = _snapshot(migrated)
+
+    ran = run(*argv)
+
+    assert ran.code == cli.FAILED
+    assert ran.out == ""
+    assert "'boss' is the last enabled supervisor" in ran.err
+    assert cli.LAST_SUPERVISOR_HINT in ran.err
+    assert _snapshot(migrated) == before
+
+
+@pytest.mark.integration
+def test_a_supervisor_with_another_beside_them_is_disabled(migrated, run):
+    [tenant] = _rows(migrated, "SELECT id FROM tenant WHERE slug = %s", (SLUG,))
+    _insert(migrated, "workbench_account", account_row(tenant["id"], "boss", role="supervisor"))
+    _insert(migrated, "workbench_account", account_row(tenant["id"], "deputy", role="supervisor"))
+    _assigning_channel(migrated)
+
+    _done(run(*_argv("disable", "boss")), "disabled", "boss")
+    assert _account(migrated, "boss")["disabled_at"] is not None
 
 
 @pytest.mark.integration
