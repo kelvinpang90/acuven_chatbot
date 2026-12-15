@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -48,8 +49,11 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection
 
 from app.tenancy import db as tenancy_db
-from app.tenancy.service import SLUG
+from app.tenancy.models import Tenant
 from app.workbench import auth
+
+# A valid tenant slug, the same as app.tenancy.service's, which only its command line may import.
+SLUG = re.compile(rf"[a-z0-9][a-z0-9-]{{0,{Tenant.__table__.c.slug.type.length - 1}}}")
 
 # A session runs out 12 hours after the login, however much it is used.
 SESSION_LIFETIME = timedelta(hours=12)
