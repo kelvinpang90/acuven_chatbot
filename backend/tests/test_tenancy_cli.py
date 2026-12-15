@@ -116,7 +116,8 @@ def test_every_operation_of_the_services_is_exactly_one_command():
         and not name.startswith("_")
         and {"connection", "actor"} <= set(inspect.signature(function).parameters)
     }
-    commands = [command.operation for command in WRITES]
+    # The workbench accounts' operations are test_workbench_account_cli.py's to guard.
+    commands = [command.operation for command in WRITES if command.operation.__module__ == service.__name__]
 
     assert len(commands) == len(set(commands))
     assert set(commands) == operations
