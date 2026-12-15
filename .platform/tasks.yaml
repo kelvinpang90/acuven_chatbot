@@ -1666,3 +1666,28 @@ tasks:
       - lint.check
     creates_branch: true
     creates_pull_request: true
+  - id: CHAT-TASK-056
+    title: 后台计时之一：定组到时、超时收回、排队到期、空闲到期
+    purpose: 按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.4 第 7.3 节计时表的前四行、6.3 节「超时收回」与第 14 节 W-09 的前半，新增 backend/app/workbench/timers.py：四个公开函数，各收当前时间，找出到期的行，逐行开事务、加锁、重新核对条件后才做，重复调用不做第二次。 定组到时调 CHAT-TASK-055 的到时函数；超时收回按 6.3：那位同事改成离开，顾客要的一轮在它的组里重新选人，不是顾客要的结束一轮；排队满 24 小时结束一轮，原因 queue_expired；空闲到期只处理 queued_at、reply_due_at、grouping_due_at 都为空的行，原因 idle_expired。 加锁与重试用 CHAT-TASK-049 公开的入口，结束一轮用 CHAT-TASK-048 的规则。分配记录的 actor_kind 是 system，排队到期与空闲到期不通知顾客。超时收回之后要提醒主管与被收回的同事，提醒由别的任务写，这里只在结果里带上要提醒的信息。 明确不碰：循环本身、上线与离开、账号到期、回复结果不明、提醒、接口、数据库结构与迁移、模型、部署配置。
+    status: ready
+    depends_on:
+    - CHAT-TASK-049
+    - CHAT-TASK-051
+    - CHAT-TASK-055
+    acceptance_criteria:
+    - 四种到期各自只处理真的到期的行，没到期的、别的渠道没开分配的行不动；重复调用第二次什么都不做；各有测试
+    - 空闲到期让位给另外三个计时：在队列里、等定组、等第一次回复的行不会被空闲到期结束；有测试
+    - 超时收回照 6.3 分顾客要的与不是顾客要的两条路，那位同事改成离开，结果带上要提醒的信息；有 integration 测试
+    - 与认领、转、回复同时发生时不死锁，拿到锁后条件已变的什么都不改；有 integration 测试
+    - 写完的行满足 5.8 的库约束；日志与报错里不出现顾客号码与消息内容；有测试
+    - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖
+    - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+    - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration
+    allowed_change_paths:
+    - backend/app/workbench/timers.py
+    - backend/tests/test_workbench_timers.py
+    - backend/tests/test_workbench_timers_db.py
+    allowed_commands:
+    - lint.check
+    creates_branch: true
+    creates_pull_request: true
