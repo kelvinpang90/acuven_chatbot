@@ -5,7 +5,8 @@ builds the same tables (and 0004 `customer_conversation`, from
 DESIGN_WORKBENCH.md section 5.8; 0005 the workbench accounts, sessions, login
 record and notices, from sections 5.1 to 5.3 and 5.10; 0006 the assignment
 settings, groups, members, categories, record, replies and templates, from
-sections 5.4 to 5.6, 5.9, 5.11 and 5.12), and
+sections 5.4 to 5.6, 5.9, 5.11 and 5.12; 0007 the columns those sections add to
+tables already there, from sections 5.7, 5.8's bottom half and 5.10), and
 tests/test_tenancy_db.py compares them with Alembic's autogenerate so neither
 can drift from the other unnoticed. The
 migration does not import this module: a migration is frozen once it has run,
@@ -15,8 +16,9 @@ Every constraint is named, and every CHECK carries its table's name: MySQL keeps
 CHECK names in one namespace per database, and four of these tables have a
 `status` column.
 
-The three audit tables are not here. Migrations 0001 and 0003 build them, and
-`services/audit.py` writes them with SQL of its own.
+The three audit tables are not here. Migrations 0001 and 0003 build them (and
+0007 adds `chat_messages.agent_account_id`), and `services/audit.py` writes
+them with SQL of its own.
 """
 from __future__ import annotations
 
@@ -55,6 +57,8 @@ ON_OFF = ("active", "disabled")
 CONVERSATION_STATES = ("ai", "requested", "human")
 # Who started the current round (DESIGN.md section 8.1).
 CONVERSATION_VIAS = ("customer", "tool", "phone_app", "crm", "workbench", "console", "admin")
+# What began a round that is assigned (R-9.15).
+ROUND_ORIGINS = ("customer", "staff")
 WORKBENCH_ROLES = ("agent", "supervisor")
 PRESENCES = ("online", "away")
 # An expired temporary password is a `bad_password`; an expired account, `disabled`.
@@ -206,6 +210,8 @@ class Channel(Base):
     status: Mapped[str] = mapped_column(String(16), server_default="active")
     created_at: Mapped[datetime] = mapped_column(MOMENT)
     updated_at: Mapped[datetime] = mapped_column(MOMENT)
+    # Whether conversations on the channel are assigned (R-9.1).
+    assignment_enabled: Mapped[bool] = mapped_column(Boolean, server_default="0")
 
 
 class Bot(Base):
@@ -251,10 +257,12 @@ class ConfigChange(Base):
 class CustomerConversation(Base):
     """One conversation: one customer on one channel, and its handover state.
 
-    DESIGN_WORKBENCH.md section 5.8, top half (D-1). Not the audit tables'
+    DESIGN_WORKBENCH.md section 5.8: the top half (D-1), and the bottom half's
+    assignment, set only on a channel that assigns. Not the audit tables'
     `conversation_id`, which counts a demo or a restart; the two meet on
-    `channel_id` and `customer_ref`. That `tenant_id` is the channel's tenant is
-    the writer's to keep: no constraint checks it.
+    `channel_id` and `customer_ref`. That `tenant_id` is the channel's tenant,
+    and the group's and colleagues' too, is the writer's to keep: no
+    constraint checks it.
     """
 
     __tablename__ = "customer_conversation"
@@ -264,6 +272,16 @@ class CustomerConversation(Base):
         ),
         Index("idx_customer_conversation_tenant_id_updated_at", "tenant_id", "updated_at"),
         Index("idx_customer_conversation_expires_at", "expires_at"),
+        # Counting a colleague's conversations.
+        Index("idx_customer_conversation_tenant_id_assignee_id", "tenant_id", "assignee_id"),
+        Index("idx_customer_conversation_tenant_id_queued_at", "tenant_id", "queued_at"),
+        Index("idx_customer_conversation_grouping_due_at", "grouping_due_at"),
+        Index("idx_customer_conversation_reply_due_at", "reply_due_at"),
+        # One for each foreign key, so MySQL makes none of its own.
+        Index("idx_customer_conversation_group_id", "group_id"),
+        Index("idx_customer_conversation_assignee_id", "assignee_id"),
+        Index("idx_customer_conversation_round_last_replier_id", "round_last_replier_id"),
+        Index("idx_customer_conversation_last_agent_id", "last_agent_id"),
         CheckConstraint(
             one_of("state", CONVERSATION_STATES), name="ck_customer_conversation_state"
         ),
@@ -279,6 +297,47 @@ class CustomerConversation(Base):
         CheckConstraint(
             "state = 'ai' OR (since IS NOT NULL AND expires_at IS NOT NULL)",
             name="ck_customer_conversation_round_times",
+        ),
+        # The assignment, by section 5.8's numbering. A NULL passes an IN check.
+        CheckConstraint(
+            one_of("round_origin", ROUND_ORIGINS), name="ck_customer_conversation_round_origin"
+        ),
+        # 1. Waiting for a group, queued or with a colleague: at most one; a menu
+        # only while waiting for a group.
+        CheckConstraint(
+            "(grouping_due_at IS NOT NULL) + (queued_at IS NOT NULL) + (assignee_id IS NOT NULL) <= 1"
+            " AND (menu_options IS NULL OR grouping_due_at IS NOT NULL)",
+            name="ck_customer_conversation_one_place",
+        ),
+        # 2.
+        CheckConstraint(
+            "(assigned_at IS NULL) = (assignee_id IS NULL)"
+            " AND (reply_due_at IS NULL OR assignee_id IS NOT NULL)",
+            name="ck_customer_conversation_assignment",
+        ),
+        # 3, first sentence: a round not assigned (D-23) keeps nothing of
+        # assignment but the colleague before.
+        CheckConstraint(
+            "round_origin IS NOT NULL OR ("
+            "group_id IS NULL AND grouping_due_at IS NULL AND menu_options IS NULL"
+            " AND queued_at IS NULL AND assignee_id IS NULL AND assigned_at IS NULL"
+            " AND reply_due_at IS NULL AND phone_touched = 0 AND round_last_replier_id IS NULL)",
+            name="ck_customer_conversation_without_origin",
+        ),
+        # 3, second sentence.
+        CheckConstraint(
+            "state <> 'ai' OR round_origin IS NULL", name="ck_customer_conversation_ai_no_origin"
+        ),
+        # 4.
+        CheckConstraint(
+            "phone_touched = 0 OR (queued_at IS NULL AND grouping_due_at IS NULL AND reply_due_at IS NULL)",
+            name="ck_customer_conversation_phone_touched",
+        ),
+        # 5. A round the customer asked for, no phone reply in it: exactly one place.
+        CheckConstraint(
+            "round_origin IS NULL OR round_origin <> 'customer' OR phone_touched = 1"
+            " OR (grouping_due_at IS NOT NULL) + (queued_at IS NOT NULL) + (assignee_id IS NOT NULL) = 1",
+            name="ck_customer_conversation_customer_round",
         ),
         TABLE_OPTIONS,
     )
@@ -304,6 +363,44 @@ class CustomerConversation(Base):
     last_message_at: Mapped[datetime | None] = mapped_column(MOMENT)
     # No database default: services/clock.py says why the writer gives it.
     updated_at: Mapped[datetime] = mapped_column(MOMENT)
+    # Empty while a round goes on: the round is not assigned (D-23).
+    round_origin: Mapped[str | None] = mapped_column(String(8))
+    group_id: Mapped[int | None] = mapped_column(
+        ID,
+        ForeignKey("agent_group.id", name="fk_customer_conversation_group_id", ondelete="RESTRICT"),
+    )
+    # Set: no group yet; when it goes to the default group.
+    grouping_due_at: Mapped[datetime | None] = mapped_column(MOMENT)
+    # The categories of the menu sent, in its order.
+    menu_options: Mapped[list[int] | None] = mapped_column(JSON)
+    # Set: in the queue, since then (R-9.27).
+    queued_at: Mapped[datetime | None] = mapped_column(MOMENT)
+    assignee_id: Mapped[int | None] = mapped_column(
+        ID,
+        ForeignKey(
+            "workbench_account.id", name="fk_customer_conversation_assignee_id", ondelete="RESTRICT"
+        ),
+    )
+    assigned_at: Mapped[datetime | None] = mapped_column(MOMENT)
+    # Set: waiting for the first reply; when it is taken back (R-9.26).
+    reply_due_at: Mapped[datetime | None] = mapped_column(MOMENT)
+    # A phone reply or `#hold` in this round (R-9.29).
+    phone_touched: Mapped[bool] = mapped_column(Boolean, server_default="0")
+    round_last_replier_id: Mapped[int | None] = mapped_column(
+        ID,
+        ForeignKey(
+            "workbench_account.id",
+            name="fk_customer_conversation_round_last_replier_id",
+            ondelete="RESTRICT",
+        ),
+    )
+    # The colleague before (R-9.17), kept from round to round.
+    last_agent_id: Mapped[int | None] = mapped_column(
+        ID,
+        ForeignKey(
+            "workbench_account.id", name="fk_customer_conversation_last_agent_id", ondelete="RESTRICT"
+        ),
+    )
 
 
 class WorkbenchAccount(Base):
@@ -410,17 +507,15 @@ class WorkbenchLoginAttempt(Base):
 
 
 class WorkbenchNotice(Base):
-    """A notice on the workbench page (section 5.10).
-
-    Without its conversation and group columns for now: W-04 adds them with the
-    tables they point at.
-    """
+    """A notice on the workbench page (section 5.10)."""
 
     __tablename__ = "workbench_notice"
     __table_args__ = (
         Index("idx_workbench_notice_tenant_id", "tenant_id"),
         Index("idx_workbench_notice_account_id", "account_id"),
         Index("idx_workbench_notice_subject_account_id", "subject_account_id"),
+        Index("idx_workbench_notice_customer_conversation_id", "customer_conversation_id"),
+        Index("idx_workbench_notice_group_id", "group_id"),
         CheckConstraint(one_of("kind", NOTICE_KINDS), name="ck_workbench_notice_kind"),
         TABLE_OPTIONS,
     )
@@ -449,6 +544,18 @@ class WorkbenchNotice(Base):
     created_at: Mapped[datetime] = mapped_column(MOMENT)
     read_at: Mapped[datetime | None] = mapped_column(MOMENT)
     whatsapp_sent_at: Mapped[datetime | None] = mapped_column(MOMENT)
+    # The conversation and the group a notice is about, added by migration 0007.
+    customer_conversation_id: Mapped[int | None] = mapped_column(
+        ID,
+        ForeignKey(
+            "customer_conversation.id",
+            name="fk_workbench_notice_customer_conversation_id",
+            ondelete="RESTRICT",
+        ),
+    )
+    group_id: Mapped[int | None] = mapped_column(
+        ID, ForeignKey("agent_group.id", name="fk_workbench_notice_group_id", ondelete="RESTRICT")
+    )
 
 
 def _fk(target: str, table: str, column: str) -> ForeignKey:

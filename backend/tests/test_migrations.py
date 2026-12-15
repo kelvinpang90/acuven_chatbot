@@ -28,7 +28,7 @@ BACKEND = Path(__file__).resolve().parents[1]
 AUDIT_TABLES = ("chat_messages", "tool_calls", "model_usage")
 # What migration 0003 adds to each audit table.
 OWNER_COLUMNS = ("tenant_id", "channel_id", "customer_ref")
-HEAD = "0006"
+HEAD = "0007"
 TENANCY_TABLES = ("chatbot_instance", "tenant", "meta_app", "bot", "channel", "config_change")
 # Migration 0004's.
 CONVERSATION_TABLE = "customer_conversation"
