@@ -1320,7 +1320,7 @@ tasks:
       新列都可空或有默认值，现有代码写对话行时不用改就满足新约束。
       MySQL 每条 DDL 各自提交，所以照 0004、0005 的做法半途失败可续跑：每加一列、一条约束、一个索引之前先查 information_schema，已在的跳过；失败时报出哪一步、异常类型与错误号。
       明确不碰：迁移 0001 至 0006、已有的列与索引、接手的状态逻辑与其它运行时代码、写入新列的任何业务规则、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-042
     acceptance_criteria:
