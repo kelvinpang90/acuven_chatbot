@@ -1691,3 +1691,26 @@ tasks:
     - lint.check
     creates_branch: true
     creates_pull_request: true
+  - id: CHAT-TASK-057
+    title: 后台计时之二：上线与离开、账号到期、回复结果不明
+    purpose: 按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.4 第 7.3 节计时表的后四行与第 14 节 W-09 的后半，新增 backend/app/workbench/presence.py：四个公开函数，各收当前时间，逐行开事务、加锁、重新核对条件后才做，重复调用不做第二次。 无操作：presence 为 online 且 idle_due_at 已到的账号改成离开；页面断开：presence 为 online 且 last_seen_at 加 70 秒已到的账号改成离开，不到 70 秒的不动； 账号到期：调 CHAT-TASK-052 的到期函数；回复结果不明：agent_outbound 为 pending 且记下已超过 60 秒的标成 unknown（D-28），不动对话记录。 明确不碰：循环本身、四种对话计时、提醒、接口、数据库结构与迁移、模型、部署配置。
+    status: ready
+    depends_on:
+    - CHAT-TASK-050
+    - CHAT-TASK-052
+    acceptance_criteria:
+    - 无操作与页面断开各只处理真的到期的账号，页面断开不到 70 秒的不改成离开；各有测试
+    - 账号到期只调用 CHAT-TASK-052 的函数，没停用且已到期的才处理；重复调用第二次什么都不做；有测试
+    - 回复结果不明只标超过 60 秒仍为 pending 的行，刚发出的不碰，已是 sent 或 failed 的不碰；有 integration 测试
+    - 与登录、回复、停用同时发生时不死锁；有 integration 测试
+    - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖
+    - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+    - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration
+    allowed_change_paths:
+    - backend/app/workbench/presence.py
+    - backend/tests/test_workbench_presence.py
+    - backend/tests/test_workbench_presence_db.py
+    allowed_commands:
+    - lint.check
+    creates_branch: true
+    creates_pull_request: true
