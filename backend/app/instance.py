@@ -18,6 +18,9 @@ from app.config import Settings
 from app.routers.chat import router as chat_router
 from app.routers.console import router as console_router
 from app.routers.wecom_webhook import router as wecom_webhook_router
+# One InstanceError for both startup refusals, this module's and the database
+# check's; `instance.InstanceError` stays a name for it.
+from app.tenancy.db import InstanceError
 from app.verticals.food.routes import router as food_router
 from app.verticals.hotel.routes import router as hotel_router
 from app.verticals.realestate.routes import router as realestate_router
@@ -55,10 +58,6 @@ DEMO_ONLY_SETTINGS: tuple[str, ...] = (
     "wecom_encoding_aes_key",
     "verticals_mysql_url",
 )
-
-
-class InstanceError(RuntimeError):
-    """The process is not configured as a valid instance and must not serve."""
 
 
 def mounts_demo_routes(env: str) -> bool:

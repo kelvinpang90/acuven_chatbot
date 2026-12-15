@@ -144,8 +144,8 @@
   - **部署红在迁移那一步时怎么办**：原来的容器还在服务，先看日志里的原因，修好后重跑；**不要**关掉 `migrate` 重跑（那样会跳过迁移直接切，新容器在没迁移的库上拒绝启动）。
     若是 `0002` 建表建到一半失败（例如账号权限不够）：库里会留下几张新表而没有实例记录那一行，之后每次迁移都报 `has no row`；要先手工删掉已建的六张新表里存在的那些（按建表的逆序删，否则外键会挡：`config_change`、`channel`、`bot`、`meta_app`、`tenant`、`chatbot_instance`；三张审计表不要动），再重跑。
   - **没在演练里的**：迁移语句跑到一半失败；ssh-action 在失败那一行结束远端脚本（审查方按 drone-ssh 的规则重建脚本、打桩实跑过五种情形，不是真 SSH）；主机的 compose 版本；Demo 库账号的真实权限。
-  - **待清理**：`app/instance.py` 与 `app/tenancy/db.py` 各有一个 `InstanceError`（005、006 各自建的）；启动时两种都可能抛出，都让进程退出，行为没问题，这次没有合并。
-    `services/mysql_url.py` 的 `dsn` 在地址不可用时打一行「… is off」，对迁移与启动核对来说实际是拒绝，措辞不准，没改（审计日志也在用它）。
+  - **已清理（2026-12-15）**：`app/instance.py` 与 `app/tenancy/db.py` 原来各有一个 `InstanceError`（005、006 各自建的），现在只留 `app/tenancy/db.py` 里的那个，`app/instance.py` 从那里导入，`instance.InstanceError` 仍可用。
+  - **待清理**：`services/mysql_url.py` 的 `dsn` 在地址不可用时打一行「… is off」，对迁移与启动核对来说实际是拒绝，措辞不准，没改（审计日志也在用它）。
 - [x] **CHAT-008 渠道凭据加密存放与主密钥轮换**（Worker，2026-12-08 登记；PR #30）
   - 做法在任务里写死：AES-256-GCM，主密钥 `CHATBOT_SECRETS_KEY`，轮换期间旧密钥 `CHATBOT_SECRETS_KEY_PREVIOUS`；示例配置已由会话在登记时加好。
   - **之后的前置条件**：008 合并不需要主密钥（没配时应用照常启动）。但从第一个要读库里凭据的任务（CHAT-011、012）合并部署之前，
