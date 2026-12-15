@@ -28,7 +28,9 @@ BACKEND = Path(__file__).resolve().parents[1]
 AUDIT_TABLES = ("chat_messages", "tool_calls", "model_usage")
 # What migration 0003 adds to each audit table.
 OWNER_COLUMNS = ("tenant_id", "channel_id", "customer_ref")
-HEAD = "0006"
+# What migration 0007 adds to an audit table (`chat_messages`).
+SENDER_COLUMNS = ("agent_account_id",)
+HEAD = "0007"
 TENANCY_TABLES = ("chatbot_instance", "tenant", "meta_app", "bot", "channel", "config_change")
 # Migration 0004's.
 CONVERSATION_TABLE = "customer_conversation"
@@ -328,13 +330,13 @@ def _rows(url, table: str) -> list[tuple]:
 
 
 def _rows_before_0003(url, table: str) -> list[tuple]:
-    """Every row of an audit table, in the columns it had before migration 0003."""
+    """Every row of an audit table, in the columns it had before migration 0003 (and 0007)."""
     conn = raw(url)
     try:
         with conn.cursor() as cursor:
             cursor.execute(f"SELECT * FROM `{table}` ORDER BY 1")
             names = [column[0] for column in cursor.description]
-            kept = [i for i, name in enumerate(names) if name not in OWNER_COLUMNS]
+            kept = [i for i, name in enumerate(names) if name not in (*OWNER_COLUMNS, *SENDER_COLUMNS)]
             return [tuple(row[i] for i in kept) for row in cursor.fetchall()]
     finally:
         conn.close()

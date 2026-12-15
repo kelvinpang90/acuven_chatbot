@@ -42,6 +42,7 @@ from tests.test_migrations import (
     template_row,
     tenant_row,
 )
+from tests.test_assignment_columns_migration import ASSIGNMENT_CHECKS
 
 ER_DUP_ENTRY = 1062
 ER_CHECK_CONSTRAINT_VIOLATED = 3819
@@ -60,6 +61,7 @@ REFUSED = [
     ("bot", "status", "closed"),
     ("customer_conversation", "state", "closed"),
     ("customer_conversation", "via", "email"),
+    ("customer_conversation", "round_origin", "robot"),
     ("workbench_account", "role", "admin"),
     ("workbench_account", "presence", "busy"),
     ("workbench_login_attempt", "outcome", "expired"),
@@ -182,6 +184,8 @@ def test_every_check_is_exercised_below():
     exercised = {f"ck_{table}_{column}" for table, column, _ in REFUSED}
     exercised |= {"ck_chatbot_instance_singleton", "ck_chatbot_instance_env"}
     exercised |= {AI_NO_ROUND, ROUND_TIMES, STAFF_EXPIRY, SESSION_TIMES}
+    # The conversation's assignment, across columns: test_assignment_columns_migration's.
+    exercised |= set(ASSIGNMENT_CHECKS)
     assert set(_checks()) == exercised
 
 
