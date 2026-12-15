@@ -938,9 +938,10 @@ def create_channel(
 ) -> Outcome:
     """A new WhatsApp channel, active and answering nobody (R-6.2) until its reply scope is set.
 
-    Every column but `verification` is written here, none left to its default;
-    `verification` stays empty, as it is throughout phase 0. The business token
-    is encrypted by the vault.
+    Every column but `verification` and `assignment_enabled` is written here,
+    none left to its default; `verification` stays empty, as it is throughout
+    phase 0, and `assignment_enabled` off (migration 0007's default). The
+    business token is encrypted by the vault.
     """
     actor = check_actor(actor)
     slug = check_slug(slug)
