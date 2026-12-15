@@ -96,8 +96,11 @@ jobs:
 
       # The integration tests run in four processes, each in a database of its own
       # (conftest's mysql_url); the service container grants the account only `ci`.
-      - name: Let the account create the parallel databases
-        run: mysql -h 127.0.0.1 -uroot -pci -e 'GRANT ALL ON `ci\_gw%`.* TO ci'
+      # At its default 100 MB the redo log fills up and the writers wait for it.
+      - name: Prepare MySQL for the parallel tests
+        run: >-
+          mysql -h 127.0.0.1 -uroot -pci -e
+          'GRANT ALL ON `ci\_gw%`.* TO ci; SET GLOBAL innodb_redo_log_capacity = 2147483648'
 
       # Only the tests marked integration. The URL points at the service
       # container above and nowhere else; without it these tests fail under CI
