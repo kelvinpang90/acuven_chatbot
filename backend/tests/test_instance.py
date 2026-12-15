@@ -157,6 +157,11 @@ def test_the_lifespan_checks_the_database_named_by_mysql_url():
     check.assert_called_once_with("mysql://app:pw@db.test:3306/chatbot", instance.DEMO)
 
 
+def test_both_startup_refusals_are_one_error():
+    # So a caller catching either name catches the refusals of both checks.
+    assert instance.InstanceError is tenancy_db.InstanceError
+
+
 def test_a_refused_database_starts_nothing():
     refusal = tenancy_db.InstanceError("this database belongs to the production instance")
     with patch.object(tenancy_db, "check_database", side_effect=refusal):
