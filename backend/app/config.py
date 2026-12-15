@@ -246,6 +246,14 @@ class Settings(BaseSettings):
     # mounted volume.
     coexistence_dir: str = "/data/coexistence"
 
+    # The staff workbench's sign-in under /api/workbench/ (CHAT-TASK-045,
+    # DESIGN_WORKBENCH.md section 4.2): logging in, the session, logging out
+    # and changing one's password. Off by default on both instances; off, none
+    # of its routes is mounted. Before turning it on, the source address the
+    # backend sees must be each visitor's own: lockouts are keyed on it
+    # (section 4.4, W-17).
+    workbench_enabled: bool = False
+
     # Guards everything under /console: the live tool feed, and from task 37.1
     # the audit log behind it. Empty means the console is closed rather than
     # open -- the opposite of how the chat routes read an empty password, and
