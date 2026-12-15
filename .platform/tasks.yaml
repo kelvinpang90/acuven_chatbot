@@ -1288,7 +1288,7 @@ tasks:
       会话的到期时刻与「这次填错导致会话被撤销」都取自 CHAT-TASK-041 的返回，接口不另写查询。
       改密码接口的判定顺序：没有有效会话回 401，防跨站头不对回 403，之后的媒体类型、4096 字节与请求体校验照登录接口（415、422 invalid_request）。
       登录成功与 GET 的回应字段是 username、role、must_change_password、expires_at、csrf_token；expires_at 由库里的容器本地时间按 services/clock.py 的约定转成带时区偏移的 ISO 8601。明确不碰：会话服务的规则、数据库结构、账号服务与命令、前端与 nginx、已有接口、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-041
     acceptance_criteria:
