@@ -1756,3 +1756,393 @@ tasks:
     - lint.check
     creates_branch: true
     creates_pull_request: true
+  - id: CHAT-TASK-061
+    title: 分配提交之后的提醒收口：队列从空变成有对话、超时收回
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.4 第 10 节、D-15 与第 14 节 W-10 的接线部分，新增 backend/app/workbench/followup.py：
+      分配操作提交之后由调用方调的一个公开函数，收租户、这次操作里进过队列的对话编号、这次超时收回的各段（CHAT-TASK-056 的结果里带的信息）与当前时间；先在一个自己开的事务里写页面内提醒（CHAT-TASK-059），提交后再发主管的 WhatsApp 提醒（CHAT-TASK-060）。
+      队列从空变成有对话由这里统一判断，不要求各操作自己报：在事务里先用加锁读锁住该租户的设置行，再看给进来的每段对话所在的组，只有它仍在队列里、且同一个组的队列里没有比它更早进的（queued_at 更早，或相同而 id 更小）才算。同一个组一次最多一条。
+      设计里说的从空变成有，这样判有一种极少见的漏报：甲进空队列，乙紧接着进、乙先来判断，随后甲在判断之前就被分走；这时乙不再补提醒，这是有意接受的，乙照常在队列里等。CHAT-TASK-053 与 056 的结果里已带的同类信息不再另用，免得两套判法。
+      每次超时收回照第 10 节提醒主管与被收回的同事；收回后又进了空队列的，两种都有（需求第 5 节例 5），WhatsApp 那边受 5 分钟限流。
+      任何失败只记一行日志（不含顾客号码与消息内容）、不抛给调用方，已提交的分配不受影响；页面内提醒没写成的，这一次的 WhatsApp 也不发。没有要提醒的事时不开事务。
+      锁顺序照 CHAT-TASK-049：设置行在最前。CHAT-TASK-059 的函数签名与这里对不上时，可以小改它的入参，收件人与内容的规则不变。
+      明确不碰：各分配操作本身、后台循环（CHAT-TASK-065）、回调、接口、运营命令、数据库结构与迁移、模型、部署配置。当前时间由调用方传入。
+    status: ready
+    depends_on:
+      - CHAT-TASK-056
+      - CHAT-TASK-059
+      - CHAT-TASK-060
+    acceptance_criteria:
+      - 空队列进来第一段时提醒，已有更早的在排队时不提醒，同时进来几段同组的只提醒一次，不同组各提醒一次；判断时已不在队列里的不提醒；有 integration 测试
+      - 超时收回提醒主管与被收回的同事，收回后进了空队列的另有一条队列提醒；收回后直接分给别人的没有队列提醒；有测试
+      - WhatsApp 只在页面内提醒提交之后发，发送时没有开着的事务；页面内提醒写失败时不发；有测试
+      - 写提醒、发 WhatsApp 各自失败都不抛给调用方，只记日志；日志里没有顾客号码与消息内容；有测试
+      - 没有进过队列的对话也没有收回时不访问数据库；别的租户的对话编号当作不存在；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/workbench/followup.py
+      - backend/app/workbench/notices.py
+      - backend/tests/test_workbench_followup.py
+      - backend/tests/test_workbench_followup_db.py
+      - backend/tests/test_workbench_notices.py
+      - backend/tests/test_workbench_notices_db.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-062
+    title: 开了分配的渠道上机器人回不回答的判法
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.4 第 6.1 节、7.4 节、D-1、D-23 与第 14 节 W-11 的判断部分，新增 backend/app/workbench/answering.py，并给 backend/app/tenancy/resolve.py 的 ResolvedChannel 加一个字段。
+      字段 assignment_enabled 放在最后、默认假，照现有字段从 channel 表读出；它随渠道缓存最多旧 5 秒，只用来决定走哪条路，真要改分配时 CHAT-TASK-051 的函数在锁内再核对一次。
+      纯函数：收一行对话与当前时间，回答现在是哪一种：没有一轮在进行、等定组且选单已发出、等定组而选单还没发出、在队列里、已分配、搁着；是否还在进行照 rounds.in_progress（在队列里、等定组、等第一次回复的，过了 expires_at 仍算在进行）。没有一轮在进行与在队列里的机器人回答，其余不回答；menu_options 非空算选单已发出。
+      读库函数：按渠道与顾客标识普通读一行、不加锁、不建行，没有行当作没有一轮在进行；结果带上对话编号、round_no 与 round_origin。读不到时另有一种结果：不回答，记一行日志（D-1）。
+      再给回调与延时推送一个统一的问法：收顾客记录，按当前这一轮所在的渠道回答机器人是不是该不出声。渠道没开分配、没有顾客记录、或不在任何渠道的一轮里，原样交给现有的 handover.active，结果与现在一模一样；开了的照上面判。
+      明确不碰：回调、延时推送与导演台里的调用处（CHAT-TASK-067 到 069 才换）、handover.py、写对话行、数据库结构与迁移、模型、部署配置。当前时间由调用方传入；统一的问法用 services/handover.py 同样的取时办法。
+    status: ready
+    depends_on:
+      - CHAT-TASK-051
+    acceptance_criteria:
+      - 6.1 表里每一种情况各有纯函数测试（R-9.9），含开关打开前开始的一轮、手机回复过的、过了 expires_at 仍在队列里的、已分配而 expires_at 已过的
+      - 读库函数对没有行、别的渠道的同一个顾客、读不到三种各有测试，读不到时回答不出声且日志里没有顾客号码；真库上的读法有 integration 测试
+      - 没开分配的渠道上统一的问法只调 handover.active 并原样返回，不读对话表的下半；有测试；现有测试不改也全部通过
+      - ResolvedChannel 的新字段默认假、从库里读出真假都对，不用它的现有构造不受影响；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖
+      - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/workbench/answering.py
+      - backend/app/tenancy/resolve.py
+      - backend/tests/test_workbench_answering.py
+      - backend/tests/test_workbench_answering_db.py
+      - backend/tests/test_tenancy_resolve.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-063
+    title: 工作台渠道上每条消息写下对话的最近消息时刻
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.4 第 7.4 节第 1 步、5.8 节 last_message_at 与 updated_at 两列、D-11 与第 14 节 W-11：
+      在 backend/app/conversations/store.py 加一个函数，按渠道与顾客标识把 last_message_at 与 updated_at 往后推到给定时刻（只会变晚，不会变早），没有行就先建一行、状态是 AI；照该文件现有写法在一个事务里做、遇死锁重来，不碰这一行的其它列。
+      只在生效的接手方式是工作台的渠道上写，开没开分配都写：工作台只列这些渠道的对话（D-9）。别的渠道一行也不写、也不建，现有行为（只看过菜单的陌生人不留记录）不变；设计 7.4 第 1 步没有限定渠道，这样收窄写进代码说明。
+      写的时候有四处：顾客的消息，在去重之后、每日上限与一切处理之前；机器人的回答，在回调里每条发送成功之后；延时推送与导演台发的话，在发送成功之后；手机回音，在确认不是自己发出的、也不是撤回之后。时刻都用处理时的本机时间，不用 Meta 给的时间。同事在工作台的回复 CHAT-TASK-050 已经写了，不动。
+      写不成只记一行日志（不含顾客号码），不影响这条消息怎么处理：读不到对话行时不回答，由现有的判断负责。顾客标识与接手服务用的是同一个，不另想办法。
+      明确不碰：机器人回不回答、接手状态、分配、管理号码的 list 指令、顾客记录里的 last_seen、数据库结构与迁移、模型、部署配置。
+    status: ready
+    depends_on:
+      - CHAT-TASK-051
+    acceptance_criteria:
+      - 工作台渠道上顾客发来各类消息、机器人回答、延时推送、手机回音之后，last_message_at 与 updated_at 都是那一刻；各有测试
+      - 没有行时建一行且状态是 AI；已有行时别的列一概不变，含正在接手与已分配的；更早的时刻不会把它往回改；有 integration 测试
+      - 两条消息同时给同一位新顾客写，只有一行、不报错；有 integration 测试
+      - 接手方式不是工作台的渠道不读不写对话表，有测试；重复投递的同一条消息不写第二次
+      - 写失败时消息照常处理，日志里没有顾客号码；发送失败的回答不写；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/conversations/store.py
+      - backend/app/routers/whatsapp_webhook.py
+      - backend/app/services/notify.py
+      - backend/app/channels/echo.py
+      - backend/tests/conftest.py
+      - backend/tests/test_conversation_store.py
+      - backend/tests/test_whatsapp_webhook.py
+      - backend/tests/test_notify.py
+      - backend/tests/test_webhook_echo.py
+      - backend/tests/test_echo.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-064
+    title: 分配渠道给顾客看的几句话、类别选单，以及从后台发给顾客
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.4 第 11 节、D-13、D-19、7.4 节末与第 14 节 W-11 的话术部分，新增 backend/app/workbench/customer_texts.py 与 backend/app/workbench/telling.py。
+      customer_texts.py：第 11 节表里的四句，中、英、马来三种，逐字照抄，用现有的 Localized；另有一个函数把 CHAT-TASK-055 给的选单各行做成一条 WhatsApp 列表消息：正文是类别选单的开头那一句，行的标题就是类别名、标识照 055 给的、顺序不变，一个区段、没有页眉。
+      设计没有写按钮与区段标题的字，这里定为：中文 选择，英文 Select，马来文 Pilih；不知道顾客的语言时用 选择 Select（按钮有 20 个字符的上限，不能三种都拼上）。四句话不知道语言时照现有做法三种都给。
+      telling.py：从后台（没有顾客的消息在处理）把四句里的某一句发给一段对话的顾客，收对话所在渠道的编号、顾客标识与哪一句。按编号读出渠道，在这个渠道的一轮里：取顾客记录里的语言，发送，成功后写进顾客记录的历史与审计日志，来源照机器人自己的话，并照 CHAT-TASK-063 写最近消息时刻。
+      发送走现有的函数，所以消息编号照样登记，共存号上不会被当成手机回复。没有顾客记录的只发送、不另建记录。渠道停用或租户不在服务的不发。
+      失败不重试、不抛给调用方，只记日志（异常类型，不含顾客号码与原话）。调用时不得开着事务，函数说明里写明。
+      按编号读渠道需要的函数加在 backend/app/tenancy/resolve.py，只读那一行再走现有的按号码查找，不另解一遍凭据。
+      明确不碰：谁在什么时候该说哪一句（CHAT-TASK-065、066）、回调、handover.py 里现有的那句话、数据库结构与迁移、模型、部署配置。
+    status: ready
+    depends_on:
+      - CHAT-TASK-055
+      - CHAT-TASK-062
+      - CHAT-TASK-063
+    acceptance_criteria:
+      - 四句话三种语言与设计第 11 节逐字一致，有测试；现有渠道上的话术不变
+      - 选单消息在 1 个与 10 个类别、三种语言与不知道语言时都合 WhatsApp 的上限（按钮 20、标题 24 个字符、10 行），行的标识能被 CHAT-TASK-055 的函数认回编号；有测试
+      - 从后台发送：用对话所在渠道的凭据，语言取自顾客记录，成功后历史、审计与最近消息时刻都有；发出的消息编号被登记；有测试
+      - 发送失败、渠道读不到、渠道或租户停用、没有顾客记录，四种都不抛异常、历史里不留没发出的话；日志里没有顾客号码；各有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖
+      - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/workbench/customer_texts.py
+      - backend/app/workbench/telling.py
+      - backend/app/tenancy/resolve.py
+      - backend/tests/test_workbench_customer_texts.py
+      - backend/tests/test_workbench_telling.py
+      - backend/tests/test_tenancy_resolve.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-065
+    title: 后台循环接上分配的各种到期、队列兜底与事后提醒
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.4 第 7.3 节、7.2 节末、D-10 与第 14 节 W-09 的循环本身，新增 backend/app/workbench/loop.py，由现有每 5 秒一轮的后台循环（backend/app/services/handover.py 的 run_expiry_forever）在它原来那件事之后调用；不另起线程、不另设间隔。
+      一轮里依次做：CHAT-TASK-056 的四种（定组到时、超时收回、排队到期、空闲到期）；CHAT-TASK-057 的四种（无操作、页面断开、账号到期、回复结果不明）；对每个还有对话在排队的租户调一次 assignment.fill_openings（7.2 末说的兜底）。
+      数据库的事全做完之后再往外发：定组到时而定了组的，把分到了同事或进了队列那一句发给顾客（6.3 定组一行，用 CHAT-TASK-064 的后台发送）；超时收回、进了队列的，调 CHAT-TASK-061 提醒，进队列的包括定组到时、超时收回与账号到期收回之后的。排队到期与空闲到期不告诉顾客（P-30）。
+      每一件各自兜住异常：一件失败只记一行日志（异常类型，不含顾客号码与原话），其余照做，循环不死。往外发的也一样；发得慢会推迟下一轮，这是有意接受的，各到期时刻都存在行上，晚一轮不会漏。
+      修一处现有的缺口：conversations/store.py 的 end_expired 现在会找到开着分配的对话，只清上半就违反 5.8 的约束 3、报错并中断整轮。改成只找、锁住后也只结束 round_origin 为空的行；其余到期由 CHAT-TASK-056 处理。
+      没有设置行的租户、还没有任何渠道开分配时，这一轮对分配的表只有读、什么都不改。没有配置数据库时照现在，循环不启动。
+      多个进程同时跑不会做两次：靠 056、057 的函数各自重新核对，提醒与话术只由做成那一次的进程发。
+      明确不碰：各计时函数与提醒、发送函数本身、每日清理（W-16）、回调、接口、数据库结构与迁移、模型、部署配置。
+    status: ready
+    depends_on:
+      - CHAT-TASK-056
+      - CHAT-TASK-057
+      - CHAT-TASK-061
+      - CHAT-TASK-064
+    acceptance_criteria:
+      - 一轮按上面的次序各调一次，九件里任何一件抛异常其余仍做完、循环继续；日志里没有顾客号码与原话；有测试
+      - 需求第 5 节例 4、例 5、例 9、例 11 用可调的时钟走完整的一轮轮，归属、状态、提醒都对；昨天回过、今天排队的对话不被空闲到期结束；有 integration 测试
+      - 定组到时后分到同事或进队列，顾客各收到对应的那一句，一次；排队到期与空闲到期不发；发送时没有开着的事务；有测试
+      - end_expired 不再碰 round_origin 非空的行，同一轮里别的到期行照常结束；没开分配的渠道与关掉分配后留下的对话 24 小时没人动仍回到 AI；有 integration 测试
+      - 队列里有对话、同事有名额而没人触发时，下一轮分出去；没有排队对话的租户不调；有测试
+      - 两个循环同时跑同一批到期的行，每行只做一次、提醒与话术只发一次；有 integration 测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/workbench/loop.py
+      - backend/app/services/handover.py
+      - backend/app/conversations/store.py
+      - backend/tests/conftest.py
+      - backend/tests/test_handover_loop.py
+      - backend/tests/test_conversation_store.py
+      - backend/tests/test_workbench_loop.py
+      - backend/tests/test_workbench_loop_db.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-066
+    title: 分配渠道上顾客要人工、回选单、排队中再要人工各怎么走
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.4 第 7.4 节、7.1 节第 6 步、6.3 节、第 11 节与第 14 节 W-11 的流程部分，新增 backend/app/workbench/intake.py：把 CHAT-TASK-051、055、062、064、061 串起来，供回调与转人工工具调用（CHAT-TASK-067、068 才接线）。
+      三个公开函数，都回答两件事：要发给顾客的内容（第 11 节的哪一句、或类别选单、或没有），机器人接着要不要回答这一条；都不自己发送、不写顾客记录。
+      一、要人工的第一步：只做 CHAT-TASK-051 的开始一轮并记下结果，同一轮里马上提交（D-27）。已有一轮在进行的照当时情况：在队列里，说仍在排队那一句，机器人不再回答这一条；同事开始的一轮，做顾客明说要人工，什么都不说；等定组、已分配、搁着，什么都不说。渠道其实已关掉分配的，告诉调用方改走现有的接手服务。
+      二、要人工的第二步：收第一步的结果、顾客最近的消息与原因。直接分到了同事或进了队列的给对应那一句；等定组的调 CHAT-TASK-055 的第一次判断，定了组的给对应那一句，判断不了的给选单；判断期间对话已不在等定组的，结果作废、什么都不说（7.1 第 6 步）。机器人都不再回答这一条。分成两步是因为转人工工具要先记下、等模型说完再问类别。
+      三、选单发出后的下一条消息：收这条消息的文字与点了列表里哪一项，调 CHAT-TASK-055 的选单回答；没有文字的（图片没有说明、贴图、表单）按空的传，不调模型、进默认组。分到了同事：说分到了同事那一句，这一条只记录；进了队列：先说进了队列那一句，机器人接着回答这一条；作废的照对话现在的情况决定回不回答，不说话。只在选单已发出时有用，其它情况回答没有事可做。
+      每次提交后进了队列的调 CHAT-TASK-061 提醒主管。库出错或租户没有默认组：什么都不说、机器人也不回答，记一行日志（不含顾客号码与原话）；第一步已经提交的由后台到时进默认组。
+      模型调用与提醒都在事务之外。当前时间由调用方给的取时函数得到。
+      明确不碰：回调、工具、延时推送、手机回音与管理指令的接线、话术本身、数据库结构与迁移、模型、部署配置。
+    status: ready
+    depends_on:
+      - CHAT-TASK-055
+      - CHAT-TASK-061
+      - CHAT-TASK-062
+      - CHAT-TASK-064
+    acceptance_criteria:
+      - 要人工：没有类别时分到同事、进队列，有类别时判断得出、判断不了发选单、判断期间被认领或到时，各给出正确的一句、选单或不说话；有 integration 测试，判断用假的函数
+      - 已有一轮时再要人工：排队中说仍在排队、同事开始的一轮改成顾客要的且不说话、其余什么都不变也不说话；各有测试
+      - 回选单：需求第 5 节例 3 的四种说法与没有文字的消息，分到同事时机器人不答、进队列时先说话再答；两条同时来回的只有一条定组、另一条照当时情况；有 integration 测试
+      - 每一轮告诉顾客已转给同事只有一次（R-9.10）；第一步与第二步之间进程中断的，后台到时进默认组；有测试
+      - 进了空队列会提醒主管，提醒失败不影响回答；库出错、没有默认组时不说话也不回答，日志里没有顾客号码与原话；有测试
+      - 渠道在缓存里还开着、库里已关掉时，告诉调用方走现有的接手服务且什么都没改；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/workbench/intake.py
+      - backend/tests/test_workbench_intake.py
+      - backend/tests/test_workbench_intake_db.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-067
+    title: 回调接上分配：何时回答、关键词要人工、回选单、menu 结束一轮
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.4 第 7.4 节与第 14 节 W-11，改 backend/app/routers/whatsapp_webhook.py。只影响开了分配的渠道；没开的走原来的路，行为与发出的话一字不变。
+      一、七处不出声都经 _person_has_it，它改问 CHAT-TASK-062 的统一问法，别处不另加判断。于是排队时机器人照常回答，等定组、已分配、搁着时只记录；读不到时不回答。
+      二、选单已发出时顾客的下一条消息：在去重、语音转写与每日上限之后，按消息类型分派之前，一处交给 CHAT-TASK-066 的选单回答；要先发的那一句放在这条消息所有回复的最前面，随后照常分派，由第一条决定记录还是回答。超过每日上限的不算回选单，也不回话，到时进默认组。
+      给它的文字只取顾客自己的：文字消息的正文、语音的转写、图片与文件的说明、点按钮或列表的标题；别的没有。整句是 menu 关键词的不算回选单，照 menu 处理。图片、文件不为这一步下载两次。
+      三、点了类别选单里的一行：不论当时是不是在等选单，这一条都当作顾客说了那个类别名、走文本那条路，不落到没有反应的分支，也不当成选演示；识别用 CHAT-TASK-055 的函数。语言不从类别名判断。
+      四、关键词要人工：调 CHAT-TASK-066 的两步，最近的消息取顾客记录里他自己说的、含这一条。给出的话或选单代替现在那一句；记进历史与审计的是真正要发的那一句，选单记成正文加各行的标题。排队中再要人工说仍在排队，机器人不另回答；已分配或搁着时先照 066 处理再只记录。告诉它渠道已关掉分配的，走现在的接手服务与现在那一句。
+      五、menu：有一轮在进行时用 CHAT-TASK-051 的结束一轮，操作者种类 system、原因 menu_keyword，代替 handover.end；渠道已关掉分配的走 handover.end。之后照现在回菜单。
+      机器人答完后的复查与转人工工具不在这里（CHAT-TASK-068）；在它合并之前没有渠道能开分配，中间状态不会上线生效。
+      明确不碰：延时推送、手机回音、管理指令、导演台（CHAT-TASK-069）、回调的应答与去重、现有话术、机器人的提示词、数据库结构与迁移、模型、部署配置。
+    status: ready
+    depends_on:
+      - CHAT-TASK-063
+      - CHAT-TASK-066
+    acceptance_criteria:
+      - R-9.9 表的每一行在回调上各有测试；七处各有一条开了分配、在排队与已分配的对照；没开分配的渠道现有测试不改也全部通过
+      - 等选单时文字、语音、有无说明的图片、点列表、贴图与表单各自定组，先发定组那一句；进队列的接着回答，分到同事的只记录；表单里的预约照样存下；有测试
+      - 等选单时发 menu 结束这一轮、不定组；判断类别的几秒里来的消息只记录；过期之后点类别选单不落到没有反应；有测试
+      - 关键词要人工只发第 11 节对应的一句或选单，历史与审计里记的就是发出的内容；排队中再要人工只说仍在排队；已分配时不说话；有测试
+      - 给判断的最近消息只有顾客自己说的，最多 6 条；日志里没有顾客的原话与号码；有测试
+      - 渠道刚被关掉分配、缓存还没更新时走现有的接手服务；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 执行并通过
+    allowed_change_paths:
+      - backend/app/routers/whatsapp_webhook.py
+      - backend/tests/conftest.py
+      - backend/tests/test_webhook_assignment.py
+      - backend/tests/test_webhook_quiet.py
+      - backend/tests/test_whatsapp_webhook.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-068
+    title: 分配渠道上的转人工工具，与机器人答完之后的复查
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.4 第 7.4 节「转人工工具」「模型回答完之后的复查」、D-19、D-27 与第 14 节 W-11，改 backend/app/tools/human.py 与 backend/app/routers/whatsapp_webhook.py。只影响开了分配的渠道。
+      工具：顾客这一轮所在的渠道开了分配时，不调 handover.begin，改调 CHAT-TASK-066 要人工的第一步（来源是工具），立刻提交，并把结果与原因记在这一轮里，留给回调；回给模型的话不变。同一轮里调了两次的只算第一次。第一步说渠道已关掉分配的，照现在调 handover.begin。没有顾客的网页聊天照旧。
+      第一步因库出错没做成时，回给模型现有的没有人可转那一段，让机器人照实说；这时机器人自己的话照常发。
+      回调：模型说完之后，这一轮里工具记过结果的，机器人自己那句不发、也不进历史与审计，改发 CHAT-TASK-066 第二步给出的那一句或选单，并照实记下；给不出话的就什么都不发，顾客的话照样留着。排队中又用了工具的，发仍在排队那一句。给判断用的是顾客最近的消息与工具给的原因。
+      工具记过结果之后模型调用失败或报错的，第二步照样做完，再照现有做法处理那个错误，顾客要的人工不丢。
+      这一轮里别的工具已经做好的文件照样随后发出，已排好的延时推送照旧，发之前各自再判断。
+      复查：没有用过转人工工具的，模型说完后重新读一次对话，用 CHAT-TASK-062 的统一问法；已分配、搁着或等定组的，这次的回答不发，只留下顾客的话；在队列里的照发。等定组与已分配都可能是另一条消息在这几秒里引起的。没开分配的渠道仍照现在用 begun_this_turn。
+      明确不碰：工具的名字、参数与说明、机器人的提示词、别的工具、llm.py、延时推送、数据库结构与迁移、模型、部署配置。
+    status: ready
+    depends_on:
+      - CHAT-TASK-067
+    acceptance_criteria:
+      - 开了分配时工具触发后只发第 11 节对应的一句或选单，机器人自己的话既没发也不在历史与审计里；分到同事、进队列、发选单、排队中再触发四种各有测试
+      - 工具调用时这一轮已经提交，之后模型报错的，顾客仍收到对应的一句；进程在两步之间中断的由后台到时处理；有测试
+      - 生成回答的几秒里对话被分给同事的，回答不发、顾客的话留着；进了队列的照发；有测试
+      - 第一步库出错时机器人照实回答、不说已转给同事；渠道刚关掉分配时走现有做法；有测试
+      - 没开分配的渠道与网页聊天行为不变，现有测试不改也全部通过；同一轮的文件照样发出
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 执行并通过
+    allowed_change_paths:
+      - backend/app/tools/human.py
+      - backend/app/routers/whatsapp_webhook.py
+      - backend/app/workbench/intake.py
+      - backend/tests/conftest.py
+      - backend/tests/test_webhook_assignment.py
+      - backend/tests/test_workbench_intake.py
+      - backend/tests/test_human_tool_assignment.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-069
+    title: 分配接到手机回音、管理指令、延时推送，导演台只读
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.4 第 6.3 节「手机回音、#hold」「结束一轮」、7.4 节、需求 R-9.16、R-9.29 与第 14 节 W-11 的其余通道，改下面四处。只影响开了分配的渠道；CHAT-TASK-051 说渠道已关掉分配的，走现在的接手服务。
+      一、手机回音 backend/app/channels/echo.py：同事在手机上回复时用 CHAT-TASK-051 的手机回复代替 handover.hold；对话里的 bot 指令用它的结束一轮，操作者种类 system（5.9 没有手机这一种，照 051 记手机回复的做法）、原因 bot_command，代替 handover.end。没写成时照现在报错、收回去重标记，让 Meta 重投。
+      二、管理指令 backend/app/channels/admin_commands.py：hold 用手机回复那个函数的 hold 写法；bot 用结束一轮，操作者种类 admin_number、原因 bot_command，没有一轮可结束时回已经是 AI 那一句。回给管理号码的话不变；list 指令与它的标签不变。
+      三、延时推送 backend/app/services/notify.py：到点时的判断改用 CHAT-TASK-062 的统一问法，排队时机器人的推送照发，其余照旧丢弃；有人按按钮发的不受影响。
+      四、导演台 backend/app/routers/console.py：所服务的渠道开着分配时，接管、交还与回复三种操作都回 409 并说明这个渠道的对话在工作台里处理，什么都不改、不发；列表照旧能看。
+      这些操作不经过接手服务的订阅点：推给 CRM 的只有接手方式是 CRM 收件箱的渠道，开分配的不在其中；导演台上因此没有接管的起止动画，这是有意接受的。
+      手机回音与 hold 之后空出名额的由 CHAT-TASK-051 自己补；它们不会让对话进队列，所以不调 CHAT-TASK-061。
+      明确不碰：回调的分派、话术、CRM 发回复的接口（它只服务 CRM 收件箱渠道）、数据库结构与迁移、模型、部署配置。
+    status: ready
+    depends_on:
+      - CHAT-TASK-062
+      - CHAT-TASK-063
+    acceptance_criteria:
+      - 需求第 5 节例 7：已分配后手机回复，归属不变、不再计时、机器人不答；排队中或等定组时手机回复，移出队列、搁着；没有一轮时开始一轮；各有测试
+      - 对话里与管理号码的 bot 指令都结束这一轮，分配记录的操作者种类与原因照上面；hold 保留至少 30 天；没有一轮时管理号码收到已经是 AI 那一句；有测试
+      - 写不成时手机回音仍报错并收回去重标记，管理号码收到没做成那一句；日志里没有顾客号码；有测试
+      - 延时推送在排队时发出，在已分配、等定组、搁着、读不到时丢弃；有人按按钮发的照发；有测试
+      - 导演台对开了分配的渠道，接管、交还、回复都是 409 且什么都没写没发，列表仍能看；有测试
+      - 没开分配的渠道四处行为不变，现有测试不改也全部通过；渠道刚关掉分配时走现有做法，有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/channels/echo.py
+      - backend/app/channels/admin_commands.py
+      - backend/app/services/notify.py
+      - backend/app/routers/console.py
+      - backend/tests/conftest.py
+      - backend/tests/test_channels_assignment.py
+      - backend/tests/test_channels_assignment_db.py
+      - backend/tests/test_echo.py
+      - backend/tests/test_admin_commands.py
+      - backend/tests/test_notify.py
+      - backend/tests/test_demo_surfaces.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-070
+    title: 打开与关闭分配的运营命令，以及改接手方式前的校验
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.4 第 9 节、D-17、D-24、需求 R-9.1、R-9.5、R-9.32 与第 14 节 W-15 的开关部分，新增 backend/app/workbench/switch.py，在 backend/app/tenancy/cli.py 加 assignment enable 与 assignment disable 两个命令，都按渠道的 phone_number_id 指定，都要操作人与原因，都在同一个事务里写一条 config_change。
+      打开：先锁设置行，再锁租户行、渠道行（排他），锁顺序照 CHAT-TASK-049；核对渠道生效的接手方式（含继承的租户默认值）是工作台、租户至少有一位启用且没到期、不是 Acuven 人员的主管，不满足各用固定的原因拒绝、什么都不改。没有设置行就是没有账号，按没有主管拒绝。
+      没有默认组、或默认组已被删除时，在同一个事务里建一个空的、名叫默认组的组并写进设置；已有没删除的同名组就用它。然后把 assignment_enabled 置真。已经开着的什么都不改、不写记录，照实说。打开不追溯进行中的一轮（D-23）。
+      渠道是共存号时，命令多输出一段提示：约定同事只在工作台里回复；在手机上回了，机器人在这一轮里停下、这段对话不再自动分配、也不再做超时收回。
+      关闭：调 CHAT-TASK-053 的渠道关掉分配并写 config_change，遇死锁用 CHAT-TASK-049 公开的入口整个重来；输出处理了几段对话。本来就关着的照实说、不写记录。
+      backend/app/tenancy/service.py 加两条校验：改渠道自己的接手方式、改租户的默认接手方式时，受影响的渠道（后者是没有自己的值而继承的）改完不再是工作台、又开着分配的，拒绝并说明先关分配（R-9.32）；种类不是 WhatsApp 的渠道，生效的接手方式不能变成工作台（D-24），库里目前只有 WhatsApp 一种，这一条写成能单独测的判断。两条都在现有的锁之内核对，改成同样结果的照旧允许。
+      另外，停用账号的运营命令收回的对话可能进了空队列：命令提交后调 CHAT-TASK-061 提醒主管，失败不影响命令的结果。
+      两个命令的说明里写明：打开前要先登记提醒模板才有 WhatsApp 提醒，没有也能开。
+      明确不碰：分配规则、账号规则、提醒规则、模板登记（CHAT-TASK-071）、接口、关联 CRM 的校验（那一列还没有，由 L-T 任务加）、数据库结构与迁移、模型、部署配置。
+    status: ready
+    depends_on:
+      - CHAT-TASK-053
+      - CHAT-TASK-065
+      - CHAT-TASK-068
+      - CHAT-TASK-069
+    acceptance_criteria:
+      - 打开的三种拒绝（接手方式不是工作台、没有合格的主管、渠道不存在）各有测试，主管只有 Acuven 人员、已停用或已到期的都算没有；拒绝时什么都没改
+      - 没有默认组时建一个并写进设置，已有的沿用；打开后新的一轮按分配走，打开前开始的一轮不受影响；有 integration 测试
+      - 关闭后照需求 R-9.32，重复打开或关闭不改也不写记录；每次真的改动各有一条 config_change，带操作人与原因；有 integration 测试
+      - 打开与停用最后一位主管同时做，不会出现开着分配而没有主管；打开、关闭与改接手方式同时做不死锁成一直失败；有 integration 测试
+      - 没关分配就改渠道的接手方式、或改它继承的租户默认值被拒；渠道自己的值是工作台时改租户默认值不受影响；非 WhatsApp 的判断有单独测试
+      - 共存号打开时有提示，别的没有；停用账号后进了空队列的会提醒主管，提醒失败命令照样成功；输出与报错里没有顾客号码；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/workbench/switch.py
+      - backend/app/tenancy/service.py
+      - backend/app/tenancy/cli.py
+      - backend/tests/test_workbench_switch.py
+      - backend/tests/test_workbench_switch_db.py
+      - backend/tests/test_tenancy_cli.py
+      - backend/tests/test_tenancy_service.py
+      - backend/tests/test_tenancy_channels.py
+      - backend/tests/test_workbench_account_cli.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-071
+    title: 登记与停用渠道消息模板的运营命令
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.4 第 9 节、5.12 节、第 10 节与第 14 节 W-15 的模板部分，新增 backend/app/workbench/templates.py，在 backend/app/tenancy/cli.py 加 channel-template add 与 channel-template disable 两个命令，按渠道的 phone_number_id 指定，都要操作人与原因，都在同一个事务里写一条 config_change，先锁租户行再锁渠道行，照现有改渠道的命令。
+      登记的是 Acuven 人员已在 Meta 提交、过审的模板：用途（agent_reply、queue_reminder、timeout_reminder）、模板名、语言、正文。命令不去 Meta 核对有没有过审，说明里写明。
+      正文从一个本地文本文件读，UTF-8，去掉首尾空白后不能为空，最长 1024 个字符；参数个数由正文里的占位符算出：只认双花括号里从 1 起的连续编号，可以重复出现，跳号的拒绝。两种提醒的参数只能有一个，就是组名（D-16），不是一个的拒绝；agent_reply 不限，最多 10 个。
+      模板名只收小写字母、数字与下划线，最长 512 个字符；语言收 Meta 的写法，两三个小写字母、可再加下划线与两个大写字母。
+      同一渠道同名同语言已登记过的：停用着且用途、正文都一样的，重新启用；启用着且一样的，什么都不改、照实说；用途或正文不同的拒绝，说明先在 Meta 用新名字提交。两种提醒同一渠道各只能有一条启用的，已有时拒绝并说出那一条的名字与语言，要先停用它。
+      停用按模板名与语言，没有这一条的拒绝，已停用的照实说。行不删。config_change 里记用途、名字、语言与参数个数，不记正文。
+      命令不要求渠道开着分配或接手方式是工作台，可以先登记好再打开。
+      明确不碰：发送与限流（CHAT-TASK-060）、列出模板的接口（W-13）、向 Meta 提交模板、现有的 CRM 模板、数据库结构与迁移、模型、部署配置。
+    status: ready
+    depends_on:
+      - CHAT-TASK-070
+    acceptance_criteria:
+      - 三种用途都能登记，登记后的行与 CHAT-TASK-060 读的条件对得上；停用后 060 读不到；有 integration 测试
+      - 占位符的数法、跳号、提醒的参数不是一个、名字与语言写错、正文为空或太长、文件读不到，各有测试，拒绝时什么都没写
+      - 重新登记的四种情况与两种提醒只能各有一条启用的，各有测试；两个人同时登记同一种提醒，只有一条启用、另一条得到说得清的拒绝；有 integration 测试
+      - 每次真的改动各有一条 config_change，带操作人与原因，不含正文；没有改动的不写；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖
+      - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/workbench/templates.py
+      - backend/app/tenancy/cli.py
+      - backend/tests/test_workbench_templates.py
+      - backend/tests/test_workbench_templates_db.py
+      - backend/tests/test_tenancy_cli.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
