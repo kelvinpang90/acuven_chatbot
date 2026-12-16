@@ -76,8 +76,9 @@ def empty(url) -> str:
 
 
 # What upgrading an empty database to head made, by CHATBOT_ENV: each table's
-# CREATE TABLE, and the rows of those that have any. Filled by this process's
-# first such upgrade.
+# CREATE TABLE, and the rows of those that have any -- tables and rows only, so a
+# migration that adds a trigger or a routine has to have it recorded here too.
+# Filled by this process's first such upgrade.
 _HEADS: dict[str, tuple[list[str], dict[str, list[tuple]]]] = {}
 
 

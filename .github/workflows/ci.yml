@@ -99,8 +99,11 @@ jobs:
         working-directory: .
         run: |
           docs_only=false
-          if [ "$GITHUB_EVENT_NAME" = pull_request ] && files="$(git diff --name-only --no-renames HEAD^1 HEAD)" && [ -n "$files" ]; then
-            if ! grep -qvE '\.md$|^\.platform/tasks\.yaml$' <<<"$files"; then docs_only=true; fi
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] \
+            && git rev-parse -q --verify HEAD^1 >/dev/null \
+            && ! git diff --quiet HEAD^1 HEAD \
+            && git diff --quiet HEAD^1 HEAD -- . ':(exclude)*.md' ':(exclude).platform/tasks.yaml'; then
+            docs_only=true
           fi
           echo "docs_only=$docs_only" | tee -a "$GITHUB_OUTPUT"
 
