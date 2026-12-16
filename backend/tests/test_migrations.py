@@ -67,29 +67,74 @@ def empty(url) -> str:
             cursor.execute("SHOW TABLES")
             tables = [row[0] for row in cursor.fetchall()]
             cursor.execute("SET FOREIGN_KEY_CHECKS = 0")
-            for table in tables:
-                cursor.execute(f"DROP TABLE `{table}`")
+            if tables:
+                cursor.execute("DROP TABLE " + ", ".join(f"`{table}`" for table in tables))
             cursor.execute("SET FOREIGN_KEY_CHECKS = 1")
     finally:
         conn.close()
     return url
 
 
-def migrate(monkeypatch, url, env, action="upgrade", target="head") -> None:
+# What upgrading an empty database to head made, by CHATBOT_ENV: each table's
+# CREATE TABLE, and the rows of those that have any -- tables and rows only, so a
+# migration that adds a trigger or a routine has to have it recorded here too.
+# Filled by this process's first such upgrade.
+_HEADS: dict[str, tuple[list[str], dict[str, list[tuple]]]] = {}
+
+
+def _recorded_head(url) -> tuple[list[str], dict[str, list[tuple]]]:
+    snapshot = _snapshot(url)
+    return (
+        # A column takes its table's collation, as in the migrations: written out,
+        # MySQL would print the column with a CHARACTER SET it did not have.
+        [structure.replace(" COLLATE utf8mb4_unicode_ci", "") for structure, _ in snapshot.values()],
+        {table: rows for table, (_, rows) in snapshot.items() if rows},
+    )
+
+
+def _replay_head(url, head: tuple[list[str], dict[str, list[tuple]]]) -> None:
+    structures, rows_of = head
+    conn = raw(url)
+    try:
+        with conn.cursor() as cursor:
+            # The tables come in name order, not a foreign key's target first.
+            cursor.execute("SET FOREIGN_KEY_CHECKS = 0")
+            for structure in structures:
+                cursor.execute(structure)
+            for table, rows in rows_of.items():
+                marks = ", ".join(["%s"] * len(rows[0]))
+                cursor.executemany(f"INSERT INTO `{table}` VALUES ({marks})", rows)
+            cursor.execute("SET FOREIGN_KEY_CHECKS = 1")
+    finally:
+        conn.close()
+
+
+def migrate(monkeypatch, url, env, action="upgrade", target="head", *, real=False) -> None:
     """`alembic upgrade head` (or `action target`) as a deployment runs it.
 
     `env` None runs it with CHATBOT_ENV unset, which conftest has set for the
     whole suite. Logging is left alone: this is the suite's process, and
     fileConfig would replace the root logger's handlers under every later test.
+
+    An empty database is brought to head by the migrations only once per
+    process and instance; after that the tables and rows they made are written
+    back directly, which is most of the integration job's time saved. `real`
+    runs the migrations whatever was recorded, for the tests about them.
     """
     monkeypatch.setenv("MYSQL_URL", url)
     if env is None:
         monkeypatch.delenv("CHATBOT_ENV", raising=False)
     else:
         monkeypatch.setenv("CHATBOT_ENV", env)
+    from_empty = not real and env is not None and (action, target) == ("upgrade", "head") and not _tables(url)
+    if from_empty and env in _HEADS:
+        _replay_head(url, _HEADS[env])
+        return
     config = Config(str(BACKEND / "alembic.ini"))
     config.attributes["configure_logger"] = False
     getattr(command, action)(config, target)
+    if from_empty:
+        _HEADS[env] = _recorded_head(url)
 
 
 def insert(conn, table: str, values: dict) -> int:
@@ -407,7 +452,7 @@ def example_1(database, monkeypatch):
 @pytest.fixture
 def example_2(database, monkeypatch):
     """Example 2's result: an empty database, upgraded as production."""
-    migrate(monkeypatch, database, "production")
+    migrate(monkeypatch, database, "production", real=True)
     return database
 
 
@@ -439,7 +484,7 @@ def test_example_1_the_demo_database_keeps_every_audit_row(database, monkeypatch
 
 def test_example_2_an_empty_database_gets_every_table(database, monkeypatch):
     started = datetime.now() - timedelta(seconds=1)
-    migrate(monkeypatch, database, "production")
+    migrate(monkeypatch, database, "production", real=True)
     finished = datetime.now()
 
     assert _tables(database) == {
@@ -454,6 +499,19 @@ def test_example_2_an_empty_database_gets_every_table(database, monkeypatch):
     for table, structure in _structure(database, AUDIT_TABLES).items():
         for column in OWNER_COLUMNS:
             assert f"`{column}`" in structure, (table, column)
+
+
+def test_a_replayed_head_is_what_the_migrations_make(database, monkeypatch):
+    migrate(monkeypatch, database, "demo", real=True)
+    made = _snapshot(database)
+    monkeypatch.setitem(_HEADS, "demo", _recorded_head(database))
+
+    empty(database)
+    with monkeypatch.context() as patched:
+        patched.setattr(command, "upgrade", lambda *args: pytest.fail("ran the migrations"))
+        migrate(monkeypatch, database, "demo")
+
+    assert _snapshot(database) == made
 
 
 def test_example_3_the_other_instance_is_refused_and_nothing_changes(example_1, monkeypatch):
