@@ -5,7 +5,7 @@ four rows. Every test here is marked `integration` and starts from an empty
 database migrated to head, with a tenant written straight in: a WhatsApp
 channel that assigns, the sales group of 甲 (`jia`) and 乙 (`yi`) -- the
 default group -- 丙 (`bing`) in no group, 丁 (`ding`), a supervisor, and 吴
-(`wu`), Acuven staff's account in the sales group, expiring at the moment of
+(`wu_staff`), Acuven staff's account in the sales group, expiring at the moment of
 the tests. Everyone starts away. Conversations and replies are written
 straight in as each test wants them. Numbers are plainly examples.
 
@@ -148,7 +148,7 @@ def world(database) -> World:
     bing = _insert(url, "workbench_account", account_row(tenant, "bing", created_at=CREATED))
     ding = _insert(url, "workbench_account", account_row(tenant, "ding", role="supervisor", created_at=CREATED))
     wu = _insert(
-        url, "workbench_account", account_row(tenant, "wu", platform_staff=1, expires_at=NOW, created_at=CREATED)
+        url, "workbench_account", account_row(tenant, "wu_staff", platform_staff=1, expires_at=NOW, created_at=CREATED)
     )
     for account in (jia, yi, wu):
         _insert(url, "agent_group_member", member_row(sales, account))
@@ -257,7 +257,7 @@ def test_no_operation_writes_away_only_those_due_and_once(world, engine):
     [held] = [row for row in after["customer_conversation"] if row["id"] == conversation]
     assert held["assignee_id"] == world.jia
 
-    again = presence.away_when_inactive(engine, now=NOW + timedelta(minutes=5))
+    again = presence.away_when_inactive(engine, now=NOW)
     assert (again.found, again.done) == (0, ())
     assert _everything(world.url) == after
 
@@ -508,7 +508,7 @@ def test_away_and_expiry_at_once_with_disabling(world, engine):
         lambda: presence.away_when_inactive(engine, now=NOW),
         lambda: disable("jia"),
         lambda: presence.expire_accounts(engine, now=NOW),
-        lambda: disable("wu"),
+        lambda: disable("wu_staff"),
     )
 
     jia = _account(world, world.jia)

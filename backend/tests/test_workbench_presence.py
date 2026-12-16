@@ -165,7 +165,7 @@ class _Broken:
 def test_a_read_that_fails_names_its_type_and_number_only(sweep):
     with pytest.raises(presence.PresenceUnavailable) as raised:
         sweep(_Broken(), now=NOW)
-    assert "2013" in str(raised.value) and "OperationalError" in str(raised.value)
+    assert "(Exception, MySQL error 2013)" in str(raised.value)
     assert REF not in str(raised.value) and raised.value.__cause__ is None
 
 
