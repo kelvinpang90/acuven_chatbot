@@ -1644,7 +1644,7 @@ tasks:
       两条消息同时来回选单，只有先拿到锁的那条定组，后到的照作废处理。选单还没发出时来的消息不归这里，由调用方只记录。
       选单每行的标题就是类别名，行的标识带一个本模块固定的前缀加类别编号，另给一个函数从标识认回编号，免得与现有列表的点击混淆；一个租户最多 10 个类别，多出来的按顺序截掉并记日志。
       明确不碰：话术与发送、回调里列表点击的分派（W-11）、后台循环本身（W-09）、选人规则、数据库结构与迁移、模型、部署配置。当前时间由调用方传入；模型调用期间过去的时间由调用方给的取时函数得到，不直接读系统时钟。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-051
       - CHAT-TASK-054
@@ -1669,7 +1669,7 @@ tasks:
   - id: CHAT-TASK-056
     title: 后台计时之一：定组到时、超时收回、排队到期、空闲到期
     purpose: 按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.4 第 7.3 节计时表的前四行、6.3 节「超时收回」与第 14 节 W-09 的前半，新增 backend/app/workbench/timers.py：四个公开函数，各收当前时间，找出到期的行，逐行开事务、加锁、重新核对条件后才做，重复调用不做第二次。 定组到时调 CHAT-TASK-055 的到时函数；超时收回按 6.3：那位同事改成离开，顾客要的一轮在它的组里重新选人，不是顾客要的结束一轮；排队满 24 小时结束一轮，原因 queue_expired；空闲到期只处理 queued_at、reply_due_at、grouping_due_at 都为空的行，原因 idle_expired。 加锁与重试用 CHAT-TASK-049 公开的入口，结束一轮用 CHAT-TASK-048 的规则。分配记录的 actor_kind 是 system，排队到期与空闲到期不通知顾客。超时收回之后要提醒主管与被收回的同事，提醒由别的任务写，这里只在结果里带上要提醒的信息。 明确不碰：循环本身、上线与离开、账号到期、回复结果不明、提醒、接口、数据库结构与迁移、模型、部署配置。
-    status: ready
+    status: done
     depends_on:
     - CHAT-TASK-049
     - CHAT-TASK-051
@@ -1694,7 +1694,7 @@ tasks:
   - id: CHAT-TASK-057
     title: 后台计时之二：上线与离开、账号到期、回复结果不明
     purpose: 按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.4 第 7.3 节计时表的后四行与第 14 节 W-09 的后半，新增 backend/app/workbench/presence.py：四个公开函数，各收当前时间，逐行开事务、加锁、重新核对条件后才做，重复调用不做第二次。 无操作：presence 为 online 且 idle_due_at 已到的账号改成离开；页面断开：presence 为 online 且 last_seen_at 加 70 秒已到的账号改成离开，不到 70 秒的不动； 账号到期：调 CHAT-TASK-052 的到期函数；回复结果不明：agent_outbound 为 pending 且记下已超过 60 秒的标成 unknown（D-28），不动对话记录。 明确不碰：循环本身、四种对话计时、提醒、接口、数据库结构与迁移、模型、部署配置。
-    status: ready
+    status: done
     depends_on:
     - CHAT-TASK-050
     - CHAT-TASK-052
