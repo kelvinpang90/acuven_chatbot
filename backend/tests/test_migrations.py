@@ -84,7 +84,9 @@ _HEADS: dict[str, tuple[list[str], dict[str, list[tuple]]]] = {}
 def _recorded_head(url) -> tuple[list[str], dict[str, list[tuple]]]:
     snapshot = _snapshot(url)
     return (
-        [structure for structure, _ in snapshot.values()],
+        # A column takes its table's collation, as in the migrations: written out,
+        # MySQL would print the column with a CHARACTER SET it did not have.
+        [structure.replace(" COLLATE utf8mb4_unicode_ci", "") for structure, _ in snapshot.values()],
         {table: rows for table, (_, rows) in snapshot.items() if rows},
     )
 
