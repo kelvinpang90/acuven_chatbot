@@ -108,7 +108,7 @@ jobs:
       - name: Integration tests
         env:
           CHATBOT_TEST_MYSQL_URL: mysql://ci:ci@127.0.0.1:3306/ci
-        run: python -m pytest -q -p no:cacheprovider -n 4 -m integration
+        run: python -m pytest -q -p no:cacheprovider -n 4 -m integration --durations=40
 
       # The deploy's migrate-then-switch step (CHAT-007), run for real on this
       # machine's Docker: the committed docker-compose.prod.yml and
