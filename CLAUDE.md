@@ -51,6 +51,7 @@
 
 ## 项目概况
 
+- **名字**：`acuven_chatbot`（2026-11-26 由 `ai_chatbot_demo` 改名）；控制面的 `project_id` 是 `chatbot`。VPS 目录与容器名（`ai_chatbot*`）没有跟着改。
 - **是什么**：WhatsApp AI 客服。Demo 实例是给客户看的行业演示（多个行业机器人 + 实时展示工具调用的导演台）；
   按已批准的合并设计（[docs/product/](docs/product/)），同一份代码将来再跑一个 Acuven 自己的生产客服实例。
 - **技术栈**：FastAPI + Redis + MySQL（审计、行业后台），前端 Vite + React + TypeScript；Docker 部署在共享 VPS，合并到 `master` 即按提交 SHA 自动部署。
