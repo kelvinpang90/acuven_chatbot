@@ -7,6 +7,9 @@ tenant whose accounts are written straight in, their digest made once, since
 each scrypt costs a noticeable fraction of a second. The tests of logins and
 operations side by side run them in threads, one held at a known point while
 the other is watched to wait. Addresses and numbers are plainly examples.
+Taking back a disabled account's conversations, expiring accounts and the
+last supervisor's rule (CHAT-TASK-052) are test_workbench_account_reclaim.py's;
+here they are only the unit tests of the rule, without a database.
 
 The integration tests run in CI's integration job (see conftest's `mysql_url`).
 """
@@ -18,6 +21,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pymysql
@@ -175,8 +179,33 @@ def test_every_refusal_is_one_of_the_tenant_services_and_of_a_fixed_kind():
     assert issubclass(accounts.AccountRefused, service.Refused)
     assert len(set(accounts.KINDS)) == len(accounts.KINDS)
     assert accounts.INVALID_NUMBER == "invalid_number"
+    assert accounts.LAST_SUPERVISOR == "last_supervisor" and accounts.LAST_SUPERVISOR in accounts.KINDS
     for kind in accounts.KINDS:
         assert re.fullmatch(r"[a-z_]+", kind)
+
+
+def _someone(id_, role="supervisor", *, disabled=False, staff=False):
+    return SimpleNamespace(id=id_, role=role, disabled_at=SEEDED if disabled else None, platform_staff=int(staff))
+
+
+@pytest.mark.parametrize(
+    "account, others, assigning, last",
+    [
+        pytest.param(_someone(1), [_someone(1)], True, True, id="alone"),
+        pytest.param(_someone(1), [_someone(1), _someone(2)], True, False, id="another-supervisor"),
+        pytest.param(_someone(1), [_someone(1)], False, False, id="no-channel-assigns"),
+        pytest.param(_someone(1), [_someone(1), _someone(2, staff=True)], True, True, id="staff-do-not-count"),
+        pytest.param(_someone(1), [_someone(1), _someone(2, disabled=True)], True, True, id="disabled-do-not-count"),
+        pytest.param(_someone(1), [_someone(1), _someone(2, "agent")], True, True, id="agents-do-not-count"),
+        pytest.param(_someone(1, staff=True), [_someone(1, staff=True)], True, False, id="staff-not-held"),
+        pytest.param(_someone(1, "agent"), [_someone(1, "agent")], True, False, id="an-agent"),
+        pytest.param(_someone(1, disabled=True), [_someone(1, disabled=True)], True, False, id="already-disabled"),
+    ],
+)
+def test_the_last_supervisor_is_the_only_enabled_one_not_acuven_staffs_while_a_channel_assigns(
+    account, others, assigning, last
+):
+    assert accounts._last_supervisor(account, others, assigning=assigning) is last
 
 
 def test_the_module_reads_no_clock():
@@ -297,9 +326,8 @@ def _everything(url) -> dict:
 
 
 def _run(engine, operation, **arguments):
-    """One operation in a transaction of its own: committed when it returns, rolled back when it raises."""
-    with engine.begin() as connection:
-        return operation(connection, **arguments)
+    """One operation, in the transaction it opens: committed when it returns, rolled back when it raises."""
+    return operation(engine, **arguments)
 
 
 def _refused(engine, operation, kind, **arguments) -> accounts.AccountRefused:
@@ -860,13 +888,17 @@ def test_the_settings_row_is_made_and_locked_then_the_tenant_shared_then_the_acc
         result = _run(engine, operation, **{**_arguments(), **arguments})
 
     assert result.changed
-    insert_settings = _first(sent, r"^INSERT IGNORE INTO assignment_settings ")
+    insert_settings = _first(
+        sent, r"^INSERT INTO assignment_settings .* ON DUPLICATE KEY UPDATE tenant_id = tenant_id$"
+    )
     lock_settings = _first(sent, r"^SELECT .* FROM assignment_settings WHERE .* FOR UPDATE$")
     share_tenant = _first(sent, r"^SELECT .* FROM tenant WHERE id = .* FOR SHARE$")
+    share_channels = _first(sent, r"^SELECT .* FROM channel WHERE tenant_id = .* FOR SHARE$")
     lock_account = _first(sent, r"^SELECT .* FROM workbench_account WHERE tenant_id = .* AND username = .* FOR UPDATE$")
     first_write = _first(sent, r"^(INSERT INTO|UPDATE) (workbench_|config_change)")
-    assert insert_settings < lock_settings < share_tenant < lock_account < first_write
+    assert insert_settings < lock_settings < share_tenant < share_channels < lock_account < first_write
     assert not any(re.search(r"FROM tenant\b.*FOR UPDATE", statement) for statement in sent)
+    assert not any(statement.upper().startswith("INSERT IGNORE") for statement in sent)
     [settings_row] = _rows(team.url, "SELECT tenant_id, updated_at FROM assignment_settings")
     assert settings_row == {"tenant_id": team.tenant, "updated_at": NOW_MS}
 
@@ -877,7 +909,20 @@ def test_a_settings_row_already_there_is_only_locked(team, engine):
         _run(engine, accounts.disable_account, **_arguments())
 
     assert not any(statement.upper().startswith("INSERT IGNORE") for statement in sent)
+    # The duplicate key's update changes nothing: it only locks the row.
     assert _rows(team.url, "SELECT updated_at FROM assignment_settings") == [{"updated_at": SEEDED}]
+
+
+@pytest.mark.integration
+def test_disabling_locks_the_conversations_after_the_channels_and_before_the_account(team, engine):
+    with _statements(engine) as sent:
+        _run(engine, accounts.disable_account, **_arguments())
+
+    lock_settings = _first(sent, r"FROM assignment_settings WHERE .* FOR UPDATE$")
+    share_channels = _first(sent, r"FROM channel WHERE tenant_id = .* FOR SHARE$")
+    lock_held = _first(sent, r"FROM customer_conversation .* assignee_id = .* ORDER BY id FOR UPDATE$")
+    lock_account = _first(sent, r"FROM workbench_account WHERE tenant_id = .* AND username = .* FOR UPDATE$")
+    assert lock_settings < share_channels < lock_held < lock_account
 
 
 @pytest.mark.integration
@@ -891,22 +936,48 @@ def test_a_call_that_changes_nothing_still_takes_the_locks_in_order(team, engine
     assert lock_settings < share_tenant < lock_account
 
 
-# -- the caller's transaction ----------------------------------------------------------
+# -- the operation's own transaction ---------------------------------------------------
 
 
 @pytest.mark.integration
 @pytest.mark.parametrize("operation, arguments", CHANGING)
-def test_the_change_its_record_and_its_notices_are_the_callers_to_commit(team, engine, operation, arguments):
+def test_the_change_its_record_and_its_notices_are_one_transaction(team, engine, monkeypatch, operation, arguments):
     _session(team.url, team.tenant, team.alice)
     before = _everything(team.url)
 
-    with engine.connect() as connection:
-        transaction = connection.begin()
-        assert operation(connection, **{**_arguments(), **arguments}).changed
-        assert _everything(team.url) == before
-        transaction.rollback()
+    def failing(*args, **kwargs):
+        raise RuntimeError("the record could not be written")
+
+    monkeypatch.setattr(accounts, "_record", failing)
+    with pytest.raises(RuntimeError):
+        _run(engine, operation, **{**_arguments(), **arguments})
 
     assert _everything(team.url) == before
+
+
+def _deadlock() -> sa.exc.OperationalError:
+    return sa.exc.OperationalError("INSERT", {}, pymysql.err.OperationalError(1213, "Deadlock found"))
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("operation, arguments", CHANGING)
+def test_a_deadlock_runs_the_whole_operation_again(team, engine, monkeypatch, operation, arguments):
+    real = accounts._record
+    calls = []
+
+    def deadlocked_once(*args, **kwargs):
+        calls.append(kwargs["operation"])
+        if len(calls) == 1:
+            raise _deadlock()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(accounts, "_record", deadlocked_once)
+    result = _run(engine, operation, **{**_arguments(), **arguments})
+
+    assert result.changed and len(calls) == 2
+    # The first try left nothing behind: one record, one round of notices.
+    assert len(_records(team.url)) == 1
+    assert len(_notices(team.url)) == result.notices
 
 
 # -- reading ---------------------------------------------------------------------------
@@ -1034,23 +1105,41 @@ def test_a_login_holding_the_account_goes_first_and_its_session_is_then_revoked(
     assert _live_sessions(team.url, team.alice) == 0
 
 
+@pytest.fixture
+def paused_operation(monkeypatch):
+    """(held, go): an operation, holding every lock it takes, says `held` before its record and waits for `go`."""
+    held, go = threading.Event(), threading.Event()
+    real = accounts._record
+
+    def paused(*args, **kwargs):
+        held.set()
+        go.wait(30)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(accounts, "_record", paused)
+    yield held, go
+    go.set()
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize("operation, arguments", REVOKING)
 def test_an_operation_holding_the_account_goes_first_and_the_login_then_fails(
-    team, engine, no_retry, operation, arguments
+    team, engine, no_retry, paused_operation, operation, arguments
 ):
     earlier = _login()
+    held, go = paused_operation
+    command = _Background(lambda: _run(engine, operation, **_arguments(now=LATER, **arguments)))
+    command.start()
+    assert held.wait(30)
 
-    with engine.connect() as connection:
-        transaction = connection.begin()
-        result = operation(connection, **_arguments(now=LATER, **arguments))
-        login = _Background(lambda: _login(now=LATER))
-        login.start()
-        login.join(WAIT)
-        assert login.is_alive(), "the login should wait for the operation's lock on the account"
-        transaction.commit()
-    _finished(login)
+    login = _Background(lambda: _login(now=LATER))
+    login.start()
+    login.join(WAIT)
+    assert login.is_alive(), "the login should wait for the operation's lock on the account"
+    go.set()
+    _finished(command, login)
 
+    result = command.result
     assert result.sessions_revoked == 1
     assert login.result.outcome == sessions.FAILED
     assert sessions.current_session(earlier.token, LATER) is None
@@ -1086,19 +1175,21 @@ def test_another_supervisor_logging_in_first_does_not_deadlock_with_disabling_a_
 @pytest.mark.integration
 @pytest.mark.parametrize("operation, arguments", [*REVOKING, pytest.param(accounts.set_role, {"role": "supervisor"}, id="set_role")])
 def test_another_supervisor_logging_in_meanwhile_waits_for_the_operation_on_a_colleague(
-    team, engine, no_retry, operation, arguments
+    team, engine, no_retry, paused_operation, operation, arguments
 ):
     _session(team.url, team.tenant, team.alice)
+    held, go = paused_operation
+    command = _Background(lambda: _run(engine, operation, **_arguments(**arguments)))
+    command.start()
+    assert held.wait(30)
 
-    with engine.connect() as connection:
-        transaction = connection.begin()
-        result = operation(connection, **_arguments(**arguments))
-        login = _Background(lambda: _login(username="sue"))
-        login.start()
-        login.join(WAIT)
-        transaction.commit()
-    _finished(login)
+    login = _Background(lambda: _login(username="sue"))
+    login.start()
+    login.join(WAIT)
+    go.set()
+    _finished(command, login)
 
+    result = command.result
     assert result.changed
     assert login.result.outcome == sessions.LOGGED_IN
     assert sessions.current_session(login.result.token, NOW) == login.result.session

@@ -22,7 +22,9 @@ instance record has to say the same one (`app.tenancy.db`), or nothing is done.
 
 The `workbench-account` commands (CHAT-TASK-044, DESIGN_WORKBENCH.md section
 4.3) are the seven operations of `app.workbench.accounts`, each with --tenant,
---actor and --reason, the reason passed on as given.
+--actor and --reason, the reason passed on as given. Each operation opens and
+commits its own transaction, run again on a deadlock (CHAT-TASK-052), so they
+are given the engine.
 
 Credentials are never arguments, where the shell's history and the process
 list would keep them: they are read from standard input, without echo when it
@@ -784,24 +786,22 @@ def _account_create(engine: Engine, args: argparse.Namespace, inputs: dict[str, 
     # The lookup's transaction is over before the prompt: none is held open while the operator types.
     _before_the_password(engine, args, creating=True)
     password = read_new_password()
-    with engine.begin() as connection:
-        change = accounts.create_account(
-            connection,
-            **_account_common(args),
-            role=args.role,
-            password=password,
-            now=_now(),
-            platform_staff=args.platform_staff,
-            expires_in_days=args.expires_in_days,
-        )
+    change = accounts.create_account(
+        engine,
+        **_account_common(args),
+        role=args.role,
+        password=password,
+        now=_now(),
+        platform_staff=args.platform_staff,
+        expires_in_days=args.expires_in_days,
+    )
     return _account_reported(change, args, "created")
 
 
 def _account_reset_password(engine: Engine, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
     _before_the_password(engine, args, creating=False)
     password = read_new_password()
-    with engine.begin() as connection:
-        change = accounts.reset_password(connection, **_account_common(args), password=password, now=_now())
+    change = accounts.reset_password(engine, **_account_common(args), password=password, now=_now())
     return _account_reported(change, args, f"{PASSWORD} set")
 
 
@@ -813,13 +813,13 @@ def _account_write(
     values: Callable[[argparse.Namespace], dict[str, Any]],
     says: Callable[[argparse.Namespace], str],
 ) -> Command:
-    """A workbench-account command that is one operation, in one transaction, with no password."""
+    """A workbench-account command that is one operation, in the one transaction it opens, with no password."""
 
-    def run(connection: Connection, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
-        change = operation(connection, **_account_common(args), now=_now(), **values(args))
+    def run(engine: Engine, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
+        change = operation(engine, **_account_common(args), now=_now(), **values(args))
         return _account_reported(change, args, says(args))
 
-    return Command(WORKBENCH_ACCOUNT, name, help, arguments, run, operation=operation)
+    return Command(WORKBENCH_ACCOUNT, name, help, arguments, run, operation=operation, own_transactions=True)
 
 
 def _account_with(*more: Callable[[argparse.ArgumentParser], Any]) -> Callable[[argparse.ArgumentParser], None]:
@@ -1203,6 +1203,21 @@ def _fail(message: str) -> int:
     return FAILED
 
 
+# Why a workbench account's last supervisor is kept (R-9.5, DESIGN_WORKBENCH.md section 4.3).
+LAST_SUPERVISOR_HINT = (
+    "a tenant with a channel that assigns conversations keeps at least one enabled supervisor who is not "
+    "Acuven staff's, to answer its queues and reclaims; make another account a supervisor first, or switch "
+    f"assignment off on its channels; {NOTHING_WRITTEN}"
+)
+
+
+def _refusal(error: Exception) -> str:
+    """What a refusal says, and for a workbench account's last supervisor, why."""
+    if isinstance(error, accounts.AccountRefused) and error.kind == accounts.LAST_SUPERVISOR:
+        return f"{error}: {LAST_SUPERVISOR_HINT}"
+    return str(error)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     arguments = sys.argv[1:] if argv is None else list(argv)
@@ -1217,7 +1232,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return _execute(args.command, args)
     except (service.Refused, db.InstanceError, vault.VaultError, Failure) as error:
-        return _fail(str(error))
+        return _fail(_refusal(error))
     except KeyboardInterrupt:
         return _fail("interrupted; nothing was committed")
     except Exception as error:
