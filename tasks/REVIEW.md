@@ -258,3 +258,4 @@ python tasks/review/replay.py 9 1 --full   # 不截断
 | `pytest_docker.sh` | 两边共用的测试入口 |
 | `accepted-risks.md` | 已决事项白名单 |
 | `state.env` | 运行时状态，gitignore |
+| 项目名统一 PR #154 第 1 轮（2026-12-16） | Claude / Claude（Agent 子任务冷审） | 0 | **0** | **0** | 纯文档改名，通过；3 条不阻塞的备注（没提 Demo 库名也没改、`crm_os` 仓库也已改名、合并会触发部署），按原样保留 |
