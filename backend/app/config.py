@@ -253,6 +253,10 @@ class Settings(BaseSettings):
     # backend sees must be each visitor's own: lockouts are keyed on it
     # (section 4.4, W-17).
     workbench_enabled: bool = False
+    # The model that sorts a conversation asking for a person into one of the
+    # tenant's categories (CHAT-TASK-054, DESIGN_WORKBENCH.md 7.1 step 2, D-12):
+    # `workbench/classify.py`. Empty means the same model the bots answer with.
+    assignment_classify_model: str = ""
 
     # Guards everything under /console: the live tool feed, and from task 37.1
     # the audit log behind it. Empty means the console is closed rather than

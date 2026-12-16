@@ -1609,7 +1609,7 @@ tasks:
       用量照常经审计模块记进 model_usage 并发导演台的用量事件：表里没有功能名一列，也不为此改表，所以这一次的功能名 assignment_classify 写在 bot_id 列；token 与价钱的算法用 console/cost.py 现有的。
       记在当前这一轮审计之下；没有审计上下文时照现有做法不记，不影响判断。
       明确不碰：类别选单与定组的事务（CHAT-TASK-055）、回调与工具、现有机器人的回答与提示词、审计模块与表结构、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-042
     acceptance_criteria:
