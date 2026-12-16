@@ -1717,7 +1717,7 @@ tasks:
   - id: CHAT-TASK-059
     title: 页面内提醒：队列有人、超时收回、被收回三种
     purpose: 按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.4 第 10 节、5.10 节与第 14 节 W-10 的页面内提醒部分，新增 backend/app/workbench/notices.py： 写 workbench_notice 的函数，收调用方给的连接，在调用方的事务里写、不自己提交。三种：某个组的队列从空变成有对话时给该租户每位启用的主管（queue_waiting）； 每次超时收回给每位启用的主管（reply_timeout）与被收回的同事（reclaimed_from_you）。账号变动的 account_changed 已在 CHAT-TASK-043 写好，不动。 队列从空变成有对话的判断由调用方传入的结果决定，用 CHAT-TASK-053 与 CHAT-TASK-056 结果里已带的信息；本任务不改它们。 提醒不在线的留到下次登录，不删；WhatsApp 提醒与限流不在这里（W-10 的另一半，另登记）。 明确不碰：WhatsApp 发送、循环、接口、数据库结构与迁移、模型、部署配置。
-    status: ready
+    status: done
     depends_on:
     - CHAT-TASK-046
     - CHAT-TASK-056
