@@ -1694,7 +1694,7 @@ tasks:
   - id: CHAT-TASK-057
     title: 后台计时之二：上线与离开、账号到期、回复结果不明
     purpose: 按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.4 第 7.3 节计时表的后四行与第 14 节 W-09 的后半，新增 backend/app/workbench/presence.py：四个公开函数，各收当前时间，逐行开事务、加锁、重新核对条件后才做，重复调用不做第二次。 无操作：presence 为 online 且 idle_due_at 已到的账号改成离开；页面断开：presence 为 online 且 last_seen_at 加 70 秒已到的账号改成离开，不到 70 秒的不动； 账号到期：调 CHAT-TASK-052 的到期函数；回复结果不明：agent_outbound 为 pending 且记下已超过 60 秒的标成 unknown（D-28），不动对话记录。 明确不碰：循环本身、四种对话计时、提醒、接口、数据库结构与迁移、模型、部署配置。
-    status: ready
+    status: done
     depends_on:
     - CHAT-TASK-050
     - CHAT-TASK-052
