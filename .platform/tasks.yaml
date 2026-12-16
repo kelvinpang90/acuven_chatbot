@@ -1736,3 +1736,23 @@ tasks:
     - lint.check
     creates_branch: true
     creates_pull_request: true
+  - id: CHAT-TASK-060
+    title: 主管的 WhatsApp 模板提醒与五分钟限流
+    purpose: 按已批准设计 docs/product/DESIGN_WORKBENCH.md 第 10 节、D-15、D-16 与第 14 节 W-10 的 WhatsApp 部分，新增 backend/app/workbench/notices_whatsapp.py： 队列从空变成有对话时发模板 queue_reminder，每次超时收回时发模板 timeout_reminder，只发给登记了提醒号码的启用主管；模板参数只有组名。 用对话所在渠道的号码发；该渠道没有登记对应用途的模板或主管没有登记号码，就只记一行日志，不发。同一位主管 5 分钟内最多一条，被压掉的页面内提醒照样有。 发送失败不重试、不影响分配，只记日志。当前时间由调用方传入。 明确不碰：页面内提醒（CHAT-TASK-059）、后台循环、接口、模板登记的运营命令、数据库结构与迁移、模型、部署配置。
+    status: ready
+    depends_on:
+    - CHAT-TASK-059
+    acceptance_criteria:
+    - 两种模板只发给登记了号码的启用主管，参数只有组名，不含顾客号码、名字与消息内容；各有测试
+    - 同一位主管 5 分钟内第二条不发，满 5 分钟后可再发；没有模板或没有号码时只记日志；各有测试
+    - 发送失败不重试、不抛给调用方，分配不受影响；有测试
+    - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖
+    - allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+    - 测试由 PR 的必需 CI 检查 unit 执行并通过
+    allowed_change_paths:
+    - backend/app/workbench/notices_whatsapp.py
+    - backend/tests/test_workbench_notices_whatsapp.py
+    allowed_commands:
+    - lint.check
+    creates_branch: true
+    creates_pull_request: true
