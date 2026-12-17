@@ -175,6 +175,7 @@ def test_the_default_group_missing_names_the_tenant_only():
     error = inbound.DefaultGroupMissing(7)
     assert error.tenant_id == 7
     assert "tenant 7" in str(error) and "default group" in str(error)
+    assert "category" not in str(error)
 
 
 # -- a channel that does not assign ---------------------------------------------------------
