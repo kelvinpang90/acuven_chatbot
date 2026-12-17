@@ -7,7 +7,7 @@ its `migrate` input off. It exits non-zero, and the deploy stops before
 
 - the app's own startup checks, as the lifespan runs them (`app.main`): the
   instance, the database's instance record, the bots;
-- and, before the bots, where the migrations have taken the database. A
+- and, before the database's own two, where the migrations have taken it. A
   revision this image does not know is what `migrate` is turned off for: a
   rollback to a commit older than the schema. Its head is a database with
   nothing left to migrate. Any other revision of its own is a database the
@@ -25,7 +25,6 @@ import sqlalchemy as sa
 from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from alembic.script.revision import ResolutionError
 
 from app import instance, main
 from app.config import settings
@@ -58,9 +57,9 @@ def check_revision(url: str | None, script: ScriptDirectory) -> str:
             "this database has no migration revision recorded: the migrations have never run "
             "against it; run the deploy again with migrate on"
         )
-    try:
-        script.get_revision(current)
-    except ResolutionError:
+    # By membership: `get_revision` takes a prefix of a known one as that one,
+    # and reports one it lacks as a CommandError like any other.
+    if current not in {revision.revision for revision in script.walk_revisions()}:
         # Newer than this image: the rollback `migrate` off is for.
         return current
     heads = script.get_heads()
@@ -76,8 +75,10 @@ def check_revision(url: str | None, script: ScriptDirectory) -> str:
 def check(env: str) -> str:
     """The database's revision, if this image would start on it as it is; else the refusal."""
     instance.check(env, settings)
-    db.check_database(settings.mysql_url, env)
+    # The revision first: a database never migrated is told to migrate, not
+    # only that it has no instance record.
     revision = check_revision(settings.mysql_url, image_migrations())
+    db.check_database(settings.mysql_url, env)
     main.check_bots(env)
     return revision
 

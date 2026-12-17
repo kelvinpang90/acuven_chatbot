@@ -219,7 +219,7 @@ export BACKEND_IMAGE="$OLD_IMAGE"
 if output="$(bash deploy/check.sh 2>&1)"; then
   fail "check.sh exited 0 on a database the migrations have not reached"
 fi
-grep -m1 "the migrations have not reached" <<<"$output" | sed 's/^/  check| /' || fail "check.sh failed, but not for the reason staged: $(tail -8 <<<"$output")"
+grep -m1 "this image's migrations go on to" <<<"$output" | sed 's/^/  check| /' || fail "check.sh failed, but not for the reason staged: $(tail -8 <<<"$output")"
 [ "$(backend_id)" = "$serving" ] || fail "the backend container was replaced although the check refused"
 serves new || fail "the backend no longer reports commit new (answer: $(health))"
 leftover="$(docker ps -aq --filter label=com.docker.compose.project="$COMPOSE_PROJECT_NAME" --filter label=com.docker.compose.oneoff=True)"

@@ -1,10 +1,10 @@
 """The deploy's check before a switch without migrating (app/switch_check.py).
 
-What it decides from the database's migration revision is tested against a real
-MySQL (integration); how it reports, and that it runs the app's own startup
-checks, without one.
+What it decides from the database's migration revision is tested with the
+revision handed in, and again against a real MySQL (integration); how it
+reports, and that it runs the app's own startup checks, without one.
 """
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -25,6 +25,26 @@ def _set_revision(url, revision):
 def test_the_image_migrations_are_found_from_the_module():
     """As in the image, where alembic.ini sits beside the app package."""
     assert switch_check.image_migrations().get_heads() == [HEAD]
+
+
+def _decided(current):
+    """`check_revision` against the image's own migrations, the database saying `current`."""
+    context = MagicMock()
+    context.get_current_revision.return_value = current
+    with patch.object(db, "engine_from_url", MagicMock()), \
+            patch.object(switch_check.MigrationContext, "configure", return_value=context):
+        return switch_check.check_revision("mysql://unused", switch_check.image_migrations())
+
+
+@pytest.mark.parametrize("current", [HEAD, "9999_later"])
+def test_the_head_and_a_revision_newer_than_the_image_pass(current):
+    assert _decided(current) == current
+
+
+@pytest.mark.parametrize("current, refusal", [("0006", "have not reached"), ("0001", "have not reached"), (None, "never run")])
+def test_a_revision_behind_the_head_or_none_is_refused(current, refusal):
+    with pytest.raises(db.InstanceError, match=refusal):
+        _decided(current)
 
 
 @pytest.fixture
@@ -84,7 +104,7 @@ def test_the_startup_checks_run_in_the_lifespan_order():
             patch.object(main, "check_bots", lambda env: calls.append("bots")):
         assert switch_check.check("demo") == HEAD
 
-    assert calls == ["instance", "database", "revision", "bots"]
+    assert calls == ["instance", "revision", "database", "bots"]
 
 
 @pytest.mark.parametrize("error", [db.InstanceError("behind; migrate on"), main.BotsError("no demo tenant")])
