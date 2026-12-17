@@ -115,7 +115,7 @@ def test_enables_help_says_not_before_the_workbench_and_the_template(capsys, mon
 
     assert code == cli.OK
     assert _flat(cli.NOT_BEFORE_THE_WORKBENCH) in _flat(out)
-    assert "W-12, W-13" in _flat(out)
+    assert "(W-12,W-13)" in _flat(out)
     assert "channel-template add" in _flat(out)
     assert "switched on all the same" in _flat(out)
 
@@ -341,7 +341,7 @@ def world(migrated) -> dict:
 
     The first tenant hands over to the workbench, has a coexistence channel
     and a plain one, neither assigning, a settings row with no default group,
-    the sales group of 甲 (`jia`), the agent 乙 (`yi`) in no group, and 丁
+    the sales group of 甲 (`jia`), the agent 乙 (`yiyi`) in no group, and 丁
     (`ding`), the one supervisor. One tenant hands over to the CRM inbox, and
     one has no account at all.
     """
@@ -353,7 +353,8 @@ def world(migrated) -> dict:
     sales = _insert(url, "agent_group", group_row(tenant, "Sales"))
     _insert(url, "assignment_settings", settings_row(tenant))
     jia = _insert(url, "workbench_account", account_row(tenant, "jia"))
-    yi = _insert(url, "workbench_account", account_row(tenant, "yi"))
+    # A username is at least 3 characters, as the command checks it.
+    yi = _insert(url, "workbench_account", account_row(tenant, "yiyi"))
     ding = _insert(url, "workbench_account", account_row(tenant, "ding", role="supervisor"))
     _insert(url, "agent_group_member", member_row(sales, jia))
 
@@ -529,7 +530,7 @@ def test_a_disabled_accounts_conversation_in_an_empty_queue_is_told_to_the_super
     assert _queue_notices(url) == [(world["ding"], conversation, world["sales"])]
 
     # An account with no conversation in its hands: no one is told of a queue.
-    code, out, err = run(*_disable_argv("yi"))
+    code, out, err = run(*_disable_argv("yiyi"))
     assert (code, err) == (cli.OK, "")
     assert _queue_notices(url) == [(world["ding"], conversation, world["sales"])]
 
