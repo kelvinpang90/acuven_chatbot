@@ -27,6 +27,7 @@ from app.conversations import rules, store
 from app.main import create_app
 from app.services import crm_events, handover
 from app.services.user_store import user_store
+from app.tenancy import db as tenancy_db
 from app.tenancy import resolve
 from tests.test_conversation_store import channels  # noqa: F401
 
@@ -149,24 +150,68 @@ def test_the_loop_runs_on_after_a_round_fails_and_waits_5_seconds_between():
     calls = []
 
     def end_expired(now, limit):
-        calls.append(now)
+        calls.append("end_expired")
         outcome = next(outcomes)
         if isinstance(outcome, Exception):
             raise outcome
         return outcome
 
+    def run_round(*, now):
+        calls.append("workbench")
+        if calls.count("workbench") == 2:
+            raise RuntimeError("a bug in the workbench's part")
+
     slept = []
 
     def sleep(seconds):
+        calls.append("sleep")
         slept.append(seconds)
         if len(slept) == 3:
             raise Stop
 
-    with patch.object(store, "end_expired", side_effect=end_expired), pytest.raises(Stop):
+    with patch.object(store, "end_expired", side_effect=end_expired), \
+            patch.object(handover.workbench_loop, "run_round", side_effect=run_round), \
+            pytest.raises(Stop):
         handover.run_expiry_forever(sleep=sleep)
 
-    assert len(calls) == 3
+    # The lapsed takeovers first, then the workbench's part, then the sleep: each round, whatever failed.
+    assert calls == ["end_expired", "workbench", "sleep"] * 3
     assert slept == [5.0, 5.0, 5.0]
+
+
+# --- the workbench's part (CHAT-TASK-065) -----------------------------------------
+
+
+def test_the_workbench_part_is_given_now_in_local_time():
+    with patch.object(handover.workbench_loop, "run_round") as run_round:
+        before = datetime.now()
+        handover.workbench_round()
+        after = datetime.now()
+    ((), kwargs) = run_round.call_args
+    assert set(kwargs) == {"now"}
+    assert kwargs["now"].tzinfo is None
+    assert before <= kwargs["now"] <= after
+
+
+def test_the_workbench_part_failing_is_one_line_without_its_words(caplog):
+    failure = RuntimeError(f"conversation of {LAPSED} broke")
+    with patch.object(handover.workbench_loop, "run_round", side_effect=failure), \
+            caplog.at_level(logging.INFO, logger="app.services.handover"):
+        handover.workbench_round()
+    [(level, message)] = _lines(caplog)
+    assert level == logging.ERROR
+    assert "RuntimeError" in message and LAPSED not in message
+
+
+def test_without_a_database_the_workbench_part_does_nothing_and_raises_nothing(caplog):
+    # Whatever engine a test before built for its own MYSQL_URL is not this one's.
+    tenancy_db.drop_runtime_engine()
+    with patch.object(settings, "mysql_url", ""), \
+            patch.object(handover.workbench_loop.timers, "group_due") as group_due, \
+            caplog.at_level(logging.INFO, logger="app.workbench.loop"):
+        handover.workbench_round()
+    group_due.assert_not_called()
+    assert [record.levelno for record in caplog.records if record.name == "app.workbench.loop"] == [logging.ERROR]
 
 
 # --- the thread -----------------------------------------------------------------

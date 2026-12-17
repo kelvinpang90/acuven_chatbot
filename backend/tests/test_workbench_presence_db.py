@@ -328,6 +328,8 @@ def test_an_account_past_its_expiry_is_disabled_by_expire_account_once(world, en
     assert calls == [(world.wu, NOW)]
     assert (swept.timer, swept.found, swept.done, swept.failed) == (presence.ACCOUNT_EXPIRY, 1, (world.wu,), ())
     assert swept.expired == (accounts.AccountChange(world.wu, True, 1, 0, (conversation,)),)
+    # With the tenant, for the loop's notices (CHAT-TASK-065).
+    assert swept.taken_back == (presence.TakenBack(world.tenant, world.wu, (conversation,)),)
     wu = _account(world, world.wu)
     assert (wu["disabled_at"], wu["presence"]) == (NOW, "away")
     [revoked] = _rows(world.url, "SELECT revoked_at FROM workbench_session WHERE id = %s", (session,))
@@ -348,7 +350,7 @@ def test_an_account_past_its_expiry_is_disabled_by_expire_account_once(world, en
 
     settled = _everything(world.url)
     again = presence.expire_accounts(engine, now=NOW)
-    assert (again.found, again.done, again.expired) == (0, (), ())
+    assert (again.found, again.done, again.expired, again.taken_back) == (0, (), (), ())
     assert calls == [(world.wu, NOW)]
     assert _everything(world.url) == settled
 

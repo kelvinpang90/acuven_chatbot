@@ -14,7 +14,9 @@ W-09. Four functions for the loop to call, each with the moment of its pass:
 - `expire_accounts`: `expires_at` not after the moment and not disabled
   (7.3 账号到期) -- CHAT-TASK-052's `accounts.expire_account`, and nothing
   else: it locks, checks again, disables, revokes the sessions and takes the
-  conversations back (6.3 账号停用或到期) in a transaction of its own.
+  conversations back (6.3 账号停用或到期) in a transaction of its own. The
+  result names the conversations taken back with the account's tenant
+  (`TakenBack`), for the loop to tell the supervisors of a queue.
 - `mark_replies_unknown`: `agent_outbound` rows `pending` and kept more than
   60 seconds before the moment (7.3 回复结果不明) -- `unknown` (D-28). Sending
   times out after 10 seconds, so one being sent is never reached; one kept
@@ -163,6 +165,14 @@ def _cut_off(reply: Mapping[str, Any], now: datetime) -> bool:
 # -- the results ------------------------------------------------------------------------------
 
 
+class TakenBack(NamedTuple):
+    """The conversations an account past its expiry had taken back, and whose: for the notices (CHAT-TASK-065)."""
+
+    tenant_id: int
+    account_id: int
+    conversation_ids: tuple[int, ...]
+
+
 @dataclass(frozen=True)
 class Swept:
     """What one call came to.
@@ -172,7 +182,8 @@ class Swept:
     or for `REPLY_OUTCOME` the replies'; `failed`: those that raised, and
     were left as they were. `expired`: `expire_accounts`'s, what
     `accounts.expire_account` did for each in `done`, the conversations it
-    took back among it.
+    took back among it. `taken_back`: `expire_accounts`'s too, the same
+    conversations with the account's tenant, one for each in `done`.
     """
 
     timer: str
@@ -180,6 +191,7 @@ class Swept:
     done: tuple[int, ...] = ()
     failed: tuple[int, ...] = ()
     expired: tuple[accounts.AccountChange, ...] = ()
+    taken_back: tuple[TakenBack, ...] = ()
 
 
 # -- in the database --------------------------------------------------------------------------
@@ -291,6 +303,7 @@ def expire_accounts(engine: Engine, *, now: datetime, limit: int = BATCH) -> Swe
         done=tuple(account.id for account, _ in done),
         failed=tuple(failed),
         expired=tuple(change for _, change in done),
+        taken_back=tuple(TakenBack(account.tenant_id, account.id, change.reclaimed) for account, change in done),
     )
 
 
