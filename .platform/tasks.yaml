@@ -2405,7 +2405,7 @@ tasks:
     purpose: >-
       按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.5 第 8 节「没开分配的工作台渠道」、D-23 与第 14 节 W-13 的一部分，扩 backend/app/workbench/operations.py 的 claim 与 handback：渠道没开分配、租户没有分配设置行，或正在进行的是开关打开之前就开始的一轮（operations.unassigned_round）时，不再回 NOT_ASSIGNING，而是照 R-4.5 做，本租户启用且没到期的任何账号都能做。
       认领用 conversations/rules.py 的 act：没有一轮在进行时开始一轮（由谁引起记 workbench，轮次加一），在进行的只续期、状态成为 human。交还用同一模块的 end，包括被 #hold 挂起的；状态已是 ai 的回现有的 NO_ROUND。空闲时长用 settings.handover_idle_seconds，与 replies.py 同一段规矩一致。只写对话行的上半与 updated_at（只往后推），下半各列、last_message_at 都不碰，不写 assignment_event，结果里不告诉顾客、没有腾出名额的同事。
-      全在一个事务里判断与写入，不分两次：照开了分配的做之后再走另一条路，中间会夹进别人的分配。取锁的次序与「先用普通读看开关、锁住后看到不一样就整个重来」照 replies.py 已有的 _hold 与 _run；这一段可以挪到 operations.py 给两边共用，replies.py 的行为不变。开着分配、但一轮已过期还没结束的，仍走现有规则。没开分配的渠道上竟有 round_origin 不为空的行（关掉分配时会清掉，正常不会有），照旧回 NOT_ASSIGNING，什么都不改；last_agent_id 有没有值不影响。
+      全在一个事务里判断与写入，不分两次：照开了分配的做之后再走另一条路，中间会夹进别人的分配。取锁的次序与「先用普通读看开关、锁住后看到不一样就整个重来」照 replies.py 已有的 _hold 与 _run；这一段可以挪到 operations.py 给两边共用，replies.py 的行为（含它抛的 ReplyUnavailable）不变；claim 与 handback 的库错误照 operations.py 现状原样抛出，开关反复变、重来满次数的抛一个 RuntimeError，不含顾客标识。开着分配、但一轮已过期还没结束的，仍走现有规则。没开分配的渠道上竟有 round_origin 不为空的行（关掉分配时会清掉，正常不会有），照旧回 NOT_ASSIGNING，什么都不改；last_agent_id 有没有值不影响。
       transfer、assign、transfer_to_group 在这些情况下照旧回 NOT_ASSIGNING。模块说明里「由现有的接手服务做」那两句随之改；rounds.py 里同样的一句只改注释。
       不通知导演台与 CRM：接手方式是工作台的渠道不推给 CRM，050 的回复在这种渠道上也不通知。
       明确不碰：开了分配时的任何行为、回复的规则、接手服务 services/handover.py、接口、数据库结构与迁移、模型、部署配置。
@@ -2440,7 +2440,7 @@ tasks:
     purpose: >-
       按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.5 第 8 节「可用的模板」「先看幂等键」「24 小时窗口」、D-29、D-30 与第 14 节 W-13 的一部分，做两件事，不发消息、不做接口。
       一、扩 backend/app/workbench/replies.py 的 record：可以不给正文，改给一个准备函数。它收同一个事务的连接与锁住的对话行，回答一个拒绝的原因，或要发的内容：正文，另可带发送时要用的东西（模板的名字、语言、整理过的参数），record 把它原样放进结果交给调用方，不显示在 repr 里，不存库；只在这条真的要发时调用一次（新的键、failed 的重发；死锁后整个重来时再调一次）。键已经是 sent、pending、unknown 或被别人用了的，照旧先答，不调用它。次序是：先看键，再核对操作的人与归属（不是名下的人照旧回 not_holder），再调用准备函数，都过了才认领、记下。它拒绝时整个事务回滚：不认领、不开始一轮、没有留下 pending，原来 failed 的那一行连正文、时刻都不变；结果照现有的拒绝带上当前归谁，原因原样给出。先插入待发的行时正文还不知道的，正文先留空，同一个事务里补上。给正文的旧用法行为不变；两样都给或都不给是 ValueError。
-      二、新增 backend/app/workbench/outgoing.py，给出两个准备函数用的核对与正文。共同的：对话所在渠道与它的租户都要启用中，不是的回 channel_not_active。文本回复：锁住的行上 last_customer_message_at 加 24 小时，为空、或现在到了或过了那一刻的，回 window_closed；时长用 views.WINDOW。模板：按编号用共享锁读，须是这个渠道的、用途是 agent_reply、启用中的，否则回 template_not_available，不分是哪一条；参数个数对不上，某个参数去掉首尾空白后是空的、含换行或制表符或连续四个以上空格、超过 1024 个字符，或填好的正文超过 4096 个字符的，回 template_params_invalid；不看窗口。
+      二、新增 backend/app/workbench/outgoing.py，给出两个准备函数用的核对与正文。共同的：对话所在渠道要启用中、租户不是已关闭（closed），否则回 channel_not_active；两者的 status 都用共享锁读（这两行 record 已经共享锁住，再读一次不改锁的次序），不用普通读，免得读到事务开头的旧值；租户被暂停（suspended）时同事照样能回（4.2、D-21）。文本回复：锁住的行上 last_customer_message_at 加 24 小时，为空、或现在到了或过了那一刻的，回 window_closed；时长用 views.WINDOW。模板：按编号用共享锁读，须是这个渠道的、用途是 agent_reply、启用中的，否则回 template_not_available，不分是哪一条；参数个数对不上，某个参数去掉首尾空白后是空的、含换行或制表符或连续四个以上空格、超过 1024 个字符，或填好的正文超过 4096 个字符的，回 template_params_invalid；不看窗口。
       填正文：一次填完，参数里写着的占位符样子的字不再填；同一个占位符出现几次都填；参数用去掉首尾空白之后的，发给 Meta 的与填进正文的是同一份。占位符照 templates.py 的规矩认。
       核对用的时刻由调用方给，只按锁住的行判断，不用调用方先前读到的。参数、正文、顾客标识不进报错、日志与结果的 repr。
       明确不碰：发消息、report、认领的规则、模板的登记与停用、接口、数据库结构与迁移、模型、部署配置。
@@ -2473,13 +2473,13 @@ tasks:
     title: 同事回复与发模板：记下、发给顾客、记下结果
     purpose: >-
       按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.5 第 6.3 节回复两步、D-18、D-28 至 D-30、7.4 末的自己发出的消息与第 14 节 W-13 的一部分，新增 backend/app/workbench/sending.py：回复文本、发模板两个公开函数，收看的人（views.Viewer）、对话编号、幂等键、文本或模板编号与各参数、当前时间，不做接口。
-      先用 views 的可见条件读这段对话，看不到与不存在同一种结果；为此在 views.py 加一个公开的 one：给一段对话的摘要，看不到给空。然后 CHAT-TASK-080 的 record 加准备函数、发送、report 三步在一次同步调用里做完，发送时不开着事务。record 拒绝或说已经发过的，原样回答、不发。report 照 record 给的时刻与归属带回去。
-      文本照同事打的发，只去掉首尾空白，不做 whatsapp.py 给机器人的话用的写法转换：failed 的重发是把记下的正文再交回来，转换做两遍会弄坏等宽的写法。消息仍用 whatsapp.build_text_message 构造，再把其中的正文换成这一份；记下的正文就是发出去的那一份。超过 whatsapp.MAX_TEXT_BODY_CHARS 的回 text_too_long，什么都不记，不截断。模板用 whatsapp.build_template_message，参数与正文用 CHAT-TASK-080 的。收件人是对话行上的顾客标识。
+      先用 views 的可见条件读这段对话，看不到与不存在同一种结果；为此在 views.py 加一个公开的 one：给一段对话的摘要，看不到给空。然后 CHAT-TASK-080 的 record 加准备函数、发送、report 三步在一次同步调用里做完，发送时不开着事务。record 拒绝或说已经发过的，原样回答、不发。report 照 record 给的时刻与归属带回去，它的当前时间在发送之后重新读一次（照 telling.py 的 _now），免得排到发送途中顾客来的消息前面。读对话与 record 时库出错的，照原来的 views.ViewsUnavailable、replies.ReplyUnavailable 抛出，这时什么都没发。
+      文本照同事打的发，只去掉首尾空白，不做 whatsapp.py 给机器人的话用的写法转换：failed 的重发是把记下的正文再交回来，转换做两遍会弄坏等宽的写法。消息仍用 whatsapp.build_text_message 构造，再把其中的正文换成这一份；记下的正文就是发出去的那一份。超过 whatsapp.MAX_TEXT_BODY_CHARS 的回 text_too_long，去掉首尾空白后是空的回 text_empty，都在 record 之前判断，什么都不记，不截断。模板用 whatsapp.build_template_message，参数与正文用 CHAT-TASK-080 的。收件人是对话行上的顾客标识。
       用 resolve.channel_by_id 取渠道，在 resolve.serving 里用 whatsapp.send_raw 把渠道也传进去，共存号的自回音防护由它登记。结果分三种，照 services/crm_send.py 的先例：Meta 回 4xx、没有渠道可发（ChannelUnavailable）、消息构造不出来，是拒绝，记 failed；Meta 回 5xx、超时、连接出错、答了成功却没有消息编号、其余任何意外，是没有答复，记 unknown；有消息编号才是 sent。一条都不重发。取渠道与构造消息都在 record 之后做（先看键，已经发过的不能因为取不到渠道而说成没发），取不到渠道或构造不出来也经 report 记 failed。
       report 出错时，不论 Meta 收下了还是拒绝了，都回答 unknown，记一行日志：那一行还是 pending，后台循环 60 秒后标 unknown（D-28），页面看到的前后一致。
-      审计用的对话编号与机器人取自顾客记录（user_store，在 resolve.serving 里读），没有记录时照 crm_send 新建一份、照 audit.begin_for 的做法补编号；新建的或补了编号的在发送之前先存一次，免得发完重新读时又得到另一个编号。发成功之后重新读一次记录，把这句话以机器人那一方写进历史并存回，AI 接回时知道同事说过什么；这一步与顾客同时来信可能互相盖掉一句，与现状一样，有意接受。读不到或写不了记录都不影响发送与结果，只记一行日志，这时审计的编号新生成一个。
+      审计用的对话编号与机器人取自顾客记录（user_store，在 resolve.serving 里读），没有记录时照 crm_send 新建一份、照 audit.begin_for 的做法补编号；新建的或补了编号的在发送之前先存一次，免得发完重新读时又得到另一个编号。发成功之后重新读一次记录，把这句话以机器人那一方写进历史并存回，AI 接回时知道同事说过什么；Meta 收下了而 report 出错的也写，因为顾客确实收到了。这一步与顾客同时来信可能互相盖掉一句，与现状一样，有意接受。读不到或写不了记录都不影响发送与结果，只记一行日志，这时审计的编号新生成一个。
       不重复写对话记录（report 已经写了）、不写工具记录、不推 CRM 事件、不发导演台事件、不动接手状态。日志只写对话、渠道、回复的编号与错误类型、状态码，不写顾客标识、正文、参数、幂等键与 Meta 的原话。
-      结果给：拒绝的原因或 sent、failed、unknown 之一，回复的编号，认领了没有。
+      结果给：拒绝的原因或 sent、failed、unknown 之一，回复的编号，认领了没有，还有做完之后这段对话的摘要（views.one 重新读，拒绝的也带，供接口回答当前归谁）；这一次读不出来的，摘要为空、记一行日志，不改变结果。
       明确不碰：record 与 report 的规则、接口、算一次操作、whatsapp.py、resolve.py、数据库结构与迁移、模型、部署配置。
     status: ready
     depends_on:
@@ -2510,8 +2510,8 @@ tasks:
     purpose: >-
       按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.5 第 6.3 节、第 10 节、第 11 节、D-26 与第 14 节 W-13 的一部分，新增 backend/app/workbench/actions.py：认领、转给同事、转给组、主管指定、交还五个公开函数，收看的人（views.Viewer）、对话编号、对方或组的编号、当前时间，不做接口。
       每个先用 views.one 核对看得到，看不到与不存在同一种结果；再调用 operations.py 对应的函数。没做成的原样给出原因。做成的，在返回之前用 followup.notify 写页面内提醒：只有这次操作让这段对话进了队列的才算（做完后 queued_at 不为空、且与做之前不同），别的不写。
-      慢的两件事不在返回之前做，而是放进结果里，由另一个公开函数 finish 在应答之后做：先按 operations 给的 tell 用 telling.tell 告诉顾客（assigned 或 queued 那一句，none 不发），再用 followup.remind 发主管的 WhatsApp 提醒。finish 不抛任何异常，一件出错不影响另一件，各记一行日志，只含对话编号与错误类型。进程在应答之后、finish 做完之前停了的，顾客少收一句、主管少一条 WhatsApp，页面内提醒还在，有意接受。
-      结果带做完之后这段对话的摘要（views.one 重新读；没做成的也带，供接口回答当前归谁）；这一次读不出来的，摘要为空、记一行日志，不把已经做成的说成没做成。库在操作本身出错的，抛 views.ViewsUnavailable 一类的固定错误，不含 MySQL 的原话。
+      慢的两件事不在返回之前做，而是放进结果里，由另一个公开函数 finish 在应答之后做：先按 operations 给的 tell 用 telling.tell 告诉顾客（operations.TELL_ASSIGNED 或 TELL_QUEUED 那一句，TELL_NOTHING 不发），再用 followup.remind 发主管的 WhatsApp 提醒。finish 不抛任何异常，一件出错不影响另一件，各记一行日志，只含对话编号与错误类型。进程在应答之后、finish 做完之前停了的，顾客少收一句、主管少一条 WhatsApp，页面内提醒还在，有意接受。
+      结果带做完之后这段对话的摘要（views.one 重新读；没做成的也带，供接口回答当前归谁）；这一次读不出来的，摘要为空、记一行日志，不把已经做成的说成没做成。库在操作本身出错的，以及 operations 因开关反复变而抛的 RuntimeError，都换成 views.ViewsUnavailable 一类的固定错误，不含 MySQL 的原话。
       明确不碰：各操作的规则与锁、话术、提醒的判断与发送、接口、算一次操作、数据库结构与迁移、模型、部署配置。
     status: ready
     depends_on:
@@ -2542,9 +2542,9 @@ tasks:
       按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.5 第 8 节、7.3 末条与第 14 节 W-13 的接口部分，新增 backend/app/routers/workbench_actions.py，在 backend/app/main.py 里与其余工作台接口一样只在 WORKBENCH_ENABLED 打开时挂上，两个实例一样。规则都在 CHAT-TASK-081、082，这里只做接口。
       路径都是 /api/workbench/conversations/{id}/ 下的 POST：reply、template、claim、transfer、assign、handback。
       共同的规则照 CHAT-TASK-078 已有的写法与依赖：会话、临时密码、防跨站头、no-store、库出错 503、写坏的 422 invalid_request、媒体类型 415、路径编号写坏与看不到的对话 404 not_found。要共用的私有函数可以在 workbench_desk.py、workbench.py 里改成公开的名字，行为不变。
-      请求体是 JSON 对象。reply：text 与 key；template：template_id、params（文本的数组，最多 10 个）、key；transfer：account_id 与 group_id 恰好给一个；assign：account_id；claim、handback 不读请求体，也不要求媒体类型。编号是 JSON 的正整数，布尔值不算。key 是 1 到 64 个 ASCII 字母、数字、连字符、下划线。text 去掉首尾空白后不能是空的；text 与参数里有不成对的代理字符、编不成 UTF-8 的算写坏。这两个带正文的请求体上限 64 KiB（非 ASCII 字按转义写最长时 4096 个字放得下），其余照旧 4096 字节；在 workbench.py 加一个按上限读 JSON 对象的公开函数，json_fields 改用它，行为不变。
+      请求体是 JSON 对象。reply：text 与 key；template：template_id、params（文本的数组，最多 10 个）、key；transfer：account_id 与 group_id 恰好给一个；assign：account_id；claim、handback 不读请求体，也不要求媒体类型。编号是 JSON 的正整数，布尔值不算。key 是 1 到 64 个 ASCII 小写字母、数字、连字符、下划线；不收大写，因为表上比较这一列时不分大小写，只差大小写的两个键会被当成同一个。text 去掉首尾空白后不能是空的；text 与参数里有不成对的代理字符、编不成 UTF-8 的算写坏。这两个带正文的请求体上限 64 KiB（非 ASCII 字按转义写最长时 4096 个字放得下），其余照旧 4096 字节；在 workbench.py 加一个按上限读 JSON 对象的公开函数，json_fields 改用它，行为不变。
       做成的回 200。reply 与 template：status 是 sent、failed、unknown 之一，reply_id，claimed，summary；没送出去也是 200，页面看 status，免得 5xx 被中间的代理换掉。其余四个：summary。summary 是做完之后的摘要，字段照 078，读不出来时为空。
-      没做成的回 detail 加 summary（当前归谁在它的 assignee 里）：看不到的对话 404 not_found，不带 summary；操作的人已停用或到期 401 not_authenticated；不是主管调用 assign 403 supervisor_only，先于别的判断；转给的同事或组不存在、是别的租户的、组已删除，404 target_not_found 或 group_not_found；text_too_long 回 422；其余一律 409，detail 用规则给的原因原文（not_holder、already_assigned、not_assigning、no_round、already_in_group、target_is_assignee、target_disabled、target_expired、key_taken、reply_pending、reply_unknown、window_closed、template_not_available、template_params_invalid、channel_not_active 等）。每个原因对应的状态码写成一张表，有原因没列进去的算 409。
+      没做成的回 detail 加 summary（当前归谁在它的 assignee 里）：看不到的对话 404 not_found，不带 summary；操作的人不存在、已停用或到期（actor_not_found、actor_disabled、actor_expired）401 not_authenticated；不是主管调用 assign 403 supervisor_only，在看对话之前就判断，所以看不到的对话也是 403；转给的同事或组不存在、是别的租户的、组已删除，404 target_not_found 或 group_not_found；text_too_long、text_empty 回 422；其余一律 409，detail 用规则给的原因原文（not_holder、already_assigned、not_assigning、no_round、already_in_group、target_is_assignee、target_disabled、target_expired、key_taken、reply_pending、reply_unknown、window_closed、template_not_available、template_params_invalid、channel_not_active 等）。每个原因对应的状态码写成一张表，有原因没列进去的算 409。
       一次回复的记下、发送、记结果在同一次线程池调用里，页面中途断开也做完。认领、转、指定、交还的 finish 在应答发出之后做，不占事件循环。
       算操作的：六个接口做成之后才算；reply 与 template 的 sent、failed、unknown 都算，同一个键已经发过的也算；没做成的不算。
       每个接口的字段与状态码写在模块说明里，供前端（W-18、W-19）照用。
@@ -2576,31 +2576,25 @@ tasks:
     creates_branch: true
     creates_pull_request: true
   - id: CHAT-TASK-084
-    title: 主管的分配设置、组与成员（规则与改动记录）
+    title: 主管的分配设置（规则与改动记录）
     purpose: >-
-      按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.5 第 5.4、5.5 节、D-8、D-14、D-16、6.3 的删除组、7.2 末段、第 8 节与第 14 节 W-14 的一部分，新增 backend/app/workbench/manage.py，供接口调用，不做接口。
-      读（同事与主管都可）：设置（基础分法、默认组的编号与名字、四个数）；没删除的各组（编号、名字、是不是默认组、成员），按编号排，成员给编号、用户名、是否还启用，按用户名排。
-      改（只主管）：改设置、建组、改组名、删除组、整个换成员名单。每个一个事务，经 operations.transaction 做，锁的次序照 CHAT-TASK-049：先排他锁住租户的设置行，再共享锁租户行，再碰别的行；不排他锁租户行。锁住之后用共享锁重新读操作的人，已不是启用、没到期的主管就回 supervisor_only，什么都不改；删除组要先调用 bulk.delete_group（它要求在事务里最先做），核不过时整个回滚。
-      改设置：六项都要给。分法是 round_robin 或 least_busy；选单等待 30～600 秒、无操作离开 300～7200 秒、超时收回 60～3600 秒、上限 1～50 段（D-14）。默认组须是本租户没删除的组；只有现在就是空的时候才可以给空，不能从有改成空。已在计时的不变（到期时刻早已存在行上）。
-      组名去掉首尾空白后 1～64 个字符，不含控制字符（Unicode 类别 Cc，含换行、制表符），不含连续四个或更多的空格（它要当提醒模板的参数，Meta 会拒绝）；与本租户没删除的别的组不重名，两边都去掉首尾空白再 casefold 之后比，在锁内读出来用 Python 比，不靠 MySQL 的排序规则。只有一个组、改成与自己原来一样的名字都不算重名。
-      换成员：给全部成员的账号编号，最多 200 个，重复的算一个；都须是本租户的账号，这次新加进来的还须启用、没到期，否则回 member_not_found。移出的人手上的对话不动（R-9.7）。
-      每次真的改了才写，并写一条 config_change：操作人是 workbench: 加用户名，动作与对象照 switch.py 的写法（assignment_settings.update、agent_group.create、agent_group.rename、agent_group.set_members、agent_group.delete），changes 是改了的各项的 from 与 to；没有「原因」一项，主管在页面上不填。没有改动的算成功，什么都不写。
-      提交之后：上限调高、有人被加进组、删除了组的，用 assignment.fill_openings 把队列分一遍，出错只记一行日志，由后台兜底。删除组的结果 queued_moved 大于 0 且 default_queue_was_empty 为真，才在分过队列之后用 followup.notify 的 default_group_id 写提醒（组里没有对话时后者不查库就是真），要发的 WhatsApp 提醒放进结果，由调用方在应答之后用 followup.remind 发。
-      不引用 app.tenancy.service：它的调用方名单由测试守着，这里用不到。库出错抛 views.ViewsUnavailable 一类的固定错误。模块不读时钟。
-      明确不碰：类别（CHAT-TASK-085）、接口、开关分配、选人与计时的规则、bulk.py、数据库结构与迁移、模型、部署配置。
+      按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.5 第 5.4 节、D-8、D-14、7.2 末段、第 8 节与第 14 节 W-14 的一部分，新增 backend/app/workbench/manage.py，供接口调用，不做接口；组、成员（CHAT-TASK-090）与类别（CHAT-TASK-085）也用它这里的共用部分。
+      读（同事与主管都可）：基础分法、默认组（编号与名字，可以没有）、四个数。
+      共用部分，给三条任务的每个改动用：每个改动一个事务，经 operations.transaction 做，锁的次序照 CHAT-TASK-049：先排他锁住租户的设置行，再共享锁租户行，再碰别的行；不排他锁租户行。锁住之后用共享锁重新读操作的人，已不是启用、没到期的主管就拒绝，原因 supervisor_only，整个回滚。拒绝用一个带固定原因的结果回答，不抛异常，原因的名字写成常量。库出错抛 views.ViewsUnavailable 一类的固定错误。每次真的改了才写，并写一条 config_change：操作人是 workbench: 加用户名，target_type 是表名、target_id 是那一行的编号，changes 是改了的各项的 from 与 to；没有「原因」一项，主管在页面上不填。没有改动的算成功，什么都不写。
+      改设置（只主管）：六项都要给。分法是 round_robin 或 least_busy；选单等待 30～600 秒、无操作离开 300～7200 秒、超时收回 60～3600 秒、上限 1～50 段（D-14）；不在范围的原因是 invalid_settings。默认组须是本租户没删除的组，否则 group_not_found；只有现在就是空的时候才可以给空，从有改成空是 default_group_required。已在计时的不变（到期时刻早已存在行上）。改了就写 updated_at；改动记录的动作是 assignment_settings.update，target_id 是租户的编号（这张表的主键）。
+      提交之后：上限调高了的，用 assignment.fill_openings 把队列分一遍，出错只记一行日志，由后台兜底。
+      不引用 app.tenancy.service：它的调用方名单由测试守着，这里用不到。当前时间由调用方给，模块不读时钟。
+      明确不碰：组、成员、类别、接口、开关分配、选人与计时的规则、数据库结构与迁移、模型、部署配置。
     status: ready
     depends_on:
-      - CHAT-TASK-053
-      - CHAT-TASK-061
       - CHAT-TASK-071
       - CHAT-TASK-077
     acceptance_criteria:
-      - 每个数的上下限与各差一、分法、默认组是别的租户的或已删除的、从有改成空、现在就空时给空，各有测试；改了的逐项记进 config_change，没改的不写；有 integration 测试
-      - 建组与改名的重名（含大小写不同）、已删除的同名组不算、写坏的名字；两位主管同时建同名组只成一个；有 integration 测试
-      - 换成员的加、减、不变、别的租户的账号、停用的新人与停用的老成员；移出的人手上的对话不变；有 integration 测试
-      - 删除组：默认组与有类别指着的被拒且什么都不改；对话并入默认组；默认组队列从空变有才提醒主管，组里没有对话、默认组本来就有人排队的不提醒；有 integration 测试
-      - 上限调高、加成员之后排队的对话分给了人；分队列出错时改动照样成功；有 integration 测试
-      - 同事、操作途中刚被停用或改成同事的主管都被拒，什么都不改，config_change 没有新行；有 integration 测试；模块里对 config_change 只有插入
+      - 每个数的上下限与各差一、分法写坏，各有测试
+      - 默认组是别的租户的、已删除的、从有改成空、现在就空时给空，各有 integration 测试
+      - 改了的逐项记进 config_change，操作人与对象照上面；没改的不写、updated_at 不变；有 integration 测试；模块里对 config_change 只有插入
+      - 上限调高之后排队的对话分给了人，调低或没动的不另分；分队列出错时改动照样成功；已在计时的到期时刻不变；有 integration 测试
+      - 同事、操作途中刚被停用或改成同事的主管都被拒，什么都不改；两位主管同时改不死锁、后一位的改动记录以前一位改后的为准；有 integration 测试
       - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
       - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration
     allowed_change_paths:
@@ -2611,18 +2605,55 @@ tasks:
       - lint.check
     creates_branch: true
     creates_pull_request: true
+  - id: CHAT-TASK-090
+    title: 主管的组与成员（规则与改动记录）
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.5 第 5.5 节、D-16、6.3 的删除组、7.2 末段、第 8 节、第 10 节与第 14 节 W-14 的一部分，新增 backend/app/workbench/groups.py，供接口调用，不做接口。主管身份的核对、锁的次序、config_change 的写法、拒绝与库出错的做法都用 CHAT-TASK-084 在 manage.py 里的共用部分，不另写一套。
+      读（同事与主管都可）：没删除的各组，编号、名字、是不是默认组、成员，按编号排；成员给编号、用户名、是否启用（没停用且按调用方给的时刻没到期），按用户名排。
+      改（只主管）：建组、改组名、删除组、整个换成员名单。组不存在、是别的租户的、已删除，原因 group_not_found。删除组要先调用 bulk.delete_group（它要求在事务里最先做，锁自己拿），之后再核对主管身份，核不过时整个回滚；它的拒绝原因原样给出。
+      组名去掉首尾空白后 1～64 个字符，不含控制字符（Unicode 类别 Cc，含换行、制表符），不含连续四个或更多的空格（它要当提醒模板的参数，Meta 会拒绝），写坏的是 invalid_name；与本租户没删除的别的组不重名，重名是 name_taken，两边都去掉首尾空白再 casefold 之后比，在锁内读出来用 Python 比，不靠 MySQL 的排序规则。
+      换成员：给全部成员的账号编号，最多 200 个，重复的算一个；都须是本租户的账号，这次新加进来的还须启用、没到期，否则回 member_not_found。移出的人手上的对话不动（R-9.7）。
+      改动记录的动作是 agent_group.create、agent_group.rename、agent_group.set_members、agent_group.delete；建与改名记 name，成员记 account_ids 的前后两份编号（从小到大），删除记 deleted_at，另记并入默认组的对话有几段。
+      提交之后：有人被加进组、删除了组的，用 assignment.fill_openings 把队列分一遍，出错只记一行日志，由后台兜底。删除组的结果 queued_moved 大于 0 且 default_queue_was_empty 为真，才在分过队列之后用 followup.notify 的 default_group_id 写提醒（组里没有对话时后者不查库就是真），要发的 WhatsApp 提醒放进结果，由调用方在应答之后用 followup.remind 发。
+      不引用 app.tenancy.service；当前时间由调用方给，模块不读时钟。
+      明确不碰：设置与类别的规则、接口、bulk.py、选人与计时的规则、数据库结构与迁移、模型、部署配置。
+    status: ready
+    depends_on:
+      - CHAT-TASK-053
+      - CHAT-TASK-061
+      - CHAT-TASK-084
+    acceptance_criteria:
+      - 名字的长度、控制字符、连续三个与四个空格、重名（含大小写不同）、已删除的同名组不算、改成与自己只差大小写的，各有测试
+      - 两位主管同时建同名组只成一个；有 integration 测试
+      - 换成员的加、减、不变、重复、别的租户的账号、停用的新人与停用的老成员；移出的人手上的对话不变；有 integration 测试
+      - 删除组：默认组与有类别指着的被拒且什么都不改；对话并入默认组；默认组队列从空变有才提醒主管，组里没有对话、默认组本来就有人排队、分过队列后已没人排队的不提醒；有 integration 测试
+      - 加成员之后排队的对话分给了人；分队列出错时改动照样成功；有 integration 测试
+      - 同事与刚被停用的主管被拒，删除组也整个回滚；每次改动一条 config_change，没改动的不写；有 integration 测试；模块里对 config_change 只有插入
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/workbench/groups.py
+      - backend/app/workbench/manage.py
+      - backend/tests/test_workbench_groups.py
+      - backend/tests/test_workbench_groups_db.py
+      - backend/tests/test_workbench_manage.py
+      - backend/tests/test_workbench_manage_db.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
   - id: CHAT-TASK-085
     title: 主管的对话类别（规则与改动记录）
     purpose: >-
-      按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.5 第 5.6 节、D-13、第 8 节与第 14 节 W-14 的一部分，新增 backend/app/workbench/categories.py，供接口调用，不做接口。主管身份的核对、锁的次序、config_change 的写法、库出错的做法都照 CHAT-TASK-084 的 manage.py，共用的函数从它那里拿，不另写一套。
+      按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.5 第 5.6 节、D-13、第 8 节与第 14 节 W-14 的一部分，新增 backend/app/workbench/categories.py，供接口调用，不做接口。主管身份的核对、锁的次序、config_change 的写法、拒绝与库出错的做法都用 CHAT-TASK-084 在 manage.py 里的共用部分，不另写一套。
       读（同事与主管都可）：没删除的各类别，按 position、再按编号排（与选单同一个次序），给编号、名字、说明、组（编号与名字）、position。
-      改（只主管）：建、改、删除。名字去掉首尾空白后 1～24 个字符，不含控制字符；与本租户没删除的别的类别不重名，比法与 grouping.py 认顾客打的字一样：去掉首尾空白再 casefold，用 Python 比（顾客打字选类别时按名字认，重名只认得到第一个）。说明可以没有，去掉首尾空白后最多 255 个字符，空的记成没有，不含控制字符。组须是本租户没删除的，否则回 group_not_found。position 是 0～32767 的整数；新建时不给就排在最后：没删除的类别里最大的加一，不超过上限，一个都没有时是 0。一个租户没删除的类别最多 10 个，在锁内数，满了回 too_many_categories。
+      改（只主管）：建、改、删除。名字去掉首尾空白后 1～24 个字符，不含控制字符；与本租户没删除的别的类别不重名，比法与 grouping.py 认顾客打的字一样：去掉首尾空白再 casefold，用 Python 比（顾客打字选类别时按名字认，重名只认得到第一个）。名字整个是一个数字的（照 grouping.menu_number 认得出的，含全角）不收：顾客打数字时先当成选单的行号，会选到别的类别。说明可以没有，去掉首尾空白后最多 255 个字符，空的记成没有，不含控制字符。组须是本租户没删除的，否则回 group_not_found。position 是 0～32767 的整数；新建时不给就排在最后：没删除的类别里最大的加一，不超过上限，一个都没有时是 0。一个租户没删除的类别最多 10 个，在锁内数，满了回 too_many_categories。
       改是只改给了的项，没给的不动；删除是标记删除，分配记录里还看得到名字；已删除的、别的租户的当作不存在，回 category_not_found。顾客手里还没点的选单按类别的编号记着，已删除的类别再点由 grouping.py 照现有规则处理，这里不动正在进行的对话。
       每次真的改了才写，各写一条 config_change（conversation_category.create、update、delete）；没有改动的算成功，什么都不写。
       明确不碰：组与设置的规则、判断类别与选单、接口、数据库结构与迁移、模型、部署配置。
     status: ready
     depends_on:
-      - CHAT-TASK-084
+      - CHAT-TASK-090
     acceptance_criteria:
       - 名字、说明、position 的上下限与写坏的，重名（含大小写不同）、已删除的同名不算，各有测试
       - 第 11 个被拒，删除一个之后又能建；两位主管同时建第 10 个只成一个；有 integration 测试
@@ -2638,6 +2669,7 @@ tasks:
       - backend/tests/test_workbench_categories.py
       - backend/tests/test_workbench_categories_db.py
       - backend/tests/test_workbench_manage.py
+      - backend/tests/test_workbench_manage_db.py
     allowed_commands:
       - lint.check
     creates_branch: true
@@ -2645,7 +2677,7 @@ tasks:
   - id: CHAT-TASK-086
     title: 主管设置的接口：设置、组、成员、类别
     purpose: >-
-      按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.5 第 8 节、7.3 末条与第 14 节 W-14 的接口部分，新增 backend/app/routers/workbench_manage.py，在 backend/app/main.py 里与其余工作台接口一样只在 WORKBENCH_ENABLED 打开时挂上，两个实例一样。规则都在 CHAT-TASK-084、085，这里只做接口。
+      按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.5 第 8 节、7.3 末条与第 14 节 W-14 的接口部分，新增 backend/app/routers/workbench_manage.py，在 backend/app/main.py 里与其余工作台接口一样只在 WORKBENCH_ENABLED 打开时挂上，两个实例一样。规则都在 CHAT-TASK-084、085、090，这里只做接口。
       路径都在 /api/workbench/ 下：GET 与 PUT settings；GET 与 POST groups，PATCH 与 DELETE groups/{id}，PUT groups/{id}/members；GET 与 POST categories，PATCH 与 DELETE categories/{id}。
       共同的规则照 CHAT-TASK-078、083 已有的写法与依赖：会话、临时密码、改数据的要防跨站头、no-store、库出错 503、写坏的 422 invalid_request、媒体类型 415、路径编号写坏的 404。读的同事也可以；改的不是主管回 403 supervisor_only，先于看请求体。
       请求体是 JSON 对象，上限 4096 字节。settings：strategy、default_group_id（可以是 null）、menu_wait_seconds、idle_away_seconds、reply_timeout_seconds、max_auto_assigned，六项都要；组：name；成员：account_ids（编号的数组）；建类别：name、group_id，可另给 description（可以是 null）、position；改类别：这四项里至少给一项，没给的不动，description 给 null 是清掉。编号与数是 JSON 的整数，布尔值与小数不算；不认识的字段回 422。DELETE 不读请求体，也不要求媒体类型。
@@ -2712,9 +2744,9 @@ tasks:
     purpose: >-
       按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.5 第 3 节保留期、7.3「每天一次的清理」、第 12 节保留期清理、D-22 与第 14 节 W-16，新增 backend/app/workbench/retention.py，并在 backend/app/services/handover.py 的后台循环里加成每轮的第三部分，排在工作台那一部分之后，出错只记一行日志、循环照常。
       什么时候做：容器本地时间到了 04:00、且 chatbot_instance 的 daily_cleanup_on 为空或早于今天。先用一条带条件的更新把它写成今天并提交，写成功（改到了一行）的那个进程才做，所以多个进程只有一个做。没到点、今天做过了的只多一次普通读。中途停了的当天不补做，剩下的第二天接着删，有意接受。
-      删什么（现在减去保留时长，早于它的才删）：登录记录按发生时刻 90 天；会话按到期与撤销两者较早的一刻 30 天；已读的提醒按已读时刻 30 天；agent_outbound 按记下的时刻 30 天，什么状态都删；assignment_event 与未读的提醒按各租户的 retention_months，对话的 state 不是 ai 时（过期了还没结束的也算），属于它现在这一轮的分配记录不删（选人要看）；最后是对话行：state 是 ai，且 last_message_at（为空时用 updated_at）早于租户保留期的。按月往回算照 backend/app/tasks/cleanup_coexistence.py 的 cutoff，同一天、月末取当月最后一天，从那一天的零点算；往回算到年份放不下的，这个租户不删。
-      接手方式不是工作台的渠道上，对话行的 last_message_at 一直是空的，所以按 updated_at 删：这种行没有一轮在进行，顾客再来时会重新建，只丢掉上一位同事是谁。
-      怎么删：每样先用普通读按编号从小到大取一批，最多 500 行，一批一个短事务、按编号删，删的语句里再带一次同样的条件；每样一天最多 20 批，剩下的第二天继续并在日志里说。对话行一段一个事务，经 operations.transaction 做，锁的次序照 CHAT-TASK-049（租户设置行，租户行共享，对话行排他；没有设置行的租户 operations.lock 什么都不锁，这时只锁后两样），锁住后重新核对条件，先删指着它的 assignment_event、workbench_notice、agent_outbound，再删这一行；一天最多 2000 段。整次最多花 30 秒（用单调时钟量，每批、每段之前看一次），到了就停，剩下的第二天继续；这期间后台的各计时晚做，到期时刻都在行上、不会漏，有意接受。一样或一段出错只记一行日志，别的照做。
+      删什么（现在减去保留时长，早于它的才删）：登录记录按发生时刻 90 天；会话按到期与撤销两者较早的一刻 30 天；已读的提醒按已读时刻 30 天；agent_outbound 按记下的时刻 30 天，什么状态都删；assignment_event 与未读的提醒按各租户的 retention_months，对话的 state 不是 ai 时（过期了还没结束的也算），属于它现在这一轮的分配记录不删（选人要看）；最后是对话行：state 是 ai，且 last_message_at（为空的不看）与 updated_at 都早于租户保留期的：只看消息的话，很久没来信的对话昨天被认领又交还，今天就会连同刚写的分配记录一起删掉。按月往回算照 backend/app/tasks/cleanup_coexistence.py 的 cutoff，同一天、月末取当月最后一天，从那一天的零点算；往回算到年份放不下的，这个租户不删。
+      接手方式不是工作台的渠道上，来了消息也不更新对话行，last_message_at 是空的或停在换接手方式之前，所以到时也会删，有意接受：保留期对它们照样算（D-22），顾客再来时会重新建，只丢掉上一位同事是谁。
+      怎么删：每样先用普通读按编号从小到大取一批，最多 500 行，一批一个短事务、按编号删，删的语句里再带一次同样的条件，都经 operations.transaction 做，遇到死锁整个重来；每样一天最多 20 批，剩下的第二天继续并在日志里说。对话行一段一个事务，经 operations.transaction 做，锁的次序照 CHAT-TASK-049（租户设置行，租户行共享，对话行排他；没有设置行的租户 operations.lock 什么都不锁，这时只锁后两样），锁住后重新核对条件，先删指着它的 assignment_event、workbench_notice、agent_outbound，再删这一行；这几句要走对话编号的索引，小表上优化器可能改成全表扫、把每一行都锁住，照 bulk.py 的 _LOCK_ON_CHANNEL 那段说明处理（DELETE 用不了 FORCE INDEX 时，先按索引取出编号再按主键删）；一天最多 2000 段。整次最多花 30 秒（用单调时钟量，每批、每段之前看一次），到了就停，剩下的第二天继续；这期间后台的各计时晚做，到期时刻都在行上、不会漏，有意接受。一样或一段出错只记一行日志，别的照做。
       做完记一行日志：各样删了几行、哪样没删完、哪样出错；只有数目、编号与错误类型，没有顾客标识。
       绝不删：chat_messages 等对话记录、config_change、账号、组、类别、设置、模板。
       明确不碰：共存号的同步文件清理、手工执行的 Demo 清理、现有各计时、数据库结构与迁移、模型、配置项、部署配置。
@@ -2726,7 +2758,7 @@ tasks:
     acceptance_criteria:
       - 差一分钟到 04:00 不做、到点做、同一天再来不做、第二天又做；两个进程同时到点只有一个做；做的途中停了当天不再做；有 integration 测试
       - 每样记录刚好在界线两侧各一行，只删该删的；不同租户保留月数不同时各按各的；月末与年份放不下有测试；有 integration 测试
-      - 有一轮在进行的对话行与属于这一轮的分配记录不删；last_message_at 为空的按 updated_at；删对话行时指着它的三种记录一并删掉，别的对话的不动；有 integration 测试
+      - 有一轮在进行的对话行与属于这一轮的分配记录不删；last_message_at 为空的按 updated_at，消息很旧但最近被认领又交还过的不删；删对话行时指着它的三种记录一并删掉，别的对话的不动；有 integration 测试
       - 取出之后、锁住之前来了新消息或开始了一轮的对话不删；有 integration 测试
       - 超过一天的上限或 30 秒时剩下的第二天继续；没有设置行的租户照样清理；一样出错别的照做，循环不停；有测试
       - 对话记录、config_change、账号、组、类别、设置、模板前后一行不差；日志里没有顾客标识；有 integration 测试
@@ -2748,7 +2780,7 @@ tasks:
     purpose: >-
       按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.5 的 D-20、第 12 节与第 14 节 W-16 的后半，新增 backend/app/workbench/demo_reset.py，并在手工执行的 backend/app/tasks/cleanup.py 里加成最后一步。
       只对行业演示租户做，代号从 bots/registry.py 的 demo_tenant() 拿（不直接引用种子模块，它的调用方由测试守着）；别的租户，包括以后别的 demo 类租户，一律不碰。只在 Demo 实例上做：settings.chatbot_env 不是 demo 的，这一步不连库、不做，并照现有写法记成一条问题；是 demo 的再照 cleanup_coexistence.py 用 db.check_instance 核对库里的实例记录，对不上也是不做、记成问题。没有这个租户也记成一条问题。
-      一个事务，经 operations.transaction 做，锁的次序照 CHAT-TASK-049：租户设置行排他，租户行共享，开着分配的渠道行共享，这些渠道上 state 不是 ai 的对话行按编号从小到大排他，最后是账号行。每段用 rounds.end_round 结束，操作方 system、原因 demo_reset，包括开关打开之前开始的一轮、被 #hold 挂起的与已过期还没结束的；last_agent_id 照结束一轮的规则留着，设计没说要清。结束时照常经 operations.write 写的那条记录不用特意跳过，随后一起删掉。然后删掉这个租户的全部 assignment_event 与 workbench_notice，把这个租户的账号都写成离开。没有设置行的租户没有渠道开着分配，只删提醒、改离开。不告诉顾客，不提醒主管，不从队列里分人。
+      一个事务，经 operations.transaction 做，锁的次序照 CHAT-TASK-049：租户设置行排他，租户行共享，开着分配的渠道行共享，这些渠道上 state 不是 ai 的对话行按编号从小到大排他（照 bulk.py 的 _LOCK_ON_CHANNEL 带 FORCE INDEX，不然小表上会锁住全表、与别的操作死锁），最后是账号行。每段用 rounds.end_round 结束，操作方 system、原因 demo_reset，包括开关打开之前开始的一轮、被 #hold 挂起的与已过期还没结束的；last_agent_id 照结束一轮的规则留着，设计没说要清。结束时照常经 operations.write 写的那条记录不用特意跳过，随后一起删掉。然后删掉这个租户的全部 assignment_event 与 workbench_notice，把这个租户的账号都写成离开。没有设置行的租户没有渠道开着分配，只删提醒、改离开。不告诉顾客，不提醒主管，不从队列里分人。
       保留：账号、组、成员、类别、设置、模板、对话行本身、对话记录、agent_outbound、config_change；没开分配的渠道上的对话不动（D-20 只说开了分配的）。
       清理的报告多一行：结束了几轮、删了几条记录与提醒（按真正删掉的行数，含刚写的）、把几位在线的同事改成离开；出错照现有写法记成一条问题，只写错误类型与错误号，别的步骤照做，退出码不为零。重复执行没有副作用。
       cleanup.py 的模块说明随之改：现在说的是只清 CRM 与 ERP。
