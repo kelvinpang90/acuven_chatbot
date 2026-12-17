@@ -16,7 +16,9 @@ a CRM (DESIGN_CRM_LINK.md 6.3) narrows it there and nowhere else.
 A conversation's summary, the same in the list, the detail and the changes:
 no message's text, but whether it is handled as assigned now -- the channel
 assigns and `operations.unassigned_round` says no (D-23), the very test the
-operations make -- for the page to choose its buttons by.
+operations make -- for the page to choose its buttons by. CHAT-TASK-077's
+changes read it the same way, by `SUMMARY_SELECT` and `summary`, and check
+who is looking by `check_viewer`.
 
 The list (`conversations`): mine, the queue (of one group, if given), asking
 for a person (`requested`), taken over (`human`), or all, each of one channel
@@ -297,7 +299,7 @@ def _id(value: object, what: str) -> int:
     return value
 
 
-def _viewer(viewer: object) -> Viewer:
+def check_viewer(viewer: object) -> Viewer:
     if not isinstance(viewer, Viewer):
         raise TypeError("the viewer must be a Viewer")
     _id(viewer.tenant_id, "the viewer's tenant")
@@ -329,7 +331,7 @@ def _named(id_: int | None, name: str | None) -> Named | None:
     return None if id_ is None else Named(id_, name)
 
 
-_SUMMARY_SELECT = (
+SUMMARY_SELECT = (
     "SELECT c.*, ch.assignment_enabled AS channel_assigns, a.username AS assignee_username,"
     " g.name AS group_name, COALESCE(c.last_message_at, c.updated_at) AS sort_at"
     + FROM_VISIBLE
@@ -338,7 +340,7 @@ _SUMMARY_SELECT = (
 )
 
 
-def _summary(row: Mapping[str, Any], now: datetime) -> Summary:
+def summary(row: Mapping[str, Any], now: datetime) -> Summary:
     assigning = bool(row["channel_assigns"]) and not operations.unassigned_round(operations.rules_row(row), now)
     return Summary(
         id=row["id"],
@@ -364,7 +366,7 @@ def _summary(row: Mapping[str, Any], now: datetime) -> Summary:
 def _one(connection: Connection, viewer: Viewer, conversation_id: int) -> Mapping[str, Any] | None:
     """The conversation's row with its summary's columns, or None when the viewer does not see it."""
     where, params = visible(viewer)
-    statement = sa.text(f"{_SUMMARY_SELECT} WHERE {where} AND c.id = :conversation_id")
+    statement = sa.text(f"{SUMMARY_SELECT} WHERE {where} AND c.id = :conversation_id")
     return connection.execute(statement, {**params, "conversation_id": conversation_id}).mappings().first()
 
 
@@ -414,7 +416,7 @@ def conversations(
     `next_page` of the page before, of the same filter; one that is not is a
     ValueError, before anything is read.
     """
-    viewer = _viewer(viewer)
+    viewer = check_viewer(viewer)
     now = _moment(now)
     if show not in FILTERS:
         raise ValueError(f"the filter must be one of {', '.join(FILTERS)}")
@@ -451,7 +453,7 @@ def conversations(
         conditions.append(f"({sort} {later} :after_at OR ({sort} = :after_at AND c.id {later} :after_id))")
         params["after_at"], params["after_id"] = after
     statement = sa.text(
-        f"{_SUMMARY_SELECT} WHERE {' AND '.join(conditions)} ORDER BY {order} LIMIT {PAGE_SIZE + 1}"
+        f"{SUMMARY_SELECT} WHERE {' AND '.join(conditions)} ORDER BY {order} LIMIT {PAGE_SIZE + 1}"
     )
     channel_where, channel_params = _visible_channel(viewer)
     channels_statement = sa.text(f"{_CHANNELS} WHERE {channel_where} ORDER BY ch.id")
@@ -467,7 +469,7 @@ def conversations(
             next_page = _marker(show, last["since"] if show == QUEUE else last["sort_at"], last["id"])
         return ConversationList(
             read_at=now,
-            conversations=tuple(_summary(row, now) for row in shown),
+            conversations=tuple(summary(row, now) for row in shown),
             next_page=next_page,
             channels=tuple(ChannelChoice(row.id, row.display_number, bool(row.assignment_enabled)) for row in channels),
             groups=tuple(Named(row.id, row.name) for row in groups),
@@ -530,7 +532,7 @@ def conversation(
     `before`: the id of a message; the page is of those before it, and has
     no records, window or replies not sent.
     """
-    viewer = _viewer(viewer)
+    viewer = check_viewer(viewer)
     now = _moment(now)
     _id(conversation_id, "the conversation")
     if before is not None:
@@ -584,7 +586,7 @@ def conversation(
                 for reply in replies
             )
         return ConversationDetail(
-            summary=_summary(row, now),
+            summary=summary(row, now),
             messages=messages,
             has_older=len(found) > MESSAGE_PAGE_SIZE,
             events=events,
@@ -605,7 +607,7 @@ _TEMPLATES = sa.text(
 
 def templates(viewer: Viewer, conversation_id: int, *, now: datetime) -> tuple[Template, ...] | None:
     """The templates a colleague may send in a conversation `viewer` sees (D-29); None when it is not seen or not there."""
-    viewer = _viewer(viewer)
+    viewer = check_viewer(viewer)
     _moment(now)
     _id(conversation_id, "the conversation")
     where, params = visible(viewer)
