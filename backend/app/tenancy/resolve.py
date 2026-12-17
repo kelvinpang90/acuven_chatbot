@@ -43,6 +43,10 @@ when it is true.
 Who sends management commands (CHAT-TASK-019): the channel carries its
 `admin_numbers`, and app.channels.admin_commands decides; left out of repr too.
 
+Whether the channel assigns (CHAT-TASK-062): the channel carries
+`assignment_enabled`, and app.workbench.answering reads it to choose the way an
+inbound message goes; it is as old as the cached channel.
+
 A read that fails, or a credential that cannot be opened, raises
 ChannelUnavailable and is not remembered: a database that cannot be read is not
 a number nobody has. No message or repr here carries a credential or the
@@ -120,6 +124,11 @@ class ResolvedChannel:
     # (CHAT-TASK-019), digits only; none means nobody's are. Left out of repr,
     # as the reply numbers are.
     admin_numbers: tuple[str, ...] = field(default=(), repr=False)
+    # Whether the channel assigns its conversations (CHAT-TASK-062,
+    # DESIGN_WORKBENCH.md 5.7). Up to `CACHE_SECONDS` old: it only says which
+    # way an inbound message goes, and an assignment checks the channel again
+    # under its locks. False on a channel built without it.
+    assignment_enabled: bool = False
 
 
 def _opened(data: bytes, table: str, column: str, owner: str) -> str:
@@ -155,6 +164,7 @@ def _channel_query() -> sa.Select:
             Channel.reply_numbers,
             Channel.coexistence,
             Channel.admin_numbers,
+            Channel.assignment_enabled,
         )
         .join(Tenant, Channel.tenant_id == Tenant.id)
         .join(MetaApp, Channel.meta_app_id == MetaApp.id)
@@ -180,6 +190,7 @@ def _resolved(row) -> ResolvedChannel:
         reply_numbers=tuple(str(number) for number in row.reply_numbers or ()),
         coexistence=bool(row.coexistence),
         admin_numbers=tuple(str(number) for number in row.admin_numbers or ()),
+        assignment_enabled=bool(row.assignment_enabled),
     )
 
 

@@ -134,6 +134,15 @@ def test_the_admin_numbers_come_last_are_none_unless_given_and_are_not_shown():
         assert ADMIN_NUMBER not in shown
 
 
+def test_assignment_enabled_comes_after_the_admin_numbers_and_is_false_unless_given():
+    """CHAT-TASK-062: a channel built without it does not assign."""
+    names = [field.name for field in dataclasses.fields(resolve.ResolvedChannel)]
+
+    assert names[names.index("admin_numbers") + 1] == "assignment_enabled"
+    assert _channel().assignment_enabled is False
+    assert _channel(assignment_enabled=True).assignment_enabled is True
+
+
 def test_the_fields_come_first_in_this_order_and_later_ones_go_after():
     assert [field.name for field in dataclasses.fields(resolve.ResolvedChannel)][:9] == [
         "id",
@@ -476,6 +485,21 @@ def test_the_admin_numbers_are_read_and_not_shown(seeded, clock):
     channel = resolve.find_channel(PNID)
     assert channel.admin_numbers == (ADMIN_NUMBER, OTHER_LISTED_NUMBER)
     assert ADMIN_NUMBER not in repr(channel)
+
+
+@pytest.mark.integration
+def test_assignment_enabled_is_read_both_ways_and_a_change_seen_once_the_cache_has_expired(seeded, clock):
+    """CHAT-TASK-062: the demo seed's channel does not assign; one switched on is read as true, and off again."""
+    assert resolve.find_channel(PNID).assignment_enabled is False
+
+    _execute(seeded, "UPDATE channel SET assignment_enabled = 1 WHERE phone_number_id = %s", (PNID,))
+    assert resolve.find_channel(PNID).assignment_enabled is False
+    clock.now += resolve.CACHE_SECONDS
+    assert resolve.find_channel(PNID).assignment_enabled is True
+
+    _execute(seeded, "UPDATE channel SET assignment_enabled = 0 WHERE phone_number_id = %s", (PNID,))
+    clock.now += resolve.CACHE_SECONDS
+    assert resolve.find_channel(PNID).assignment_enabled is False
 
 
 @pytest.mark.integration
