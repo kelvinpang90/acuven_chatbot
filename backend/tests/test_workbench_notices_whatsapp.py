@@ -651,7 +651,13 @@ def test_a_database_error_is_logged_not_raised(fail_on, caplog):
         result = _queue(database, sender)
 
     assert sender.sent == []
-    assert all(reminder.outcome == "unavailable" for reminder in result)
+    if fail_on == "FROM agent_group":
+        assert result == ()
+    elif fail_on == "FROM workbench_account":
+        assert all(reminder.outcome == "unavailable" for reminder in result)
+    else:
+        # The one with no number is turned away before the statement that fails.
+        assert _outcomes(result) == {SUPERVISOR: "unavailable", STAFF: "unavailable", NO_NUMBER: "no_number"}
     assert "cannot" in caplog.text
 
 
