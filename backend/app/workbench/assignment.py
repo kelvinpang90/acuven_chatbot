@@ -50,7 +50,8 @@ caller's moment and the tenant's latest plus one millisecond. Read under the
 settings row's lock, it rises strictly from one choice to the next, across
 transactions too: two choices at the same moment would otherwise tie, and the
 tie go to the earlier account every time, which is no turn-taking.
-`assigned_at` and `reply_due_at` keep the caller's moment.
+`assigned_at` and `reply_due_at` keep the caller's moment; `updated_at` only
+moves later, so a later moment a message left is kept.
 
 Every record here is the automatic rule's (`actor_kind` `auto`): `assigned`,
 to the colleague chosen, the reason `last_agent`, `round_robin` or
@@ -127,11 +128,12 @@ _SHARE_ROUND_EVENTS = sa.text(
 _LOCK_ACCOUNT = sa.text("SELECT id FROM workbench_account WHERE id = :id FOR UPDATE")
 _ASSIGN = sa.text(
     "UPDATE customer_conversation SET assignee_id = :account_id, assigned_at = :now, reply_due_at = :reply_due_at,"
-    " grouping_due_at = NULL, menu_options = NULL, queued_at = NULL, updated_at = :now WHERE id = :id"
+    " grouping_due_at = NULL, menu_options = NULL, queued_at = NULL, updated_at = GREATEST(updated_at, :now)"
+    " WHERE id = :id"
 )
 _QUEUE = sa.text(
     "UPDATE customer_conversation SET grouping_due_at = NULL, menu_options = NULL, queued_at = :now,"
-    " updated_at = :now WHERE id = :id"
+    " updated_at = GREATEST(updated_at, :now) WHERE id = :id"
 )
 _MARK_AUTO_ASSIGNED = sa.text("UPDATE workbench_account SET last_auto_assigned_at = :at WHERE id = :id")
 _QUEUE_ORDER = sa.text(
