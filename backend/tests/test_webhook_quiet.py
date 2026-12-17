@@ -1,8 +1,9 @@
 """Every way into the webhook asks one function whether a person has the conversation (CHAT-TASK-021).
 
 `whatsapp_webhook._person_has_it` is the one place the bot decides to say
-nothing. Phase 0 it is `handover.active`; a channel that assigns conversations
-changes that function and nothing else in the module. So these replace it
+nothing. It asks `answering.silent`, which on a channel that does not assign is
+`handover.active` (CHAT-TASK-067; the channel that assigns is in
+test_webhook_assignment.py). So these replace it
 rather than take a conversation over: each path has to go quiet on its answer
 alone, with no row behind it.
 """
@@ -38,8 +39,8 @@ def _a_person_has_it():
 def test_the_webhook_asks_handover_in_one_place_only():
     source = inspect.getsource(whatsapp_webhook)
 
-    assert source.count("handover.active(") == 1
-    assert "return handover.active(profile)" in inspect.getsource(whatsapp_webhook._person_has_it)
+    assert source.count("answering.silent(") == 1
+    assert "return answering.silent(key, profile)" in inspect.getsource(whatsapp_webhook._person_has_it)
 
 
 def test_phase_0_a_person_has_it_while_a_round_is_in_progress():
