@@ -591,15 +591,27 @@ def test_an_operation_moves_only_the_idle_time_by_the_setting_as_it_is(world):
 
 
 def test_an_operation_rolled_back_as_a_deadlock_with_a_choice_is_run_again_and_done(world):
-    """Choosing shares every account row, then locks the chosen one's: the operation waiting on it is the deadlock's victim."""
+    """The operation waits for a choice holding the row, is rolled back as a deadlock's victim, and is done again whole.
+
+    The wait is real, the deadlock raised here: since 8.0.29 MySQL lets the
+    holder of a shared lock take the exclusive one past those waiting for it
+    (bug 21356), so these two alone no longer deadlock.
+    """
     jia = _viewer(world, world.jia)
+    # What each attempt found the idle time to be: nothing of a rolled back one is left.
     attempts = []
     real = operations.transaction
 
     def counted(engine, work):
         def attempt(connection):
-            attempts.append(1)
-            return work(connection)
+            found = connection.execute(
+                sa.text("SELECT idle_due_at FROM workbench_account WHERE id = :id"), {"id": world.jia}
+            ).scalar()
+            attempts.append(found)
+            done = work(connection)
+            if len(attempts) == 1:
+                raise sa.exc.OperationalError("UPDATE", None, pymysql.err.OperationalError(1213, "Deadlock found"))
+            return done
 
         return real(engine, attempt)
 
@@ -619,7 +631,7 @@ def test_an_operation_rolled_back_as_a_deadlock_with_a_choice_is_run_again_and_d
                 thread = threading.Thread(target=lambda: results.append(desk.touch(jia, now=NOW)))
                 thread.start()
                 thread.join(WAIT)
-                assert thread.is_alive() and attempts == [1]
+                assert thread.is_alive() and attempts == [None]
                 cursor.execute("SELECT id FROM workbench_account WHERE id = %s FOR UPDATE", (world.jia,))
                 cursor.execute(
                     "UPDATE workbench_account SET last_auto_assigned_at = %s WHERE id = %s", (NOW_MS, world.jia)
@@ -630,6 +642,6 @@ def test_an_operation_rolled_back_as_a_deadlock_with_a_choice_is_run_again_and_d
         holder.close()
 
     assert not thread.is_alive()
-    assert results == [True] and len(attempts) == 2
+    assert results == [True] and attempts == [None, None]
     row = _account(world.url, world.jia)
     assert (row["idle_due_at"], row["last_auto_assigned_at"]) == (NOW_MS + IDLE, NOW_MS)
