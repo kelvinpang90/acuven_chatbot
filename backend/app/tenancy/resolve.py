@@ -47,6 +47,12 @@ Whether the channel assigns (CHAT-TASK-062): the channel carries
 `assignment_enabled`, and app.workbench.answering reads it to choose the way an
 inbound message goes; it is as old as the cached channel.
 
+A channel found by its id (CHAT-TASK-064): a sender with no message in hand
+knows the conversation's channel by its row's id. `channel_by_id` reads that
+row's phone_number_id alone and then asks `find_channel`, so the credentials
+are opened in one place and the answer is as old as that cache. No such id is
+None; so is a number that, cached, is another channel's by now.
+
 A read that fails, or a credential that cannot be opened, raises
 ChannelUnavailable and is not remembered: a database that cannot be read is not
 a number nobody has. No message or repr here carries a credential or the
@@ -209,6 +215,18 @@ def read_channel(phone_number_id: str) -> ResolvedChannel | None:
     return _resolved(row)
 
 
+def read_channel_number(channel_id: int) -> str | None:
+    """The phone_number_id of the channel with `channel_id`, read now; None when no channel has that id."""
+    query = sa.select(Channel.phone_number_id).where(Channel.id == channel_id)
+    try:
+        with tenancy_db.runtime_engine().connect() as connection:
+            return connection.execute(query).scalar()
+    except (tenancy_db.InstanceError, sa.exc.SQLAlchemyError) as error:
+        raise ChannelUnavailable(
+            f"cannot read the channel {channel_id} from the database ({type(error).__name__})"
+        ) from error
+
+
 def read_inbox_channel() -> ResolvedChannel | None:
     """The CRM inbox channel, read now; None when there is none.
 
@@ -333,6 +351,23 @@ def find_channel(phone_number_id: str) -> ResolvedChannel | None:
                 _cache.pop(number, None)
         _cache[phone_number_id] = cached
     return cached[1]
+
+
+def channel_by_id(channel_id: int) -> ResolvedChannel | None:
+    """The channel with `channel_id`: its number read now, the channel as `find_channel` has it.
+
+    None when no channel has the id, or when the channel `find_channel`
+    answers for the number is another one -- the number moved between
+    channels less than `CACHE_SECONDS` ago. A read that fails is
+    ChannelUnavailable, as `find_channel`'s is.
+    """
+    number = read_channel_number(channel_id)
+    if not number:
+        return None
+    channel = find_channel(number)
+    if channel is None or channel.id != channel_id:
+        return None
+    return channel
 
 
 def verify_tokens() -> tuple[str, ...]:
