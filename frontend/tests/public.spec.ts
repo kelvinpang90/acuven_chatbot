@@ -22,9 +22,13 @@ test('the privacy notice opens for anyone, in English and in Chinese', async ({ 
   await page.goto('/privacy')
   await expect(page.getByRole('heading', { name: 'Privacy and Personal Data Notice' })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Access, correction and deletion of your data' })).toBeVisible()
+  await expect(page.getByText('Your data is stored on servers in Malaysia')).toBeVisible()
+  await expect(page.getByRole('definition').filter({ hasText: 'The number WhatsApp gives us' })).toBeVisible()
 
   await page.getByRole('button', { name: '中文' }).click()
   await expect(page.getByRole('heading', { name: '隐私与个人资料说明' })).toBeVisible()
   await expect(page.getByRole('heading', { name: '查阅、更正、删除您的资料' })).toBeVisible()
+  await expect(page.getByText('您的资料存放在')).toBeVisible()
+  await expect(page.getByRole('definition').filter({ hasText: 'WhatsApp 在您发消息时告诉我们的号码' })).toBeVisible()
   expect(backend.calls).toEqual([])
 })

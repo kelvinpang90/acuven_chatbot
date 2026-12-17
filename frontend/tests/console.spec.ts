@@ -1,22 +1,32 @@
-import { CONVERSATION, CUSTOMER, DETAIL } from './data'
+import type {
+  AutoplayState,
+  CustomerPage,
+  FaultDrill,
+  HandoverCustomer,
+  HandoverList,
+  HandoverReply,
+  HistoryPage,
+  ToolSwitch,
+} from '../src/api'
+import { CONVERSATION, CUSTOMER, CUSTOMER_ROW, DETAIL } from './data'
 import { expect, test, TOKEN, type FakeBackend } from './fixtures'
 
-const HELD = { key_id: CUSTOMER.key, display_name: CUSTOMER.name, bot_id: 'hotel', since: 1 }
+const HELD: HandoverCustomer = { key_id: CUSTOMER.key, display_name: CUSTOMER.name, bot_id: 'hotel', since: 1 }
 
 /** A console with one conversation on it, which the bot is answering. */
 function oneConversation(backend: FakeBackend) {
-  let customers: object[] = []
-  backend.on('GET', '/console/tools', { enabled: true })
-  backend.on('GET', '/console/fault-drill', { armed: false })
+  let customers: HandoverCustomer[] = []
+  backend.on('GET', '/console/tools', { enabled: true } satisfies ToolSwitch)
+  backend.on('GET', '/console/fault-drill', { armed: false } satisfies FaultDrill)
   backend.on('GET', '/console/autoplay', {
     running: false, step: 0, total: 5, skipped: 0, stopped: false, error: null, key_id: '',
-  })
-  backend.on('GET', '/console/history', { conversations: [CONVERSATION], limit: 1, offset: 0 })
+  } satisfies AutoplayState)
+  backend.on('GET', '/console/history', { conversations: [CONVERSATION], limit: 1, offset: 0 } satisfies HistoryPage)
   backend.on('GET', `/console/history/${CONVERSATION.conversation_id}`, DETAIL)
-  backend.on('GET', '/console/handover', () => ({ status: 200, body: { customers } }))
+  backend.on('GET', '/console/handover', () => ({ status: 200, body: { customers } satisfies HandoverList }))
   backend.on('POST', '/console/handover', (request) => {
     customers = request.postDataJSON().active ? [HELD] : []
-    return { status: 200, body: { customers } }
+    return { status: 200, body: { customers } satisfies HandoverList }
   })
 }
 
@@ -32,9 +42,27 @@ test('the console shows the newest conversation', async ({ page, backend }) => {
   await expect(page.getByText('Bot is replying')).toBeVisible()
 })
 
+test('a customer picked from the list is the one shown', async ({ page, backend }) => {
+  oneConversation(backend)
+  backend.on('GET', '/console/history/customers', { customers: [CUSTOMER_ROW], limit: 50, offset: 0 } satisfies CustomerPage)
+  await page.goto(`/console?token=${TOKEN}`)
+  await expect(page.getByText('Following latest')).toBeVisible()
+
+  await page.getByRole('button', { name: 'Customers', exact: true }).click()
+  await page.getByRole('button', { name: CUSTOMER.name }).click()
+  await page.getByRole('button', { name: /^12-17 10:00/ }).click()
+  await expect(page.getByText('Pinned')).toBeVisible()
+  await expect(page.getByText('Any room on Friday?')).toBeVisible()
+
+  // Their conversations, not everybody's: once for the list, once for the pick.
+  const asked = () => backend.calls.filter((call) => call.path === '/console/history').map((call) => call.query)
+  await expect.poll(asked).toContainEqual({ offset: '0', key: CUSTOMER.key, limit: '20' })
+  await expect.poll(asked).toContainEqual({ offset: '0', key: CUSTOMER.key, limit: '1' })
+})
+
 test('a person takes over, replies, and hands back', async ({ page, backend }) => {
   oneConversation(backend)
-  backend.on('POST', '/console/reply', { key_id: CUSTOMER.key, display_name: CUSTOMER.name, text: 'I can help.' })
+  backend.on('POST', '/console/reply', { key_id: CUSTOMER.key, display_name: CUSTOMER.name, text: 'I can help.' } satisfies HandoverReply)
   // The link with the token in it, which must not stay in the address bar.
   await page.goto(`/console?token=${TOKEN}`)
   await expect(page).toHaveURL('/console')

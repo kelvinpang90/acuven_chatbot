@@ -21,6 +21,8 @@ export default defineConfig({
     channel: 'chrome',
     // Wide enough for the console's three panes.
     viewport: { width: 1440, height: 900 },
+    // One would answer requests before the fake backend sees them.
+    serviceWorkers: 'block',
   },
   webServer: {
     command: `npm run preview -- --host 127.0.0.1 --port ${PORT} --strictPort`,

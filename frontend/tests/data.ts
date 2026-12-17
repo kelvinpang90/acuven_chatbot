@@ -3,6 +3,7 @@
 import type {
   ConversationDetail,
   ConversationSummary,
+  CustomerSummary,
   FoodOrder,
   HotelBooking,
   Listing,
@@ -26,6 +27,18 @@ export const CONVERSATION: ConversationSummary = {
   cost_myr: 0.05,
   started_at: '2026-12-17 10:00:00.000',
   last_at: '2026-12-17 10:00:05.000',
+}
+
+export const CUSTOMER_ROW: CustomerSummary = {
+  key_id: CUSTOMER.key,
+  display_name: CUSTOMER.name,
+  conversations: 1,
+  messages: 2,
+  tool_calls: 0,
+  cost_myr: 0.05,
+  bots: ['hotel'],
+  channels: ['whatsapp'],
+  last_at: CONVERSATION.last_at,
 }
 
 export const DETAIL: ConversationDetail = {
