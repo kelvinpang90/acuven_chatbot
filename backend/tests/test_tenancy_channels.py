@@ -239,6 +239,19 @@ def test_a_channel_says_how_it_chooses_its_bot():
             service.check_bot_choice(selection, bot_key)
 
 
+def test_only_a_whatsapp_channel_can_be_handed_over_to_the_workbench():
+    # D-24: the web channel comes before the workbench takes it.
+    assert service.workbench_allowed("whatsapp") is True
+    for kind in ("web", "wecom", "", "WhatsApp"):
+        assert service.workbench_allowed(kind) is False
+
+
+def test_a_channels_handover_is_its_own_or_its_tenants_default():
+    assert service.effective_handover(None, "workbench") == "workbench"
+    assert service.effective_handover("phone_app", "workbench") == "phone_app"
+    assert service.effective_handover("workbench", "crm_inbox") == "workbench"
+
+
 def test_the_models_lists_are_the_ones_checked():
     assert service.BOT_SELECTIONS == ("single", "menu")
     assert service.REPLY_SCOPES == ("nobody", "listed", "everyone")
@@ -1015,6 +1028,78 @@ def test_each_channel_change_records_only_what_changed(engine, migrated, operati
         "changes": changes,
     }
     assert record["created_at"] == after["updated_at"]
+
+
+def _assigning(url, *, own, default):
+    """`_with_channel` with its own handover `own`, its tenant's default `default`, and its assignment on."""
+    ids = _with_channel(url, handover=own, assignment_enabled=1)
+    _execute(url, "UPDATE tenant SET default_handover = %s WHERE id = %s", (default, ids["tenant"]))
+    return ids
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("own", "default", "handover"),
+    [
+        ("workbench", "workbench", "phone_app"),
+        ("workbench", "crm_inbox", "crm_inbox"),
+        ("workbench", "crm_inbox", None),
+        (None, "workbench", "phone_app"),
+    ],
+)
+def test_a_channel_that_assigns_keeps_the_workbench_until_its_assignment_is_off(engine, migrated, own, default, handover):
+    _assigning(migrated, own=own, default=default)
+    before = _everything(migrated)
+
+    with pytest.raises(service.Refused, match=f"{PNID}.*assignment disable") as refused:
+        _run(engine, service.set_channel_handover, actor=ACTOR, phone_number_id=PNID, handover=handover)
+
+    assert not isinstance(refused.value, service.NotFound)
+    assert _everything(migrated) == before
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(("own", "handover"), [("workbench", None), (None, "workbench")])
+def test_a_channel_that_assigns_can_change_to_what_comes_to_the_same(engine, migrated, own, handover):
+    _assigning(migrated, own=own, default="workbench")
+
+    outcome = _run(engine, service.set_channel_handover, actor=ACTOR, phone_number_id=PNID, handover=handover)
+
+    assert outcome.changed
+    [row] = _channels(migrated)
+    assert (row["handover"], row["assignment_enabled"]) == (handover, 1)
+    assert _records(migrated)[0]["changes"] == {"handover": {"from": own, "to": handover}}
+
+
+@pytest.mark.integration
+def test_a_channel_that_does_not_assign_leaves_the_workbench_freely(engine, migrated):
+    _with_channel(migrated, handover="workbench")
+
+    assert _run(engine, service.set_channel_handover, actor=ACTOR, phone_number_id=PNID, handover="phone_app").changed
+
+
+@pytest.mark.integration
+def test_a_channel_not_whatsapps_is_not_handed_over_to_the_workbench(engine, migrated):
+    # Every channel in the database is WhatsApp's (its CHECK): the kind is judged by `workbench_allowed`.
+    ids = _with_channel(migrated, handover="phone_app")
+    before = _everything(migrated)
+
+    with patch.object(service, "workbench_allowed", return_value=False) as allowed:
+        with pytest.raises(service.Refused, match=f"{PNID}.*only a whatsapp channel"):
+            _run(engine, service.set_channel_handover, actor=ACTOR, phone_number_id=PNID, handover="workbench")
+        assert _everything(migrated) == before
+        allowed.assert_called_once_with("whatsapp")
+
+        # Another handover is not judged by it; nor is a workbench it already has through its tenant's default.
+        assert _run(engine, service.set_channel_handover, actor=ACTOR, phone_number_id=PNID, handover="crm_inbox").changed
+        _execute(migrated, "UPDATE tenant SET default_handover = 'workbench' WHERE id = %s", (ids["tenant"],))
+        _execute(migrated, "UPDATE channel SET handover = NULL WHERE id = %s", (ids["channel"],))
+        assert _run(engine, service.set_channel_handover, actor=ACTOR, phone_number_id=PNID, handover="workbench").changed
+        assert allowed.call_count == 1
+
+    # As it is, a WhatsApp channel is.
+    _run(engine, service.set_channel_handover, actor=ACTOR, phone_number_id=PNID, handover="phone_app")
+    assert _run(engine, service.set_channel_handover, actor=ACTOR, phone_number_id=PNID, handover="workbench").changed
 
 
 @pytest.mark.integration
