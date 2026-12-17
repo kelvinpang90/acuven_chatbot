@@ -1,0 +1,70 @@
+import { CONVERSATION, CUSTOMER, DETAIL } from './data'
+import { expect, test, TOKEN, type FakeBackend } from './fixtures'
+
+const HELD = { key_id: CUSTOMER.key, display_name: CUSTOMER.name, bot_id: 'hotel', since: 1 }
+
+/** A console with one conversation on it, which the bot is answering. */
+function oneConversation(backend: FakeBackend) {
+  let customers: object[] = []
+  backend.on('GET', '/console/tools', { enabled: true })
+  backend.on('GET', '/console/fault-drill', { armed: false })
+  backend.on('GET', '/console/autoplay', {
+    running: false, step: 0, total: 5, skipped: 0, stopped: false, error: null, key_id: '',
+  })
+  backend.on('GET', '/console/history', { conversations: [CONVERSATION], limit: 1, offset: 0 })
+  backend.on('GET', `/console/history/${CONVERSATION.conversation_id}`, DETAIL)
+  backend.on('GET', '/console/handover', () => ({ status: 200, body: { customers } }))
+  backend.on('POST', '/console/handover', (request) => {
+    customers = request.postDataJSON().active ? [HELD] : []
+    return { status: 200, body: { customers } }
+  })
+}
+
+test('the console shows the newest conversation', async ({ page, backend }) => {
+  oneConversation(backend)
+  await page.goto('/console')
+  await page.getByPlaceholder('CONSOLE_TOKEN').fill(TOKEN)
+  await page.getByRole('button', { name: 'Connect' }).click()
+
+  await expect(page.getByText(CUSTOMER.name)).toBeVisible()
+  await expect(page.getByText('Any room on Friday?')).toBeVisible()
+  await expect(page.getByText('Yes, two are free.')).toBeVisible()
+  await expect(page.getByText('Bot is replying')).toBeVisible()
+})
+
+test('a person takes over, replies, and hands back', async ({ page, backend }) => {
+  oneConversation(backend)
+  backend.on('POST', '/console/reply', { key_id: CUSTOMER.key, display_name: CUSTOMER.name, text: 'I can help.' })
+  // The link with the token in it, which must not stay in the address bar.
+  await page.goto(`/console?token=${TOKEN}`)
+  await expect(page).toHaveURL('/console')
+
+  await page.getByRole('button', { name: 'Take over' }).click()
+  await expect(page.getByText('Human has it · bot silent')).toBeVisible()
+
+  const box = page.getByPlaceholder('Reply as a colleague, Enter to send')
+  await box.fill('I can help.')
+  await page.getByRole('button', { name: 'Send', exact: true }).click()
+  await expect(box).toHaveValue('')
+  expect(backend.sent('POST', '/console/reply')).toEqual([{ key_id: CUSTOMER.key, text: 'I can help.' }])
+
+  await page.getByRole('button', { name: 'Hand back to bot' }).click()
+  await expect(page.getByText('Bot is replying')).toBeVisible()
+  expect(backend.sent('POST', '/console/handover')).toEqual([
+    { key_id: CUSTOMER.key, active: true },
+    { key_id: CUSTOMER.key, active: false },
+  ])
+})
+
+test('a reply the backend refuses stays in the box', async ({ page, backend }) => {
+  oneConversation(backend)
+  backend.on('POST', '/console/reply', () => ({ status: 409, body: { detail: 'the window is closed' } }))
+  await page.goto(`/console?token=${TOKEN}`)
+  await page.getByRole('button', { name: 'Take over' }).click()
+
+  const box = page.getByPlaceholder('Reply as a colleague, Enter to send')
+  await box.fill('I can help.')
+  await box.press('Enter')
+  await expect(page.getByText('Not sent: the window is closed')).toBeVisible()
+  await expect(box).toHaveValue('I can help.')
+})
