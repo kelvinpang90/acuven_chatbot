@@ -273,6 +273,51 @@ def test_the_turn_channel_is_the_one_served_and_none_again_after():
         assert resolve.turn_channel() is None
 
 
+# --- a channel by its id (CHAT-TASK-064), without a database
+
+
+def test_a_channel_by_its_id_is_its_number_read_then_found(clock):
+    with patch.object(resolve, "read_channel_number", Mock(return_value=PNID)) as number, \
+            patch.object(resolve, "read_channel", Mock(return_value=_channel())) as read:
+        assert resolve.channel_by_id(7).business_token == TOKEN
+        assert resolve.channel_by_id(7).id == 7
+
+    number.assert_called_with(7)
+    assert number.call_count == 2
+    # The credentials are opened once, by `find_channel`, and its cache answers the second.
+    read.assert_called_once_with(PNID)
+
+
+def test_no_channel_with_the_id_is_none_and_nothing_is_found():
+    with patch.object(resolve, "read_channel_number", Mock(return_value=None)), \
+            patch.object(resolve, "read_channel") as read:
+        assert resolve.channel_by_id(7) is None
+
+    read.assert_not_called()
+
+
+def test_a_number_found_on_another_channel_is_none(clock):
+    with patch.object(resolve, "read_channel_number", Mock(return_value=PNID)), \
+            patch.object(resolve, "read_channel", Mock(return_value=_channel(id=8))):
+        assert resolve.channel_by_id(7) is None
+
+
+def test_a_channel_by_its_id_that_cannot_be_read_is_raised():
+    failing = Mock(side_effect=resolve.ChannelUnavailable("cannot read"))
+    with patch.object(resolve, "read_channel_number", failing):
+        with pytest.raises(resolve.ChannelUnavailable):
+            resolve.channel_by_id(7)
+
+
+@pytest.mark.database_check
+def test_no_database_url_is_unavailable_for_a_channel_by_its_id():
+    with patch.object(settings, "mysql_url", ""):
+        with pytest.raises(resolve.ChannelUnavailable) as refused:
+            resolve.channel_by_id(7)
+
+    assert isinstance(refused.value.__cause__, db.InstanceError)
+
+
 # --- the industry demo channel (CHAT-TASK-014), without a database
 
 
@@ -530,6 +575,45 @@ def test_credentials_that_cannot_be_opened_are_unavailable_and_not_shown(seeded,
         assert credential not in shown
     # Not remembered: with the key back, the channel is there.
     assert resolve.find_channel(PNID).business_token == TOKEN
+
+
+@pytest.mark.integration
+def test_the_seeded_channel_is_found_by_its_id_with_its_credentials_opened(seeded, caplog):
+    caplog.set_level(logging.DEBUG)
+    row = _row(seeded, "SELECT id FROM channel WHERE phone_number_id = %s", (PNID,))
+
+    channel = resolve.channel_by_id(row["id"])
+
+    assert channel.id == row["id"]
+    assert channel.phone_number_id == PNID
+    assert channel.business_token == TOKEN
+    assert channel.app_secret == APP_SECRET
+    assert TOKEN not in caplog.text
+    assert resolve.channel_by_id(row["id"] + 1000) is None
+
+
+@pytest.mark.integration
+def test_a_channel_found_by_its_id_carries_its_statuses_as_they_are(seeded):
+    row = _row(seeded, "SELECT id FROM channel WHERE phone_number_id = %s", (PNID,))
+    _execute(seeded, "UPDATE channel SET status = 'disabled' WHERE id = %s", (row["id"],))
+
+    assert resolve.channel_by_id(row["id"]).status == "disabled"
+
+
+@pytest.mark.integration
+def test_a_number_cached_as_another_channels_is_none_by_id(seeded, clock):
+    row = _row(seeded, "SELECT id FROM channel WHERE phone_number_id = %s", (PNID,))
+    _copy_channel(seeded, OTHER_PNID)
+    other = _row(seeded, "SELECT id FROM channel WHERE phone_number_id = %s", (OTHER_PNID,))
+    assert resolve.find_channel(PNID).id == row["id"]
+    # The two numbers swapped, within the cache's five seconds.
+    _execute(seeded, "UPDATE channel SET phone_number_id = 'swapping' WHERE id = %s", (row["id"],))
+    _execute(seeded, "UPDATE channel SET phone_number_id = %s WHERE id = %s", (PNID, other["id"]))
+    _execute(seeded, "UPDATE channel SET phone_number_id = %s WHERE id = %s", (OTHER_PNID, row["id"]))
+
+    assert resolve.channel_by_id(other["id"]) is None
+    clock.now += resolve.CACHE_SECONDS
+    assert resolve.channel_by_id(other["id"]).id == other["id"]
 
 
 @pytest.mark.integration
