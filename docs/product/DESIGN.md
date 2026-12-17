@@ -37,7 +37,7 @@
 
 ## 2. 两份代码的能力对照
 
-| 能力 | `ai_chatbot_demo`（现状） | `acuven_aichat`（现状） | 合并后 |
+| 能力 | `acuven_chatbot`（原 `ai_chatbot_demo`，现状） | `acuven_aichat`（现状） | 合并后 |
 | --- | --- | --- | --- |
 | Webhook 验签 | `X-Hub-Signature-256`，单个 app secret | 同左，secret 为空一律拒绝 | 按渠道所属 Meta App 的 secret 验（§5.2） |
 | 去重 | 进程内存，要求单进程（`session_store.py`） | Redis `SET NX`，600 秒 | 用 aichat 的 Redis 做法，键加实例前缀 |
