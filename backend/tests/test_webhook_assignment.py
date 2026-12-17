@@ -15,10 +15,11 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from app.channels import echo
 from app.conversations import store as conversation_store
 from app.routers import whatsapp_webhook
 from app.routers.whatsapp_webhook import dispatch_message
-from app.services import handover, llm, whatsapp
+from app.services import audit, handover, llm, whatsapp
 from app.services.language import Localized
 from app.services.user_store import user_store
 from app.session_store import session_store
@@ -653,6 +654,27 @@ def test_the_bots_replies_and_the_line_instead_of_a_form_do_not_write_it(message
     # The customer's message, the bot's reply, the line said instead of the form.
     assert [_customer_at(call) for call in messaged.call_args_list] == [WROTE, None, None]
     assert all(call.args[2] == NOW for call in messaged.call_args_list)
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        {"type": "text", "text": {"body": "Mei here, let me check"}},
+        {"type": "image", "image": {"id": "1000000000000001", "mime_type": "image/jpeg"}},
+    ],
+    ids=["text", "image"],
+)
+def test_a_phone_echo_moves_the_last_message_on_but_not_the_customers(messaged, block):
+    sent_from_the_phone = {"from": "60100000000", "to": PHONE, "id": f"wamid.echo.{next(_seq)}", **block}
+    taken = Mock(return_value=inbound.Result(inbound.CHANGED))
+    with patch.object(inbound, "from_phone", taken), patch.object(tenancy_db, "runtime_engine", return_value="engine"), \
+            patch.object(echo, "_now", return_value=NOW), patch.object(audit, "record_message"):
+        echo.handle(_sent_at(sent_from_the_phone, _stamp(WROTE)), ASSIGNING)
+
+    taken.assert_called_once()
+    [call] = messaged.call_args_list
+    assert (call.args[0].id, *call.args[1:]) == (ASSIGNING.id, PHONE, NOW)
+    assert call.kwargs == {}
 
 
 def test_another_channel_writes_no_moment_of_the_customers(messaged):
