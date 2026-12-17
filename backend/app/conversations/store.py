@@ -77,7 +77,6 @@ _LOCK = sa.text(
     f"SELECT id, {_COLUMNS} FROM {TABLE}"
     " WHERE channel_id = :channel_id AND customer_ref = :customer_ref FOR UPDATE"
 )
-_LOCK_BY_ID = sa.text(f"SELECT id, {_COLUMNS} FROM {TABLE} WHERE id = :id FOR UPDATE")
 _GET = sa.text(
     f"SELECT {_COLUMNS} FROM {TABLE} WHERE channel_id = :channel_id AND customer_ref = :customer_ref"
 )
@@ -95,10 +94,13 @@ _IN_PROGRESS = sa.text(
     " WHERE channel_id = :channel_id AND state <> 'ai' AND expires_at > :now"
     " ORDER BY since DESC, id DESC LIMIT :limit"
 )
+# Only rounds the assignment has no part in (`round_origin` empty): the rest are
+# the workbench loop's (CHAT-TASK-056), which ends them with the assignment's half.
 _EXPIRED = sa.text(
-    f"SELECT id FROM {TABLE} WHERE state <> 'ai' AND expires_at <= :now"
+    f"SELECT id FROM {TABLE} WHERE state <> 'ai' AND expires_at <= :now AND round_origin IS NULL"
     " ORDER BY expires_at, id LIMIT :limit"
 )
+_LOCK_EXPIRED = sa.text(f"SELECT id, round_origin, {_COLUMNS} FROM {TABLE} WHERE id = :id FOR UPDATE")
 _INSERT = sa.text(
     f"INSERT INTO {TABLE} (tenant_id, channel_id, customer_ref, {_COLUMNS}, updated_at)"
     " VALUES (:tenant_id, :channel_id, :customer_ref, :state, :via, :since, :last_human_at,"
@@ -266,11 +268,11 @@ def in_progress(channel: ResolvedChannel, now: datetime, limit: int) -> list[tup
 
 
 def _end_if_expired(row_id: int, now: datetime) -> bool:
-    """End the round of row `row_id` if, locked, it is still one that has expired at `now`."""
+    """End the round of row `row_id` if, locked, it is still one that has expired at `now` with no `round_origin`."""
 
     def work(connection: Connection) -> bool:
-        locked = connection.execute(_LOCK_BY_ID, {"id": row_id}).first()
-        if locked is None:
+        locked = connection.execute(_LOCK_EXPIRED, {"id": row_id}).first()
+        if locked is None or locked.round_origin is not None:
             return False
         row = _handover(locked)
         if not rules.held(row) or rules.in_progress(row, now):
@@ -282,7 +284,7 @@ def _end_if_expired(row_id: int, now: datetime) -> bool:
 
 
 def _expired(now: datetime, limit: int) -> list[int]:
-    """The ids of at most `limit` rows whose round has expired at `now`, earliest expiry first."""
+    """The ids of at most `limit` rows with no `round_origin` whose round has expired at `now`, earliest expiry first."""
 
     def work(connection: Connection) -> list[int]:
         return [row.id for row in connection.execute(_EXPIRED, {"now": now, "limit": limit})]
@@ -293,8 +295,13 @@ def _expired(now: datetime, limit: int) -> list[int]:
 def end_expired(now: datetime, limit: int) -> int:
     """End at most `limit` rounds that have expired at `now`, on every channel; how many were ended.
 
-    Each row is locked and checked again in a transaction of its own, so one a
-    colleague renewed after it was found, or another process ended, is left.
+    Only rounds with no `round_origin`: a channel that does not assign, a
+    round begun before the channel assigned (D-23), one left when assigning
+    was switched off. A round of the assignment is CHAT-TASK-056's to end,
+    with its records; ending only this top half would break 5.8's third
+    constraint. Each row is locked and checked again in a transaction of its
+    own, so one a colleague renewed after it was found, or another process
+    ended, is left.
     """
     now = _moment(now)
     limit = _limit(limit)

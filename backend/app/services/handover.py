@@ -49,6 +49,7 @@ from app.services import crm_events
 from app.services.language import Localized
 from app.services.user_store import MAX_ENUMERATED, user_store
 from app.tenancy import resolve
+from app.workbench import loop as workbench_loop
 
 logger = logging.getLogger(__name__)
 
@@ -550,9 +551,11 @@ def waiting() -> list[dict]:
 
 
 def end_expired_round() -> int:
-    """One round of the background loop: give back to the bot what has lapsed by now; how many.
+    """The first part of a round of the background loop: give back to the bot what has lapsed by now; how many.
 
-    Every channel at once, at most `EXPIRY_BATCH`. The bot already reads a
+    Every channel at once, at most `EXPIRY_BATCH`, only rounds the assignment
+    has no part in (`round_origin` empty): the rest are the workbench's part
+    of the round (`workbench_round`). The bot already reads a
     lapsed takeover as nobody's (`active`), so this changes no answer; it puts
     the row back to `ai` so that a lapsed one stops counting as anybody's.
     Nothing is told -- not the CRM, which reads `expires_at` rather than wait
@@ -577,10 +580,25 @@ def end_expired_round() -> int:
     return ended
 
 
+def workbench_round() -> None:
+    """The second part of a round: the workbench's timers, queues and notices (CHAT-TASK-065, app.workbench.loop).
+
+    The moment is read from the same clock as the first part's. It raises nothing itself; this catches
+    all the same, so the loop lives to run the next round.
+    """
+    try:
+        workbench_loop.run_round(now=_local(_now()))
+    except Exception as error:
+        # The type only: an unexpected error's own words could quote a customer.
+        logger.error("the workbench's part of the round failed: %s", type(error).__name__)
+
+
 def run_expiry_forever(sleep=time.sleep) -> None:
-    """The background loop: a round, then `EXPIRY_INTERVAL_SECONDS` asleep, until the process exits."""
+    """The background loop: a round -- the lapsed takeovers, then the workbench's part -- then
+    `EXPIRY_INTERVAL_SECONDS` asleep, until the process exits."""
     while True:
         end_expired_round()
+        workbench_round()
         sleep(EXPIRY_INTERVAL_SECONDS)
 
 

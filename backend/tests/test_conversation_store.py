@@ -289,6 +289,64 @@ def test_end_expired_leaves_a_round_renewed_after_it_was_found(channels):
     assert row.expires_at > NOW
 
 
+def _execute(url, sql, params=()) -> None:
+    conn = raw(url)
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(sql, params)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _of_the_assignment(url, channel: ResolvedChannel, customer_ref: str) -> None:
+    """The conversation's round made one the assignment has a part in: the customer's, waiting for its group."""
+    _execute(
+        url,
+        "UPDATE customer_conversation SET round_origin = 'customer', grouping_due_at = %s"
+        " WHERE channel_id = %s AND customer_ref = %s",
+        (NOW + timedelta(minutes=1), channel.id, customer_ref),
+    )
+
+
+def test_end_expired_leaves_the_assignments_rounds_and_ends_the_rest_in_the_same_call(channels):
+    """CHAT-TASK-065: a round with a `round_origin` is CHAT-TASK-056's; ending its top half alone broke 5.8."""
+    url, [first, second] = channels
+    # The earliest expiry of all, so it is the first the call comes to.
+    store.change(first, CUSTOMER, _request(), NOW - timedelta(days=3))
+    _of_the_assignment(url, first, CUSTOMER)
+    assignments = _whole(url, first, CUSTOMER)
+    # Begun before the channel assigned, or left by switching it off: no `round_origin`.
+    store.change(first, OTHER_CUSTOMER, _act(), NOW - timedelta(days=2))
+    # On a channel that does not assign.
+    store.change(second, "60100000003", _request(), NOW - timedelta(days=2))
+
+    assert store.end_expired(NOW, 10) == 2
+
+    assert _whole(url, first, CUSTOMER) == assignments
+    assert store.get(first, OTHER_CUSTOMER) == Handover(state="ai", round_no=1)
+    assert store.get(second, "60100000003") == Handover(state="ai", round_no=1)
+    assert store.end_expired(NOW, 10) == 0
+    assert _whole(url, first, CUSTOMER) == assignments
+
+
+def test_end_expired_leaves_a_round_found_without_an_origin_that_has_one_when_locked(channels):
+    url, [channel, _] = channels
+    store.change(channel, CUSTOMER, _request(), NOW - timedelta(days=2))
+    found = store._expired
+
+    def found_then_assigned(now, limit):
+        ids = found(now, limit)
+        _of_the_assignment(url, channel, CUSTOMER)
+        return ids
+
+    with patch.object(store, "_expired", found_then_assigned):
+        assert store.end_expired(NOW, 10) == 0
+
+    row = _whole(url, channel, CUSTOMER)
+    assert (row["state"], row["round_origin"]) == ("requested", "customer")
+
+
 def test_an_unreachable_database_is_conversation_unavailable_without_the_number():
     with patch.object(settings, "mysql_url", "mysql://app:pw@127.0.0.1:1/chatbot"):
         channel = _channel(1, 1, "100000000000001")
