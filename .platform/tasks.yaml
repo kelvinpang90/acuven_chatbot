@@ -2237,7 +2237,7 @@ tasks:
       照 0007 的做法半途失败可续跑：加列之前先查 information_schema，已在的跳过；失败时报出哪一步、异常类型与错误号，不带别的。降级只删这一列。
       新列可空，升级途中旧容器照旧读写这张表，不受影响；现有代码不写它。
       明确不碰：迁移 0001 至 0007、别的列、索引与约束、写入与读取这一列的代码（CHAT-TASK-075、076）、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-046
     acceptance_criteria:
