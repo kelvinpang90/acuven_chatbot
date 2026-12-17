@@ -34,6 +34,12 @@ W-15) switch a channel's assignment on and off: CHAT-TASK-071's
 `app.workbench.switch.enable` and `disable`, each opening its own transaction,
 with --phone-number-id, --actor and --reason. A refusal says why and what to do.
 
+The `channel-template` commands (CHAT-TASK-073, DESIGN_WORKBENCH.md sections 5.12,
+9 and W-15) register and disable a channel's templates Meta approved:
+`app.workbench.templates.add` and `disable`, with --phone-number-id, --actor and
+--reason, in the command's one transaction as the channel commands are. `add`
+reads the body from a UTF-8 file; the tidying and every check are the module's.
+
 Credentials are never arguments, where the shell's history and the process
 list would keep them: they are read from standard input, without echo when it
 is a terminal and one per line when it is not. A workbench account's temporary
@@ -65,7 +71,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
 from app.tenancy import db, seed_demo, service, vault, whatsapp_onboard
-from app.workbench import accounts, followup, switch
+from app.workbench import accounts, followup, switch, templates
 
 logger = logging.getLogger(__name__)
 
@@ -92,9 +98,11 @@ GROUPS = {
     "demo": "the Demo instance's own industry demo tenant",
     "workbench-account": "a tenant's workbench accounts",
     "assignment": "whether a channel assigns its conversations to the workbench's colleagues",
+    "channel-template": "the message templates Meta approved for a channel, for the workbench",
 }
 WORKBENCH_ACCOUNT = "workbench-account"
 ASSIGNMENT = "assignment"
+CHANNEL_TEMPLATE = "channel-template"
 
 
 class Failure(Exception):
@@ -176,6 +184,20 @@ def read_bot_file(path: str) -> Any:
             f"the bot configuration file {path} is not valid JSON: {error.msg} "
             f"at line {error.lineno} column {error.colno}"
         ) from None
+
+
+def read_template_body(path: str) -> str:
+    """The text in the file at `path`, as it is; tidying and judging it is app.workbench.templates'."""
+    try:
+        data = Path(path).read_bytes()
+    except FileNotFoundError:
+        raise Failure(f"the template body file {path} does not exist") from None
+    except OSError as error:
+        raise Failure(f"cannot read the template body file {path}: {error.strerror}") from None
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Failure(f"the template body file {path} is not UTF-8 text") from None
 
 
 # --- reporting a write
@@ -956,6 +978,101 @@ def _assignment_disable(engine: Engine, args: argparse.Namespace, inputs: dict[s
     ])
 
 
+# --- a channel's templates (CHAT-TASK-073)
+
+TEMPLATE_ADD_DESCRIPTION = (
+    "Registers a template Acuven staff submitted in the tenant's WABA and Meta approved; this command does not "
+    "ask Meta whether it is approved, so check it there first. The body, as Meta approved it, is read from "
+    "--body-file, UTF-8: a leading byte order mark is dropped, line ends made one, and surrounding whitespace "
+    f"taken off; it must then be 1 to {templates.MAX_BODY_CHARS} characters. Its placeholders are {{{{1}}}}, "
+    "{{2}} ..., numbered from 1 with none skipped, each as often as wanted; anything else in double braces is "
+    f"refused. A reminder has exactly one, the group's name; {templates.AGENT_REPLY} up to "
+    f"{templates.MAX_AGENT_SLOTS}. The same name and language registered again with the same purpose and body "
+    "enables it again when it is disabled, and changes nothing when it is active. The channel need not assign "
+    "its conversations, nor be handed over to the workbench, yet."
+)
+TEMPLATE_DISABLE_DESCRIPTION = "The template's row is kept; registering it again with the same body enables it again."
+_NO_TEMPLATE_HINT = f"{PROG} tenant changes --slug SLUG lists the templates registered and disabled"
+_FIX_AND_AGAIN = f"correct it and run the command again; {NOTHING_WRITTEN}"
+# What to do about each refusal of app.workbench.templates, by its kind.
+TEMPLATE_HINTS = {
+    templates.INVALID_ACTOR: NOTHING_WRITTEN,
+    templates.INVALID_REASON: NOTHING_WRITTEN,
+    templates.INVALID_CHANNEL: f"{_NOT_FOUND_HINT}; {NOTHING_WRITTEN}",
+    templates.CHANNEL_NOT_FOUND: f"{_NOT_FOUND_HINT}; {NOTHING_WRITTEN}",
+    templates.INVALID_PURPOSE: NOTHING_WRITTEN,
+    templates.INVALID_NAME: f"give the name exactly as Meta shows it; {NOTHING_WRITTEN}",
+    templates.INVALID_LANGUAGE: f"give the language exactly as Meta shows it; {NOTHING_WRITTEN}",
+    templates.INVALID_BODY: f"the body file must hold the body exactly as Meta approved it; {_FIX_AND_AGAIN}",
+    templates.INVALID_SLOTS: f"a template with other parameters has to be submitted to Meta anew; {NOTHING_WRITTEN}",
+    templates.REGISTERED_OTHERWISE: (
+        f"Meta keeps one body for a name and language: submit the new one to Meta under a new name, and once "
+        f"approved register that, then disable the old one with {PROG} {CHANNEL_TEMPLATE} disable; {NOTHING_WRITTEN}"
+    ),
+    templates.REMINDER_TAKEN: (
+        f"disable it first with {PROG} {CHANNEL_TEMPLATE} disable, then run this command again; {NOTHING_WRITTEN}"
+    ),
+    templates.TEMPLATE_NOT_FOUND: f"{_NO_TEMPLATE_HINT}; {NOTHING_WRITTEN}",
+}
+
+
+def _template_arguments(parser: argparse.ArgumentParser) -> None:
+    # --actor is build_parser's, as for every command that changes something.
+    _phone_number_id(parser)
+    parser.add_argument("--reason", required=True, help="why this change is made, as config_change records it")
+    parser.add_argument("--name", required=True, help="the template's name, as Meta has it")
+    parser.add_argument("--language", required=True, help="the template's language, as Meta has it: en, ms, zh_CN")
+
+
+def _template_add_arguments(parser: argparse.ArgumentParser) -> None:
+    _template_arguments(parser)
+    parser.add_argument("--purpose", required=True, help=", ".join(templates.TEMPLATE_PURPOSES))
+    parser.add_argument("--body-file", required=True, help="a UTF-8 text file with the body Meta approved")
+
+
+def _template_named(args: argparse.Namespace, template_id: int) -> str:
+    return (
+        f"template {args.name!r} in {args.language} of channel {args.phone_number_id!r} (id {template_id})"
+    )
+
+
+def _template_add(connection: Connection, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
+    body = read_template_body(args.body_file)
+    added = templates.add(
+        connection,
+        actor=args.actor,
+        reason=args.reason,
+        phone_number_id=args.phone_number_id,
+        purpose=args.purpose,
+        name=args.name,
+        language=args.language,
+        body=body,
+    )
+    template = f"{_template_named(args, added.template_id)}, {args.purpose}, {added.slot_count} parameters"
+    if added.outcome == templates.CREATED:
+        return Result([f"registered {template}; recorded in config_change"])
+    if added.outcome == templates.ENABLED:
+        return Result([f"enabled again {template}; recorded in config_change"])
+    return Result([
+        f"nothing changed: {template} is registered and active already, with the same body; nothing recorded"
+    ])
+
+
+def _template_disable(connection: Connection, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
+    disabled = templates.disable(
+        connection,
+        actor=args.actor,
+        reason=args.reason,
+        phone_number_id=args.phone_number_id,
+        name=args.name,
+        language=args.language,
+    )
+    template = f"{_template_named(args, disabled.template_id)}, {disabled.purpose}"
+    if not disabled.changed:
+        return Result([f"nothing changed: {template} is disabled already; nothing recorded"])
+    return Result([f"disabled {template}; recorded in config_change"])
+
+
 COMMANDS: list[Command] = [
     # tenant
     _write(
@@ -1256,6 +1373,18 @@ COMMANDS: list[Command] = [
         _assignment_arguments, _assignment_disable,
         operation=switch.disable, own_transactions=True, description=DISABLE_DESCRIPTION,
     ),
+    # channel-template
+    Command(
+        CHANNEL_TEMPLATE, "add",
+        "register a template Meta approved for a channel: an agent reply, or a supervisors' reminder",
+        _template_add_arguments, _template_add,
+        operation=templates.add, description=TEMPLATE_ADD_DESCRIPTION,
+    ),
+    Command(
+        CHANNEL_TEMPLATE, "disable", "disable a channel's template",
+        _template_arguments, _template_disable,
+        operation=templates.disable, description=TEMPLATE_DISABLE_DESCRIPTION,
+    ),
 ]
 
 
@@ -1264,8 +1393,8 @@ def build_parser() -> argparse.ArgumentParser:
         prog=PROG,
         description=(
             "Configure this instance's tenants, Meta Apps, bots and channels (DESIGN.md section 5.4), "
-            "its workbench accounts (DESIGN_WORKBENCH.md section 4.3) and whether a channel assigns its "
-            "conversations (section 9)."
+            "its workbench accounts (DESIGN_WORKBENCH.md section 4.3), whether a channel assigns its "
+            "conversations (section 9) and a channel's templates (section 5.12)."
         ),
         epilog=(
             f"Connects to {db.URL_VAR}, after checking {db.ENV_VAR} against the database's instance record. "
@@ -1351,6 +1480,8 @@ def _refusal(error: Exception) -> str:
         return f"{error}: {LAST_SUPERVISOR_HINT}"
     if isinstance(error, switch.SwitchRefused):
         return f"{error}; {SWITCH_HINTS[error.kind]}"
+    if isinstance(error, templates.TemplateRefused):
+        return f"{error}; {TEMPLATE_HINTS[error.kind]}"
     return str(error)
 
 
