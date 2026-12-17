@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -36,7 +37,7 @@ from app.session_store import session_store
 from app.tenancy import db as tenancy_db
 from app.tenancy import resolve
 from app.tools import erp, realestate
-from app.workbench import answering, inbound, rounds
+from app.workbench import answering, customer_texts, followup, grouping, inbound, intake, rounds
 
 router = APIRouter(prefix="/webhook/whatsapp")
 logger = logging.getLogger(__name__)
@@ -148,6 +149,22 @@ HUMAN_REQUEST = re.compile(
     """,
     re.IGNORECASE | re.VERBOSE,
 )
+# What the keywords in a message still are to it (CHAT-TASK-068). All of them, as
+# ever; none, for a tapped row of the category menu and for a message whose answer
+# to the menu came to nothing (void); and for a message that has just set the
+# group, asking for a person is only recorded -- the customer has been told
+# where they went, and a second line on top of it says the same thing twice.
+KEYWORDS = "keywords"
+NO_KEYWORDS = "no_keywords"
+GROUPED = "grouped"
+# How many of the customer's own latest messages the category is judged from (7.1 step 2).
+RECENT_MESSAGES = 6
+
+# The supervisors' WhatsApp reminders a turn claimed (CHAT-TASK-068), sent by
+# `_answer` once every reply to the message went out, sent or refused: a
+# customer never waits on them. Per message, like the outbox; None outside
+# `_answer`, so `dispatch_message` called on its own sends none of them.
+_reminders: ContextVar[list | None] = ContextVar("webhook_reminders", default=None)
 
 
 @router.get("")
@@ -552,6 +569,7 @@ def _handle_admin_command(message: dict, channel: resolve.ResolvedChannel) -> No
 
 
 def _answer(message: dict, contact: dict | None) -> None:
+    _reminders.set([])
     try:
         # Before the work, not after it: a reply that strings together several
         # real ERP calls takes long enough that a silent chat reads as a hung
@@ -584,6 +602,27 @@ def _answer(message: dict, contact: dict | None) -> None:
             output=f"{type(failure).__name__}: {failure}",
             status="error",
         )
+    finally:
+        # After the replies, and whether or not they went (CHAT-TASK-068).
+        _send_reminders()
+
+
+def _remind_later(engine, claims) -> None:
+    """Keep the supervisors' reminders `claims` for `_answer` to send after the replies; none outside it."""
+    pending = _reminders.get()
+    if claims and pending is not None:
+        pending.append((engine, tuple(claims)))
+
+
+def _send_reminders() -> None:
+    """Send the reminders this message's turn kept, and forget them. Never raises."""
+    pending = _reminders.get() or []
+    _reminders.set(None)
+    for engine, claims in pending:
+        try:
+            followup.remind(engine, claims)
+        except Exception as error:  # the customer has had their replies; a reminder is never worth more
+            logger.error("the supervisors' reminders were not sent (%s)", type(error).__name__)
 
 
 def _say_instead_of_the_form(payload: dict, fallback: Localized, refused: Exception) -> None:
@@ -724,8 +763,19 @@ def _dispatch_message(message: dict, contact: dict | None) -> list[dict]:
         logger.info("Rate limit hit for %s", sender.key)
         return _canned(sender, RATE_LIMIT_MESSAGE, (message.get("text") or {}).get("body", ""))
 
+    # The one place a message answers the category menu (7.4 step 2), whatever
+    # its type; its line goes out ahead of everything else this message gets,
+    # and then the message goes on as any other.
+    told, keywords = _answer_the_menu(sender, message, spoken)
+    return told + _dispatch_by_type(sender, message, spoken, keywords)
+
+
+def _dispatch_by_type(sender: Sender, message: dict, spoken: str, keywords: str) -> list[dict]:
+    """`_dispatch_message` from the message's type on; `keywords` as `_handle_text_message` takes it."""
+    msg_type = message.get("type")
+
     if msg_type == "interactive":
-        return _handle_interactive_reply(sender, message.get("interactive", {}))
+        return _handle_interactive_reply(sender, message.get("interactive", {}), keywords)
 
     if msg_type == "audio":
         if not spoken:
@@ -733,7 +783,7 @@ def _dispatch_message(message: dict, contact: dict | None) -> list[dict]:
         # From here it is a text message and nothing downstream is told otherwise:
         # "menu" said out loud resets the demo, a spoken product name searches the
         # ERP, and the history the model reads holds the words, not the audio.
-        return _handle_text_message(sender, spoken, source=audit.VOICE)
+        return _handle_text_message(sender, spoken, source=audit.VOICE, keywords=keywords)
 
     if msg_type == "image":
         block = message.get("image") or {}
@@ -749,6 +799,7 @@ def _dispatch_message(message: dict, contact: dict | None) -> list[dict]:
             source=audit.IMAGE,
             image=photo,
             their_words=str(block.get("caption") or ""),
+            keywords=keywords,
         )
 
     if msg_type == "document":
@@ -767,6 +818,7 @@ def _dispatch_message(message: dict, contact: dict | None) -> list[dict]:
             document.marker,
             source=audit.DOCUMENT,
             their_words=str(block.get("caption") or ""),
+            keywords=keywords,
         )
 
     if msg_type != "text":
@@ -782,7 +834,124 @@ def _dispatch_message(message: dict, contact: dict | None) -> list[dict]:
         return _canned(sender, UNSUPPORTED_TYPE_MESSAGE)
 
     text = message.get("text", {}).get("body", "")
-    return _handle_text_message(sender, text)
+    return _handle_text_message(sender, text, keywords=keywords)
+
+
+def _assigning() -> bool:
+    """Whether the channel of the turn assigns, as this turn resolved it (up to `resolve.CACHE_SECONDS` old)."""
+    channel = resolve.turn_channel()
+    return channel is not None and channel.assignment_enabled
+
+
+def _menu_words(message: dict, spoken: str) -> dict | None:
+    """What of this message answers the category menu, as `intake.answer_menu` takes it; None for `menu`.
+
+    The customer's own words only: a text's body, a voice note's transcript,
+    a photo's or a file's caption, the title of a button or list row tapped
+    -- or a row of the category menu itself, by its id. Nothing else is
+    theirs, so a sticker or a form is `text` None. A text or a voice note
+    that is `menu` whole is `menu`, not an answer, even where a category
+    shares the name: that one can still be tapped or picked by its number
+    (7.1 says nothing of it; decided so on purpose, CHAT-TASK-068).
+    """
+    kind = message.get("type")
+    block = message.get(kind) or {}
+    if kind == "interactive":
+        reply_type = block.get("type")
+        selected = (block.get(reply_type) or {}) if reply_type in ("list_reply", "button_reply") else {}
+        title = str(selected.get("title") or "")
+        if grouping.category_of_row(selected.get("id")) is not None:
+            return {"row_id": selected["id"], "row_title": title}
+        said = title
+    elif kind == "text":
+        said = str(block.get("body") or "")
+    elif kind == "audio":
+        said = spoken
+    elif kind in ("image", "document"):
+        said = str(block.get("caption") or "")
+    elif kind == "button":
+        said = str(block.get("text") or "")
+    else:
+        said = ""
+    if kind in ("text", "audio") and said.strip().lower() in MENU_KEYWORDS:
+        return None
+    return {"text": said if said.strip() else None}
+
+
+def _answer_the_menu(sender: Sender, message: dict, spoken: str) -> tuple[list[dict], str]:
+    """This message as the answer to the category menu, when the menu is out (7.4 step 2, CHAT-TASK-068).
+
+    Returns the line to send ahead of everything else -- 分到了同事 or 进了队列
+    -- and what the keywords still are to the message (`KEYWORDS`,
+    `NO_KEYWORDS`, `GROUPED`). On a channel that does not assign, with no
+    database, or with the menu not out, nothing is changed and nothing said.
+    The record is saved, its language read from this message (a tap: the
+    record's own), before the model may be asked; the line goes onto the
+    record as read again after, ahead of the message itself, and into the
+    audit log. A result that came to nothing (void) says nothing, and the
+    message is not taken as asking for a person; one that failed is the
+    message's as it would have been. Then the message is dispatched as ever,
+    and the conversation as it stands says whether the bot answers it.
+    """
+    channel = resolve.turn_channel()
+    if channel is None or not channel.assignment_enabled:
+        return [], KEYWORDS
+    words = _menu_words(message, spoken)
+    if words is None:
+        return [], KEYWORDS
+    try:
+        engine = tenancy_db.runtime_engine()
+    except tenancy_db.InstanceError:
+        # The reading further on finds no database either, and keeps the bot quiet (D-1).
+        return [], KEYWORDS
+    customer_ref = identity(sender.key)
+    if answering.read(channel.id, customer_ref, _now(), engine=engine).situation != answering.MENU_OUT:
+        return [], KEYWORDS
+
+    profile = user_store.get_or_create(sender.key)
+    _remember_identity(profile, sender)
+    if message.get("type") not in ("interactive", "button"):
+        language.remember(profile, words.get("text") or "")
+    user_store.save(profile)
+    answer = intake.answer_menu(
+        engine, tenant_id=channel.tenant_id, channel_id=channel.id, customer_ref=customer_ref, clock=_now, **words
+    )
+    logger.info("on channel %s: the category menu answered, %s", channel.id, answer.outcome)
+    if answer.outcome == intake.VOID:
+        return [], NO_KEYWORDS
+    if answer.outcome not in (intake.ASSIGNED, intake.QUEUED):
+        return [], KEYWORDS
+    _remind_later(engine, answer.claims)
+    return _tell(sender, user_store.get(sender.key) or profile, answer), GROUPED
+
+
+def _tell(sender: Sender, profile, answer: intake.Answer) -> list[dict]:
+    """What `answer` says to the customer, as the message to send; filed as sent, history and audit log.
+
+    A section 11 line in the record's language, or the category menu, filed
+    as the line the CRM's inbox shows for it -- as the demo list is. Nothing
+    to say is nothing filed.
+    """
+    if answer.say is None:
+        return []
+    if answer.say == intake.SAY_MENU:
+        try:
+            payload = customer_texts.menu_message(sender.key, answer.menu, profile.language)
+        except whatsapp.UnsendableMessage:
+            logger.error("conversation %s: a category menu with no row in it was not sent", answer.conversation_id)
+            return []
+        said = crm_events.outbound_body(payload)
+    else:
+        said = intake.LINES[answer.say].pick(profile.language)
+        payload = whatsapp.build_text_message(sender.key, said)
+    audit.begin_for(profile, audit.WHATSAPP)
+    try:
+        profile.add_message("assistant", said)
+        audit.record_message("assistant", said)
+        user_store.save(profile)
+    finally:
+        audit.close()
+    return [payload]
 
 
 def _customer_message_body(message: dict, spoken: str) -> str:
@@ -1189,12 +1358,17 @@ def _handle_text_message(
     source: str = audit.TEXT,
     image: llm.Image | None = None,
     their_words: str | None = None,
+    keywords: str = KEYWORDS,
 ) -> list[dict]:
     """`their_words` is what the customer wrote themselves, when `text` is not
     all theirs: a photo's caption without our marker, a file's caption without
     its filename, nothing at all for a button they tapped. Left out, it is `text`.
+
+    `keywords`: whether `menu` and asking for a person are read in `text` --
+    `KEYWORDS`, as ever; `NO_KEYWORDS`, neither; `GROUPED`, the message just
+    set the group, and asking for a person in it is only recorded.
     """
-    if text.strip().lower() in MENU_KEYWORDS:
+    if keywords == KEYWORDS and text.strip().lower() in MENU_KEYWORDS:
         logger.info("Menu reset requested by %s", sender.key)
         if not _start_over(sender, by_menu=True):
             return []
@@ -1206,6 +1380,16 @@ def _handle_text_message(
     # language this very message was written in.
     language.remember(profile, text if their_words is None else their_words)
 
+    asking = keywords != NO_KEYWORDS and _asked_for_a_person(text)
+    if asking and keywords == GROUPED:
+        # Told where they went a moment ago: the bot says nothing more.
+        _record_while_silent(profile, text, source)
+        logger.info("on channel %s: a person asked for in the message that set the group; only recorded",
+                    resolve.turn_channel().id)
+        return []
+    if asking and _assigning():
+        return _ask_for_a_person(sender, profile, text, source, image)
+
     if _person_has_it(profile, sender.key):
         # A person has this conversation. The message is filed so the transcript
         # is whole and so the bot has read it when it gets the conversation back,
@@ -1215,35 +1399,124 @@ def _handle_text_message(
         logger.info("%s is in a person's hands; the bot stays quiet", sender.key)
         return []
 
-    if _asked_for_a_person(text):
+    if asking:
         logger.info("%s asked for a person", sender.key)
         handover.begin(profile, reason=text.strip()[:200])
         reply = handover.HANDED_OVER_MESSAGE.pick(profile.language)
         _record_while_silent(profile, text, source, reply=reply)
         return [whatsapp.build_text_message(sender.key, reply)]
 
+    return _reply(sender, profile, text, source, image)
+
+
+def _ask_for_a_person(sender: Sender, profile, text: str, source: str, image: llm.Image | None) -> list[dict]:
+    """The customer asks for a person in words, on a channel that assigns (7.4 steps 3 to 5, CHAT-TASK-068).
+
+    CHAT-TASK-066's two steps. Filed first: the message goes onto the record,
+    with this turn's language, identity and transcript, and is saved before
+    the first step commits, because the second may ask the model for seconds
+    while another message is filed by another thread. After it the record is
+    read again, and only what is to be said is added to that one: the
+    message is on file once, anything that came meanwhile after it and
+    ahead of the line. The judging is given the customer's own latest
+    messages on the record, this one among them -- markers and the words a
+    tap stands for too, as the record keeps them.
+
+    What is said is section 11's line or the category menu, in place of the
+    handover's line; in the queue already, the 仍在排队 line, and the bot
+    says nothing more; assigned or held, nothing. A second step that came to
+    nothing (void) with the conversation in the queue is answered by the bot,
+    the message moved after anything filed meanwhile; one whose round ended
+    meanwhile is only recorded. A channel switched off meanwhile is the
+    existing handover's, line and all.
+    """
+    channel = resolve.turn_channel()
+    audit.begin_for(profile, audit.WHATSAPP)
+    try:
+        profile.add_message("user", text)
+        audit.record_message("user", text, source)
+        user_store.save(profile)
+    finally:
+        audit.close()
+    try:
+        engine = tenancy_db.runtime_engine()
+    except tenancy_db.InstanceError as error:
+        logger.error("on channel %s: no person asked for, no database (%s); only recorded", channel.id,
+                     type(error).__name__)
+        return []
+
+    customer_ref = identity(sender.key)
+    answer = intake.ask(engine, tenant_id=channel.tenant_id, channel_id=channel.id, customer_ref=customer_ref,
+                        clock=_now)
+    if answer.outcome == intake.HANDOVER:
+        return _handed_over(sender, profile, text)
+    _remind_later(engine, answer.claims)
+    if answer.outcome == intake.STARTED:
+        theirs = [said.content for said in profile.history if said.role == "user"][-RECENT_MESSAGES:]
+        answer = intake.after_asking(engine, answer, messages=theirs, clock=_now)
+        _remind_later(engine, answer.claims)
+    logger.info("on channel %s: a person asked for, %s", channel.id, answer.outcome)
+
+    latest = user_store.get(sender.key) or profile
+    if answer.outcome == intake.VOID and answer.answers:
+        _said_last(latest, text)
+        return _reply(sender, latest, text, source, image, filed=True)
+    return _tell(sender, latest, answer)
+
+
+def _handed_over(sender: Sender, profile, text: str) -> list[dict]:
+    """Asking for a person on a channel switched off since it was read: the existing handover's, the message on file."""
+    if handover.active(profile):
+        return []
+    handover.begin(profile, reason=text.strip()[:200])
+    reply = handover.HANDED_OVER_MESSAGE.pick(profile.language)
+    audit.begin_for(profile, audit.WHATSAPP)
+    try:
+        profile.add_message("assistant", reply)
+        audit.record_message("assistant", reply)
+        user_store.save(profile)
+    finally:
+        audit.close()
+    return [whatsapp.build_text_message(sender.key, reply)]
+
+
+def _said_last(profile, text: str) -> None:
+    """The customer's `text`, on file already, moved after anything filed since: the turn the model answers."""
+    for index in range(len(profile.history) - 1, -1, -1):
+        said = profile.history[index]
+        if said.role == "user" and said.content == text:
+            profile.history.append(profile.history.pop(index))
+            return
+    profile.add_message("user", text)
+
+
+def _reply(
+    sender: Sender, profile, text: str, source: str, image: llm.Image | None, *, filed: bool = False
+) -> list[dict]:
+    """The bot's answer to `text`; `filed`, the message is on the record and in the audit log already."""
     if profile.bot_id is None:
         logger.info("No bot selected yet for %s, showing bot list", sender.key)
-        return _menu(sender, text, source)
+        return _menu(sender, "" if filed else text, source)
 
     bot = get_bot(profile.bot_id)
     if not bot:
         # A demo that was retired between one message and the next. Not `menu`:
         # on a channel that assigns, a round in the queue stays there (6.3).
         _start_over(sender)
-        return _menu(sender, text, source)
+        return _menu(sender, "" if filed else text, source)
 
     # Opened around the whole exchange, not just the writes: the tool calls the
     # model makes in between are recorded off this same turn, and outside one
     # they would have no conversation to belong to.
     audit.begin_for(profile, audit.WHATSAPP)
     try:
-        profile.add_message("user", text)
-        # Recorded before the reply is attempted, and kept even if that reply
-        # then fails to build. What the customer said is a fact regardless of
-        # whether we managed to answer it -- and a turn that produced nothing is
-        # precisely the kind a transcript is opened to explain.
-        audit.record_message("user", text, source)
+        if not filed:
+            profile.add_message("user", text)
+            # Recorded before the reply is attempted, and kept even if that reply
+            # then fails to build. What the customer said is a fact regardless of
+            # whether we managed to answer it -- and a turn that produced nothing is
+            # precisely the kind a transcript is opened to explain.
+            audit.record_message("user", text, source)
         # Whatever file this customer last sent, on every turn until they send
         # another -- `llm` hangs it back on the line it arrived as, and drops it
         # once that line has rolled out of the history window.
@@ -1280,8 +1553,9 @@ def _handle_text_message(
             # cost is order: a message that arrived while this turn ran is filed
             # ahead of this one. Nothing is lost, which is the part that matters,
             # and the audit log has both in the order they really came.
-            taken.add_message("user", text)
-            user_store.save(taken)
+            if not filed:
+                taken.add_message("user", text)
+                user_store.save(taken)
             return []
         # Built before it is recorded, deliberately. A reply WhatsApp will not carry
         # must not become part of this customer's history either: the turn is
@@ -1308,10 +1582,10 @@ def _handle_text_message(
     return payloads
 
 
-def _handle_interactive_reply(sender: Sender, interactive: dict) -> list[dict]:
+def _handle_interactive_reply(sender: Sender, interactive: dict, keywords: str = KEYWORDS) -> list[dict]:
     reply_type = interactive.get("type")
     if reply_type == "nfm_reply":
-        return _handle_flow_reply(sender, interactive.get("nfm_reply", {}))
+        return _handle_flow_reply(sender, interactive.get("nfm_reply", {}), keywords)
     if reply_type == "list_reply":
         selected = interactive.get("list_reply", {})
     elif reply_type == "button_reply":
@@ -1321,6 +1595,20 @@ def _handle_interactive_reply(sender: Sender, interactive: dict) -> list[dict]:
     selected_id = selected.get("id")
     if not selected_id:
         return []
+
+    if _assigning() and grouping.category_of_row(selected_id) is not None:
+        # A row of the category menu (CHAT-TASK-068), the menu waiting or not:
+        # the customer said the category's name. Before `menu`, so a category
+        # called that is still a category; never a demo picked, never nothing.
+        # The name is ours, and says nothing of their language.
+        title = str(selected.get("title") or "") or f"[{reply_type}]"
+        return _handle_text_message(
+            sender,
+            title,
+            source=audit.INTERACTIVE,
+            their_words="",
+            keywords=GROUPED if keywords == GROUPED else NO_KEYWORDS,
+        )
 
     profile = user_store.get_or_create(sender.key)
     _remember_identity(profile, sender)
@@ -1362,10 +1650,10 @@ def _handle_interactive_reply(sender: Sender, interactive: dict) -> list[dict]:
     if not said:
         return []
     # A button's title is our wording, not theirs: it says nothing about their language.
-    return _handle_text_message(sender, said, source=audit.INTERACTIVE, their_words="")
+    return _handle_text_message(sender, said, source=audit.INTERACTIVE, their_words="", keywords=keywords)
 
 
-def _handle_flow_reply(sender: Sender, nfm_reply: dict) -> list[dict]:
+def _handle_flow_reply(sender: Sender, nfm_reply: dict, keywords: str = KEYWORDS) -> list[dict]:
     """A native form, filled in and sent back (task 24).
 
     The booking is written before the model sees anything, and then the model is
@@ -1402,7 +1690,7 @@ def _handle_flow_reply(sender: Sender, nfm_reply: dict) -> list[dict]:
     # `_handle_text_message` opens the turn this belongs to, which is why the
     # write above it does not open one of its own.
     said = realestate.book_from_form(nfm_reply, profile.phone or "")
-    return _handle_text_message(sender, said, source=audit.INTERACTIVE, their_words="")
+    return _handle_text_message(sender, said, source=audit.INTERACTIVE, their_words="", keywords=keywords)
 
 
 def _resolve_product_choice(row_id: str, title: str) -> str | None:
