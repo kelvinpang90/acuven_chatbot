@@ -229,6 +229,126 @@ def test_the_check_after_the_model_answers(which, answered):
     assert "can you do it or not" in history
 
 
+@pytest.mark.parametrize(
+    ("which", "answered"),
+    [
+        (answering.NO_ROUND, True),
+        (answering.JUDGING, False),
+        (answering.MENU_OUT, False),
+        (answering.HELD, False),
+        (answering.UNREADABLE, False),
+    ],
+)
+def test_the_check_after_the_model_answers_reads_6_1_again(which, answered):
+    """CHAT-TASK-069: assigned, held or waiting for its group by the time the model answered -- another
+    message may have done it -- the answer is not sent and only the customer's message kept."""
+    with _on(ASSIGNING, answering.QUEUED, which), patch.object(llm, "get_reply", return_value=REPLY), \
+            patch.object(handover, "begun_this_turn", side_effect=AssertionError("asked the handover")):
+        _customer()
+        sent = dispatch_message(_text("can you do it or not"))
+        history = [m.content for m in user_store.get(PHONE).history]
+
+    assert (sent != []) is answered
+    assert history == (["can you do it or not", REPLY] if answered else ["can you do it or not"])
+
+
+# --- the record saved once the model has answered: merged (CHAT-TASK-069)
+
+
+def _thinking(meanwhile=None, in_hand=None, reply: str = REPLY) -> Mock:
+    """`llm.get_reply`, standing in: `in_hand` done to the turn's record, `meanwhile` by another thread."""
+
+    def get_reply(bot, profile, history, image=None, document=None):
+        if in_hand is not None:
+            in_hand(profile)
+        if meanwhile is not None:
+            on_file = user_store.get(PHONE)
+            meanwhile(on_file)
+            user_store.save(on_file)
+        return reply
+
+    return patch.object(llm, "get_reply", Mock(side_effect=get_reply))
+
+
+def test_a_message_filed_while_the_model_thought_stays_and_this_one_is_filed_once():
+    with _on(ASSIGNING, answering.QUEUED), \
+            _thinking(meanwhile=lambda on_file: on_file.add_message("user", "and it is the blue one")):
+        profile = _customer()
+        profile.add_message("user", "hi")
+        user_store.save(profile)
+        sent = dispatch_message(_text("我要换货"))
+        after = user_store.get(PHONE)
+
+    assert sent != []
+    assert [(m.role, m.content) for m in after.history] == [
+        ("user", "hi"), ("user", "and it is the blue one"), ("user", "我要换货"), ("assistant", REPLY)
+    ]
+    # Read from this message, and kept over the record read again.
+    assert after.language == "zh"
+
+
+def test_what_this_turn_changed_is_its_own_and_the_rest_is_the_record_s():
+    def in_hand(profile):
+        profile.profile.setdefault("retail", {})["cart"] = [{"sku": "H-1", "qty": 2}]
+
+    def meanwhile(on_file):
+        on_file.profile.setdefault("retail", {})["address"] = "12 Jalan Ampang"
+        on_file.display_name = "Mei"
+
+    with _on(ASSIGNING, answering.QUEUED), _thinking(meanwhile=meanwhile, in_hand=in_hand):
+        _customer()
+        dispatch_message(_text("two helmets please"))
+        after = user_store.get(PHONE)
+
+    assert after.profile["retail"] == {"cart": [{"sku": "H-1", "qty": 2}], "address": "12 Jalan Ampang"}
+    assert after.display_name == "Mei"
+
+
+def test_an_order_placed_this_turn_leaves_the_cart_empty_whatever_was_saved_meanwhile():
+    def in_hand(profile):
+        profile.profile["retail"]["cart"] = []
+
+    def meanwhile(on_file):
+        on_file.add_message("user", "and one more")
+
+    with _on(ASSIGNING, answering.QUEUED), _thinking(meanwhile=meanwhile, in_hand=in_hand):
+        profile = _customer()
+        profile.profile["retail"] = {"cart": [{"sku": "H-1", "qty": 1}]}
+        user_store.save(profile)
+        dispatch_message(_text("place the order"))
+        after = user_store.get(PHONE)
+
+    assert after.profile["retail"]["cart"] == []
+    assert "and one more" in [m.content for m in after.history]
+
+
+def test_menu_sent_while_the_model_thought_is_another_conversation_and_nothing_is_sent_or_written():
+    def menu(on_file):
+        on_file.bot_id = None
+        on_file.conversation_id = None
+        on_file.history.clear()
+
+    with _on(ASSIGNING, answering.QUEUED), _thinking(meanwhile=menu):
+        profile = _customer()
+        profile.conversation_id = "conversation-67"
+        user_store.save(profile)
+        sent = dispatch_message(_text("how much are they?"))
+        after = user_store.get(PHONE)
+
+    assert sent == []
+    assert (after.bot_id, after.history) == (None, [])
+
+
+def test_a_record_gone_while_the_model_thought_is_saved_from_the_copy_in_hand():
+    with _on(ASSIGNING, answering.QUEUED), _thinking(meanwhile=None, in_hand=lambda _: user_store.delete(PHONE)):
+        _customer()
+        sent = dispatch_message(_text("how much are they?"))
+        after = user_store.get(PHONE)
+
+    assert sent != []
+    assert [m.content for m in after.history] == ["how much are they?", REPLY]
+
+
 @pytest.mark.parametrize(("which", "answered"), QUEUED_OR_ASSIGNED)
 def test_a_refused_form_asked_for_in_the_chat(which, answered):
     fallback = Localized(zh="请告诉我时间。", en="Which day suits you?", ms="Hari apa sesuai?")

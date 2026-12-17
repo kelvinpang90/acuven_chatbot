@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import dataclasses
 import hmac
 import json
@@ -32,11 +33,11 @@ from app.services import (
 )
 from app.services import language
 from app.services.language import Localized
-from app.services.user_store import identity, user_store
+from app.services.user_store import UserProfile, identity, user_store
 from app.session_store import session_store
 from app.tenancy import db as tenancy_db
 from app.tenancy import resolve
-from app.tools import erp, realestate
+from app.tools import erp, human, realestate
 from app.workbench import answering, customer_texts, followup, grouping, inbound, intake, rounds
 
 router = APIRouter(prefix="/webhook/whatsapp")
@@ -932,18 +933,10 @@ def _tell(sender: Sender, profile, answer: intake.Answer) -> list[dict]:
     as the line the CRM's inbox shows for it -- as the demo list is. Nothing
     to say is nothing filed.
     """
-    if answer.say is None:
+    spoken = _spoken(sender, answer, profile.language)
+    if spoken is None:
         return []
-    if answer.say == intake.SAY_MENU:
-        try:
-            payload = customer_texts.menu_message(sender.key, answer.menu, profile.language)
-        except whatsapp.UnsendableMessage:
-            logger.error("conversation %s: a category menu with no row in it was not sent", answer.conversation_id)
-            return []
-        said = crm_events.outbound_body(payload)
-    else:
-        said = intake.LINES[answer.say].pick(profile.language)
-        payload = whatsapp.build_text_message(sender.key, said)
+    payload, said = spoken
     audit.begin_for(profile, audit.WHATSAPP)
     try:
         profile.add_message("assistant", said)
@@ -952,6 +945,21 @@ def _tell(sender: Sender, profile, answer: intake.Answer) -> list[dict]:
     finally:
         audit.close()
     return [payload]
+
+
+def _spoken(sender: Sender, answer: intake.Answer, language: str | None) -> tuple[dict, str] | None:
+    """What `answer` says, as the message to send and the line it is filed as; None for nothing to say."""
+    if answer.say is None:
+        return None
+    if answer.say == intake.SAY_MENU:
+        try:
+            payload = customer_texts.menu_message(sender.key, answer.menu, language)
+        except whatsapp.UnsendableMessage:
+            logger.error("conversation %s: a category menu with no row in it was not sent", answer.conversation_id)
+            return None
+        return payload, crm_events.outbound_body(payload)
+    said = intake.LINES[answer.say].pick(language)
+    return whatsapp.build_text_message(sender.key, said), said
 
 
 def _customer_message_body(message: dict, spoken: str) -> str:
@@ -1375,6 +1383,10 @@ def _handle_text_message(
         return _menu(sender, text, source)
 
     profile = user_store.get_or_create(sender.key)
+    # The record as read, before this turn changes anything: on a channel that
+    # assigns, what the turn changed is told from what it did not by this
+    # (CHAT-TASK-069, `_Filing`).
+    base = copy.deepcopy(profile)
     _remember_identity(profile, sender)
     # Before anything answers, so the handover line below is already in the
     # language this very message was written in.
@@ -1406,7 +1418,7 @@ def _handle_text_message(
         _record_while_silent(profile, text, source, reply=reply)
         return [whatsapp.build_text_message(sender.key, reply)]
 
-    return _reply(sender, profile, text, source, image)
+    return _reply(sender, profile, text, source, image, base=base, grouped=keywords == GROUPED)
 
 
 def _ask_for_a_person(sender: Sender, profile, text: str, source: str, image: llm.Image | None) -> list[dict]:
@@ -1459,8 +1471,11 @@ def _ask_for_a_person(sender: Sender, profile, text: str, source: str, image: ll
 
     latest = user_store.get(sender.key) or profile
     if answer.outcome == intake.VOID and answer.answers:
+        base = copy.deepcopy(latest)
         _said_last(latest, text)
-        return _reply(sender, latest, text, source, image, filed=True)
+        # Saved in its new place, so the record read again after the model has it there.
+        user_store.save(latest)
+        return _reply(sender, latest, text, source, image, filed=True, base=base)
     return _tell(sender, latest, answer)
 
 
@@ -1491,9 +1506,21 @@ def _said_last(profile, text: str) -> None:
 
 
 def _reply(
-    sender: Sender, profile, text: str, source: str, image: llm.Image | None, *, filed: bool = False
+    sender: Sender,
+    profile,
+    text: str,
+    source: str,
+    image: llm.Image | None,
+    *,
+    filed: bool = False,
+    base: UserProfile | None = None,
+    grouped: bool = False,
 ) -> list[dict]:
-    """The bot's answer to `text`; `filed`, the message is on the record and in the audit log already."""
+    """The bot's answer to `text`; `filed`, the message is on the record and in the audit log already.
+
+    On a channel that assigns, `_reply_assigning`'s: `base` is the record as
+    read before this turn changed it, `grouped` the message just set the group.
+    """
     if profile.bot_id is None:
         logger.info("No bot selected yet for %s, showing bot list", sender.key)
         return _menu(sender, "" if filed else text, source)
@@ -1504,6 +1531,14 @@ def _reply(
         # on a channel that assigns, a round in the queue stays there (6.3).
         _start_over(sender)
         return _menu(sender, "" if filed else text, source)
+
+    if _assigning():
+        payloads, pushes = _reply_assigning(
+            sender, bot, profile, text, source, image, filed=filed, base=base, grouped=grouped
+        )
+        if pushes:
+            notify.dispatch(sender.key)
+        return payloads
 
     # Opened around the whole exchange, not just the writes: the tool calls the
     # model makes in between are recorded off this same turn, and outside one
@@ -1580,6 +1615,236 @@ def _reply(
     notify.dispatch(sender.key)
     logger.info("Sending LLM reply to %s for bot=%s", sender.key, bot.id)
     return payloads
+
+
+# The fields of a record `_Filing` takes from the turn's copy where the turn
+# changed them: all but what it is filed under, the history and the bots'
+# memory, which are merged on their own, and the moment `save` writes itself.
+_MERGED_FIELDS = tuple(
+    each.name
+    for each in dataclasses.fields(UserProfile)
+    if each.name not in ("key_id", "history", "profile", "last_seen")
+)
+
+
+class _Filing:
+    """This turn's record on a channel that assigns, saved by one merge once the model has been asked (CHAT-TASK-069).
+
+    The record in hand was read before the model was asked; in the seconds
+    it thought, other messages were filed by other threads. So every save
+    from then on reads the record again and keeps its history, with what
+    this turn said and has not saved yet (`add`) put after it in order, each
+    once -- the turn keeps count, the words are never compared. Of the rest,
+    what this turn changed (`base`, a deep copy of the record as first read,
+    says what) is taken from the copy in hand, and what it did not from the
+    record read again; the bots' memory key by key. A key another message
+    changed meanwhile and this turn too is this turn's, on purpose.
+
+    No record to read again: the copy in hand is saved, as ever. A record
+    whose demo or conversation is not the one in hand any more (`menu`
+    meanwhile) is another conversation: nothing is saved, and `save` is None.
+    """
+
+    def __init__(self, profile: UserProfile, base: UserProfile) -> None:
+        self.profile = profile
+        self.base = base
+        self._unsaved: list[tuple[str, str]] = []
+        self._conversation = (base.bot_id, base.conversation_id)
+
+    def add(self, role: str, content: str) -> None:
+        """Something this turn said: on the copy in hand now, on the record at the next `save`."""
+        self.profile.add_message(role, content)
+        self._unsaved.append((role, content))
+
+    def save(self) -> UserProfile | None:
+        """The record as saved, merged; None when it is another conversation by now."""
+        on_file = user_store.get(self.profile.key_id)
+        if on_file is None:
+            user_store.save(self.profile)
+            self._unsaved.clear()
+            return self.profile
+        bot_id, conversation_id = self._conversation
+        # A conversation the turn found with no id yet may be given one by another message: the same one.
+        if on_file.bot_id != bot_id or (conversation_id and on_file.conversation_id != conversation_id):
+            return None
+        for role, content in self._unsaved:
+            on_file.add_message(role, content)
+        for name in _MERGED_FIELDS:
+            mine = getattr(self.profile, name)
+            if mine != getattr(self.base, name):
+                setattr(on_file, name, copy.deepcopy(mine))
+        _merge_memory(on_file.profile, self.profile.profile, self.base.profile)
+        user_store.save(on_file)
+        self._unsaved.clear()
+        self._conversation = (on_file.bot_id, on_file.conversation_id)
+        return on_file
+
+
+def _merge_memory(on_file: dict, mine: dict, base: dict) -> None:
+    """The bots' memory this turn changed (`mine` against `base`) put onto `on_file`, key by key."""
+    for bot_id in set(mine) | set(base):
+        held, was = mine.get(bot_id), base.get(bot_id)
+        if held == was:
+            continue
+        if bot_id not in mine:
+            on_file.pop(bot_id, None)
+            continue
+        theirs = on_file.get(bot_id)
+        if not isinstance(held, dict) or not isinstance(theirs, dict) or not isinstance(was, (dict, type(None))):
+            on_file[bot_id] = copy.deepcopy(held)
+            continue
+        was = was or {}
+        for key in set(held) | set(was):
+            if key not in held:
+                theirs.pop(key, None)
+            elif key not in was or held[key] != was[key]:
+                theirs[key] = copy.deepcopy(held[key])
+
+
+def _reply_assigning(
+    sender: Sender,
+    bot: BotConfig,
+    profile,
+    text: str,
+    source: str,
+    image: llm.Image | None,
+    *,
+    filed: bool,
+    base: UserProfile | None,
+    grouped: bool,
+) -> tuple[list[dict], bool]:
+    """The bot's answer to `text` on a channel that assigns (7.4, D-19, D-27, CHAT-TASK-069); and whether the pushes go.
+
+    The model is asked with a `human.Turn` readied, so `request_human_help`
+    takes CHAT-TASK-066's first step and leaves its result here. Then:
+
+    - The tool recorded a result: the bot's own words are neither sent nor
+      filed; the second step is taken and its line or menu sent and filed
+      instead (`_told_instead`). A model that failed after it is the same.
+    - The channel turned out not to assign: the existing handover's, as on
+      any other channel, the check by `begun_this_turn` and the bot's line sent.
+    - Otherwise the check after the model answers is 6.1 read again
+      (CHAT-TASK-062): assigned, held or waiting for its group, the answer is
+      not sent and only the customer's message kept; no round or in the
+      queue, it is sent.
+
+    Every save after the model was asked is `_Filing`'s. Another
+    conversation by now (`menu` meanwhile) is sent nothing, and nothing more
+    is filed: the audit log has the customer's message already.
+    """
+    channel = resolve.turn_channel()
+    filing = _Filing(profile, base if base is not None else copy.deepcopy(profile))
+    audit.begin_for(profile, audit.WHATSAPP)
+    try:
+        if not filed:
+            filing.add("user", text)
+            audit.record_message("user", text, source)
+        turn = human.Turn(
+            tenant_id=channel.tenant_id,
+            channel_id=channel.id,
+            customer_ref=identity(sender.key),
+            clock=_now,
+            file=lambda: filing.save() is not None,
+        )
+        reply = None
+        with human.assigning(turn):
+            try:
+                reply = llm.get_reply(
+                    bot, profile, profile.history, image=image, document=doc_store.get(sender.key)
+                )
+            except Exception as error:
+                if turn.answer is None and not turn.gone:
+                    raise
+                # A person was asked for and committed: the customer still gets the line.
+                logger.error("on channel %s: the model failed after the tool was called (%s)",
+                             channel.id, type(error).__name__)
+        if turn.gone:
+            return [], False
+        if turn.answer is not None:
+            return _told_instead(sender, filing, turn, grouped)
+        if turn.handover:
+            return _reply_handed_over(sender, filing, reply)
+
+        if _person_has_it(None, sender.key):
+            logger.info("on channel %s: the bot's answer dropped, the conversation is not the bot's by now",
+                        channel.id)
+            filing.save()
+            return [], False
+        payloads = [whatsapp.build_text_message(sender.key, reply), *outbox.drain(sender.key)]
+        filing.add("assistant", llm.without_sources(reply))
+        if filing.save() is None:
+            logger.info("on channel %s: another conversation by now; the bot's answer not sent", channel.id)
+            return [], False
+        audit.record_message("assistant", reply)
+    finally:
+        audit.close()
+    logger.info("Sending LLM reply to %s for bot=%s", sender.key, bot.id)
+    return payloads, True
+
+
+def _reply_handed_over(sender: Sender, filing: _Filing, reply: str) -> tuple[list[dict], bool]:
+    """The model's answer on a channel switched off since it was read, the tool's handover begun: as on any other.
+
+    The check after the model answers is `begun_this_turn`'s, as on a channel
+    that does not assign; the save is still `_Filing`'s merge, so what other
+    messages filed meanwhile stays, and another conversation by now (`menu`
+    after the first step) is sent nothing.
+    """
+    profile = filing.profile
+    taken = user_store.get(sender.key)
+    if handover.active(taken) and not handover.begun_this_turn(profile):
+        logger.info("dropping the bot's answer to %s: a person took over mid-turn", sender.key)
+        filing.save()
+        return [], True
+    payloads = [whatsapp.build_text_message(sender.key, reply), *outbox.drain(sender.key)]
+    filing.add("assistant", llm.without_sources(reply))
+    if filing.save() is None:
+        logger.info("another conversation with %s by now; the bot's answer not sent", sender.key)
+        return [], False
+    audit.record_message("assistant", reply)
+    return payloads, True
+
+
+def _told_instead(sender: Sender, filing: _Filing, turn: human.Turn, grouped: bool) -> tuple[list[dict], bool]:
+    """What the customer is told in place of the bot's words, the tool having asked for a person (D-19).
+
+    The message and anything else this turn said are filed by a merge
+    first; then the second step, judged from the customer's own latest
+    messages on that record -- those that came meanwhile among them -- and
+    the tool's reason. Its line or menu is filed onto the record read again
+    and sent; a file another tool made this turn goes after it, options and
+    forms do not. Nothing to say -- a void second step, the conversation
+    already queued and told by the loop, or with a colleague -- is nothing
+    sent; nor is anything for a message that told the customer its group a
+    moment ago, nor for a conversation that is another by now.
+    """
+    engine = turn.engine
+    _remind_later(engine, turn.answer.claims)
+    merged = filing.save()
+    told = turn.answer
+    if told.outcome == intake.STARTED:
+        record = merged if merged is not None else filing.profile
+        theirs = [said.content for said in record.history if said.role == "user"][-RECENT_MESSAGES:]
+        told = intake.after_asking(engine, told, messages=theirs, clock=_now, reason=turn.reason or None)
+        _remind_later(engine, told.claims)
+    logger.info("on channel %s: a person asked for by the tool, %s", turn.channel_id, told.outcome)
+    if merged is None:
+        logger.info("on channel %s: another conversation by now; the line not sent", turn.channel_id)
+        return [], False
+    if grouped:
+        # Told where they went a moment ago: the bot says nothing more.
+        return [], True
+    spoken = _spoken(sender, told, filing.profile.language)
+    if spoken is None:
+        return [], True
+    payload, said = spoken
+    filing.add("assistant", said)
+    if filing.save() is None:
+        logger.info("on channel %s: another conversation by now; the line not sent", turn.channel_id)
+        return [], False
+    audit.record_message("assistant", said)
+    files = [each for each in outbox.drain(sender.key) if each.get("type") == "document"]
+    return [payload, *files], True
 
 
 def _handle_interactive_reply(sender: Sender, interactive: dict, keywords: str = KEYWORDS) -> list[dict]:
