@@ -10,15 +10,16 @@ under pytest: that is the conversation that cannot be read.
 import dataclasses
 import logging
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest.mock import Mock, patch
 
 import pytest
 
+from app.channels import echo
 from app.conversations import store as conversation_store
 from app.routers import whatsapp_webhook
 from app.routers.whatsapp_webhook import dispatch_message
-from app.services import handover, llm, whatsapp
+from app.services import audit, handover, llm, whatsapp
 from app.services.language import Localized
 from app.services.user_store import user_store
 from app.session_store import session_store
@@ -414,7 +415,7 @@ def test_a_stranger_on_a_channel_that_does_not_assign_is_read_from_nowhere_and_s
 
 def test_a_customers_message_moves_the_last_message_on_before_the_cap(messaged):
     order = []
-    messaged.side_effect = lambda *args: order.append("message")
+    messaged.side_effect = lambda *args, **kwargs: order.append("message")
     counted = Mock(side_effect=lambda key: order.append("count") or True)
     with _on(ASSIGNING, answering.ASSIGNED), patch.object(session_store, "check_and_increment_daily_count", counted):
         _customer()
@@ -505,6 +506,197 @@ def test_a_failure_to_move_it_on_is_a_line_without_the_customer_and_the_message_
     assert line.args == (ASSIGNING.id, "RuntimeError")
     assert PHONE not in line.getMessage()
     assert "do you deliver" not in line.getMessage()
+
+
+# --- the moment the customer wrote (CHAT-TASK-075)
+
+
+# The moment of the turn, and one five minutes before it that Meta says the customer wrote at.
+NOW = datetime(2026, 12, 17, 10, 0, 0, 456789)
+WROTE = datetime(2026, 12, 17, 9, 55, 0)
+
+
+def _sent_at(message: dict, timestamp) -> dict:
+    """`message` with Meta's `timestamp`; None for one without."""
+    if timestamp is not None:
+        message["timestamp"] = timestamp
+    return message
+
+
+def _stamp(moment: datetime) -> str:
+    """`moment`, in the container's local time, as Meta writes it: the Unix seconds as a string."""
+    return str(int(moment.timestamp()))
+
+
+@contextmanager
+def _at_now(channel=ASSIGNING, which: str = answering.ASSIGNED):
+    """A turn on `channel` read as `which`, whose clock says NOW."""
+    with _on(channel, which), patch.object(whatsapp_webhook, "_now", return_value=NOW):
+        yield
+
+
+def _customer_at(call) -> datetime | None:
+    """The moment the customer wrote, as a call of `store.message_at` gave it; None for none."""
+    assert len(call.args) == 3
+    return call.kwargs.get("customer_at")
+
+
+@pytest.mark.parametrize(
+    "made",
+    [
+        lambda: _text("do you deliver?"),
+        lambda: _message("sticker", {"id": "media-stk"}),
+        lambda: _message("interactive", {"type": "list_reply", "list_reply": {"id": "retail", "title": "Retail"}}),
+        lambda: _message("interactive", {"type": "button_reply", "button_reply": {"id": "yes", "title": "Yes"}}),
+        lambda: _message("button", {"payload": "yes", "text": "Yes"}),
+    ],
+    ids=["text", "sticker", "list row", "button", "template button"],
+)
+def test_what_the_customer_sent_writes_metas_moment(messaged, made):
+    with _at_now(), patch.object(llm, "get_reply", return_value=REPLY):
+        _customer()
+        dispatch_message(_sent_at(made(), _stamp(WROTE)))
+
+    [call] = messaged.call_args_list
+    channel, customer_ref, at = call.args
+    assert (channel.id, customer_ref, at) == (ASSIGNING.id, PHONE, NOW)
+    assert call.kwargs == {"customer_at": WROTE}
+
+
+def test_over_the_cap_it_is_written_too(messaged):
+    with _at_now(which=answering.QUEUED), \
+            patch.object(session_store, "check_and_increment_daily_count", return_value=False):
+        dispatch_message(_sent_at(_text("hello?"), _stamp(WROTE)))
+
+    [call] = messaged.call_args_list
+    assert _customer_at(call) == WROTE
+
+
+def test_on_a_workbench_channel_that_does_not_assign_it_is_written_too(messaged):
+    with _at_now(NOT_ASSIGNING), patch.object(handover, "active", return_value=True):
+        _customer()
+        dispatch_message(_sent_at(_text("hello?"), _stamp(WROTE)))
+
+    [call] = messaged.call_args_list
+    assert (call.args[0].id, _customer_at(call)) == (NOT_ASSIGNING.id, WROTE)
+
+
+@pytest.mark.parametrize(
+    "timestamp",
+    [None, "", "soon", "nan", "inf", "-inf", "1e400", "99999999999999999999", ["1760000000"], {"at": 1}],
+    ids=["none", "empty", "words", "nan", "inf", "-inf", "overflow", "too far", "a list", "an object"],
+)
+def test_a_moment_missing_or_unreadable_is_now(messaged, timestamp):
+    with _at_now():
+        _customer()
+        dispatch_message(_sent_at(_text("hello?"), timestamp))
+
+    [call] = messaged.call_args_list
+    assert (call.args[2], _customer_at(call)) == (NOW, NOW)
+
+
+def test_a_moment_later_than_now_is_now(messaged):
+    with _at_now():
+        _customer()
+        dispatch_message(_sent_at(_text("hello?"), _stamp(NOW + timedelta(minutes=3))))
+
+    [call] = messaged.call_args_list
+    assert _customer_at(call) == NOW
+
+
+def test_a_moment_given_as_a_number_is_read_too(messaged):
+    with _at_now():
+        _customer()
+        dispatch_message(_sent_at(_text("hello?"), int(WROTE.timestamp())))
+
+    [call] = messaged.call_args_list
+    assert _customer_at(call) == WROTE
+
+
+@pytest.mark.parametrize(
+    "made",
+    [
+        lambda: _message("system", {"body": "The customer changed their number.", "type": "user_changed_number"}),
+        lambda: _message("reaction", {"message_id": "wamid.ours.1", "emoji": "\N{THUMBS UP SIGN}"}),
+    ],
+    ids=["system", "reaction"],
+)
+def test_a_system_message_and_a_reaction_move_the_last_message_on_but_not_the_customers(messaged, made):
+    with _at_now():
+        _customer()
+        dispatch_message(_sent_at(made(), _stamp(WROTE)))
+
+    [call] = messaged.call_args_list
+    assert call.args[1:] == (PHONE, NOW)
+    assert call.kwargs == {}
+
+
+def test_a_duplicate_writes_the_customers_moment_once(messaged):
+    message = _sent_at(_text("hello?"), _stamp(WROTE))
+    with _at_now():
+        _customer()
+        dispatch_message(message)
+        dispatch_message(message)
+
+    assert [_customer_at(call) for call in messaged.call_args_list] == [WROTE]
+
+
+def test_the_bots_replies_and_the_line_instead_of_a_form_do_not_write_it(messaged):
+    send = Mock(return_value=Mock(json=Mock(return_value={})))
+    fallback = Localized(zh="请告诉我时间。", en="Which day suits you?", ms="Hari apa sesuai?")
+    with _on(ASSIGNING, answering.QUEUED), patch.object(whatsapp_webhook, "_now", return_value=NOW), \
+            patch.object(whatsapp, "send_typing_indicator"), patch.object(whatsapp, "send_raw", send), \
+            patch.object(llm, "get_reply", return_value=REPLY):
+        _customer()
+        whatsapp_webhook._handle_incoming_message(_sent_at(_text("do you deliver?"), _stamp(WROTE)), {}, ASSIGNING)
+        whatsapp_webhook._say_instead_of_the_form({"to": PHONE}, fallback, RuntimeError("blocked"))
+
+    # The customer's message, the bot's reply, the line said instead of the form.
+    assert [_customer_at(call) for call in messaged.call_args_list] == [WROTE, None, None]
+    assert all(call.args[2] == NOW for call in messaged.call_args_list)
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        {"type": "text", "text": {"body": "Mei here, let me check"}},
+        {"type": "image", "image": {"id": "1000000000000001", "mime_type": "image/jpeg"}},
+    ],
+    ids=["text", "image"],
+)
+def test_a_phone_echo_moves_the_last_message_on_but_not_the_customers(messaged, block):
+    sent_from_the_phone = {"from": "60100000000", "to": PHONE, "id": f"wamid.echo.{next(_seq)}", **block}
+    taken = Mock(return_value=inbound.Result(inbound.CHANGED))
+    with patch.object(inbound, "from_phone", taken), patch.object(tenancy_db, "runtime_engine", return_value="engine"), \
+            patch.object(echo, "_now", return_value=NOW), patch.object(audit, "record_message"):
+        echo.handle(_sent_at(sent_from_the_phone, _stamp(WROTE)), ASSIGNING)
+
+    taken.assert_called_once()
+    [call] = messaged.call_args_list
+    assert (call.args[0].id, *call.args[1:]) == (ASSIGNING.id, PHONE, NOW)
+    assert call.kwargs == {}
+
+
+def test_another_channel_writes_no_moment_of_the_customers(messaged):
+    _customer()
+    with patch.object(llm, "get_reply", return_value=REPLY):
+        dispatch_message(_sent_at(_text("hello?"), _stamp(WROTE)))
+
+    messaged.assert_not_called()
+
+
+def test_a_failure_to_write_it_is_a_line_without_the_customer_and_the_message_is_answered(messaged, caplog):
+    messaged.side_effect = RuntimeError(f"cannot write {PHONE}")
+    with _at_now(which=answering.QUEUED), patch.object(llm, "get_reply", return_value=REPLY), \
+            caplog.at_level(logging.WARNING, logger=whatsapp_webhook.logger.name):
+        _customer()
+        sent = dispatch_message(_sent_at(_text("do you deliver?"), _stamp(WROTE)))
+
+    assert sent != []
+    assert messaged.call_args.kwargs == {"customer_at": WROTE}
+    [line] = [r for r in caplog.records if "last message" in r.getMessage()]
+    assert line.args == (ASSIGNING.id, "RuntimeError")
+    assert PHONE not in line.getMessage()
 
 
 # --- `menu`

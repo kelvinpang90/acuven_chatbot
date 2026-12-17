@@ -9,6 +9,7 @@ Runs in CI's integration job (see conftest's `mysql_url`).
 import dataclasses
 import logging
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from functools import partial
 from unittest.mock import patch
@@ -489,6 +490,128 @@ def test_a_database_error_quoting_the_number_is_logged_without_it(caplog):
     with patch.object(tenancy_db, "runtime_engine", side_effect=quoted), \
             caplog.at_level(logging.WARNING, logger=store.logger.name):
         assert store.message_at(channel, CUSTOMER, NOW) is None
+
+    [line] = _store_lines(caplog)
+    assert "1205" in line.getMessage()
+    assert CUSTOMER not in caplog.text
+
+
+# -- the moment the customer wrote (CHAT-TASK-075) ----------------------------------------------
+
+
+# Five minutes before NOW, when the customer wrote, and the same as DATETIME(3) keeps it.
+WROTE = NOW - timedelta(minutes=5)
+WROTE_MS = NOW_MS - timedelta(minutes=5)
+
+
+def _three(url, channel: ResolvedChannel, customer_ref: str = CUSTOMER) -> tuple:
+    row = _whole(url, channel, customer_ref)
+    return row["last_message_at"], row["last_customer_message_at"], row["updated_at"]
+
+
+@contextmanager
+def _updates():
+    """Every UPDATE the runtime engine sends inside, collected as it is sent."""
+    engine = tenancy_db.runtime_engine()
+    sent = []
+
+    def collect(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith("UPDATE"):
+            sent.append(statement)
+
+    sa.event.listen(engine, "before_cursor_execute", collect)
+    try:
+        yield sent
+    finally:
+        sa.event.remove(engine, "before_cursor_execute", collect)
+
+
+def test_a_customers_message_makes_a_row_with_all_three(channels):
+    url, [channel, _] = channels
+
+    store.message_at(_workbench(channel), CUSTOMER, NOW, customer_at=WROTE)
+
+    assert _three(url, channel) == (NOW_MS, WROTE_MS, NOW_MS)
+    assert _whole(url, channel, CUSTOMER)["tenant_id"] == channel.tenant_id
+    assert store.get(channel, CUSTOMER) == Handover(state="ai", round_no=0)
+
+
+def test_the_three_are_written_in_one_update(channels):
+    url, [channel, _] = channels
+
+    with _updates() as sent:
+        store.message_at(_workbench(channel), CUSTOMER, NOW, customer_at=WROTE)
+
+    [update] = sent
+    assert all(column in update for column in ("last_message_at =", "last_customer_message_at =", "updated_at ="))
+    assert _three(url, channel) == (NOW_MS, WROTE_MS, NOW_MS)
+
+
+def test_a_customers_message_moves_only_its_three_columns_of_a_round_going_on(channels):
+    url, [channel, _] = channels
+    store.change(channel, CUSTOMER, _request(), NOW - timedelta(hours=1))
+    before = _whole(url, channel, CUSTOMER)
+
+    store.message_at(_workbench(channel), CUSTOMER, NOW, customer_at=WROTE)
+
+    assert _whole(url, channel, CUSTOMER) == {
+        **before, "last_message_at": NOW_MS, "last_customer_message_at": WROTE_MS, "updated_at": NOW_MS
+    }
+
+
+def test_an_earlier_moment_of_the_customers_moves_it_nothing_back(channels):
+    url, [channel, _] = channels
+    workbench = _workbench(channel)
+    store.message_at(workbench, CUSTOMER, NOW, customer_at=WROTE)
+
+    # Processed later, but written earlier: Meta delivered it late.
+    later = NOW + timedelta(minutes=1)
+    store.message_at(workbench, CUSTOMER, later, customer_at=WROTE - timedelta(minutes=10))
+
+    assert _three(url, channel) == (later.replace(microsecond=123000), WROTE_MS, later.replace(microsecond=123000))
+
+    store.message_at(workbench, CUSTOMER, later, customer_at=NOW)
+    assert _three(url, channel)[1] == NOW_MS
+
+
+def test_without_the_customers_moment_the_column_is_left_as_it_was(channels):
+    url, [channel, _] = channels
+    workbench = _workbench(channel)
+
+    store.message_at(workbench, CUSTOMER, NOW)
+    assert _three(url, channel) == (NOW_MS, None, NOW_MS)
+
+    store.message_at(workbench, CUSTOMER, NOW, customer_at=WROTE)
+    later = NOW + timedelta(minutes=1)
+    with _updates() as sent:
+        store.message_at(workbench, CUSTOMER, later)
+
+    later_ms = later.replace(microsecond=123000)
+    assert _three(url, channel) == (later_ms, WROTE_MS, later_ms)
+    assert ["last_customer_message_at" in update for update in sent] == [False]
+
+
+@pytest.mark.parametrize("handover", [None, "phone_app", "crm_inbox"])
+def test_on_a_channel_the_workbench_does_not_list_the_customers_moment_is_not_written(channels, handover):
+    url, [channel, _] = channels
+    elsewhere = dataclasses.replace(channel, handover=handover)
+
+    with patch.object(tenancy_db, "runtime_engine", side_effect=AssertionError("the database was used")) as engine:
+        assert store.message_at(elsewhere, CUSTOMER, NOW, customer_at=WROTE) is None
+
+    engine.assert_not_called()
+    assert _whole(url, channel, CUSTOMER) is None
+
+
+def test_with_the_customers_moment_a_database_error_is_logged_without_the_number(caplog):
+    channel = _workbench(_channel(1, 1, "100000000000001"))
+    quoted = sa.exc.OperationalError(
+        "UPDATE customer_conversation ...", {"customer_ref": CUSTOMER},
+        Exception(1205, f"Lock wait timeout exceeded for {CUSTOMER}"),
+    )
+    with patch.object(tenancy_db, "runtime_engine", side_effect=quoted), \
+            caplog.at_level(logging.WARNING, logger=store.logger.name):
+        assert store.message_at(channel, CUSTOMER, NOW, customer_at=WROTE) is None
 
     [line] = _store_lines(caplog)
     assert "1205" in line.getMessage()
