@@ -131,10 +131,13 @@ _CATEGORY_QUERY = (
 _CATEGORIES = sa.text(_CATEGORY_QUERY)
 # In the transaction: a locking read, the latest committed, not the snapshot.
 _SHARE_CATEGORIES = sa.text(_CATEGORY_QUERY + " FOR SHARE")
-_SET_GROUP = sa.text("UPDATE customer_conversation SET group_id = :group_id, updated_at = :now WHERE id = :id")
+# `updated_at` only moves later: a later moment a message left is kept.
+_SET_GROUP = sa.text(
+    "UPDATE customer_conversation SET group_id = :group_id, updated_at = GREATEST(updated_at, :now) WHERE id = :id"
+)
 _SEND_MENU = sa.text(
-    "UPDATE customer_conversation SET grouping_due_at = :due, menu_options = :options, updated_at = :now"
-    " WHERE id = :id"
+    "UPDATE customer_conversation SET grouping_due_at = :due, menu_options = :options,"
+    " updated_at = GREATEST(updated_at, :now) WHERE id = :id"
 )
 _DIGITS = re.compile(r"[0-9]+")
 # More digits than this, with the leading zeros gone, is past any menu.

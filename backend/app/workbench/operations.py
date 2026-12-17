@@ -38,7 +38,8 @@ and claiming and handing back are then the existing handover service's
 their expiry; the colleague or group it goes to the tenant's, enabled or not
 deleted. Then the rule. Refused, nothing is written and the result carries
 the fixed reason and who has it now (the API's 409). Done, the row is written
-with `updated_at`, the rule's records in order, and when the rule says to
+with `updated_at` (which only moves later: a later moment a message left is
+kept), the rule's records in order, and when the rule says to
 choose, `assignment.assign` is called in the same transaction -- with
 `just_queued` when the rule has just queued it, as transferring to a group
 does.
@@ -126,8 +127,8 @@ _WRITE = sa.text(
     " group_id = :group_id, grouping_due_at = :grouping_due_at, menu_options = :menu_options,"
     " queued_at = :queued_at, assignee_id = :assignee_id, assigned_at = :assigned_at,"
     " reply_due_at = :reply_due_at, phone_touched = :phone_touched,"
-    " round_last_replier_id = :round_last_replier_id, last_agent_id = :last_agent_id, updated_at = :now"
-    " WHERE id = :id"
+    " round_last_replier_id = :round_last_replier_id, last_agent_id = :last_agent_id,"
+    " updated_at = GREATEST(updated_at, :now) WHERE id = :id"
 )
 
 
@@ -289,7 +290,7 @@ def rules_settings(settings: Mapping[str, Any]) -> rounds.Settings:
 
 
 def write(connection: Connection, *, tenant_id: int, conversation_id: int, outcome: rounds.Outcome, now: datetime) -> None:
-    """The rule's row, with `updated_at`, and its records in order, all at `now`."""
+    """The rule's row, with `updated_at` moved on, and its records in order, all at `now`."""
     row = outcome.row
     connection.execute(
         _WRITE,

@@ -16,12 +16,15 @@ import logging
 import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from unittest.mock import patch
 
 import pymysql
 import pytest
 
 from app.config import settings
+from app.conversations import store
 from app.tenancy import db as tenancy_db
+from app.tenancy.resolve import ResolvedChannel
 from app.workbench import assignment, operations
 from tests.test_migrations import (
     account_row,
@@ -808,3 +811,85 @@ def test_operations_at_the_same_time_neither_deadlock_nor_leave_half(world, engi
         assert kinds in (["assigned", "transferred"], ["assigned"])
         claimed = [result for result in results["claim"] if result.conversation_id == conversation]
         assert claimed[0].done == (kinds == ["assigned", "transferred"])
+
+
+# -- the latest message's moment (CHAT-TASK-063) ----------------------------------------------
+
+
+LATER_MS = NOW_MS + timedelta(minutes=1)
+
+
+def _resolved(world: World) -> ResolvedChannel:
+    """The tenant's channel as the store is given it: its effective handover the workbench."""
+    return ResolvedChannel(
+        id=world.channel,
+        phone_number_id="111",
+        status="active",
+        tenant_id=world.tenant,
+        tenant_slug="first-example",
+        tenant_status="active",
+        app_id="1000000001",
+        business_token="not-a-real-token",
+        app_secret="not-a-real-secret",
+        handover="workbench",
+        assignment_enabled=True,
+    )
+
+
+def _message_at(world: World, conversation: int, at: datetime) -> None:
+    customer_ref = _conversation_of(world.url, conversation)["customer_ref"]
+    with patch.object(settings, "mysql_url", world.url):
+        store.message_at(_resolved(world), customer_ref, at)
+
+
+def test_a_message_moves_only_its_two_columns_of_a_conversation_someone_has(world):
+    conversation = _held(world, world.jia)
+    before = _everything(world.url)
+    row = _conversation_of(world.url, conversation)
+
+    _message_at(world, conversation, NOW)
+
+    after = _everything(world.url)
+    moved = {**row, "last_message_at": NOW_MS, "updated_at": NOW_MS}
+    assert after["customer_conversation"] == [moved if r["id"] == conversation else r for r in before["customer_conversation"]]
+    assert {k: v for k, v in after.items() if k != "customer_conversation"} == {
+        k: v for k, v in before.items() if k != "customer_conversation"
+    }
+
+
+@pytest.mark.parametrize(
+    "make, operate",
+    [
+        (_with_ai, lambda engine, world, c: _claim(engine, world, c, world.jia)),
+        (_queued, lambda engine, world, c: _claim(engine, world, c, world.yi)),
+        (_grouping, lambda engine, world, c: _claim(engine, world, c, world.yi)),
+        (lambda world: _held(world, world.jia), lambda engine, world, c: _transfer(engine, world, c, world.jia, world.yi)),
+        (_queued, lambda engine, world, c: _assign(engine, world, c, world.ding, world.bing)),
+        (
+            lambda world: _held(world, world.jia),
+            lambda engine, world, c: _to_group(engine, world, c, world.jia, world.after_sales),
+        ),
+        (lambda world: _held(world, world.jia), lambda engine, world, c: _handback(engine, world, c, world.jia)),
+    ],
+    ids=["take over", "claim from the queue", "claim while grouping", "transfer", "assign", "to a group", "hand back"],
+)
+def test_an_operation_at_an_earlier_moment_leaves_a_later_messages_updated_at(world, engine, make, operate):
+    conversation = make(world)
+    _message_at(world, conversation, LATER_MS)
+
+    assert operate(engine, world, conversation).done
+
+    after = _conversation_of(world.url, conversation)
+    assert (after["last_message_at"], after["updated_at"]) == (LATER_MS, LATER_MS)
+
+
+def test_a_group_chosen_for_at_an_earlier_moment_leaves_a_later_messages_updated_at(world, engine):
+    _online(world, world.bing)
+    conversation = _held(world, world.jia)
+    _message_at(world, conversation, LATER_MS)
+
+    result = _to_group(engine, world, conversation, world.jia, world.after_sales)
+
+    assert result.selection.outcome == assignment.ASSIGNED
+    after = _conversation_of(world.url, conversation)
+    assert (after["assignee_id"], after["last_message_at"], after["updated_at"]) == (world.bing, LATER_MS, LATER_MS)

@@ -6,19 +6,24 @@ are plainly examples.
 
 Runs in CI's integration job (see conftest's `mysql_url`).
 """
+import dataclasses
+import logging
 import threading
 from datetime import datetime, timedelta
 from functools import partial
 from unittest.mock import patch
 
+import pymysql
 import pytest
+import sqlalchemy as sa
 
 from app.config import settings
 from app.conversations import rules, store
 from app.conversations.rules import Handover
+from app.tenancy import db as tenancy_db
 from app.tenancy.resolve import ResolvedChannel
 from tests.test_audit_tenant_migration import _select, _tenant_with_channels
-from tests.test_migrations import empty, migrate
+from tests.test_migrations import empty, migrate, raw
 
 pytestmark = pytest.mark.integration
 
@@ -66,6 +71,31 @@ def _stored(url, channel: ResolvedChannel, customer_ref: str) -> Handover | None
         return None
     [(state, via, since, last_human_at, expires_at, hold, round_no)] = rows
     return Handover(state, via, since, last_human_at, expires_at, bool(hold), round_no)
+
+
+def _workbench(channel: ResolvedChannel) -> ResolvedChannel:
+    """`channel` as one whose effective handover is the workbench."""
+    return dataclasses.replace(channel, handover="workbench")
+
+
+def _whole(url, channel: ResolvedChannel, customer_ref: str) -> dict | None:
+    """The conversation's row, every column, by name; None when it has none."""
+    conn = raw(url)
+    try:
+        with conn.cursor(pymysql.cursors.DictCursor) as cursor:
+            cursor.execute(
+                "SELECT * FROM customer_conversation WHERE channel_id = %s AND customer_ref = %s",
+                (channel.id, customer_ref),
+            )
+            rows = cursor.fetchall()
+    finally:
+        conn.close()
+    return rows[0] if rows else None
+
+
+def _store_lines(caplog) -> list[logging.LogRecord]:
+    """What the store logged."""
+    return [record for record in caplog.records if record.name == store.logger.name]
 
 
 def _request(idle=DAY):
@@ -276,3 +306,132 @@ def test_an_unreachable_database_is_conversation_unavailable_without_the_number(
             assert CUSTOMER not in str(error) and CUSTOMER not in repr(error.args)
             assert "pw" not in str(error)
             assert error.__cause__ is None and error.__suppress_context__
+
+
+# -- the latest message's moment (CHAT-TASK-063) ----------------------------------------------
+
+
+def test_a_message_makes_a_row_with_the_ai(channels):
+    url, [channel, _] = channels
+
+    store.message_at(_workbench(channel), CUSTOMER, NOW)
+
+    row = _whole(url, channel, CUSTOMER)
+    assert (row["tenant_id"], row["last_message_at"], row["updated_at"]) == (channel.tenant_id, NOW_MS, NOW_MS)
+    assert store.get(channel, CUSTOMER) == Handover(state="ai", round_no=0)
+
+
+def test_a_message_moves_only_its_two_columns_of_a_round_going_on(channels):
+    url, [channel, _] = channels
+    store.change(channel, CUSTOMER, _request(), NOW - timedelta(hours=1))
+    before = _whole(url, channel, CUSTOMER)
+
+    store.message_at(_workbench(channel), CUSTOMER, NOW)
+
+    assert _whole(url, channel, CUSTOMER) == {**before, "last_message_at": NOW_MS, "updated_at": NOW_MS}
+
+
+def test_an_earlier_message_moves_nothing_back(channels):
+    url, [channel, _] = channels
+    workbench = _workbench(channel)
+    store.message_at(workbench, CUSTOMER, NOW)
+    before = _whole(url, channel, CUSTOMER)
+
+    store.message_at(workbench, CUSTOMER, NOW - timedelta(minutes=1))
+    assert _whole(url, channel, CUSTOMER) == before
+
+    later = NOW + timedelta(minutes=1)
+    store.message_at(workbench, CUSTOMER, later)
+    row = _whole(url, channel, CUSTOMER)
+    assert (row["last_message_at"], row["updated_at"]) == (later.replace(microsecond=123000),) * 2
+
+
+def test_a_change_at_an_earlier_moment_leaves_a_later_messages_updated_at(channels):
+    url, [channel, _] = channels
+    store.message_at(_workbench(channel), CUSTOMER, NOW)
+
+    _, after = store.change(channel, CUSTOMER, _act(), NOW - timedelta(minutes=1))
+
+    assert after.state == "human"
+    row = _whole(url, channel, CUSTOMER)
+    assert (row["last_message_at"], row["updated_at"]) == (NOW_MS, NOW_MS)
+
+
+def test_a_round_ended_at_an_earlier_moment_leaves_a_later_messages_updated_at(channels):
+    url, [channel, _] = channels
+    # Expires two seconds before NOW.
+    store.change(channel, CUSTOMER, _request(), NOW - timedelta(seconds=DAY + 2))
+    store.message_at(_workbench(channel), CUSTOMER, NOW)
+
+    assert store.end_expired(NOW - timedelta(seconds=1), 10) == 1
+
+    assert store.get(channel, CUSTOMER).state == "ai"
+    row = _whole(url, channel, CUSTOMER)
+    assert (row["last_message_at"], row["updated_at"]) == (NOW_MS, NOW_MS)
+
+
+def test_two_connections_writing_one_new_customer_at_once_make_one_row(channels, caplog):
+    url, [channel, _] = channels
+    workbench = _workbench(channel)
+    later = NOW + timedelta(seconds=1)
+    barrier = threading.Barrier(2)
+    errors = []
+
+    def write(at):
+        try:
+            barrier.wait(timeout=10)
+            store.message_at(workbench, CUSTOMER, at)
+        except Exception as error:
+            # Collected, and asserted on below: a thread's own raise would go unseen.
+            errors.append(error)
+
+    with caplog.at_level(logging.WARNING, logger=store.logger.name):
+        threads = [threading.Thread(target=write, args=(at,)) for at in (later, NOW)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=60)
+
+    assert errors == [] and not any(thread.is_alive() for thread in threads)
+    assert _store_lines(caplog) == []
+    assert _select(url, "SELECT COUNT(*) FROM customer_conversation") == [(1,)]
+    row = _whole(url, channel, CUSTOMER)
+    assert (row["last_message_at"], row["updated_at"]) == (later.replace(microsecond=123000),) * 2
+
+
+@pytest.mark.parametrize("handover", [None, "phone_app", "crm_inbox"])
+def test_on_a_channel_the_workbench_does_not_list_nothing_is_read_or_written(channels, handover):
+    url, [channel, _] = channels
+    elsewhere = dataclasses.replace(channel, handover=handover)
+
+    with patch.object(tenancy_db, "runtime_engine", side_effect=AssertionError("the database was used")) as engine:
+        assert store.message_at(elsewhere, CUSTOMER, NOW) is None
+
+    engine.assert_not_called()
+    assert _whole(url, channel, CUSTOMER) is None
+
+
+def test_an_unreachable_database_is_logged_in_one_line_without_the_number(caplog):
+    channel = _workbench(_channel(1, 1, "100000000000001"))
+    with patch.object(settings, "mysql_url", "mysql://app:pw@127.0.0.1:1/chatbot"), \
+            caplog.at_level(logging.WARNING, logger=store.logger.name):
+        assert store.message_at(channel, CUSTOMER, NOW) is None
+
+    [line] = _store_lines(caplog)
+    assert line.levelno == logging.WARNING
+    assert CUSTOMER not in caplog.text and "pw" not in caplog.text
+
+
+def test_a_database_error_quoting_the_number_is_logged_without_it(caplog):
+    channel = _workbench(_channel(1, 1, "100000000000001"))
+    quoted = sa.exc.OperationalError(
+        "INSERT INTO customer_conversation ...", {"customer_ref": CUSTOMER},
+        Exception(1205, f"Lock wait timeout exceeded for {CUSTOMER}"),
+    )
+    with patch.object(tenancy_db, "runtime_engine", side_effect=quoted), \
+            caplog.at_level(logging.WARNING, logger=store.logger.name):
+        assert store.message_at(channel, CUSTOMER, NOW) is None
+
+    [line] = _store_lines(caplog)
+    assert "1205" in line.getMessage()
+    assert CUSTOMER not in caplog.text
