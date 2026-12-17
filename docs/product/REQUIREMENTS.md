@@ -16,7 +16,7 @@
 
 现在有两份顾客侧代码：
 
-- `ai_chatbot_demo`（本仓库，后端约 1.68 万行）：给潜在客户看的行业演示。五个行业机器人、工具调用、图片/语音/文件、导演台、演示数据每晚重置、把 demo 号上的对话推给 CRM 收件箱（J-04）。
+- `acuven_chatbot`（本仓库，原 `ai_chatbot_demo`，后端约 1.68 万行）：给潜在客户看的行业演示。五个行业机器人、工具调用、图片/语音/文件、导演台、演示数据每晚重置、把 demo 号上的对话推给 CRM 收件箱（J-04）。
 - `acuven_aichat`（约 1,160 行）：公司真实 WhatsApp 客服。WhatsApp Business App 与 Cloud API 共存（coexistence）、同事在手机 App 回复后 AI 自动让位、管理指令、白名单、原始同步数据落盘。代码基本完成，卡在 Meta 手续（App Review、Access Verification、备用号）。
 
 两边约一半功能重复。E-21 定：以本仓库为底并入 aichat，改名后成为**唯一的顾客侧 AI Chatbot 产品**，同一份代码分 Demo、生产两套部署。
