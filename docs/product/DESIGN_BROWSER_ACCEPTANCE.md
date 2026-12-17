@@ -1,7 +1,7 @@
 # 页面验证：合并前的页面测试与部署后的浏览器验收
 
-> 版本 0.2，2026-12-17，**待 Kelvin 确认**。0.1 为 Kelvin 同日批准（B-1、B-2、B-7 三项按推荐定，0.2 不变）；0.2 按冷审改了先后顺序与漏写的步骤，改动见第 8 节。
-> 确认前不登记任务、不改 `.platform/`。改 Worker 主机配置之前另行取得 Kelvin 同意。
+> 版本 0.2，2026-12-17，**已批准**（Kelvin 同日；B-1、B-2、B-7 三项按推荐定）。0.2 比 0.1 改了先后顺序与漏写的步骤，见第 8 节。
+> 改 Worker 主机配置之前另行取得 Kelvin 同意。
 >
 > 依据：控制面仓库 `docs/ONBOARD-PROJECT.md`「浏览器验收契约」、`worker/README.md`「部署后的浏览器验收」、`deploy/SECURITY-BOUNDARY.md` A1～A7；
 > 工作台设计 [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) 0.5；`ai_billing_hub` 已在用的同类验收。
