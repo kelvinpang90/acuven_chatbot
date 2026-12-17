@@ -30,7 +30,10 @@ DESIGN_WORKBENCH.md 0.4 7.4 step 1, 5.8, W-11), on a channel whose effective
 handover is the workbench only, assigning or not: the workbench lists those
 channels' conversations alone (D-9). 7.4's step 1 names no channel; on any
 other this reads and writes nothing, so a stranger who only saw the menu still
-leaves no row there.
+leaves no row there. Given the moment the customer wrote, it moves
+`last_customer_message_at` on to that in the same UPDATE (CHAT-TASK-075,
+0.5 7.4 step 1, D-30, W-23), so the page never sees the message without the
+window it opened; not given, that column is left alone.
 
 Any database error is raised as `ConversationUnavailable`, which names neither
 the customer nor MySQL's own words -- those can quote a number -- and is raised
@@ -87,6 +90,11 @@ _UPDATE = sa.text(
 )
 _MESSAGED = sa.text(
     f"UPDATE {TABLE} SET last_message_at = GREATEST(COALESCE(last_message_at, :at), :at),"
+    " updated_at = GREATEST(updated_at, :at) WHERE channel_id = :channel_id AND customer_ref = :customer_ref"
+)
+_CUSTOMER_MESSAGED = sa.text(
+    f"UPDATE {TABLE} SET last_message_at = GREATEST(COALESCE(last_message_at, :at), :at),"
+    " last_customer_message_at = GREATEST(COALESCE(last_customer_message_at, :customer_at), :customer_at),"
     " updated_at = GREATEST(updated_at, :at) WHERE channel_id = :channel_id AND customer_ref = :customer_ref"
 )
 _IN_PROGRESS = sa.text(
@@ -226,23 +234,31 @@ def change(
     return _transaction("change the conversation", work)
 
 
-def message_at(channel: ResolvedChannel, customer_ref: str, at: datetime) -> None:
+def message_at(
+    channel: ResolvedChannel, customer_ref: str, at: datetime, customer_at: datetime | None = None
+) -> None:
     """Move the conversation's `last_message_at` and `updated_at` on to `at`; never back.
 
-    Only on a channel whose effective handover is the workbench; on any other
-    it returns at once, with nothing read or written. A conversation without
-    a row gets one with the AI first. No other column of the row is touched.
-    A database error is logged in one line, without the customer, and not
-    raised: the message in hand goes on all the same.
+    Given `customer_at`, the moment the customer wrote, `last_customer_message_at`
+    is moved on to it in the same UPDATE, never back either; not given, that
+    column is not touched. Only on a channel whose effective handover is the
+    workbench; on any other it returns at once, with nothing read or written.
+    A conversation without a row gets one with the AI first. No other column
+    of the row is touched. A database error is logged in one line, without
+    the customer, and not raised: the message in hand goes on all the same.
     """
     if channel.handover != WORKBENCH:
         return
     at = _moment(at)
+    customer_at = _moment(customer_at)
 
     def work(connection: Connection) -> None:
         key = {"channel_id": channel.id, "customer_ref": customer_ref}
         connection.execute(_ENSURE, {**key, "tenant_id": channel.tenant_id, "updated_at": at})
-        connection.execute(_MESSAGED, {**key, "at": at})
+        if customer_at is None:
+            connection.execute(_MESSAGED, {**key, "at": at})
+        else:
+            connection.execute(_CUSTOMER_MESSAGED, {**key, "at": at, "customer_at": customer_at})
 
     try:
         _transaction("move the conversation's last message on", work)

@@ -5,6 +5,7 @@ import dataclasses
 import hmac
 import json
 import logging
+import math
 import re
 import time
 from contextvars import ContextVar
@@ -738,8 +739,9 @@ def _dispatch_message(message: dict, contact: dict | None) -> list[dict]:
         return []
 
     # Before the cap and everything else, so every message the customer sent
-    # moves the conversation on, whatever comes of it (7.4 step 1).
-    _last_message_now(sender.key)
+    # moves the conversation on, whatever comes of it (7.4 step 1), and the
+    # moment they wrote with it (CHAT-TASK-075).
+    _last_message_now(sender.key, customer_message=message)
 
     msg_type = message.get("type")
     over_limit = not session_store.check_and_increment_daily_count(sender.key)
@@ -1254,9 +1256,35 @@ def _now() -> datetime:
     return datetime.now()
 
 
-def _last_message_now(key: str) -> None:
+# The message types that move the last message on but not the moment the customer wrote.
+NOT_CUSTOMER_WRITING = frozenset({"system", "reaction"})
+
+
+def _customer_wrote_at(message: dict, now: datetime) -> datetime | None:
+    """When the customer wrote `message`, for the 24-hour window (CHAT-TASK-075, D-30); None for no writing of theirs.
+
+    Meta's moment in the container's local time. One missing, unreadable, that
+    cannot be converted, or later than `now` is `now`. A `system` message is
+    not the customer's words, and a reaction is not taken to open the window:
+    Meta's documents say a message or a call does, and say nothing of it.
+    """
+    if message.get("type") in NOT_CUSTOMER_WRITING:
+        return None
+    seconds = _meta_time(message)
+    if seconds is None or not math.isfinite(seconds):
+        return now
+    try:
+        wrote = datetime.fromtimestamp(seconds)
+    except (OverflowError, OSError, ValueError):
+        return now
+    return min(wrote, now)
+
+
+def _last_message_now(key: str, customer_message: dict | None = None) -> None:
     """Move the conversation's last message on to now (CHAT-TASK-063, 7.4 step 1).
 
+    Given the customer's own message, the moment they wrote it too
+    (`_customer_wrote_at`); for anything else said in the conversation, not.
     On a workbench channel only, assigning or not; elsewhere nothing is read or
     written. A failure is a line of log without the customer, and the message
     in hand goes on all the same.
@@ -1265,7 +1293,12 @@ def _last_message_now(key: str) -> None:
     if channel is None or channel.handover != conversation_store.WORKBENCH or not key:
         return
     try:
-        conversation_store.message_at(channel, identity(key), _now())
+        now = _now()
+        customer_at = None if customer_message is None else _customer_wrote_at(customer_message, now)
+        if customer_at is None:
+            conversation_store.message_at(channel, identity(key), now)
+        else:
+            conversation_store.message_at(channel, identity(key), now, customer_at=customer_at)
     except Exception as error:
         logger.warning(
             "on channel %s: the last message's moment was not moved on (%s)", channel.id, type(error).__name__
