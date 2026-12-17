@@ -683,7 +683,8 @@ def set_handover(request: HandoverRequest) -> HandoverList:
     already written.
     """
     key_id = _known_key(request.key_id)
-    with resolve.serving(demo_channel_or_503()):
+    channel = _not_assigning(demo_channel_or_503())
+    with resolve.serving(channel):
         return _set_handover(key_id, request.active)
 
 
@@ -719,7 +720,8 @@ def reply_as_human(request: HandoverReplyRequest) -> HandoverReplyResult:
     Read and sent in a turn on the industry demo channel (CHAT-TASK-015).
     """
     key_id = _known_key(request.key_id)
-    with resolve.serving(demo_channel_or_503()):
+    channel = _not_assigning(demo_channel_or_503())
+    with resolve.serving(channel):
         return _reply_as_human(key_id, request.text)
 
 
@@ -746,6 +748,22 @@ def _reply_as_human(key_id: str, typed: str) -> HandoverReplyResult:
     # reading it.
     handover.touch(user_store.get(key_id))
     return HandoverReplyResult(key_id=key_id, display_name=profile.display_name, text=text)
+
+
+def _not_assigning(channel: resolve.ResolvedChannel) -> resolve.ResolvedChannel:
+    """`channel`, unless it assigns its conversations: then a 409, with nothing written or sent (R-9.16).
+
+    The workbench has those conversations (CHAT-TASK-070, DESIGN_WORKBENCH.md
+    0.4 7.4): taking one over, giving it back or replying here would go round
+    its assignment. As the cached channel says, so for a few seconds after the
+    switch goes off this still refuses, which is accepted. The lists stay
+    readable.
+    """
+    if channel.assignment_enabled:
+        raise HTTPException(
+            status_code=409, detail="This channel's conversations are handled in the workbench"
+        )
+    return channel
 
 
 def _known_key(key: str) -> str:
