@@ -27,7 +27,7 @@ from app.config import settings
 from app.services import handover, whatsapp
 from app.tenancy import db as tenancy_db
 from app.tenancy import resolve
-from app.workbench import loop, operations, telling
+from app.workbench import bulk, loop, operations, telling
 from tests.test_migrations import (
     account_row,
     channel_row,
@@ -530,6 +530,54 @@ def test_replied_yesterday_and_queued_today_is_not_ended_while_the_rest_lapse_as
         assert (row["state"], row["round_no"], row["expires_at"]) == ("ai", 1, None)
     # Given back as they always were: no record of the assignment's.
     assert _rows(world.url, "SELECT id FROM assignment_event") == []
+    assert meta.told == [] and meta.sent == []
+    _all_meet_5_8(world)
+
+
+def test_rounds_left_by_switching_assignment_off_go_back_to_the_ai_after_24_hours(world, meta, clock, engine):
+    """6.3 渠道关掉分配: a round the assignment had a part in, left with no `round_origin`, ended by the old expiry."""
+    _online(world, world.jia)
+    assigned, _ = _conversation(
+        world,
+        **_customer_round(
+            T0 - timedelta(hours=1),
+            state="human",
+            last_human_at=T0 - 30 * MINUTE,
+            expires_at=T0 - 30 * MINUTE + DAY,
+            group_id=world.sales,
+            assignee_id=world.jia,
+            assigned_at=T0 - timedelta(hours=1),
+            round_last_replier_id=world.jia,
+        ),
+    )
+    queued, _ = _conversation(world, **_customer_round(T0 - MINUTE, group_id=world.sales, queued_at=T0 - MINUTE))
+    claimed, _ = _conversation(world)
+    taken = operations.claim(
+        engine, tenant_id=world.tenant, conversation_id=claimed, actor_id=world.jia, now=T0 - MINUTE
+    )
+    assert taken.done and _row(world, claimed)["round_origin"] == "staff"
+
+    switched = operations.transaction(
+        engine, lambda connection: bulk.switch_off(connection, tenant_id=world.tenant, channel_id=world.channel, now=T0)
+    )
+    assert switched.changed and set(switched.unassigned) == {assigned, queued, claimed}
+    left = (assigned, queued, claimed)
+    for conversation in left:
+        row = _row(world, conversation)
+        assert (row["round_origin"], row["assignee_id"], row["queued_at"], row["expires_at"]) == (
+            None, None, None, T0 + DAY,
+        )
+
+    _round(clock, T0 + DAY - timedelta(seconds=1))
+    assert all(_row(world, conversation)["state"] != "ai" for conversation in left)
+
+    _round(clock, T0 + DAY)
+
+    for conversation in left:
+        row = _row(world, conversation)
+        assert (row["state"], row["round_origin"], row["expires_at"]) == ("ai", None, None)
+        # Ended as a channel that does not assign ends it: no record of the assignment's after the switch.
+        assert _kinds(world, conversation)[-1] == ("unassigned", "switch_off")
     assert meta.told == [] and meta.sent == []
     _all_meet_5_8(world)
 
