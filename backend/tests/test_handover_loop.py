@@ -190,7 +190,8 @@ def test_the_workbench_part_is_given_now_in_local_time():
     ((), kwargs) = run_round.call_args
     assert set(kwargs) == {"now"}
     assert kwargs["now"].tzinfo is None
-    assert before <= kwargs["now"] <= after
+    # A millisecond either way: the moment is read through a float of seconds, not from datetime.now().
+    assert before - timedelta(milliseconds=1) <= kwargs["now"] <= after + timedelta(milliseconds=1)
 
 
 def test_the_workbench_part_failing_is_one_line_without_its_words(caplog):

@@ -258,6 +258,43 @@ def test_a_customer_who_cannot_be_told_does_not_hold_up_the_others(world, caplog
     assert CUSTOMERS[11] not in caplog.text
 
 
+def test_one_tenant_whose_notices_fail_leaves_the_others_noticed_and_every_customer_told(world, caplog, monkeypatch):
+    """The step's work is committed before its notices; a tenant's failing costs no one else theirs."""
+    notify = world._notify
+
+    def failing_for_the_first(engine, *, tenant_id, now, queued_ids=(), reclaimed=()):
+        if tenant_id == FIRST:
+            world.calls.append(("notify failed", tenant_id))
+            raise RuntimeError(f"deadlock on {CUSTOMERS[12]}")
+        return notify(engine, tenant_id=tenant_id, now=now, queued_ids=queued_ids, reclaimed=reclaimed)
+
+    monkeypatch.setattr(followup, "notify", failing_for_the_first)
+
+    with caplog.at_level(logging.DEBUG, logger=loop.logger.name):
+        done = _run(world)
+
+    queued_second = ("notify", SECOND, (13,), ())
+    assert world.calls[:6] == [
+        (loop.GROUPING,),
+        ("notify failed", FIRST),
+        queued_second,
+        ("tell", CHANNEL, CUSTOMERS[11], telling.ASSIGNED),
+        ("tell", CHANNEL, CUSTOMERS[12], telling.QUEUED),
+        ("tell", CHANNEL, CUSTOMERS[13], telling.QUEUED),
+    ]
+    assert done.told == [(11, telling.ASSIGNED), (12, telling.QUEUED), (13, telling.QUEUED)]
+    # The reclaim and the account expiry fail the same tenant's notices, and are done all the same.
+    assert done.failed == [] and done.done == list(loop.STEPS)
+    assert done.claims == [queued_second]
+    assert world.names()[-1] == "remind"
+    lines = _loop_lines(caplog)
+    assert len(lines) == 3
+    for line in lines:
+        assert f"tenant {FIRST}" in line.getMessage() and "RuntimeError" in line.getMessage()
+    for ref in CUSTOMERS.values():
+        assert ref not in caplog.text
+
+
 def test_one_tenant_failing_to_fill_leaves_the_others_filled(world, caplog, monkeypatch):
     def fill(engine, *, tenant_id, now):
         world.calls.append(("fill", tenant_id))

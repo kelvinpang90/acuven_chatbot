@@ -37,7 +37,8 @@ care whether any channel assigns.
 
 Each step is its own: one that raises is a line in the log -- the step and
 the error's type, never a customer's number or what anyone said -- and the
-rest of the pass goes on. So is each customer told and the reminders. Telling
+rest of the pass goes on. So is each customer told, each tenant's notices
+and the reminders. Telling
 and sending wait on Meta with no transaction open, and a slow one delays the
 next pass, on purpose: every due moment is on its row, and a pass late misses
 none.
@@ -134,6 +135,21 @@ def _tell(tell: Tell, row: Mapping[str, Any], line: str) -> None:
         logger.error("telling the customer of conversation %s failed (%s)", row["id"], type(error).__name__)
 
 
+def _notify(engine: Engine, tenant_id: int, now: datetime, result: Pass, **conversations: Any) -> None:
+    """`followup.notify` for one tenant, its claims kept; a failure a line in the log, by the tenant's id.
+
+    The step's own work is committed by then and is not found again, so a
+    tenant whose notices fail must not cost the others theirs, nor the
+    customers their line.
+    """
+    try:
+        result.claims.extend(followup.notify(engine, tenant_id=tenant_id, now=now, **conversations))
+    except Exception as error:  # the other tenants' notices and the customers' lines all the same
+        logger.error(
+            "the workbench loop could not write the notices of tenant %s (%s)", tenant_id, type(error).__name__
+        )
+
+
 # -- the steps that are told of -----------------------------------------------------------------
 
 
@@ -145,7 +161,7 @@ def _grouping(engine: Engine, now: datetime, tell: Tell, result: Pass) -> timers
         (done.after["tenant_id"], done.conversation_id) for done in grouped if done.outcome == grouping.QUEUED
     )
     for tenant_id, conversation_ids in queued:
-        result.claims.extend(followup.notify(engine, tenant_id=tenant_id, now=now, queued_ids=conversation_ids))
+        _notify(engine, tenant_id, now, result, queued_ids=conversation_ids)
     for done in grouped:
         line = LINES[done.outcome]
         _tell(tell, done.after, line)
@@ -157,7 +173,7 @@ def _reclaimed(engine: Engine, now: datetime, result: Pass) -> timers.Swept:
     """The first replies overdue taken back; then each tenant's notices of them."""
     swept = timers.reclaim_due(engine, now=now)
     for tenant_id, reclaimed in _by_tenant((done.tenant_id, done) for done in swept.reclaimed):
-        result.claims.extend(followup.notify(engine, tenant_id=tenant_id, now=now, reclaimed=reclaimed))
+        _notify(engine, tenant_id, now, result, reclaimed=reclaimed)
     return swept
 
 
@@ -170,7 +186,7 @@ def _expired_accounts(engine: Engine, now: datetime, result: Pass) -> presence.S
         for conversation_id in taken.conversation_ids
     )
     for tenant_id, conversation_ids in taken_back:
-        result.claims.extend(followup.notify(engine, tenant_id=tenant_id, now=now, queued_ids=conversation_ids))
+        _notify(engine, tenant_id, now, result, queued_ids=conversation_ids)
     return swept
 
 
