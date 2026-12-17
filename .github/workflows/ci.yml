@@ -144,6 +144,13 @@ jobs:
         working-directory: .
         run: bash deploy/rehearse.sh
 
+      # frontend/nginx.conf in a real nginx: what it hands the backend as the
+      # visitor's address, which the workbench's sign-in lock counts by.
+      - name: Proxy rules
+        if: steps.changes.outputs.docs_only != 'true'
+        working-directory: .
+        run: bash deploy/proxy.sh
+
   frontend:
     name: frontend
     runs-on: ubuntu-latest
