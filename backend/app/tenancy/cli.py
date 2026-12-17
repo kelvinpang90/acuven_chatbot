@@ -24,7 +24,15 @@ The `workbench-account` commands (CHAT-TASK-044, DESIGN_WORKBENCH.md section
 4.3) are the seven operations of `app.workbench.accounts`, each with --tenant,
 --actor and --reason, the reason passed on as given. Each operation opens and
 commits its own transaction, run again on a deadlock (CHAT-TASK-052), so they
-are given the engine.
+are given the engine. Once `disable` is committed, the supervisors are told of
+the queues the account's conversations went into (CHAT-TASK-061's
+`followup.notify` and `remind`); that failing is a line in the log, and the
+command's output and exit code are as they would be without it.
+
+The `assignment` commands (CHAT-TASK-072, DESIGN_WORKBENCH.md section 9 and
+W-15) switch a channel's assignment on and off: CHAT-TASK-071's
+`app.workbench.switch.enable` and `disable`, each opening its own transaction,
+with --phone-number-id, --actor and --reason. A refusal says why and what to do.
 
 Credentials are never arguments, where the shell's history and the process
 list would keep them: they are read from standard input, without echo when it
@@ -44,6 +52,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import json
+import logging
 import os
 import sys
 from collections.abc import Callable
@@ -56,7 +65,9 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
 from app.tenancy import db, seed_demo, service, vault, whatsapp_onboard
-from app.workbench import accounts
+from app.workbench import accounts, followup, switch
+
+logger = logging.getLogger(__name__)
 
 PROG = "python -m app.tenancy.cli"
 FEATURE = "the operator commands"
@@ -80,8 +91,10 @@ GROUPS = {
     "credentials": "the encrypted credentials: re-encrypting and checking them",
     "demo": "the Demo instance's own industry demo tenant",
     "workbench-account": "a tenant's workbench accounts",
+    "assignment": "whether a channel assigns its conversations to the workbench's colleagues",
 }
 WORKBENCH_ACCOUNT = "workbench-account"
+ASSIGNMENT = "assignment"
 
 
 class Failure(Exception):
@@ -837,6 +850,112 @@ def _notify_number_arguments(parser: argparse.ArgumentParser) -> None:
     which.add_argument("--clear", action="store_true", help="clear the notify number")
 
 
+def _tell_supervisors(engine: Engine, slug: str, conversation_ids: tuple[int, ...]) -> None:
+    """After the commit: the supervisors told of the queues the conversations went into; a failure only logged."""
+    if not conversation_ids:
+        return
+    try:
+        with engine.connect() as connection:
+            tenant_id = service.get_tenant(connection, slug).id
+        claims = followup.notify(engine, tenant_id=tenant_id, now=_now(), queued_ids=conversation_ids)
+        followup.remind(engine, claims)
+    except Exception as error:  # the account is disabled and committed; telling of it is never worth failing that
+        logger.error(
+            "the supervisors of tenant %r were not told of the queues after an account was disabled (%s)",
+            slug,
+            type(error).__name__,
+        )
+
+
+def _account_disable(engine: Engine, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
+    change = accounts.disable_account(engine, **_account_common(args), now=_now())
+    _tell_supervisors(engine, args.tenant, change.reclaimed)
+    return _account_reported(change, args, "disabled")
+
+
+# --- a channel's assignment (CHAT-TASK-072)
+
+NOT_BEFORE_THE_WORKBENCH = (
+    "Do not switch assignment on before the workbench's endpoints for going online, claiming and replying "
+    "(W-12, W-13) are live: until then no colleague can go online, and every conversation that wants a person "
+    "only waits in a queue."
+)
+COEXISTENCE_HINT = (
+    "This channel's number is a coexistence number, also used in the WhatsApp Business app: agree with the "
+    "colleagues that they reply only in the workbench. When someone replies on the phone, the bot stops for "
+    "that round, the conversation is no longer assigned by itself, and it is no longer taken back when its "
+    "reply is overdue."
+)
+ENABLE_DESCRIPTION = (
+    f"{NOT_BEFORE_THE_WORKBENCH} The channel's handover, its tenant's default included, must be the "
+    f"{service.WORKBENCH}, and its tenant must have an enabled supervisor who is not Acuven staff's; a tenant "
+    f"with no default group gets one named {switch.DEFAULT_GROUP_NAME!r}. Supervisors get WhatsApp reminders "
+    "only once the channel's reminder template is registered (channel-template add); without it assignment "
+    "can be switched on all the same, and they are told on the workbench's page alone."
+)
+DISABLE_DESCRIPTION = (
+    "Each conversation on the channel that is with the colleagues is left with them, no longer assigned, and "
+    "each round on it that waits for one is ended."
+)
+_NOT_FOUND_HINT = f"{PROG} tenant show --slug SLUG lists a tenant's channels with their phone_number_id"
+# What to do about each refusal of app.workbench.switch, by its kind.
+SWITCH_HINTS = {
+    switch.INVALID_ACTOR: NOTHING_WRITTEN,
+    switch.INVALID_REASON: NOTHING_WRITTEN,
+    switch.INVALID_CHANNEL: f"{_NOT_FOUND_HINT}; {NOTHING_WRITTEN}",
+    switch.CHANNEL_NOT_FOUND: f"{_NOT_FOUND_HINT}; {NOTHING_WRITTEN}",
+    switch.NOT_WORKBENCH: (
+        f"hand the channel over to the {service.WORKBENCH} first, with {PROG} channel set-handover "
+        f"--handover {service.WORKBENCH}, or set its tenant's default with tenant set-default-handover; "
+        f"{NOTHING_WRITTEN}"
+    ),
+    switch.NO_SUPERVISOR: (
+        f"open one with {PROG} {WORKBENCH_ACCOUNT} create --role supervisor, or make an account one with "
+        f"{WORKBENCH_ACCOUNT} set-role, or enable one again; {NOTHING_WRITTEN}"
+    ),
+}
+
+
+def _assignment_arguments(parser: argparse.ArgumentParser) -> None:
+    # --actor is build_parser's, as for every command that changes something.
+    _phone_number_id(parser)
+    parser.add_argument("--reason", required=True, help="why this change is made, as config_change records it")
+
+
+def _switch_common(args: argparse.Namespace) -> dict[str, Any]:
+    return {"actor": args.actor, "reason": args.reason, "phone_number_id": args.phone_number_id, "now": _now()}
+
+
+def _assignment_enable(engine: Engine, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
+    enabled = switch.enable(engine, **_switch_common(args))
+    channel = f"channel {args.phone_number_id!r} (id {enabled.channel_id})"
+    if not enabled.changed:
+        lines = [f"nothing changed: {channel} assigns its conversations already; nothing recorded"]
+    else:
+        lines = [f"switched assignment on: {channel}; recorded in config_change"]
+        if enabled.default_group_created:
+            lines.append(
+                f"created the tenant's default group {switch.DEFAULT_GROUP_NAME!r} (id {enabled.default_group_id}), "
+                "with no one in it: add colleagues to it, or the conversations that go to it only wait in its queue"
+            )
+    if enabled.coexistence:
+        lines.append(COEXISTENCE_HINT)
+    lines.append(f"{NOT_BEFORE_THE_WORKBENCH} If they are not, switch it off with {PROG} {ASSIGNMENT} disable.")
+    return Result(lines)
+
+
+def _assignment_disable(engine: Engine, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
+    disabled = switch.disable(engine, **_switch_common(args))
+    channel = f"channel {args.phone_number_id!r} (id {disabled.channel_id})"
+    if not disabled.changed:
+        return Result([f"nothing changed: {channel} does not assign its conversations already; nothing recorded"])
+    return Result([
+        f"switched assignment off: {channel}; {disabled.handled} conversations handled: "
+        f"{len(disabled.unassigned)} left with the colleagues, no longer assigned, and "
+        f"{len(disabled.ended)} whose round was ended; recorded in config_change"
+    ])
+
+
 COMMANDS: list[Command] = [
     # tenant
     _write(
@@ -1088,11 +1207,14 @@ COMMANDS: list[Command] = [
         _account_arguments, _account_reset_password,
         operation=accounts.reset_password, own_transactions=True, description=PASSWORD_DESCRIPTION,
     ),
-    _account_write(
-        "disable", "disable a workbench account, and revoke all its sessions",
-        accounts.disable_account, _account_arguments,
-        lambda args: {},
-        lambda args: "disabled",
+    Command(
+        WORKBENCH_ACCOUNT, "disable", "disable a workbench account, and revoke all its sessions",
+        _account_arguments, _account_disable,
+        operation=accounts.disable_account, own_transactions=True,
+        description=(
+            "The conversations in its hands are taken back; the supervisors are told of those that went into "
+            "an empty queue."
+        ),
     ),
     _account_write(
         "enable", "enable a workbench account again; one past its expiry needs set-expiry first",
@@ -1123,6 +1245,17 @@ COMMANDS: list[Command] = [
         lambda args: {"number": None if args.clear else args.number},
         lambda args: "notify number cleared" if args.clear else "notify number set",
     ),
+    # assignment
+    Command(
+        ASSIGNMENT, "enable", "switch a channel's assignment on: its conversations assigned to the workbench's colleagues",
+        _assignment_arguments, _assignment_enable,
+        operation=switch.enable, own_transactions=True, description=ENABLE_DESCRIPTION,
+    ),
+    Command(
+        ASSIGNMENT, "disable", "switch a channel's assignment off",
+        _assignment_arguments, _assignment_disable,
+        operation=switch.disable, own_transactions=True, description=DISABLE_DESCRIPTION,
+    ),
 ]
 
 
@@ -1131,7 +1264,8 @@ def build_parser() -> argparse.ArgumentParser:
         prog=PROG,
         description=(
             "Configure this instance's tenants, Meta Apps, bots and channels (DESIGN.md section 5.4), "
-            "and its workbench accounts (DESIGN_WORKBENCH.md section 4.3)."
+            "its workbench accounts (DESIGN_WORKBENCH.md section 4.3) and whether a channel assigns its "
+            "conversations (section 9)."
         ),
         epilog=(
             f"Connects to {db.URL_VAR}, after checking {db.ENV_VAR} against the database's instance record. "
@@ -1212,9 +1346,11 @@ LAST_SUPERVISOR_HINT = (
 
 
 def _refusal(error: Exception) -> str:
-    """What a refusal says, and for a workbench account's last supervisor, why."""
+    """What a refusal says; for a workbench account's last supervisor why, and for the switch what to do."""
     if isinstance(error, accounts.AccountRefused) and error.kind == accounts.LAST_SUPERVISOR:
         return f"{error}: {LAST_SUPERVISOR_HINT}"
+    if isinstance(error, switch.SwitchRefused):
+        return f"{error}; {SWITCH_HINTS[error.kind]}"
     return str(error)
 
 
