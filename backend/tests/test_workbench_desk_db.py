@@ -611,7 +611,10 @@ def test_an_operation_rolled_back_as_a_deadlock_with_a_choice_is_run_again_and_d
             # As `assignment.assign`: the settings row, every account shared, then the chosen one exclusive.
             cursor.execute("SELECT tenant_id FROM assignment_settings WHERE tenant_id = %s FOR UPDATE", (world.tenant,))
             cursor.execute("UPDATE assignment_settings SET updated_at = %s WHERE tenant_id = %s", (NOW_MS, world.tenant))
-            cursor.execute("SELECT id FROM workbench_account WHERE tenant_id = %s ORDER BY id FOR SHARE", (world.tenant,))
+            # Not `id` alone: the index on tenant_id covers that, and FOR SHARE would then lock the index, not the rows.
+            cursor.execute(
+                "SELECT id, presence FROM workbench_account WHERE tenant_id = %s ORDER BY id FOR SHARE", (world.tenant,)
+            )
             with patch.object(operations, "transaction", counted):
                 thread = threading.Thread(target=lambda: results.append(desk.touch(jia, now=NOW)))
                 thread.start()
