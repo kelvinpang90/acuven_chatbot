@@ -2453,7 +2453,7 @@ tasks:
       - 键是 sent、pending、unknown 或别人用过的，窗口关着、模板停用了也照旧先答，准备函数没有被调用；有 integration 测试
       - 准备函数拒绝时不认领、不开始一轮、没有 pending，原先 failed 的行一列不变，队列与同事手上的对话不变；新的键与 failed 重发各有 integration 测试
       - 窗口差一毫秒到点、刚好到点、过了与为空四种，按锁住的行判断；有测试
-      - 模板是别的渠道的、别的用途的、停用的、不存在的同一种拒绝；参数的每一种不合各有测试；关着窗口照样能用模板；渠道或租户停用的两种都拒绝；有 integration 测试
+      - 模板是别的渠道的、别的用途的、停用的、不存在的同一种拒绝；参数的每一种不合各有测试；关着窗口照样能用模板；渠道停用、租户关闭（closed）的两种都拒绝，租户暂停（suspended）的照样能发；有 integration 测试
       - 填正文只填一次、重复的占位符都填、没有参数的模板原样；有测试
       - 给正文的旧用法现有测试不改照样通过；报错、日志、repr 里没有参数、正文与顾客标识，有测试
       - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
@@ -2541,7 +2541,7 @@ tasks:
     purpose: >-
       按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.5 第 8 节、7.3 末条与第 14 节 W-13 的接口部分，新增 backend/app/routers/workbench_actions.py，在 backend/app/main.py 里与其余工作台接口一样只在 WORKBENCH_ENABLED 打开时挂上，两个实例一样。规则都在 CHAT-TASK-081、082，这里只做接口。
       路径都是 /api/workbench/conversations/{id}/ 下的 POST：reply、template、claim、transfer、assign、handback。
-      共同的规则照 CHAT-TASK-078 已有的写法与依赖：会话、临时密码、防跨站头、no-store、库出错 503、写坏的 422 invalid_request、媒体类型 415、路径编号写坏与看不到的对话 404 not_found。要共用的私有函数可以在 workbench_desk.py、workbench.py 里改成公开的名字，行为不变。
+      共同的规则照 CHAT-TASK-078 已有的写法与依赖：会话、临时密码、防跨站头、no-store、库出错 503（views.ViewsUnavailable 与 replies.ReplyUnavailable 两种都是，它们互不继承）、写坏的 422 invalid_request、媒体类型 415、路径编号写坏与看不到的对话 404 not_found。要共用的私有函数可以在 workbench_desk.py、workbench.py 里改成公开的名字，行为不变。
       请求体是 JSON 对象。reply：text 与 key；template：template_id、params（文本的数组，最多 10 个）、key；transfer：account_id 与 group_id 恰好给一个；assign：account_id；claim、handback 不读请求体，也不要求媒体类型。编号是 JSON 的正整数，布尔值不算。key 是 1 到 64 个 ASCII 小写字母、数字、连字符、下划线；不收大写，因为表上比较这一列时不分大小写，只差大小写的两个键会被当成同一个。text 去掉首尾空白后不能是空的；text 与参数里有不成对的代理字符、编不成 UTF-8 的算写坏。这两个带正文的请求体上限 64 KiB（非 ASCII 字按转义写最长时 4096 个字放得下），其余照旧 4096 字节；在 workbench.py 加一个按上限读 JSON 对象的公开函数，json_fields 改用它，行为不变。
       做成的回 200。reply 与 template：status 是 sent、failed、unknown 之一，reply_id，claimed，summary；没送出去也是 200，页面看 status，免得 5xx 被中间的代理换掉。其余四个：summary。summary 是做完之后的摘要，字段照 078，读不出来时为空。
       没做成的回 detail 加 summary（当前归谁在它的 assignee 里）：看不到的对话 404 not_found，不带 summary；操作的人不存在、已停用或到期（actor_not_found、actor_disabled、actor_expired）401 not_authenticated；不是主管调用 assign 403 supervisor_only，在看对话之前就判断，所以看不到的对话也是 403；转给的同事或组不存在、是别的租户的、组已删除，404 target_not_found 或 group_not_found；text_too_long、text_empty 回 422；其余一律 409，detail 用规则给的原因原文（not_holder、already_assigned、not_assigning、no_round、already_in_group、target_is_assignee、target_disabled、target_expired、key_taken、reply_pending、reply_unknown、window_closed、template_not_available、template_params_invalid、channel_not_active 等）。每个原因对应的状态码写成一张表，有原因没列进去的算 409。
