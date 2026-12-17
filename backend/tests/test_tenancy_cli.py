@@ -92,6 +92,9 @@ def test_no_arguments_prints_the_usage(capsys, monkeypatch):
         ["channel", "subscribe", "--help"],
         ["channel", "sync", "--help"],
         ["channel", "check", "--help"],
+        ["channel-template", "--help"],
+        ["channel-template", "add", "--help"],
+        ["channel-template", "disable", "--help"],
     ],
 )
 def test_help_prints_the_usage(capsys, monkeypatch, argv):
@@ -254,6 +257,27 @@ def test_a_bot_file_that_is_missing_or_not_json_is_refused(tmp_path):
     binary.write_bytes(b"\xff\xfe\x00")
     with pytest.raises(cli.Failure, match="not UTF-8"):
         cli.read_bot_file(str(binary))
+
+
+def test_a_template_body_file_is_read_as_it_is(tmp_path):
+    path = tmp_path / "body.txt"
+    path.write_bytes("﻿「{{1}}」有新的对话在排队。\r\n".encode("utf-8"))
+
+    # Tidying it is app.workbench.templates'.
+    assert cli.read_template_body(str(path)) == "﻿「{{1}}」有新的对话在排队。\r\n"
+
+
+def test_a_template_body_file_that_is_missing_or_not_utf8_is_refused(tmp_path):
+    with pytest.raises(cli.Failure, match="does not exist"):
+        cli.read_template_body(str(tmp_path / "missing.txt"))
+
+    with pytest.raises(cli.Failure, match="cannot read"):
+        cli.read_template_body(str(tmp_path))
+
+    binary = tmp_path / "body.txt"
+    binary.write_bytes("排队 {{1}}".encode("gb18030"))
+    with pytest.raises(cli.Failure, match="not UTF-8"):
+        cli.read_template_body(str(binary))
 
 
 # --- against the migrated database

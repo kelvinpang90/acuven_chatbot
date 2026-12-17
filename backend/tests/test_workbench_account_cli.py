@@ -19,7 +19,7 @@ import pymysql
 import pytest
 
 from app.tenancy import cli, db, service
-from app.workbench import accounts, auth, switch
+from app.workbench import accounts, auth, switch, templates
 from tests.test_migrations import (
     _snapshot,
     account_row,
@@ -106,9 +106,10 @@ def test_every_operation_of_the_account_services_is_exactly_one_command():
     assert set(commands) == operations
     assert not NOT_COMMANDS & set(commands)
     assert {command.name for command in ACCOUNT_COMMANDS} == set(SPECIFIC)
-    # Every command that changes something is an operation of the tenant services, of these, or of the switch.
+    # Every command that changes something is an operation of the tenant services, of these, of the switch,
+    # or of the channel templates.
     assert all(
-        command.operation.__module__ in (service.__name__, accounts.__name__, switch.__name__)
+        command.operation.__module__ in (service.__name__, accounts.__name__, switch.__name__, templates.__name__)
         for command in cli.COMMANDS
         if command.operation is not None
     )
