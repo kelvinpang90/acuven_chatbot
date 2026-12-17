@@ -167,3 +167,8 @@ jobs:
       # The same build the image runs (tsc -b && vite build).
       - name: Build
         run: npm run build
+
+      # The pages just built, in the runner's own Chrome, against a made-up backend
+      # (docs/product/DESIGN_BROWSER_ACCEPTANCE.md, B-7).
+      - name: Page tests
+        run: npm run test:pages

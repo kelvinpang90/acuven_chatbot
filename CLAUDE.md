@@ -92,6 +92,8 @@
 - **共享文件清单**（登记时逐个对照，补齐 `allowed_change_paths`）：
   - 新增或改名后端路由、要经前端 nginx 转发的：`frontend/nginx.conf`、`frontend/vite.config.ts`、`backend/tests/test_console_routing.py`
     （每个导演台路径都要在前两个文件里点名，第三个文件核对这件事）。
+  - 新增或改动前端页面：`frontend/tests/` 下对应的测试文件与 `frontend/tests/data.ts`（假数据），它们由必需检查 `frontend` 跑；
+    测试没有给答案的接口、页面脚本报错、对外请求都算失败，所以页面多调一个接口也要改测试。
   - 新增配置项：`backend/app/config.py`；示例值要进 `backend/.env.example` 的，由会话在登记前先改好（见上）。
 - **任务的标题、目的与验收标准里不写任何 `xxx://` 形式的地址、主机名、邮箱地址**（也不写 IP、绝对路径）：它们会原样进 PR 正文并过泄漏规则，被拒即 run 失败。
 - **任务的 `title` 写成一句中文说明**：80 字符内，单行，不用反引号、尖括号、「」『』【】〖〗、emoji、链接、路径。
