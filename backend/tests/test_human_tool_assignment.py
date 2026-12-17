@@ -481,6 +481,33 @@ def test_a_channel_switched_off_meanwhile_is_the_handovers_line_and_all():
     assert _history() == [("user", "please sort out my refund"), ("assistant", OWN_WORDS)]
 
 
+def test_a_channel_switched_off_meanwhile_keeps_a_message_filed_after_the_first_step():
+    with _on(ASSIGNING, answering.NO_ROUND), _asked(intake.Answer(intake.HANDOVER)), _after(NOT_AGAIN), \
+            _model(words=OWN_WORDS, after=_meanwhile("the order is A123")):
+        _customer(language="en", history=[("user", "hi"), ("assistant", "hello")])
+        sent = dispatch_message(_text("please sort out my refund"))
+
+    assert _said(sent) == [OWN_WORDS]
+    assert _history() == [
+        ("user", "hi"),
+        ("assistant", "hello"),
+        ("user", "please sort out my refund"),
+        ("user", "the order is A123"),
+        ("assistant", OWN_WORDS),
+    ]
+
+
+def test_a_channel_switched_off_meanwhile_and_menu_after_the_first_step_sends_nothing():
+    with _on(ASSIGNING, answering.NO_ROUND), _asked(intake.Answer(intake.HANDOVER)), _after(NOT_AGAIN), \
+            _model(words=OWN_WORDS, after=_menu_sent_meanwhile):
+        _customer(language="en")
+        sent = dispatch_message(_text("please sort out my refund"))
+
+    assert sent == []
+    on_file = _on_file()
+    assert (on_file.bot_id, on_file.history) == (None, [])
+
+
 # --- the message that set the group, and the files
 
 

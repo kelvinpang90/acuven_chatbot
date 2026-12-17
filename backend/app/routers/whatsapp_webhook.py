@@ -1763,7 +1763,7 @@ def _reply_assigning(
         if turn.answer is not None:
             return _told_instead(sender, filing, turn, grouped)
         if turn.handover:
-            return _reply_handed_over(sender, filing, reply), True
+            return _reply_handed_over(sender, filing, reply)
 
         if _person_has_it(None, sender.key):
             logger.info("on channel %s: the bot's answer dropped, the conversation is not the bot's by now",
@@ -1782,23 +1782,27 @@ def _reply_assigning(
     return payloads, True
 
 
-def _reply_handed_over(sender: Sender, filing: _Filing, reply: str) -> list[dict]:
+def _reply_handed_over(sender: Sender, filing: _Filing, reply: str) -> tuple[list[dict], bool]:
     """The model's answer on a channel switched off since it was read, the tool's handover begun: as on any other.
 
-    The check after the model answers is `begun_this_turn`'s, and the copy in
-    hand is saved whole, as on a channel that does not assign.
+    The check after the model answers is `begun_this_turn`'s, as on a channel
+    that does not assign; the save is still `_Filing`'s merge, so what other
+    messages filed meanwhile stays, and another conversation by now (`menu`
+    after the first step) is sent nothing.
     """
     profile = filing.profile
     taken = user_store.get(sender.key)
     if handover.active(taken) and not handover.begun_this_turn(profile):
         logger.info("dropping the bot's answer to %s: a person took over mid-turn", sender.key)
         filing.save()
-        return []
+        return [], True
     payloads = [whatsapp.build_text_message(sender.key, reply), *outbox.drain(sender.key)]
-    profile.add_message("assistant", llm.without_sources(reply))
+    filing.add("assistant", llm.without_sources(reply))
+    if filing.save() is None:
+        logger.info("another conversation with %s by now; the bot's answer not sent", sender.key)
+        return [], False
     audit.record_message("assistant", reply)
-    user_store.save(profile)
-    return payloads
+    return payloads, True
 
 
 def _told_instead(sender: Sender, filing: _Filing, turn: human.Turn, grouped: bool) -> tuple[list[dict], bool]:
