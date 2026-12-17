@@ -1843,7 +1843,7 @@ tasks:
       现在改接手状态与分配的几条 UPDATE 把 updated_at 直接写成操作的时刻，遇上更晚的消息时刻会往回改：store.py、workbench/operations.py、workbench/assignment.py 里的这几条一起改成只往后推，写法照 workbench/replies.py。bulk.py、grouping.py、timers.py 里若有同样写法也一起改，都经 operations.write 的就不用动。
       操作的时刻早于另一次写入、却更晚提交时，页面按 updated_at 取变化仍可能漏，这不在这里解决：取变化的接口（W-12）留一段重叠的时间来取，已记在 docs/TODO.md。
       明确不碰：调用处、接手与分配的规则、数据库结构与迁移、模型、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-053
       - CHAT-TASK-055
