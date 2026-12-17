@@ -15,6 +15,16 @@ Anything else is answered with the usage. An index is one or two digits and
 names a row of this admin number's latest `#list` on this channel, for 10
 minutes; three digits or more is a number.
 
+On a channel that assigns (CHAT-TASK-070, DESIGN_WORKBENCH.md 0.4 6.3), as
+the cached channel says: `#hold` is CHAT-TASK-051's `inbound.from_phone` with
+`hold`, and `#bot` its `inbound.end_round`, `actor_kind` `admin_number` and
+reason `bot_command` -- no round to end is `ALREADY_AI`, and a round over that
+the loop has not ended yet is ended and `GIVEN_BACK`. Switched off since the
+channel was read, they are `NOT_ASSIGNING` and the handover service does it as
+on any other channel; just switched on, the handover service does it until the
+cache says otherwise (D-23). What the admin number is told is the same either
+way, and `#list` reads the handover service on every channel.
+
 A command marks its message id seen (`session_store.is_duplicate_message`) and
 nothing else: no daily count, no typing indicator, no audit, no customer record
 written, nothing to the CRM about the message itself -- a hold or a hand-back
@@ -31,17 +41,22 @@ import logging
 import re
 import threading
 import time
+from datetime import datetime
 
 from app.services import handover, whatsapp
 from app.services.user_store import user_store
 from app.session_store import session_store
+from app.tenancy import db as tenancy_db
 from app.tenancy import resolve
+from app.workbench import inbound, rounds
 
 logger = logging.getLogger(__name__)
 
 LIST = "#list"
 HOLD = "#hold"
 BOT = "#bot"
+# assignment_event.reason of a round `#bot` ended.
+BOT_COMMAND = "bot_command"
 
 USAGE = "\n".join(
     (
@@ -177,6 +192,12 @@ def _carry_out(channel, admin: str, message: dict) -> str:
     profile = user_store.get_or_create(target)
     _check_online()
     tail = _tail(profile)
+    if channel.assignment_enabled:
+        done = _assigned(channel, profile.key_id, command)
+        if done.applies:
+            if command == HOLD:
+                return HELD.format(tail=tail)
+            return GIVEN_BACK.format(tail=tail) if done.changed else ALREADY_AI.format(tail=tail)
     if command == HOLD:
         if not handover.park(profile, reason=HOLD):
             raise _NotCarriedOut("the hold was not written")
@@ -186,6 +207,29 @@ def _carry_out(channel, admin: str, message: dict) -> str:
     if not handover.end(profile):
         raise _NotCarriedOut("the hand-back was not written")
     return GIVEN_BACK.format(tail=tail)
+
+
+def _assigned(channel, customer_ref: str, command: str) -> inbound.Result:
+    """`#hold` or `#bot` as CHAT-TASK-051 does it on a channel that assigns; `NOT_ASSIGNING`: the handover service's."""
+    engine = tenancy_db.runtime_engine()
+    if command == HOLD:
+        return inbound.from_phone(
+            engine, tenant_id=channel.tenant_id, channel_id=channel.id, customer_ref=customer_ref, now=_moment(), hold=True
+        )
+    return inbound.end_round(
+        engine,
+        tenant_id=channel.tenant_id,
+        channel_id=channel.id,
+        customer_ref=customer_ref,
+        now=_moment(),
+        actor_kind=rounds.ADMIN_NUMBER,
+        reason=BOT_COMMAND,
+    )
+
+
+def _moment() -> datetime:
+    """The moment, as the conversation table keeps one: the container's local time, no timezone."""
+    return datetime.now()
 
 
 def _listed(channel, admin: str, index: int) -> str | int | None:

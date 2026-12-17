@@ -11,6 +11,7 @@ gives every unit test would otherwise hide an entry that forgot to enter one.
 The industry demo channel is DEMO, not the demo number's, and a customer a
 test needs is filed on DEMO first. Every credential is a short example value.
 """
+import dataclasses
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -423,6 +424,52 @@ def test_without_the_industry_demo_channel_the_console_writes_are_a_503_and_send
     assert NO_DEMO in response.json()["detail"]
     for untouched in (post, read, begun, held, ended):
         untouched.assert_not_called()
+
+
+# The industry demo channel, switched to assigning its conversations (CHAT-TASK-070).
+ASSIGNING_DEMO = dataclasses.replace(DEMO, assignment_enabled=True)
+
+
+@pytest.fixture
+def assigning_demo():
+    """ASSIGNING_DEMO as the industry demo channel."""
+    with patch.object(resolve, "read_demo_channel", Mock(return_value=ASSIGNING_DEMO)):
+        yield
+
+
+CONSOLE_ACTIONS = {
+    "take over": lambda: _switch(active=True),
+    "give back": lambda: _switch(active=False),
+    "reply": _reply,
+}
+
+
+@pytest.mark.parametrize("call", list(CONSOLE_ACTIONS.values()), ids=list(CONSOLE_ACTIONS))
+def test_on_a_channel_that_assigns_the_console_actions_are_a_409_writing_and_sending_nothing(assigning_demo, call):
+    _hold(ASSIGNING_DEMO)
+    with resolve.serving(ASSIGNING_DEMO):
+        before = handover.mode(user_store.get(PHONE))
+    with resolve.serving(None), _meta() as post, \
+            patch.object(handover, "hold") as held, \
+            patch.object(handover, "end") as ended, \
+            patch.object(handover, "touch") as touched:
+        response = call()
+
+    assert response.status_code == 409
+    assert "workbench" in response.json()["detail"]
+    for untouched in (post, held, ended, touched):
+        untouched.assert_not_called()
+    with resolve.serving(ASSIGNING_DEMO):
+        assert handover.mode(user_store.get(PHONE)) == before
+
+
+def test_on_a_channel_that_assigns_the_console_lists_still_answer(assigning_demo):
+    _hold(ASSIGNING_DEMO)
+    with resolve.serving(None):
+        response = _handovers()
+
+    assert response.status_code == 200
+    assert [row["key_id"] for row in response.json()["customers"]] == [PHONE]
 
 
 def test_the_console_reads_the_number_before_the_channel(no_demo):
