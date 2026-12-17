@@ -2681,7 +2681,7 @@ tasks:
       路径都在 /api/workbench/ 下：GET 与 PUT settings；GET 与 POST groups，PATCH 与 DELETE groups/{id}，PUT groups/{id}/members；GET 与 POST categories，PATCH 与 DELETE categories/{id}。
       共同的规则照 CHAT-TASK-078、083 已有的写法与依赖：会话、临时密码、改数据的要防跨站头、no-store、库出错 503、写坏的 422 invalid_request、媒体类型 415、路径编号写坏的 404。读的同事也可以；改的不是主管回 403 supervisor_only，先于看请求体。
       请求体是 JSON 对象，上限 4096 字节。settings：strategy、default_group_id（可以是 null）、menu_wait_seconds、idle_away_seconds、reply_timeout_seconds、max_auto_assigned，六项都要；组：name；成员：account_ids（编号的数组）；建类别：name、group_id，可另给 description（可以是 null）、position；改类别：这四项里至少给一项，没给的不动，description 给 null 是清掉。编号与数是 JSON 的整数，布尔值与小数不算；不认识的字段回 422。DELETE 不读请求体，也不要求媒体类型。
-      回应：改成功回改后的那一项（设置、组、类别，字段与读的一样），建的回 201，删除回 204。没做成的：组或类别不存在 404 not_found；默认组或类别指到的组不存在 404 group_not_found，成员不对 404 member_not_found；数不在范围、名字写坏 422 invalid_request；重名 409 name_taken；默认组不能删 409 default_group，有类别指着 409 group_has_categories，没有默认组可并入 409 no_default_group，类别满了 409 too_many_categories，默认组不能改成空 409 default_group_required。
+      回应：改成功回改后的那一项（设置、组、类别，字段与读的一样），建的回 201，删除回 204。没做成的：组或类别不存在 404 not_found；默认组或类别指到的组不存在 404 group_not_found，成员不对 404 member_not_found；数不在范围（invalid_settings）、名字写坏（invalid_name）、成员超过 200 个（too_many_members）422 invalid_request；重名 409 name_taken；默认组不能删 409 default_group，有类别指着 409 group_has_categories，没有默认组可并入 409 no_default_group，类别满了 409 too_many_categories，默认组不能改成空 409 default_group_required。
       改成功的算一次操作（7.3），没有改动的成功也算；读的不算，没做成的不算。删除组之后要发给主管的 WhatsApp 提醒在应答发出之后用 followup.remind 发。
       每个接口的字段写在模块说明里，供前端（W-20）照用。
       明确不碰：规则、别的接口的行为、开关分配、前端与 nginx、数据库结构与迁移、模型、配置项、部署配置。
