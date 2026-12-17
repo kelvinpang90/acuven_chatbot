@@ -2206,7 +2206,7 @@ tasks:
       命令不要求渠道开着分配或接手方式是工作台，可以先登记好再打开。
       test_workbench_account_cli.py 里核对命令来自哪些模块的守卫测试，与 test_tenancy_service.py 里核对谁能引用租户服务的守卫测试，都只加上这个新模块。
       明确不碰：发送与限流（CHAT-TASK-060）、列出模板的接口（W-13）、向 Meta 提交模板、现有的 CRM 模板、数据库结构与迁移、模型、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-072
     acceptance_criteria:
