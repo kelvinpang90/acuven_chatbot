@@ -357,6 +357,25 @@ def conversations(request):
 
 
 @pytest.fixture(autouse=True)
+def _no_runtime_engine_left_behind(request):
+    """Every unit test starts and ends with no runtime engine built (CHAT-TASK-068).
+
+    The webhook asks for it on a channel that assigns, before the menu's answer,
+    and a unit test means "no database" by its not being there: one left
+    behind by a test before, built from a URL that test patched in, would be
+    used instead. Not in the tests with a database, which have their own.
+    """
+    if request.node.get_closest_marker("database_check") or request.node.get_closest_marker("integration"):
+        yield
+        return
+    tenancy_db.drop_runtime_engine()
+    try:
+        yield
+    finally:
+        tenancy_db.drop_runtime_engine()
+
+
+@pytest.fixture(autouse=True)
 def _no_expiry_loop():
     """The app's lifespan starts no background loop ending lapsed takeovers (CHAT-TASK-034).
 
