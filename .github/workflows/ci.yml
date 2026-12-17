@@ -86,18 +86,41 @@ jobs:
         working-directory: backend
     steps:
       - uses: actions/checkout@v4
+        with:
+          # A PR's merge commit and its parents: what the next step compares.
+          fetch-depth: 2
+
+      # A PR that changes only Markdown or the task contract skips the steps
+      # below: nothing they run reads those files, and more than half of the PRs
+      # are such. The job itself still runs and passes, being a required check.
+      # Anything else, a push to master, or a comparison that fails runs it all.
+      - name: Only documents changed?
+        id: changes
+        working-directory: .
+        run: |
+          docs_only=false
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] \
+            && git rev-parse -q --verify HEAD^1 >/dev/null \
+            && ! git diff --quiet HEAD^1 HEAD \
+            && git diff --quiet HEAD^1 HEAD -- . ':(exclude)*.md' ':(exclude).platform/tasks.yaml'; then
+            docs_only=true
+          fi
+          echo "docs_only=$docs_only" | tee -a "$GITHUB_OUTPUT"
 
       - uses: actions/setup-python@v5
+        if: steps.changes.outputs.docs_only != 'true'
         with:
           python-version: "3.13"
 
       - name: Install
+        if: steps.changes.outputs.docs_only != 'true'
         run: python -m pip install --disable-pip-version-check -r requirements-dev.txt
 
       # The integration tests run in four processes, each in a database of its own
       # (conftest's mysql_url); the service container grants the account only `ci`.
       # At its default 100 MB the redo log fills up and the writers wait for it.
       - name: Prepare MySQL for the parallel tests
+        if: steps.changes.outputs.docs_only != 'true'
         run: >-
           mysql -h 127.0.0.1 -uroot -pci -e
           'GRANT ALL ON `ci\_gw%`.* TO ci; SET GLOBAL innodb_redo_log_capacity = 2147483648'
@@ -106,6 +129,7 @@ jobs:
       # container above and nowhere else; without it these tests fail under CI
       # rather than skip, so a broken job cannot go green on zero tests.
       - name: Integration tests
+        if: steps.changes.outputs.docs_only != 'true'
         env:
           CHATBOT_TEST_MYSQL_URL: mysql://ci:ci@127.0.0.1:3306/ci
         run: python -m pytest -q -p no:cacheprovider -n 4 -m integration
@@ -116,6 +140,7 @@ jobs:
       # of the rehearsal's own. In this job because it is a required check: a PR
       # that adds a migration, or changes the image, is held to it.
       - name: Deploy rehearsal
+        if: steps.changes.outputs.docs_only != 'true'
         working-directory: .
         run: bash deploy/rehearse.sh
 

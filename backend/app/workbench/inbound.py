@@ -43,9 +43,12 @@ tenant without settings, a channel switched off, or one that is not the
 tenant's is `NOT_ASSIGNING`, nothing is inserted or changed, and the caller
 goes to the existing handover service. The categories and the default group
 are read under the same lock, and only by `request` when it does start a
-round; a tenant with no category whose default group is empty is broken
-configuration, `DefaultGroupMissing` is raised, and the transaction is rolled
-back whole -- no row, no record, no half a round.
+round. A tenant whose default group is empty is broken configuration, with
+categories or without (CHAT-TASK-066): with them the round would wait for a
+group it can never be given on time, and nothing would end it. So starting a
+round always wants the default group; without one `DefaultGroupMissing` is
+raised and the transaction is rolled back whole -- no row, no record, no half
+a round. A round going on is answered as such all the same.
 
 Every result carries the conversation's row before (as locked, or as just
 made) and after (as committed), for the caller to push the change and tell
@@ -117,10 +120,10 @@ class InboundUnavailable(RuntimeError):
 
 
 class DefaultGroupMissing(RuntimeError):
-    """The tenant has no category and no default group to put the round in: nothing was written."""
+    """The tenant has no default group for the round to go to, or to fall back on: nothing was written."""
 
     def __init__(self, tenant_id: int) -> None:
-        super().__init__(f"the tenant {tenant_id} has no category and no default group; no round was started")
+        super().__init__(f"the tenant {tenant_id} has no default group; no round was started")
         self.tenant_id = tenant_id
 
 
@@ -298,6 +301,8 @@ def request(
     `round_no` given for the categories to be judged against.
     `ROUND_IN_PROGRESS`: one is going on -- waiting for its group, queued
     (past `expires_at` too), assigned, or held -- and nothing was changed.
+    A round to start and no default group, categories or not:
+    `DefaultGroupMissing`, nothing written.
     """
     now = _moment(now)
     customer_ref = _customer_ref(customer_ref)
@@ -310,10 +315,10 @@ def request(
         outcome = rounds.start_round(row, at, settings, via=via)
         if outcome.refused is not None:
             return _unchanged(ROUND_IN_PROGRESS, held.before, outcome.refused)
+        default_group = held.settings["default_group_id"]
+        if default_group is None:
+            raise DefaultGroupMissing(held.tenant_id)
         if not _has_category(held.connection, held.tenant_id):
-            default_group = held.settings["default_group_id"]
-            if default_group is None:
-                raise DefaultGroupMissing(held.tenant_id)
             outcome = rounds.start_round(row, at, settings, via=via, default_group_id=default_group)
         conversation_id = held.before["id"]
         operations.write(held.connection, tenant_id=held.tenant_id, conversation_id=conversation_id, outcome=outcome, now=at)

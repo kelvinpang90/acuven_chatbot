@@ -43,6 +43,16 @@ when it is true.
 Who sends management commands (CHAT-TASK-019): the channel carries its
 `admin_numbers`, and app.channels.admin_commands decides; left out of repr too.
 
+Whether the channel assigns (CHAT-TASK-062): the channel carries
+`assignment_enabled`, and app.workbench.answering reads it to choose the way an
+inbound message goes; it is as old as the cached channel.
+
+A channel found by its id (CHAT-TASK-064): a sender with no message in hand
+knows the conversation's channel by its row's id. `channel_by_id` reads that
+row's phone_number_id alone and then asks `find_channel`, so the credentials
+are opened in one place and the answer is as old as that cache. No such id is
+None; so is a number that, cached, is another channel's by now.
+
 A read that fails, or a credential that cannot be opened, raises
 ChannelUnavailable and is not remembered: a database that cannot be read is not
 a number nobody has. No message or repr here carries a credential or the
@@ -120,6 +130,11 @@ class ResolvedChannel:
     # (CHAT-TASK-019), digits only; none means nobody's are. Left out of repr,
     # as the reply numbers are.
     admin_numbers: tuple[str, ...] = field(default=(), repr=False)
+    # Whether the channel assigns its conversations (CHAT-TASK-062,
+    # DESIGN_WORKBENCH.md 5.7). Up to `CACHE_SECONDS` old: it only says which
+    # way an inbound message goes, and an assignment checks the channel again
+    # under its locks. False on a channel built without it.
+    assignment_enabled: bool = False
 
 
 def _opened(data: bytes, table: str, column: str, owner: str) -> str:
@@ -155,6 +170,7 @@ def _channel_query() -> sa.Select:
             Channel.reply_numbers,
             Channel.coexistence,
             Channel.admin_numbers,
+            Channel.assignment_enabled,
         )
         .join(Tenant, Channel.tenant_id == Tenant.id)
         .join(MetaApp, Channel.meta_app_id == MetaApp.id)
@@ -180,6 +196,7 @@ def _resolved(row) -> ResolvedChannel:
         reply_numbers=tuple(str(number) for number in row.reply_numbers or ()),
         coexistence=bool(row.coexistence),
         admin_numbers=tuple(str(number) for number in row.admin_numbers or ()),
+        assignment_enabled=bool(row.assignment_enabled),
     )
 
 
@@ -196,6 +213,18 @@ def read_channel(phone_number_id: str) -> ResolvedChannel | None:
     if row is None:
         return None
     return _resolved(row)
+
+
+def read_channel_number(channel_id: int) -> str | None:
+    """The phone_number_id of the channel with `channel_id`, read now; None when no channel has that id."""
+    query = sa.select(Channel.phone_number_id).where(Channel.id == channel_id)
+    try:
+        with tenancy_db.runtime_engine().connect() as connection:
+            return connection.execute(query).scalar()
+    except (tenancy_db.InstanceError, sa.exc.SQLAlchemyError) as error:
+        raise ChannelUnavailable(
+            f"cannot read the channel {channel_id} from the database ({type(error).__name__})"
+        ) from error
 
 
 def read_inbox_channel() -> ResolvedChannel | None:
@@ -322,6 +351,23 @@ def find_channel(phone_number_id: str) -> ResolvedChannel | None:
                 _cache.pop(number, None)
         _cache[phone_number_id] = cached
     return cached[1]
+
+
+def channel_by_id(channel_id: int) -> ResolvedChannel | None:
+    """The channel with `channel_id`: its number read now, the channel as `find_channel` has it.
+
+    None when no channel has the id, or when the channel `find_channel`
+    answers for the number is another one -- the number moved between
+    channels less than `CACHE_SECONDS` ago. A read that fails is
+    ChannelUnavailable, as `find_channel`'s is.
+    """
+    number = read_channel_number(channel_id)
+    if not number:
+        return None
+    channel = find_channel(number)
+    if channel is None or channel.id != channel_id:
+        return None
+    return channel
 
 
 def verify_tokens() -> tuple[str, ...]:

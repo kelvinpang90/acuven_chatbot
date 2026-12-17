@@ -16,7 +16,11 @@
 #    Demo app refuses to start without it;
 # 3. when the migrations are refused, migrate.sh exits non-zero and the backend
 #    that was serving is the same container, still running, still the old version;
-# 4. once they pass, the switch brings up the new version.
+# 4. once they pass, the switch brings up the new version;
+# 5. with migrate off (deploy/check.sh in migrate.sh's place), a database the
+#    image's migrations have not reached is refused and nothing is switched;
+# 6. and one newer than the image -- the rollback migrate off is for -- passes,
+#    and the switch brings the old version back.
 #
 # Not shown here: a migration that fails halfway through its statements (both
 # images carry the same migrations, so step 3's failure is the instance check
@@ -119,7 +123,7 @@ docker run -d --name "$MYSQL" --network data_net \
   -e MYSQL_USER=chatbot -e MYSQL_PASSWORD=rehearsal mysql:8.0 >/dev/null
 mkdir -p "$STAGE/backend" "$STAGE/deploy"
 cp docker-compose.prod.yml "$STAGE/"
-cp deploy/migrate.sh "$STAGE/deploy/"
+cp deploy/migrate.sh deploy/check.sh "$STAGE/deploy/"
 # The master key and the demo number's settings are what `demo seed` reads.
 # The key is made fresh for each run; the rest are short, obviously fake values.
 printf '%s\n' "CHATBOT_ENV=demo" "MYSQL_URL=mysql://chatbot:rehearsal@$MYSQL:3306/ai_chatbot" \
@@ -205,5 +209,29 @@ compose up -d
 wait_until_serving new
 [ "$(backend_id)" != "$serving" ] || fail "the backend container was not replaced by the switch"
 echo "serving commit new"
+
+step "5. migrate off on a database the migrations have not reached: nothing is switched"
+serving="$(backend_id)"
+# Both images carry the same migrations, so the database is made to say it is
+# behind them: what a deploy run with migrate off by mistake would find.
+sql "UPDATE alembic_version SET version_num = '0001'"
+export BACKEND_IMAGE="$OLD_IMAGE"
+if output="$(bash deploy/check.sh 2>&1)"; then
+  fail "check.sh exited 0 on a database the migrations have not reached"
+fi
+grep -m1 "this image's migrations go on to" <<<"$output" | sed 's/^/  check| /' || fail "check.sh failed, but not for the reason staged: $(tail -8 <<<"$output")"
+[ "$(backend_id)" = "$serving" ] || fail "the backend container was replaced although the check refused"
+serves new || fail "the backend no longer reports commit new (answer: $(health))"
+leftover="$(docker ps -aq --filter label=com.docker.compose.project="$COMPOSE_PROJECT_NAME" --filter label=com.docker.compose.oneoff=True)"
+[ -z "$leftover" ] || fail "the check's one-off container was left behind"
+echo "check.sh exited non-zero; the same container still serves commit new"
+
+step "6. migrate off for a rollback past the image's migrations: the check passes, the old version is back"
+# A revision the image has never heard of: the database a later commit migrated.
+sql "UPDATE alembic_version SET version_num = '9999_later'"
+bash deploy/check.sh || fail "check.sh refused a database newer than the image"
+compose up -d
+wait_until_serving old
+echo "serving commit old"
 
 step "rehearsal passed"

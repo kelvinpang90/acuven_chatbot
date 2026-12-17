@@ -574,18 +574,34 @@ def test_no_category_and_no_default_group_is_refused_with_nothing_written(world,
     assert _by_ref(world, fresh) == []
 
 
-def test_the_default_group_is_only_wanted_when_there_is_no_category(world, engine):
+def test_with_categories_and_no_default_group_no_round_starts_either(world, engine):
+    """CHAT-TASK-066: a round waiting for its group with no default group would never be given one on time."""
+    _category(world)
+    _execute(world.url, "UPDATE assignment_settings SET default_group_id = NULL WHERE tenant_id = %s", (world.tenant,))
+    fresh = _ref()
+    with_ai = _new(world, round_no=2)
+    before = _everything(world.url)
+
+    for ref in (fresh, _ref_of(world, with_ai)):
+        with pytest.raises(inbound.DefaultGroupMissing) as raised:
+            _request(engine, world, ref)
+        assert ref not in str(raised.value)
+
+    assert _everything(world.url) == before
+    assert _by_ref(world, fresh) == []
+
+
+def test_the_default_group_is_only_wanted_when_a_round_starts(world, engine):
     _execute(world.url, "UPDATE assignment_settings SET default_group_id = NULL WHERE tenant_id = %s", (world.tenant,))
     held = _held(world, world.jia)
     staff = _held(world, world.yi, origin="staff")
+    queued = _queued(world)
 
+    result = _request(engine, world, _ref_of(world, queued))
+    assert (result.outcome, result.refused) == (inbound.ROUND_IN_PROGRESS, "round_in_progress")
     assert _phone(engine, world, _ref()).outcome == inbound.CHANGED
     assert _asks(engine, world, _ref_of(world, staff)).outcome == inbound.CHANGED
     assert _end(engine, world, _ref_of(world, held)).outcome == inbound.CHANGED
-    _category(world)
-    result = _request(engine, world, _ref())
-    assert result.outcome == inbound.GROUPING
-    _check(world, result)
 
 
 def test_on_a_channel_that_does_not_assign_nothing_is_done(world, engine):

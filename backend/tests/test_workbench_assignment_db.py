@@ -436,6 +436,26 @@ def test_just_queued_with_no_candidate_it_is_recorded_and_the_row_left_alone(wor
     assert _without_ids(_events(world.url)) == [_queued_event(world, conversation, world.sales)]
 
 
+@pytest.mark.parametrize("online, outcome", [(True, assignment.ASSIGNED), (False, assignment.QUEUED)])
+def test_chosen_for_at_an_earlier_moment_a_later_messages_updated_at_is_kept(world, engine, online, outcome):
+    if online:
+        _online(world, world.jia)
+    conversation = _grouping(world)
+    later = NOW_MS + timedelta(minutes=1)
+    # A message's moment, written after the caller's moment was taken (CHAT-TASK-063).
+    _execute(
+        world.url,
+        "UPDATE customer_conversation SET last_message_at = %s, updated_at = %s WHERE id = %s",
+        (later, later, conversation),
+    )
+
+    assert _assign(engine, conversation).outcome == outcome
+
+    after = _conversation_of(world.url, conversation)
+    assert (after["last_message_at"], after["updated_at"]) == (later, later)
+    assert (after["assigned_at"], after["queued_at"]) == ((NOW_MS, None) if online else (None, NOW_MS))
+
+
 def test_queued_already_with_no_candidate_nothing_is_written(world, engine):
     _online(world, world.jia)
     _in_hand(world, world.jia, LIMIT)
