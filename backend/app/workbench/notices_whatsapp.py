@@ -1,70 +1,66 @@
-"""WhatsApp reminders to supervisors, at most one in five minutes each (CHAT-TASK-060).
+"""WhatsApp reminders to supervisors, at most one in five minutes each (CHAT-TASK-060, CHAT-TASK-061).
 
-DESIGN_WORKBENCH.md 0.4 section 10, D-15, D-16 and the WhatsApp half of W-10.
-The page half is notices.py's (CHAT-TASK-059); a reminder goes with a page
-notice the caller has already written and committed:
+DESIGN_WORKBENCH.md 0.4 sections 5.10 and 10, D-15, D-16 and the WhatsApp
+half of W-10. The page half is notices.py's (CHAT-TASK-059); a reminder goes
+with a page notice written in the same transaction, and followup.py is the
+one caller:
 
-- `queue_reminder`: template `queue_reminder`, with each `queue_waiting`
-  notice of `notices.queue_waiting` (or `notices.group_deleted`).
-- `timeout_reminder`: template `timeout_reminder`, with each `reply_timeout`
-  notice of `notices.reclaimed`. The colleague's `reclaimed_from_you` gets
-  none, a supervisor's included: supervisors only, as the page has it.
+- `queue_reminder`: template `queue_reminder`, with a `queue_waiting` notice.
+- `timeout_reminder`: template `timeout_reminder`, with a `reply_timeout`
+  notice. The colleague's `reclaimed_from_you` gets none, a supervisor's
+  included: supervisors only, as the page has it.
 
-The notices are found by the tenant, the kind, the group, the conversation
-and the moment they were written at, which is the `now` the caller gives
-here too: the same moment as given to notices.py. The one parameter is the
-group's name (D-16), a deleted group's too; never a customer's number, a
-name or what anyone said. A round that ended without a group has no name to
-send: logged, nothing sent.
+Two steps. `claim`, in the caller's transaction that writes the page notices
+and holds the tenant's settings row (CHAT-TASK-049's first lock): for each
+supervisor's notice, in the order the caller gives the events, the reminder
+is claimed -- the notice's `whatsapp_sent_at` written with the notice's
+moment -- when the supervisor is still an enabled supervisor of the tenant
+with a number registered, the conversation's channel has an active template
+of the purpose with exactly one parameter, and no reminder was sent to them
+less than five minutes before (D-15), counted by `whatsapp_sent_at` across
+every notice of theirs, read under a shared lock. With the settings row held,
+two processes cannot both claim one supervisor's. A notice that cannot be
+sent -- no template, no number, held back -- takes no place, and the next one
+of the same supervisor may. `send_claimed`, after the caller's commit and in
+no transaction (6.3): each claimed reminder sent once. Refused by Meta (4xx),
+never connected, or the channel without its credentials: nothing was sent,
+and the mark is taken off again. No answer, or Meta failing on its side
+(5xx): it may have arrived, so the mark stays. Either way it is not tried
+again, nor another sent in its place this time.
 
-Sent on the number of the channel the conversation is on, with that
-channel's active template of the purpose; it must have one parameter. No
-such template, a channel that cannot be found, or a supervisor no longer
-enabled or with no number registered: a line in the log and nothing sent --
-the page notice is there all the same.
+The one parameter is the group's name (D-16), a deleted group's too; never a
+customer's number, a name or what anyone said. Sent on the number of the
+channel the conversation is on.
 
-At most one WhatsApp a supervisor in five minutes (D-15), counted by
-`workbench_notice.whatsapp_sent_at` across every notice of theirs. A
-reminder is claimed before it is sent, in a short transaction of its own:
-the supervisor's account row locked, the last one sent read, and the
-notice's `whatsapp_sent_at` written with the moment -- so two processes
-cannot both send to one supervisor. A reminder held back leaves its page
-notice as it is. Then it is sent, after the commit and in no transaction
-(6.3). Refused by Meta, or not sent at all: the mark is taken off again,
-since nothing was sent. No answer (a timeout, Meta failing on its side): it
-may have arrived, so the mark stays. Either way it is not tried again.
-
-Nothing here raises to the caller once the arguments are good: a database
-error or a failed send is logged and the reminder left, and assignment,
-committed before, is untouched. The log names accounts, channels and
-templates by id and purpose, never a number. The message goes through
+`send_claimed` raises nothing: a failed send or a database error is logged
+and the rest go on. The log names accounts, notices, channels and templates
+by id and purpose, never a number. The message goes through
 `whatsapp.send_raw`, which remembers its id on a coexistence channel (7.4);
 it is not written to the conversation, the console or the CRM (section 3).
-The caller gives the moment; no clock is read here.
+No clock is read here: the moments are the notices'.
 """
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
+import httpx
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
 from app.services import whatsapp
 from app.tenancy import resolve
-from app.workbench import notices, operations
-
-if TYPE_CHECKING:
-    from app.workbench.timers import Reclaimed
+from app.workbench import notices
 
 logger = logging.getLogger(__name__)
 
 # channel_template.purpose of the two reminders.
 QUEUE_REMINDER = "queue_reminder"
 TIMEOUT_REMINDER = "timeout_reminder"
+PURPOSES = (QUEUE_REMINDER, TIMEOUT_REMINDER)
 # The page notice each goes with.
 NOTICE_OF = {QUEUE_REMINDER: notices.QUEUE_WAITING, TIMEOUT_REMINDER: notices.REPLY_TIMEOUT}
 # D-15.
@@ -72,43 +68,75 @@ LIMIT = timedelta(minutes=5)
 # The group's name, and nothing else (D-16).
 SLOTS = 1
 
-# What came of one supervisor's reminder.
-SENT = "sent"
+# Why a supervisor's reminder is not claimed.
 LIMITED = "limited"  # one was sent to them less than five minutes before
 NO_NUMBER = "no_number"
 NOT_NOTIFIED = "not_notified"  # no longer an enabled supervisor of the tenant
-FAILED = "failed"  # refused by Meta, or not sent at all
-UNKNOWN = "unknown"  # no answer: it may have arrived
-UNAVAILABLE = "unavailable"  # the database could not claim it
-OUTCOMES = (SENT, LIMITED, NO_NUMBER, NOT_NOTIFIED, FAILED, UNKNOWN, UNAVAILABLE)
+
+# What came of a claimed reminder.
+SENT = "sent"
+FAILED = "failed"  # refused by Meta, or not sent at all: the mark taken off
+UNKNOWN = "unknown"  # no answer, or Meta failing on its side: it may have arrived
+OUTCOMES = (SENT, FAILED, UNKNOWN)
 
 Send = Callable[[dict, resolve.ResolvedChannel], Any]
 
-_GROUP = sa.text("SELECT tenant_id, name FROM agent_group WHERE id = :id")
+_SHARE_ACCOUNTS = sa.text(
+    "SELECT id, tenant_id, role, expires_at, disabled_at, notify_number FROM workbench_account"
+    " WHERE tenant_id = :tenant_id ORDER BY id FOR SHARE"
+)
+# Under the settings row's lock, and a locking read: whatever claimed before has committed, and is seen.
+_LAST_SENT = sa.text(
+    "SELECT whatsapp_sent_at FROM workbench_notice WHERE account_id = :account_id AND whatsapp_sent_at IS NOT NULL"
+    " ORDER BY whatsapp_sent_at DESC LIMIT 1 FOR SHARE"
+)
 _CHANNEL = sa.text("SELECT tenant_id, phone_number_id FROM channel WHERE id = :id")
 _TEMPLATE = sa.text(
     "SELECT id, name, language, slot_count FROM channel_template"
     " WHERE channel_id = :channel_id AND purpose = :purpose AND status = 'active' ORDER BY id LIMIT 1"
 )
-_NOTICES = sa.text(
-    "SELECT id, account_id FROM workbench_notice"
-    " WHERE tenant_id = :tenant_id AND kind = :kind AND created_at = :now"
-    " AND group_id <=> :group_id AND customer_conversation_id <=> :conversation_id"
-    " AND whatsapp_sent_at IS NULL ORDER BY account_id, id"
-)
-_LOCK_ACCOUNT = sa.text(
-    "SELECT id, tenant_id, role, expires_at, disabled_at, notify_number FROM workbench_account"
-    " WHERE id = :id FOR UPDATE"
-)
-# Read after the account's lock: whoever claimed before has committed by then.
-_LAST_SENT = sa.text("SELECT MAX(whatsapp_sent_at) FROM workbench_notice WHERE account_id = :account_id")
-_MARK = sa.text("UPDATE workbench_notice SET whatsapp_sent_at = :now WHERE id = :id AND whatsapp_sent_at IS NULL")
-_UNMARK = sa.text("UPDATE workbench_notice SET whatsapp_sent_at = NULL WHERE id = :id AND whatsapp_sent_at = :now")
+_MARK = sa.text("UPDATE workbench_notice SET whatsapp_sent_at = :at WHERE id = :id AND whatsapp_sent_at IS NULL")
+_UNMARK = sa.text("UPDATE workbench_notice SET whatsapp_sent_at = NULL WHERE id = :id AND whatsapp_sent_at = :at")
+
+# Raised before anything reached Meta: nothing was sent.
+_NOT_SENT = (whatsapp.ChannelUnavailable, whatsapp.UnsendableMessage, httpx.ConnectError, httpx.ConnectTimeout)
+
+
+@dataclass(frozen=True)
+class Event:
+    """One page notice to remind of: its purpose, the conversation's channel, the group's name, its moment.
+
+    `notices`: (notice id, account id), one for each supervisor it was
+    written to. `group_name` None: no name to send, nothing claimed.
+    """
+
+    purpose: str
+    channel_id: int
+    group_name: str | None
+    at: datetime
+    notices: tuple[tuple[int, int], ...]
+
+
+@dataclass(frozen=True)
+class Claim:
+    """A reminder claimed (`whatsapp_sent_at` written with `at`), to be sent after the commit."""
+
+    purpose: str
+    tenant_id: int
+    channel_id: int
+    phone_number_id: str
+    template_name: str
+    language: str
+    account_id: int
+    notice_id: int
+    at: datetime
+    group_name: str = field(repr=False)
+    number: str = field(repr=False)
 
 
 @dataclass(frozen=True)
 class Reminder:
-    """One supervisor's reminder: to whom, with which notice, and what came of it (one of `OUTCOMES`)."""
+    """One supervisor's reminder sent: to whom, with which notice, and what came of it (one of `OUTCOMES`)."""
 
     account_id: int
     notice_id: int
@@ -121,24 +149,12 @@ class _Template:
     language: str
 
 
-def _moment(at: object) -> datetime:
-    """`at` cut to the millisecond, as DATETIME(3) keeps it."""
-    if not isinstance(at, datetime):
-        raise TypeError("the moment must be a datetime")
-    if at.tzinfo is not None:
-        raise ValueError("moments are the container's local time, without a timezone")
-    return at.replace(microsecond=at.microsecond // 1000 * 1000)
+@dataclass(frozen=True)
+class _Source:
+    """What a reminder on a channel needs besides the group: the template and the number to send from."""
 
-
-def _id(value: object, what: str) -> int:
-    # bool is an int to Python, and True is no id.
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise TypeError(f"the {what}'s id must be an int")
-    return value
-
-
-def _optional_id(value: object, what: str) -> int | None:
-    return None if value is None else _id(value, what)
+    template: _Template
+    phone_number_id: str
 
 
 def _cause(error: Exception) -> str:
@@ -170,32 +186,11 @@ def message(number: str, template: _Template, group_name: str) -> dict:
     return whatsapp.build_template_message(number, template.name, template.language, [group_name])
 
 
-# -- what the reminder needs --------------------------------------------------------------------
+# -- claiming, in the caller's transaction ------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class _Event:
-    group_name: str
-    template: _Template
-    phone_number_id: str
-    notices: tuple[tuple[int, int], ...]  # (notice id, account id)
-
-
-def _event(
-    connection: Connection,
-    *,
-    purpose: str,
-    tenant_id: int,
-    channel_id: int,
-    group_id: int,
-    conversation_id: int | None,
-    now: datetime,
-) -> _Event | None:
-    """The group's name, the template, the channel's number and the notices to go with; None, logged, if any is not."""
-    group = connection.execute(_GROUP, {"id": group_id}).first()
-    if group is None or group.tenant_id != tenant_id:
-        logger.error("%s: the group %s is not the tenant %s's; nothing sent", purpose, group_id, tenant_id)
-        return None
+def _source(connection: Connection, *, tenant_id: int, channel_id: int, purpose: str) -> _Source | None:
+    """The channel's active template of the purpose and its number; None, logged, when there is none to use."""
     channel = connection.execute(_CHANNEL, {"id": channel_id}).first()
     if channel is None or channel.tenant_id != tenant_id:
         logger.error("%s: the channel %s is not the tenant %s's; nothing sent", purpose, channel_id, tenant_id)
@@ -206,7 +201,7 @@ def _event(
         return None
     if template.slot_count != SLOTS:
         logger.error(
-            "%s: the template %s of the channel %s has %s parameters, not %s; nothing sent",
+            "%s: the template %s of the channel %s has %s parameters, not %s; the page notices alone",
             purpose,
             template.id,
             channel_id,
@@ -214,58 +209,91 @@ def _event(
             SLOTS,
         )
         return None
-    rows = connection.execute(
-        _NOTICES,
-        {
-            "tenant_id": tenant_id,
-            "kind": NOTICE_OF[purpose],
-            "now": now,
-            "group_id": group_id,
-            "conversation_id": conversation_id,
-        },
-    ).all()
-    seen: dict[int, int] = {}
-    for row in rows:
-        seen.setdefault(row.account_id, row.id)
-    return _Event(
-        group_name=group.name,
-        template=_Template(template.name, template.language),
-        phone_number_id=channel.phone_number_id,
-        notices=tuple((notice_id, account_id) for account_id, notice_id in seen.items()),
-    )
+    return _Source(_Template(template.name, template.language), channel.phone_number_id)
 
 
-def _claim(engine: Engine, *, tenant_id: int, account_id: int, notice_id: int, now: datetime):
-    """Claim the reminder (`whatsapp_sent_at` written) and give the number; else the outcome it came to."""
+def claim(connection: Connection, *, tenant_id: int, events: Iterable[Event]) -> tuple[Claim, ...]:
+    """Claim the reminders of `events`, in their order, in the caller's transaction; the claims to send.
 
-    def work(connection: Connection) -> tuple[str | None, str | None]:
-        account = connection.execute(_LOCK_ACCOUNT, {"id": account_id}).mappings().first()
-        why_not = recipient(account, tenant_id, now)
-        if why_not is not None:
-            return why_not, None
-        if limited(connection.execute(_LAST_SENT, {"account_id": account_id}).scalar(), now):
-            return LIMITED, None
-        if connection.execute(_MARK, {"id": notice_id, "now": now}).rowcount != 1:
-            # Claimed already, by another call about the same notice.
-            return LIMITED, None
-        return None, account["notify_number"]
+    The caller holds the tenant's settings row and has written the events'
+    notices in this transaction. Database errors are raised, for the caller
+    to roll back the notices with them.
+    """
+    events = [event for event in events if event.notices]
+    if not events:
+        return ()
+    accounts = {row["id"]: row for row in connection.execute(_SHARE_ACCOUNTS, {"tenant_id": tenant_id}).mappings()}
+    last: dict[int, datetime | None] = {}
+    sources: dict[tuple[int, str], _Source | None] = {}
+    claims: list[Claim] = []
+    for event in events:
+        purpose = event.purpose
+        if event.group_name is None:
+            logger.info("%s: no group's name to send on channel %s; the page notices alone", purpose, event.channel_id)
+            continue
+        key = (event.channel_id, purpose)
+        if key not in sources:
+            sources[key] = _source(connection, tenant_id=tenant_id, channel_id=event.channel_id, purpose=purpose)
+        source = sources[key]
+        if source is None:
+            continue
+        for notice_id, account_id in event.notices:
+            account = accounts.get(account_id)
+            why_not = recipient(account, tenant_id, event.at)
+            if why_not == NO_NUMBER:
+                logger.info("%s: supervisor %s has no number registered; the page notice alone", purpose, account_id)
+                continue
+            if why_not is not None:
+                logger.info("%s: account %s is no enabled supervisor of the tenant; nothing sent", purpose, account_id)
+                continue
+            if account_id not in last:
+                last[account_id] = connection.execute(_LAST_SENT, {"account_id": account_id}).scalar()
+            if limited(last[account_id], event.at):
+                logger.info(
+                    "%s: supervisor %s had one less than five minutes ago; the page notice alone", purpose, account_id
+                )
+                continue
+            if connection.execute(_MARK, {"id": notice_id, "at": event.at}).rowcount != 1:
+                continue  # pragma: no cover - the notice was written just now, unmarked
+            last[account_id] = event.at
+            claims.append(
+                Claim(
+                    purpose=purpose,
+                    tenant_id=tenant_id,
+                    channel_id=event.channel_id,
+                    phone_number_id=source.phone_number_id,
+                    template_name=source.template.name,
+                    language=source.template.language,
+                    account_id=account_id,
+                    notice_id=notice_id,
+                    at=event.at,
+                    group_name=event.group_name,
+                    number=account["notify_number"],
+                )
+            )
+    return tuple(claims)
 
-    return operations.transaction(engine, work)
+
+# -- sending, after the caller's commit ---------------------------------------------------------
 
 
-def _unclaim(engine: Engine, *, notice_id: int, now: datetime, purpose: str) -> None:
-    """Take the mark off a reminder that was not sent."""
+def _unclaim(engine: Engine, claimed: Claim) -> None:
+    """Take the mark off a reminder that was not sent, in a short transaction of its own."""
     try:
         with engine.begin() as connection:
-            connection.execute(_UNMARK, {"id": notice_id, "now": now})
+            connection.execute(_UNMARK, {"id": claimed.notice_id, "at": claimed.at})
     except sa.exc.SQLAlchemyError as error:
         logger.error(
-            "%s: notice %s was not sent but stays marked as sent (%s)", purpose, notice_id, _cause(error)
+            "%s: notice %s was not sent but stays marked as sent (%s)",
+            claimed.purpose,
+            claimed.notice_id,
+            _cause(error),
         )
 
 
-def _send(send: Send, payload: dict, channel: resolve.ResolvedChannel, purpose: str, account_id: int) -> str:
+def _send(send: Send, payload: dict, channel: resolve.ResolvedChannel, claimed: Claim) -> str:
     """Send once, never again; the outcome, logged, and nothing raised."""
+    purpose, account_id = claimed.purpose, claimed.account_id
     try:
         send(payload, channel)
     except whatsapp.WhatsAppSendError as failure:
@@ -280,9 +308,9 @@ def _send(send: Send, payload: dict, channel: resolve.ResolvedChannel, purpose: 
             purpose, account_id, channel.id, failure.status_code,
         )
         return UNKNOWN
-    except (whatsapp.ChannelUnavailable, whatsapp.UnsendableMessage) as failure:
+    except _NOT_SENT as failure:
         logger.error(
-            "%s: the reminder to supervisor %s was not sent on channel %s (%s)",
+            "%s: the reminder to supervisor %s was not sent on channel %s (%s); not tried again",
             purpose, account_id, channel.id, type(failure).__name__,
         )
         return FAILED
@@ -296,138 +324,58 @@ def _send(send: Send, payload: dict, channel: resolve.ResolvedChannel, purpose: 
     return SENT
 
 
-def _remind(
-    engine: Engine,
-    *,
-    purpose: str,
-    tenant_id: int,
-    channel_id: int,
-    group_id: int,
-    conversation_id: int | None,
-    now: datetime,
-    send: Send | None,
-) -> tuple[Reminder, ...]:
-    send = whatsapp.send_raw if send is None else send
-    try:
-        event = operations.transaction(
-            engine,
-            lambda connection: _event(
-                connection,
-                purpose=purpose,
-                tenant_id=tenant_id,
-                channel_id=channel_id,
-                group_id=group_id,
-                conversation_id=conversation_id,
-                now=now,
-            ),
-        )
-    except sa.exc.SQLAlchemyError as error:
-        logger.error("%s: cannot read what the reminders need (%s); nothing sent", purpose, _cause(error))
-        return ()
-    if event is None or not event.notices:
-        return ()
-    try:
-        channel = resolve.find_channel(event.phone_number_id)
-    except resolve.ChannelUnavailable as error:
-        logger.error("%s: the channel %s cannot be read (%s); nothing sent", purpose, channel_id, type(error).__name__)
-        return ()
-    if channel is None:
-        logger.error("%s: the channel %s is not found to send on; nothing sent", purpose, channel_id)
-        return ()
+def _channel(claimed: Claim, found: dict[str, resolve.ResolvedChannel | None]) -> resolve.ResolvedChannel | None:
+    """The channel to send on, with its credentials; None, logged, when it cannot be had."""
+    if claimed.phone_number_id not in found:
+        try:
+            found[claimed.phone_number_id] = resolve.find_channel(claimed.phone_number_id)
+        except Exception as error:
+            logger.error(
+                "%s: the channel %s cannot be read (%s); nothing sent",
+                claimed.purpose, claimed.channel_id, type(error).__name__,
+            )
+            found[claimed.phone_number_id] = None
+            return None
+        if found[claimed.phone_number_id] is None:
+            logger.error("%s: the channel %s is not found to send on; nothing sent", claimed.purpose, claimed.channel_id)
+    return found[claimed.phone_number_id]
 
-    reminders = []
-    for notice_id, account_id in event.notices:
+
+def _one(engine: Engine, claimed: Claim, send: Send, found: dict[str, resolve.ResolvedChannel | None]) -> str:
+    channel = _channel(claimed, found)
+    if channel is None:
+        outcome = FAILED
+    else:
         try:
-            why_not, number = _claim(engine, tenant_id=tenant_id, account_id=account_id, notice_id=notice_id, now=now)
-        except sa.exc.SQLAlchemyError as error:
-            logger.error("%s: cannot claim the reminder to supervisor %s (%s)", purpose, account_id, _cause(error))
-            reminders.append(Reminder(account_id, notice_id, UNAVAILABLE))
-            continue
-        if why_not == NO_NUMBER:
-            logger.info("%s: supervisor %s has no number registered; the page notice alone", purpose, account_id)
-        elif why_not == LIMITED:
-            logger.info("%s: supervisor %s had one less than five minutes ago; the page notice alone", purpose, account_id)
-        elif why_not is not None:
-            logger.info("%s: account %s is no enabled supervisor of the tenant; nothing sent", purpose, account_id)
-        if why_not is not None:
-            reminders.append(Reminder(account_id, notice_id, why_not))
-            continue
-        try:
-            payload = message(number, event.template, event.group_name)
+            payload = message(claimed.number, _Template(claimed.template_name, claimed.language), claimed.group_name)
         except Exception as failure:
-            logger.error("%s: cannot build the reminder to supervisor %s (%s)", purpose, account_id, type(failure).__name__)
+            logger.error(
+                "%s: cannot build the reminder to supervisor %s (%s)",
+                claimed.purpose, claimed.account_id, type(failure).__name__,
+            )
             outcome = FAILED
         else:
-            outcome = _send(send, payload, channel, purpose, account_id)
-        if outcome == FAILED:
-            _unclaim(engine, notice_id=notice_id, now=now, purpose=purpose)
-        reminders.append(Reminder(account_id, notice_id, outcome))
+            outcome = _send(send, payload, channel, claimed)
+    if outcome == FAILED:
+        _unclaim(engine, claimed)
+    return outcome
+
+
+def send_claimed(engine: Engine, claims: Iterable[Claim], *, send: Send | None = None) -> tuple[Reminder, ...]:
+    """Send each claimed reminder once, in order, in no transaction; what came of each.
+
+    `send` is `whatsapp.send_raw` unless given. Nothing is raised.
+    """
+    send = whatsapp.send_raw if send is None else send
+    found: dict[str, resolve.ResolvedChannel | None] = {}
+    reminders = []
+    for claimed in claims:
+        try:
+            outcome = _one(engine, claimed, send, found)
+        except Exception as error:  # pragma: no cover - each step above logs its own; one never stops the next
+            logger.error(
+                "%s: the reminder to supervisor %s failed (%s)", claimed.purpose, claimed.account_id, _cause(error)
+            )
+            outcome = UNKNOWN
+        reminders.append(Reminder(claimed.account_id, claimed.notice_id, outcome))
     return tuple(reminders)
-
-
-# -- after the caller's commit --------------------------------------------------------------------
-
-
-def queue_reminder(
-    engine: Engine,
-    *,
-    tenant_id: int,
-    channel_id: int,
-    group_id: int,
-    now: datetime,
-    conversation_id: int | None = None,
-    send: Send | None = None,
-) -> tuple[Reminder, ...]:
-    """Remind each supervisor told `queue_waiting` that the group's queue has a conversation (`queue_reminder`).
-
-    `tenant_id`, `group_id`, `conversation_id` and `now` as given to
-    `notices.queue_waiting`; `channel_id` the conversation's channel, whose
-    number sends. `send` is `whatsapp.send_raw` unless given. Returns what
-    came of each supervisor's; none when there was nothing to send.
-    """
-    tenant_id = _id(tenant_id, "tenant")
-    channel_id = _id(channel_id, "channel")
-    group_id = _id(group_id, "group")
-    conversation_id = _optional_id(conversation_id, "conversation")
-    now = _moment(now)
-    return _remind(
-        engine,
-        purpose=QUEUE_REMINDER,
-        tenant_id=tenant_id,
-        channel_id=channel_id,
-        group_id=group_id,
-        conversation_id=conversation_id,
-        now=now,
-        send=send,
-    )
-
-
-def timeout_reminder(
-    engine: Engine, result: Reclaimed, *, now: datetime, send: Send | None = None
-) -> tuple[Reminder, ...]:
-    """Remind each supervisor told `reply_timeout` of a conversation taken back on time (`timeout_reminder`).
-
-    `result` and `now` as given to `notices.reclaimed`; sent on the result's
-    channel with its group's name. A round ended without a group: logged,
-    nothing sent.
-    """
-    tenant_id = _id(result.tenant_id, "tenant")
-    channel_id = _id(result.channel_id, "channel")
-    conversation_id = _id(result.conversation_id, "conversation")
-    group_id = _optional_id(result.group_id, "group")
-    now = _moment(now)
-    if group_id is None:
-        logger.info(
-            "%s: conversation %s has no group to name; the page notices alone", TIMEOUT_REMINDER, conversation_id
-        )
-        return ()
-    return _remind(
-        engine,
-        purpose=TIMEOUT_REMINDER,
-        tenant_id=tenant_id,
-        channel_id=channel_id,
-        group_id=group_id,
-        conversation_id=conversation_id,
-        now=now,
-        send=send,
-    )
