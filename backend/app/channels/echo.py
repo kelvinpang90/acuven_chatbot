@@ -18,6 +18,20 @@ Every echo, whatever takeover the channel otherwise uses (Q-27). An echo id
 seen before, one we sent ourselves (CHAT-TASK-037), and a revoke are skipped --
 a revoked message does not undo the takeover or the hand-back it caused.
 
+On a channel that assigns (CHAT-TASK-070, DESIGN_WORKBENCH.md 0.4 6.3 and
+R-9.29), as the cached channel says: the reply is CHAT-TASK-051's
+`inbound.from_phone` and `#bot` its `inbound.end_round`, `actor_kind`
+`system` and reason `bot_command`, both by the record's `key_id`. Switched off
+since the channel was read, they are `NOT_ASSIGNING` and the handover service
+does it as on any other channel; just switched on, the handover service does
+it until the cache says otherwise (D-23). A colleague's reply leaves the queue
+alone, so nothing here fills it: `from_phone` does what an opening calls for.
+
+On a workbench channel, assigning or not, the conversation's last message
+moves on (CHAT-TASK-063) once an echo was carried out whole: a text, blank
+too, or media. Not an edit, which is an old message, nor `#bot`, and nothing
+for an echo raised to be sent again.
+
 Whatever fails is raised, so the webhook answers 500 and Meta sends it again;
 the id's mark is taken back first so that the retry is not skipped. Nothing
 the CRM is told here but what `handover` tells it: the colleague's words are
@@ -29,11 +43,15 @@ number) or what anybody wrote.
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 
+from app.conversations import store as conversation_store
 from app.services import audit, handover
 from app.services.user_store import identity, user_store
 from app.session_store import session_store
+from app.tenancy import db as tenancy_db
 from app.tenancy import resolve
+from app.workbench import inbound, rounds
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +61,8 @@ VIA_PHONE_APP = "phone_app"
 REASON = "a colleague replied from the WhatsApp Business app"
 REVOKE = "revoke"
 EDIT = "edit"
+# assignment_event.reason of a round `#bot` ended.
+BOT_COMMAND = "bot_command"
 
 
 class EchoNotHandled(RuntimeError):
@@ -102,16 +122,21 @@ def _carry_out(echo: dict, message_id: str, to: str, channel: resolve.ResolvedCh
     _check_online()
     profile = user_store.get_or_create(to)
     _check_online()
+    now = _now()
     if text is not None and text.lower() == BOT:
         # A record nobody saved does as well: the row is found by `key_id`.
-        if not handover.end(profile) and handover.held(profile):
-            raise EchoNotHandled("the hand-back was not written")
+        if not _assigned_end(channel, profile.key_id, now):
+            if not handover.end(profile) and handover.held(profile):
+                raise EchoNotHandled("the hand-back was not written")
         logger.info("A colleague gave a conversation on %r back to the AI from the phone", channel.phone_number_id)
         return
 
-    if handover.hold(profile, reason=REASON, via=VIA_PHONE_APP) is None:
-        raise EchoNotHandled("the takeover was not written")
+    if not _assigned_reply(channel, profile.key_id, now):
+        if handover.hold(profile, reason=REASON, via=VIA_PHONE_APP) is None:
+            raise EchoNotHandled("the takeover was not written")
     if text is None or kind == EDIT:
+        if kind != EDIT:
+            _last_message(channel, profile.key_id, now)
         logger.info("A colleague took a conversation on %r from the phone", channel.phone_number_id)
         return
 
@@ -128,7 +153,61 @@ def _carry_out(echo: dict, message_id: str, to: str, channel: resolve.ResolvedCh
         audit.record_message("assistant", text, audit.HUMAN)
     finally:
         audit.close()
+    _last_message(channel, profile.key_id, now)
     logger.info("A colleague replied to a conversation on %r from the phone", channel.phone_number_id)
+
+
+def _now() -> datetime:
+    """The moment, as the conversation table keeps one: the container's local time, no timezone."""
+    return datetime.now()
+
+
+def _assigned_reply(channel: resolve.ResolvedChannel, customer_ref: str, now: datetime) -> bool:
+    """The reply as CHAT-TASK-051's `from_phone`, on a channel that assigns; False: the handover service's to do."""
+    if not channel.assignment_enabled:
+        return False
+    try:
+        done = inbound.from_phone(
+            tenancy_db.runtime_engine(),
+            tenant_id=channel.tenant_id,
+            channel_id=channel.id,
+            customer_ref=customer_ref,
+            now=now,
+        )
+    except (inbound.InboundUnavailable, tenancy_db.InstanceError) as error:
+        raise EchoNotHandled(f"the takeover was not written ({type(error).__name__})") from None
+    return done.applies
+
+
+def _assigned_end(channel: resolve.ResolvedChannel, customer_ref: str, now: datetime) -> bool:
+    """`#bot` as CHAT-TASK-051's `end_round`, on a channel that assigns; False: the handover service's to do."""
+    if not channel.assignment_enabled:
+        return False
+    try:
+        ended = inbound.end_round(
+            tenancy_db.runtime_engine(),
+            tenant_id=channel.tenant_id,
+            channel_id=channel.id,
+            customer_ref=customer_ref,
+            now=now,
+            actor_kind=rounds.SYSTEM,
+            reason=BOT_COMMAND,
+        )
+    except (inbound.InboundUnavailable, tenancy_db.InstanceError) as error:
+        raise EchoNotHandled(f"the hand-back was not written ({type(error).__name__})") from None
+    return ended.applies
+
+
+def _last_message(channel: resolve.ResolvedChannel, customer_ref: str, now: datetime) -> None:
+    """Move the conversation's last message on (CHAT-TASK-063); a failure is a line of log, without the customer."""
+    if channel.handover != conversation_store.WORKBENCH:
+        return
+    try:
+        conversation_store.message_at(channel, customer_ref, now)
+    except Exception as error:
+        logger.warning(
+            "The last message's moment on %r was not moved on (%s)", channel.phone_number_id, type(error).__name__
+        )
 
 
 def _echo_text(echo: dict) -> str | None:

@@ -15,6 +15,14 @@ Scheduled with a plain `threading.Timer`, which is the same demo-scale bargain
 `session_store` makes: one process, no persistence, and a restart forgets
 whatever had not fired yet. A push that a restart swallowed is a phone that did
 not buzz, not an order that went missing.
+
+Whether a timed push still goes out is `answering.silent` (CHAT-TASK-070): on a
+channel that does not assign that is the handover service's answer, as it
+always was; on one that assigns it is 6.1, so a push to a conversation in the
+queue -- which the bot is answering -- goes, and one assigned, waiting for its
+group, held or unreadable is dropped. Every push this sends, timed or pressed,
+moves the conversation's last message on once it was sent, on a workbench
+channel (CHAT-TASK-063).
 """
 from __future__ import annotations
 
@@ -22,12 +30,15 @@ import logging
 import threading
 import time
 from contextvars import ContextVar
+from datetime import datetime
 from typing import NamedTuple
 
 from app.console import events
-from app.services import audit, crm_events, handover, whatsapp, whatsapp_media
+from app.conversations import store as conversation_store
+from app.services import audit, crm_events, whatsapp, whatsapp_media
 from app.services.user_store import identity, user_store
 from app.tenancy import resolve
+from app.workbench import answering
 
 logger = logging.getLogger(__name__)
 
@@ -242,7 +253,10 @@ def _send(
         # got nothing. Round two of the same review caught it. What separates the
         # two is not who they are addressed to but who started them: a timer, or
         # a person's finger.
-        if unattended and handover.active(user_store.get(to)):
+        #
+        # Asked as the webhook asks it (CHAT-TASK-070): on a channel that
+        # assigns, a conversation in the queue is the bot's, and its push goes.
+        if unattended and answering.silent(to, user_store.get(to)):
             logger.info("dropping a queued push to %s: a person has the conversation", to)
             return
         payload = _payload_for(to, push, window_opened_at)
@@ -256,6 +270,7 @@ def _send(
             key_id=key_id,
         )
         response = whatsapp_media.send_message(payload)
+        _last_message(to)
         # A person's line goes to the CRM as theirs; everything else this sends
         # -- the timed follow-ups, the closing summary -- the program wrote, and
         # goes as the bot's (task 40.2). Our own wording either way, the one
@@ -282,6 +297,23 @@ def _send(
             output=f"{type(failure).__name__}: {failure}",
             status="error",
             key_id=key_id,
+        )
+
+
+def _last_message(to: str) -> None:
+    """Move the conversation's last message on to now, on a workbench channel (CHAT-TASK-063).
+
+    Elsewhere nothing is read or written. A failure is a line of log without
+    the customer: the push has gone, and says so on the console all the same.
+    """
+    channel = resolve.turn_channel()
+    if channel is None or channel.handover != conversation_store.WORKBENCH:
+        return
+    try:
+        conversation_store.message_at(channel, identity(to), datetime.now())
+    except Exception as error:
+        logger.warning(
+            "on channel %s: the last message's moment was not moved on (%s)", channel.id, type(error).__name__
         )
 
 
