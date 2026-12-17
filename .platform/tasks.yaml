@@ -2807,3 +2807,39 @@ tasks:
       - lint.check
     creates_branch: true
     creates_pull_request: true
+  - id: CHAT-TASK-091
+    title: 造工作台验收数据的运营命令：验收租户、假渠道与两段假对话
+    purpose: >-
+      按已批准方案 docs/product/DESIGN_BROWSER_ACCEPTANCE.md 0.2 第 4 节第 2 步的「造验收数据的命令」与 B-1、B-4，新增 backend/app/tenancy/seed_acceptance.py，并在 backend/app/tenancy/cli.py 的 demo 组加一条命令 seed-acceptance，参数只有 --actor 与 --app-id。写法照 seed_demo.py 与它的命令：在命令给的一个事务里做，先把能核对的都核对完再写，租户与渠道经 app.tenancy.service 写（因此随手记进 config_change），模块自己不提交、不回滚。只照写法、不引用 seed_demo（它的调用方名单由测试守着，那个测试不在本任务的路径里），要用的名字与数据类自己写；与 demo seed 一样，命令不设 operation，--actor 在参数函数里加（设了会弄红账号命令的守卫测试）。
+      造什么：一个 demo 类租户，代号 workbench-acceptance，名字「工作台验收」，默认接手方式 workbench；一个渠道，挂在 --app-id 指的、库里已有的 Meta App 上（没有就拒绝，不新建，另建会让它的验证令牌也被回调接受），按选单选机器人、不是共存号、谁都不回复（reply_scope 保持新建时的 nobody）、不开分配，渠道自己的 handover 明写成 workbench，免得以后租户默认值一改，它就成了第二个 CRM 收件箱渠道、让行业演示的 CRM 回复与交还全部失败；渠道的 phone_number_id 与 waba_id 用写死的、以零开头的假编号，显示号码用写死的、以 999 开头的假号码（这个国家码没有分配给任何国家），业务令牌是写死的、一眼看得出是占位的文字，只用 ASCII 字母、数字、连字符（别的字放不进请求头，误点发送时会被当成结果不明而不是被拒）；两位假顾客各一段对话。不建机器人、账号、组、模板。
+      假顾客的编号写死为 ZZ.ACCEPT0001 与 ZZ.ACCEPT0002：ZZ 不是任何国家，照 seed_console.py 的道理；不能用它的 ZZ.SEED 开头，那些每晚会被删掉。
+      每段对话：customer_conversation 一行，停在 AI 在回答（state 是 ai，没有一轮）；last_customer_message_at 是运行时刻的三天前；对话行被每日清理删掉而消息还在的，重建时取库里这位假顾客最后一条消息（role 是 user）的时刻。chat_messages 里各六条左右，写死的中文、英文内容，顾客与机器人轮流，从顾客开始，时刻在三天前的几分钟里依次往后，最后一条顾客消息的时刻就是 last_customer_message_at；channel 是 whatsapp，source 是 text，tenant_id、channel_id、customer_ref 都填，key_id 同顾客编号，bot_id 留空字符串，conversation_id 用写死的 UUID。内容不含任何真实的人名、号码、邮箱、地址、链接。
+      两段对话的最近消息时刻都写成运行时刻，免得被每日清理（CHAT-TASK-088）删掉；它因此比页面上看到的最后一条消息新，有意接受。
+      再跑一次：租户、渠道已在的不改；对话行已在的，只把 last_message_at 与 updated_at 推到运行时刻（只往后推），别的列都不动，包括正在进行的一轮；某位假顾客在这个渠道上已有消息的，不再插。反过来对话行在而消息没有的（有人手工删过），照新建那样插，并把 last_customer_message_at 改成新插的最后一条顾客消息的时刻，这是唯一会动它的情形。消息只插一次：导演台收尾摘要的接口不带号码时，按消息编号取最新一段、不分租户，每次重插都会让它指到假对话上；第一次运行之后、再有新消息之前也会这样。导演台的顾客列表会多出这两位。都有意接受，写进命令的说明。
+      拒绝（什么都不写，原因说清楚，退出码 1）：库里的实例记录不是 demo；这个代号的租户已在而不是 demo 类，或它的默认接手方式不是 workbench；假的 phone_number_id 已属于别的租户或别的 Meta App；渠道已在而它的实际接手方式不是工作台、开着分配（ChannelView 里没有这一项，模块自己读那一列）、或回复范围不是 nobody——这些说明有人拿它做了别的事，命令不替人改回来。渠道或租户被停用的不拒绝也不改，在输出里说明。
+      输出：租户、渠道、两段对话各一行，说新建了、已在没动、还是只刷新了时刻，带编号；不输出占位令牌与任何消息内容。命令的说明写清：接着用 workbench-account create 在这个租户里开账号，账号永不点上线（B-4）。cli.py 的模块说明与 demo 组的说明随之改一句。
+      明确不碰：seed_demo.py 与行业演示租户、账号的命令、每日清理与 Demo 重置、导演台、后台、验收脚本、.platform 与 Worker 配置、数据库结构与迁移、模型、配置项、部署配置。
+    status: ready
+    depends_on:
+      - CHAT-TASK-073
+      - CHAT-TASK-074
+      - CHAT-TASK-076
+    acceptance_criteria:
+      - 在空的 demo 库（只有一个 Meta App）里跑一次，租户、渠道、两段对话与消息逐列符合说明，config_change 记下租户与渠道的新建；有 integration 测试
+      - 用 views.py 的列表与详情、以这个租户的一位同事来看，恰好是这两段，消息次序对、窗口已关；把行业演示的渠道改成工作台、放一段对话之后（它原来是 CRM 收件箱，列表本来就空，测不出隔离），两个租户的同事互相看不到对方的；有 integration 测试
+      - 再跑一次：消息一条不多、编号不变，租户、渠道与 config_change 不变，对话行只有 last_message_at 与 updated_at 往后走；有一轮在进行的也只动这两列；对话行删掉而消息还在的，行重建、消息不重插；有 integration 测试
+      - 生产的库、没有这个 Meta App、代号被别类租户占用、租户在而默认接手方式被改过（渠道在与不在两种）、号码编号属于别的租户或别的 Meta App、渠道的接手方式、分配、回复范围被改过，各拒绝且全库不变；有 integration 测试
+      - 行业演示租户的渠道照旧取得到（resolve.read_demo_channel 与 read_inbox_channel 都还是它），单把验收租户的默认接手方式改成 crm_inbox 之后也一样，它的数据一行不变；有 integration 测试
+      - 输出、报错、日志里没有占位令牌与消息内容；缺 --actor 或 --app-id 是用法错误、不连库；有测试；测试里守着 app.tenancy.service 调用方名单的那一条加上新模块
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration；所有测试都不真的访问 Meta
+    allowed_change_paths:
+      - backend/app/tenancy/seed_acceptance.py
+      - backend/app/tenancy/cli.py
+      - backend/tests/test_seed_acceptance.py
+      - backend/tests/test_tenancy_service.py
+      - backend/tests/test_tenancy_cli.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
