@@ -77,8 +77,14 @@ def _customer(bot_id: str | None = "retail", language: str | None = None, histor
     return profile
 
 
+def _on_file():
+    """The customer's record on the assigning channel, which is where it is filed, read after the turn too."""
+    with resolve.serving(ASSIGNING):
+        return user_store.get(PHONE)
+
+
 def _history() -> list[tuple[str, str]]:
-    return [(m.role, m.content) for m in user_store.get(PHONE).history]
+    return [(m.role, m.content) for m in _on_file().history]
 
 
 def _said(sent: list[dict]) -> list[str]:
@@ -205,7 +211,7 @@ def test_the_language_is_read_from_the_message_before_the_line_is_picked():
         sent = dispatch_message(_text("saya nak tukar barang"))
 
     assert _said(sent) == [customer_texts.ASSIGNED.ms]
-    assert user_store.get(PHONE).language == "ms"
+    assert _on_file().language == "ms"
 
 
 def test_the_record_is_saved_before_the_menus_answer_is_asked_for():
@@ -264,7 +270,7 @@ def test_a_tapped_row_of_the_menu_is_given_as_the_row_and_answered_as_the_catego
     assert "text" not in call.kwargs
     # The record's language, not the category's name.
     assert _said(sent) == [customer_texts.QUEUED.ms, REPLY]
-    assert user_store.get(PHONE).language == "ms"
+    assert _on_file().language == "ms"
     assert seen["history"][-1] == ("user", "售后")
 
 
@@ -364,7 +370,7 @@ def test_a_category_row_called_menu_is_the_category(ended):
     assert answered.call_args.kwargs["row_id"] == CATEGORY_ROW
     assert _said(sent) == [customer_texts.QUEUED.zh, REPLY]
     assert seen["history"][-1] == ("user", "菜单")
-    assert user_store.get(PHONE).bot_id == "retail"
+    assert _on_file().bot_id == "retail"
 
 
 def test_a_category_row_tapped_after_the_menu_ran_out_is_answered_as_the_category_said(ended):
@@ -380,7 +386,7 @@ def test_a_category_row_tapped_after_the_menu_ran_out_is_answered_as_the_categor
     assert _said(sent) == [REPLY]
     assert seen["history"][-1] == ("user", "菜单")
     # Not a demo picked, and the language is the record's.
-    assert (user_store.get(PHONE).bot_id, user_store.get(PHONE).language) == ("retail", "en")
+    assert (_on_file().bot_id, _on_file().language) == ("retail", "en")
 
 
 def test_a_category_row_tapped_with_a_colleague_on_it_is_only_recorded():
