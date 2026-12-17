@@ -965,6 +965,21 @@ def test_logging_in_going_online_reading_and_marking_a_notice_read(world, client
         assert changed.json()["unread_notices"] == 1
     assert _idle_due_at(world) == OLD
 
+    # Nothing updated in the window from the last read_at less the overlap: an empty list, the rest given.
+    _execute(
+        world.url,
+        "UPDATE customer_conversation SET updated_at = %s WHERE id = %s",
+        (datetime.now() - timedelta(hours=1), world.conversation),
+    )
+    last_read_at = changed.json()["read_at"]
+    empty_window = _request(client, "GET", CHANGES_PATH, token=token, params={"since": last_read_at})
+    assert empty_window.status_code == 200
+    assert empty_window.json()["conversations"] == [] and empty_window.json()["too_many"] is False
+    assert MILLISECONDS_WITH_OFFSET.fullmatch(empty_window.json()["read_at"])
+    assert [colleague["username"] for colleague in empty_window.json()["colleagues"]] == [USERNAME]
+    assert empty_window.json()["unread_notices"] == 1
+    assert _idle_due_at(world) == OLD
+
     templates = _request(client, "GET", f"{LIST_PATH}/{world.conversation}/templates", token=token)
     assert (templates.status_code, templates.json()) == (200, {"templates": []})
     assert _idle_due_at(world) > OLD
