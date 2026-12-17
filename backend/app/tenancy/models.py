@@ -6,7 +6,8 @@ DESIGN_WORKBENCH.md section 5.8; 0005 the workbench accounts, sessions, login
 record and notices, from sections 5.1 to 5.3 and 5.10; 0006 the assignment
 settings, groups, members, categories, record, replies and templates, from
 sections 5.4 to 5.6, 5.9, 5.11 and 5.12; 0007 the columns those sections add to
-tables already there, from sections 5.7, 5.8's bottom half and 5.10), and
+tables already there, from sections 5.7, 5.8's bottom half and 5.10; 0008 the
+moment the customer last wrote, from section 5.8 and D-30), and
 tests/test_tenancy_db.py compares them with Alembic's autogenerate so neither
 can drift from the other unnoticed. The
 migration does not import this module: a migration is frozen once it has run,
@@ -401,6 +402,9 @@ class CustomerConversation(Base):
             "workbench_account.id", name="fk_customer_conversation_last_agent_id", ondelete="RESTRICT"
         ),
     )
+    # When the customer last wrote (D-30), added by migration 0008. Empty reads
+    # as the 24-hour window closed. No index: read with the row, never to find one.
+    last_customer_message_at: Mapped[datetime | None] = mapped_column(MOMENT)
 
 
 class WorkbenchAccount(Base):
