@@ -1882,7 +1882,7 @@ tasks:
       失败不重试、不抛给调用方，只记日志（异常类型，不含顾客号码与原话）。调用时不得开着事务，函数说明里写明。
       按编号读渠道需要的函数加在 backend/app/tenancy/resolve.py，只读那一行再走现有的按号码查找，不另解一遍凭据。
       明确不碰：谁在什么时候该说哪一句（CHAT-TASK-065、066）、回调、handover.py 里现有的那句话、数据库结构与迁移、模型、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-055
       - CHAT-TASK-062
