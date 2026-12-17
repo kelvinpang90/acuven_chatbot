@@ -22,7 +22,7 @@ import sqlalchemy as sa
 
 from app.config import settings
 from app.tenancy import db, service, vault
-from tests.test_migrations import MOMENT, empty, insert, meta_app_row, migrate, raw, tenant_row
+from tests.test_migrations import MOMENT, channel_row, empty, insert, meta_app_row, migrate, raw, tenant_row
 
 BACKEND = Path(__file__).resolve().parents[1]
 
@@ -245,7 +245,8 @@ def test_a_malformed_previous_key_is_the_vaults_error_not_a_refusal():
 
 def test_only_the_cli_uses_the_service():
     """CHAT-010's command line and CHAT-011's demo seed are the callers, and CHAT-043's workbench
-    accounts take its checks and its refusal; elsewhere a comment may name it, no import may."""
+    accounts and CHAT-071's assignment switch take its checks and its refusal; elsewhere a comment
+    may name it, no import may."""
     imports = re.compile(
         r"^\s*(from\s+app\.tenancy\s+import\s.*\bservice\b|(from|import)\s+app\.tenancy\.service\b)",
         re.MULTILINE,
@@ -255,7 +256,12 @@ def test_only_the_cli_uses_the_service():
         for path in (BACKEND / "app").rglob("*.py")
         if imports.search(path.read_text(encoding="utf-8"))
     ]
-    assert sorted(users) == ["app/tenancy/cli.py", "app/tenancy/seed_demo.py", "app/workbench/accounts.py"]
+    assert sorted(users) == [
+        "app/tenancy/cli.py",
+        "app/tenancy/seed_demo.py",
+        "app/workbench/accounts.py",
+        "app/workbench/switch.py",
+    ]
 
 
 def test_config_change_is_only_ever_inserted_into():
@@ -643,6 +649,100 @@ def test_a_refused_change_writes_nothing(engine, migrated, operation, arguments)
         _run(engine, operation, actor=ACTOR, slug="acuven", **arguments)
 
     assert _everything(migrated) == before
+
+
+# --- the default handover and the channels that follow it (R-9.32, D-24)
+
+
+def _seed_channel(url, tenant, phone_number_id, **overrides) -> int:
+    """A WhatsApp channel of the tenant's, on a Meta App of its own, written directly."""
+    conn = raw(url)
+    try:
+        app = insert(conn, "meta_app", meta_app_row(f"10000{phone_number_id}"))
+        return insert(conn, "channel", channel_row(tenant, app, phone_number_id, **overrides))
+    finally:
+        conn.close()
+
+
+def _set_default(engine, default_handover):
+    return _run(engine, service.set_tenant_default_handover, actor=ACTOR, slug="acuven", default_handover=default_handover)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("default_handover", ["phone_app", "crm_inbox"])
+def test_the_default_does_not_leave_the_workbench_while_a_channel_following_it_assigns(engine, migrated, default_handover):
+    tenant = _seed_tenant(migrated, default_handover="workbench")
+    _seed_channel(migrated, tenant, "3000000001")
+    _seed_channel(migrated, tenant, "3000000002", assignment_enabled=1)
+    before = _everything(migrated)
+    channels = _rows(migrated, "SELECT * FROM channel ORDER BY id")
+
+    with pytest.raises(service.Refused, match="3000000002.*follows the default.*assignment disable") as refused:
+        _set_default(engine, default_handover)
+
+    assert "3000000001" not in str(refused.value)
+    assert _everything(migrated) == before
+    assert _rows(migrated, "SELECT * FROM channel ORDER BY id") == channels
+
+
+@pytest.mark.integration
+def test_a_channel_on_the_workbench_by_its_own_setting_does_not_hold_the_default(engine, migrated):
+    tenant = _seed_tenant(migrated, default_handover="workbench")
+    _seed_channel(migrated, tenant, "3000000001", handover="workbench", assignment_enabled=1)
+    # Another tenant's channel that assigns is not this tenant's.
+    other = _seed_tenant(migrated, slug="beta", default_handover="workbench")
+    _seed_channel(migrated, other, "3000000002", assignment_enabled=1)
+
+    assert _set_default(engine, "phone_app").changed
+
+    assert _tenants(migrated)[0]["default_handover"] == "phone_app"
+    [record] = _records(migrated)
+    assert record["changes"] == {"default_handover": {"from": "workbench", "to": "phone_app"}}
+
+
+@pytest.mark.integration
+def test_the_default_moves_freely_when_no_channel_following_it_assigns(engine, migrated):
+    tenant = _seed_tenant(migrated, default_handover="workbench")
+    _seed_channel(migrated, tenant, "3000000001")
+
+    assert _set_default(engine, "phone_app").changed
+    assert _set_default(engine, "workbench").changed
+    # The same default again is no change, and nothing is judged.
+    assert not _set_default(engine, "workbench").changed
+    assert len(_records(migrated)) == 2
+
+
+@pytest.mark.integration
+def test_the_default_becomes_the_workbench_only_for_whatsapp_channels_following_it(engine, migrated):
+    # Every channel in the database is WhatsApp's (its CHECK): the kind is judged by `workbench_allowed`.
+    tenant = _seed_tenant(migrated, default_handover="crm_inbox")
+    _seed_channel(migrated, tenant, "3000000001")
+    before = _everything(migrated)
+
+    with patch.object(service, "workbench_allowed", return_value=False) as allowed:
+        with pytest.raises(service.Refused, match="3000000001.*only a whatsapp channel"):
+            _set_default(engine, "workbench")
+        assert _everything(migrated) == before
+        allowed.assert_called_once_with("whatsapp")
+        # Another default is not judged by it.
+        assert _set_default(engine, "phone_app").changed
+
+    assert _set_default(engine, "workbench").changed
+
+
+@pytest.mark.integration
+def test_the_channels_following_the_default_are_read_under_a_lock_after_the_tenants(engine, migrated):
+    tenant = _seed_tenant(migrated, default_handover="workbench")
+    _seed_channel(migrated, tenant, "3000000001")
+
+    with _statements(engine) as sent:
+        _set_default(engine, "phone_app")
+
+    reads = [s for s in sent if s.lstrip().upper().startswith("SELECT")]
+    tenant_lock = next(i for i, s in enumerate(reads) if "FROM tenant" in s and s.rstrip().upper().endswith("FOR UPDATE"))
+    channel_read = next(i for i, s in enumerate(reads) if "FROM channel" in s)
+    assert tenant_lock < channel_read
+    assert reads[channel_read].rstrip().upper().endswith(("FOR SHARE", "LOCK IN SHARE MODE"))
 
 
 @pytest.mark.integration

@@ -6,7 +6,10 @@ commands (CHAT-010), the Demo tenant's migration (011), the onboarding script
 rules of their own. CHAT-009 laid the common part -- the actor, the one
 refusal, the config_change record -- with the tenant, the Meta App and the
 re-encryption of the credentials; CHAT-027 added the bots and the channels on
-the same common part.
+the same common part. CHAT-TASK-071 added two checks on a handover change,
+judged under the same locks (DESIGN_WORKBENCH.md section 9): a channel that
+assigns must stay with the workbench (R-9.32), and only a WhatsApp channel can
+go to it (D-24).
 
 A bot's or a channel's write locks its tenant's row first and only then its own
 row, so two operations on one tenant's bots and channels run one after the
@@ -48,6 +51,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -108,6 +112,8 @@ META_ID_CHARS = CHANNEL.c.phone_number_id.type.length
 # Phase 0 has WhatsApp channels only, and every new one is this kind.
 [WHATSAPP] = CHANNEL_KINDS
 SINGLE, MENU = BOT_SELECTIONS
+# The handover whose channels can assign their conversations (R-9.1, R-9.32).
+WORKBENCH = "workbench"
 DISABLED = "disabled"
 # A new channel answers nobody until someone sets who (R-6.2).
 NOBODY = "nobody"
@@ -406,6 +412,20 @@ def check_handover(handover: object) -> str | None:
     return None if handover is None else check_choice(handover, HANDOVERS, "channel handover")
 
 
+def workbench_allowed(kind: str) -> bool:
+    """Whether a channel of `kind` may be handed over to the workbench (D-24): only WhatsApp's, for now.
+
+    A channel of another kind -- the web channel comes before the workbench
+    takes it -- would leave the person the customer asked for with no one to see it.
+    """
+    return kind == WHATSAPP
+
+
+def effective_handover(channel_handover: str | None, default_handover: str) -> str:
+    """A channel's handover: its own, or its tenant's default when it has none (Q-03)."""
+    return default_handover if channel_handover is None else channel_handover
+
+
 def check_bot_key(bot_key: object) -> str:
     if not isinstance(bot_key, str) or not BOT_KEY.fullmatch(bot_key):
         raise Refused(
@@ -601,11 +621,21 @@ def create_tenant(
     return Outcome(tenant_id, True)
 
 
-def _change_tenant(connection: Connection, actor: str, slug: str, operation: str, values: dict[str, Any]) -> Outcome:
+def _change_tenant(
+    connection: Connection,
+    actor: str,
+    slug: str,
+    operation: str,
+    values: dict[str, Any],
+    judge: Callable[[Connection, sa.Row], None] | None = None,
+) -> Outcome:
+    """The tenant's columns set to `values` and recorded; `judge`, under the tenant's lock, may refuse a change first."""
     row = _lock_tenant(connection, slug)
     changes = _differences(row, values)
     if not changes:
         return Outcome(row.id, False)
+    if judge is not None:
+        judge(connection, row)
     at = sql_timestamp()
     connection.execute(
         TENANT.update()
@@ -632,12 +662,53 @@ def set_tenant_status(connection: Connection, *, actor: str, slug: str, status: 
     return _change_tenant(connection, actor, check_slug(slug), "set_status", values)
 
 
+def _refuse_handover(
+    whose: str, kind: str, assignment_enabled: bool, before: str, after: str
+) -> None:
+    """Refused when a channel's handover, as it takes effect, goes from `before` to `after` against R-9.32 or D-24.
+
+    Staying what it is never is: only a change is judged.
+    """
+    if after == before:
+        return
+    if assignment_enabled and after != WORKBENCH:
+        raise Refused(
+            f"{whose} assigns its conversations: switch its assignment off "
+            f"(assignment disable) before its handover becomes {after}"
+        )
+    if after == WORKBENCH and not workbench_allowed(kind):
+        raise Refused(f"{whose} is a {kind} channel: only a {WHATSAPP} channel can be handed over to the {WORKBENCH}")
+
+
 def set_tenant_default_handover(
     connection: Connection, *, actor: str, slug: str, default_handover: str
 ) -> Outcome:
+    """Refused when a channel following the default would end up against R-9.32 or D-24, naming the channel.
+
+    Only the channels without a handover of their own follow it; they are read
+    under a shared lock, after the tenant's.
+    """
     actor = check_actor(actor)
     values = {"default_handover": check_choice(default_handover, HANDOVERS, "default handover")}
-    return _change_tenant(connection, actor, check_slug(slug), "set_default_handover", values)
+
+    def judge(connection: Connection, tenant: sa.Row) -> None:
+        following = connection.execute(
+            sa.select(CHANNEL.c.phone_number_id, CHANNEL.c.kind, CHANNEL.c.assignment_enabled)
+            .where(CHANNEL.c.tenant_id == tenant.id, CHANNEL.c.handover.is_(None))
+            .order_by(CHANNEL.c.id)
+            .with_for_update(read=True)
+        ).all()
+        for channel in following:
+            _refuse_handover(
+                f"the channel with the phone_number_id {channel.phone_number_id!r}, which follows the default of "
+                f"the tenant {tenant.slug!r},",
+                channel.kind,
+                bool(channel.assignment_enabled),
+                tenant.default_handover,
+                values["default_handover"],
+            )
+
+    return _change_tenant(connection, actor, check_slug(slug), "set_default_handover", values, judge)
 
 
 def set_tenant_retention_months(
@@ -1064,11 +1135,25 @@ def set_channel_admin_numbers(
 def set_channel_handover(
     connection: Connection, *, actor: str, phone_number_id: str, handover: str | None
 ) -> Outcome:
-    """The channel's own handover; None follows the tenant's default (Q-03)."""
+    """The channel's own handover; None follows the tenant's default (Q-03).
+
+    Refused when the handover it ends up with is no longer the workbench while
+    it assigns (R-9.32), or becomes the workbench on a channel not WhatsApp's
+    (D-24); one that takes effect the same as before is not.
+    """
     actor = check_actor(actor)
     phone_number_id = check_meta_id(phone_number_id, "phone_number_id")
     values = {"handover": check_handover(handover)}
-    return _change_channel(connection, actor, phone_number_id, "set_handover", values)
+    tenant, row = _lock_channel(connection, phone_number_id)
+    if row.handover != values["handover"]:
+        _refuse_handover(
+            f"the channel with the phone_number_id {phone_number_id!r}",
+            row.kind,
+            bool(row.assignment_enabled),
+            effective_handover(row.handover, tenant.default_handover),
+            effective_handover(values["handover"], tenant.default_handover),
+        )
+    return _change(connection, actor, CHANNEL, row, "set_handover", values)
 
 
 def set_channel_bot(
