@@ -22,6 +22,10 @@ token or a password. Nothing here logs a password or a token.
 A session made with a temporary password may use only these four endpoints:
 every other workbench endpoint takes its session from `password_changed`,
 which refuses one with 403 password_change_required.
+
+The desk's endpoints (`workbench_desk.py`, CHAT-TASK-078) share the session's
+dependencies here and these: `local_now`, `refusal`, `unreachable`,
+`check_media_type`, `json_fields` and `iso_moment`.
 """
 from __future__ import annotations
 
@@ -76,9 +80,14 @@ WEAK_PASSWORD = "weak_password"
 DATABASE_UNREACHABLE = "database_unreachable"
 
 
-def _now() -> datetime:
+def local_now() -> datetime:
     """The moment, in the container's local time, without a timezone, as sessions takes it."""
     return datetime.now()
+
+
+def iso_moment(at: datetime) -> str:
+    """A moment as stored, the container's local time, with its offset, to the millisecond (services/clock.py)."""
+    return at.astimezone().isoformat(timespec="milliseconds")
 
 
 def _cookie(token: str, max_age: int) -> str:
@@ -89,17 +98,18 @@ def _cookie(token: str, max_age: int) -> str:
 SET_COOKIE_CLEARED = _cookie("", 0)
 
 
-def _refusal(status: int, code: str, *, clear_cookie: bool = False) -> HTTPException:
+def refusal(status: int, code: str, *, clear_cookie: bool = False) -> HTTPException:
     headers = dict(NO_STORE)
     if clear_cookie:
         headers["Set-Cookie"] = SET_COOKIE_CLEARED
     return HTTPException(status_code=status, detail=code, headers=headers)
 
 
-def _unreachable(error: sessions.SessionsUnavailable) -> HTTPException:
-    # sessions' message names no secret; the answer names nothing at all.
+def unreachable(error: Exception) -> HTTPException:
+    """503 database_unreachable, for a SessionsUnavailable or a ViewsUnavailable."""
+    # Their messages name no secret; the answer names nothing at all.
     logger.warning("workbench: %s", error)
-    return _refusal(503, DATABASE_UNREACHABLE)
+    return refusal(503, DATABASE_UNREACHABLE)
 
 
 @dataclass
@@ -142,33 +152,33 @@ def source_address(request: Request) -> str:
 # -- the body --------------------------------------------------------------------
 
 
-def _check_media_type(request: Request) -> None:
+def check_media_type(request: Request) -> None:
     media_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
     if media_type != JSON_MEDIA_TYPE:
-        raise _refusal(415, UNSUPPORTED_MEDIA_TYPE)
+        raise refusal(415, UNSUPPORTED_MEDIA_TYPE)
 
 
-async def _fields(request: Request, wanted: dict[str, tuple[int, int]]) -> dict[str, str]:
+async def json_fields(request: Request, wanted: dict[str, tuple[int, int]]) -> dict[str, str]:
     """The wanted fields of a JSON object of at most 4096 bytes, each text of its length; else 422."""
     declared = request.headers.get("content-length", "")
     if declared.isascii() and declared.isdigit() and int(declared) > MAX_BODY_BYTES:
-        raise _refusal(422, INVALID_REQUEST)
+        raise refusal(422, INVALID_REQUEST)
     body = bytearray()
     async for chunk in request.stream():
         body += chunk
         if len(body) > MAX_BODY_BYTES:
-            raise _refusal(422, INVALID_REQUEST)
+            raise refusal(422, INVALID_REQUEST)
     try:
         parsed = json.loads(bytes(body))
     except (ValueError, RecursionError):
-        raise _refusal(422, INVALID_REQUEST) from None
+        raise refusal(422, INVALID_REQUEST) from None
     if not isinstance(parsed, dict):
-        raise _refusal(422, INVALID_REQUEST)
+        raise refusal(422, INVALID_REQUEST)
     found = {}
     for name, (least, most) in wanted.items():
         value = parsed.get(name)
         if not isinstance(value, str) or not least <= len(value) <= most:
-            raise _refusal(422, INVALID_REQUEST)
+            raise refusal(422, INVALID_REQUEST)
         found[name] = value
     return found
 
@@ -188,20 +198,20 @@ async def signed_in(request: Request) -> SignedIn:
     """The request's session in force; 401 not_authenticated without one, 503 when the database fails."""
     token = request.cookies.get(COOKIE)
     if not token:
-        raise _refusal(401, NOT_AUTHENTICATED)
+        raise refusal(401, NOT_AUTHENTICATED)
     try:
-        session = await run_in_threadpool(sessions.current_session, token, _now())
+        session = await run_in_threadpool(sessions.current_session, token, local_now())
     except sessions.SessionsUnavailable as error:
-        raise _unreachable(error) from None
+        raise unreachable(error) from None
     if session is None:
-        raise _refusal(401, NOT_AUTHENTICATED)
+        raise refusal(401, NOT_AUTHENTICATED)
     return SignedIn(token, session)
 
 
 async def csrf_checked(request: Request, signed: SignedIn = Depends(signed_in)) -> SignedIn:
     """`signed_in`, and the anti-forgery header must be the session's: 403 csrf_failed otherwise."""
     if not auth.csrf_matches(signed.token, request.headers.get(CSRF_HEADER)):
-        raise _refusal(403, CSRF_FAILED)
+        raise refusal(403, CSRF_FAILED)
     return signed
 
 
@@ -211,7 +221,7 @@ async def password_changed(signed: SignedIn = Depends(signed_in)) -> SignedIn:
     For every workbench endpoint but the four here (section 4.2).
     """
     if signed.session.temporary_password:
-        raise _refusal(403, PASSWORD_CHANGE_REQUIRED)
+        raise refusal(403, PASSWORD_CHANGE_REQUIRED)
     return signed
 
 
@@ -220,8 +230,7 @@ def _described(token: str, session: sessions.CurrentSession) -> dict:
         "username": session.username,
         "role": session.role,
         "must_change_password": session.temporary_password,
-        # The container's local time, as stored, with its offset (services/clock.py).
-        "expires_at": session.expires_at.astimezone().isoformat(timespec="milliseconds"),
+        "expires_at": iso_moment(session.expires_at),
         "csrf_token": auth.csrf_token(token),
     }
 
@@ -243,13 +252,13 @@ def _revoke_if_in_force(token: str, now: datetime) -> None:
 async def log_in(request: Request) -> JSONResponse:
     """Log in with a tenant slug, a username and a password; the session in a cookie."""
     if request.headers.get("sec-fetch-site", "").strip().lower() == "cross-site":
-        raise _refusal(403, CROSS_SITE_REQUEST)
-    _check_media_type(request)
-    given = await _fields(request, LOGIN_FIELDS)
+        raise refusal(403, CROSS_SITE_REQUEST)
+    check_media_type(request)
+    given = await json_fields(request, LOGIN_FIELDS)
 
     limits = _limits(request)
     if limits.logins >= LOGINS_IN_FLIGHT:
-        raise _refusal(503, LOGIN_BUSY)
+        raise refusal(503, LOGIN_BUSY)
     limits.logins += 1
     try:
         async with limits.digests:
@@ -259,21 +268,21 @@ async def log_in(request: Request) -> JSONResponse:
                 username=given["username"],
                 password=given["password"],
                 source=source_address(request),
-                now=_now(),
+                now=local_now(),
             )
     except sessions.SessionsUnavailable as error:
-        raise _unreachable(error) from None
+        raise unreachable(error) from None
     finally:
         limits.logins -= 1
 
     if result.outcome == sessions.LOCKED_OUT:
-        raise _refusal(429, LOGIN_LOCKED)
+        raise refusal(429, LOGIN_LOCKED)
     if result.outcome != sessions.LOGGED_IN:
-        raise _refusal(401, INVALID_CREDENTIALS)
+        raise refusal(401, INVALID_CREDENTIALS)
 
     earlier = request.cookies.get(COOKIE)
     if earlier:
-        await run_in_threadpool(_revoke_if_in_force, earlier, _now())
+        await run_in_threadpool(_revoke_if_in_force, earlier, local_now())
     return JSONResponse(
         _described(result.token, result.session),
         headers={**NO_STORE, "Set-Cookie": _cookie(result.token, COOKIE_MAX_AGE)},
@@ -290,31 +299,31 @@ async def current(signed: SignedIn = Depends(signed_in)) -> JSONResponse:
 async def log_out(signed: SignedIn = Depends(csrf_checked)) -> Response:
     """Revoke the session and clear its cookie."""
     try:
-        await run_in_threadpool(sessions.logout, signed.token, _now())
+        await run_in_threadpool(sessions.logout, signed.token, local_now())
     except sessions.SessionsUnavailable as error:
-        raise _unreachable(error) from None
+        raise unreachable(error) from None
     return Response(status_code=204, headers={**NO_STORE, "Set-Cookie": SET_COOKIE_CLEARED})
 
 
 @router.post("/password")
 async def change_password(request: Request, signed: SignedIn = Depends(csrf_checked)) -> Response:
     """Change one's own password, giving the current one (section 4.2)."""
-    _check_media_type(request)
-    given = await _fields(request, PASSWORD_FIELDS)
+    check_media_type(request)
+    given = await json_fields(request, PASSWORD_FIELDS)
 
     try:
         async with _limits(request).digests:
             result = await run_in_threadpool(
-                sessions.change_password, signed.token, given["current_password"], given["new_password"], _now()
+                sessions.change_password, signed.token, given["current_password"], given["new_password"], local_now()
             )
     except sessions.SessionsUnavailable as error:
-        raise _unreachable(error) from None
+        raise unreachable(error) from None
 
     if result.outcome == sessions.CHANGED:
         return Response(status_code=204, headers=NO_STORE)
     if result.outcome == sessions.WRONG_PASSWORD:
-        raise _refusal(403, BAD_CURRENT_PASSWORD)
+        raise refusal(403, BAD_CURRENT_PASSWORD)
     if result.outcome == sessions.NEW_PASSWORD_REFUSED:
-        raise _refusal(422, WEAK_PASSWORD)
+        raise refusal(422, WEAK_PASSWORD)
     # The fifth wrong password revoked the session, or it ended meanwhile.
-    raise _refusal(401, NOT_AUTHENTICATED, clear_cookie=True)
+    raise refusal(401, NOT_AUTHENTICATED, clear_cookie=True)
