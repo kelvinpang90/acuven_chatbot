@@ -115,9 +115,8 @@ def test_enables_help_says_not_before_the_workbench_and_the_template(capsys, mon
 
     assert code == cli.OK
     assert _flat(cli.NOT_BEFORE_THE_WORKBENCH) in _flat(out)
-    assert "(W-12,W-13)" in _flat(out)
-    assert "channel-template add" in _flat(out)
-    assert "switched on all the same" in _flat(out)
+    for words in ("(W-12, W-13)", "channel-template add", "switched on all the same"):
+        assert _flat(words) in _flat(out)
 
 
 @pytest.mark.parametrize("name", ["enable", "disable"])
