@@ -7,6 +7,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass
+from datetime import datetime
 
 from fastapi import APIRouter, BackgroundTasks, Request, Response
 from fastapi.concurrency import run_in_threadpool
@@ -15,6 +16,7 @@ from app.bots.registry import BotConfig, get_bot, list_bots
 from app.channels import admin_commands, allowlist, coexistence, echo
 from app.config import settings
 from app.console import events
+from app.conversations import store as conversation_store
 from app.services import (
     audit,
     crm_events,
@@ -29,10 +31,12 @@ from app.services import (
 )
 from app.services import language
 from app.services.language import Localized
-from app.services.user_store import user_store
+from app.services.user_store import identity, user_store
 from app.session_store import session_store
+from app.tenancy import db as tenancy_db
 from app.tenancy import resolve
 from app.tools import erp, realestate
+from app.workbench import answering, inbound, rounds
 
 router = APIRouter(prefix="/webhook/whatsapp")
 logger = logging.getLogger(__name__)
@@ -109,6 +113,8 @@ DOCUMENT_TOOL = "document.download"
 # later turn and hangs the PDF back on it. Which is why the filename is in it.
 DOCUMENT_MARKER = "[document]"
 MENU_KEYWORDS = {"menu", "菜单"}
+# Why a round ended on `menu`, as assignment_event keeps it (CHAT-TASK-067).
+MENU_REASON = "menu_keyword"
 # Asking for a person, in the words a customer actually uses -- and only when
 # they are actually asking. A floor under the `request_human_help` tool, never a
 # replacement for it: the tool is where judgement lives, and the model reads
@@ -565,6 +571,7 @@ def _answer(message: dict, contact: dict | None) -> None:
                 _say_instead_of_the_form(payload, fallback, refused)
             else:
                 crm_events.outbound("ai_reply", payload, response)
+                _last_message_now(str(payload.get("to") or ""))
     except Exception as failure:
         logger.exception("Unhandled error processing WhatsApp message %s", message.get("id"))
         # The customer is looking at a chat where nothing arrived. Say so on the
@@ -609,7 +616,7 @@ def _say_instead_of_the_form(payload: dict, fallback: Localized, refused: Except
         return
 
     profile = user_store.get(to)
-    if _person_has_it(profile):
+    if _person_has_it(profile, to):
         # The same rule `_canned` keeps: a person has this conversation, and a
         # canned line from the bot is the join made visible.
         logger.info("not sending the form fallback to %s: a person has it", to)
@@ -618,6 +625,7 @@ def _say_instead_of_the_form(payload: dict, fallback: Localized, refused: Except
     text = fallback.pick(profile.language if profile else None)
     said = whatsapp.build_text_message(to, text)
     crm_events.outbound("ai_reply", said, whatsapp.send_raw(said))
+    _last_message_now(to)
     if profile is None:
         return
     profile.add_message("assistant", text)
@@ -688,6 +696,10 @@ def _dispatch_message(message: dict, contact: dict | None) -> list[dict]:
     if session_store.is_duplicate_message(message_id):
         logger.info("Skipping duplicate WhatsApp message %s", message_id)
         return []
+
+    # Before the cap and everything else, so every message the customer sent
+    # moves the conversation on, whatever comes of it (7.4 step 1).
+    _last_message_now(sender.key)
 
     msg_type = message.get("type")
     over_limit = not session_store.check_and_increment_daily_count(sender.key)
@@ -765,7 +777,7 @@ def _dispatch_message(message: dict, contact: dict | None) -> list[dict]:
         # wrong first thing to tell a person we have never spoken to. Read with
         # `get`, never `get_or_create`: like "hi", it must leave no record.
         profile = user_store.get(sender.key)
-        if not _person_has_it(profile) and (profile is None or profile.bot_id is None):
+        if not _person_has_it(profile, sender.key) and (profile is None or profile.bot_id is None):
             return _menu(sender, _customer_message_body(message, ""), audit.TEXT)
         return _canned(sender, UNSUPPORTED_TYPE_MESSAGE)
 
@@ -1002,20 +1014,50 @@ def _end_image_span(media_id: str, started: float, output: str, status: str) -> 
     )
 
 
-def _start_over(sender: Sender) -> None:
+def _start_over(sender: Sender, *, by_menu: bool = False) -> bool:
     """Put this customer back at the demo menu, without forgetting them.
 
     The conversation goes; the customer record stays, which is the whole
     difference between "menu" and never having written in. Nothing is stored for
     someone we have never seen, so a stranger who opens with "menu" still leaves
     no record behind.
+
+    On a channel that assigns (CHAT-TASK-067), `menu` itself (`by_menu`) ends
+    the round going on with the workbench's 结束一轮, by the customer's
+    reference, record or none; a demo retired under them ends nothing, and a
+    round in the queue stays there. A round that could not be ended is False,
+    with nothing cleared: the menu is not sent over a colleague who may have
+    the conversation by now (D-1), and the customer can send `menu` again.
     """
+    channel = resolve.turn_channel()
+    assigning = channel is not None and channel.assignment_enabled
+    if assigning and by_menu:
+        try:
+            ended = inbound.end_round(
+                tenancy_db.runtime_engine(),
+                tenant_id=channel.tenant_id,
+                channel_id=channel.id,
+                customer_ref=identity(sender.key),
+                now=_now(),
+                actor_kind=rounds.SYSTEM,
+                reason=MENU_REASON,
+            )
+        except (inbound.InboundUnavailable, tenancy_db.InstanceError) as error:
+            # The channel and the kind of failure only: not the customer.
+            logger.error(
+                "menu on channel %s: the round was not ended (%s); no menu sent, nothing cleared",
+                channel.id,
+                type(error).__name__,
+            )
+            return False
+        # Switched off since the channel was read: the handover's, as on any other.
+        assigning = ended.applies
     # Not part of the record, so it has to be dropped by name. A fresh demo that
     # could still quote the last one's PDF is not a fresh demo.
     doc_store.forget(sender.key)
     profile = user_store.get(sender.key)
     if profile is None:
-        return
+        return True
     profile.bot_id = None
     profile.history.clear()
     # Whatever they pick next is a new transcript.
@@ -1024,8 +1066,33 @@ def _start_over(sender: Sender) -> None:
     # customer who typed `menu` while a person had them would be shown the demo
     # list and then met with silence for every message after it, because the
     # flag outlived the conversation it belonged to.
-    handover.end(profile)
+    if not assigning:
+        handover.end(profile)
     user_store.save(profile)
+    return True
+
+
+def _now() -> datetime:
+    """The moment, as the conversation table keeps one: the container's local time, no timezone."""
+    return datetime.now()
+
+
+def _last_message_now(key: str) -> None:
+    """Move the conversation's last message on to now (CHAT-TASK-063, 7.4 step 1).
+
+    On a workbench channel only, assigning or not; elsewhere nothing is read or
+    written. A failure is a line of log without the customer, and the message
+    in hand goes on all the same.
+    """
+    channel = resolve.turn_channel()
+    if channel is None or channel.handover != conversation_store.WORKBENCH or not key:
+        return
+    try:
+        conversation_store.message_at(channel, identity(key), _now())
+    except Exception as error:
+        logger.warning(
+            "on channel %s: the last message's moment was not moved on (%s)", channel.id, type(error).__name__
+        )
 
 
 def _remember_identity(profile, sender: Sender) -> None:
@@ -1044,16 +1111,21 @@ def _remember_identity(profile, sender: Sender) -> None:
         profile.display_name = sender.username
 
 
-def _person_has_it(profile) -> bool:
+def _person_has_it(profile, key: str | None = None) -> bool:
     """Whether a person has this conversation, so the bot says nothing: the one
     place every path through this module asks (CHAT-TASK-021).
 
-    Phase 0 has no assignment, so it is whether a round is in progress. A
-    channel that assigns conversations to colleagues changes this function and
-    nothing else here -- the timed pushes in `notify` and the console's reply
-    keep checks of their own.
+    Asked of `answering.silent` (CHAT-TASK-067). On a channel that does not
+    assign that is whether a round is in progress, as it always was, and a
+    stranger is asked nothing. On one that assigns it is 6.1 read by the
+    customer's reference -- `key`, else the record's -- with a record or
+    without: the bot answers with no round going on and in the queue, and a
+    conversation that cannot be read is not answered (D-1). The timed pushes
+    in `notify` and the console's reply keep checks of their own.
     """
-    return handover.active(profile)
+    if key is None:
+        key = profile.key_id if profile is not None else ""
+    return answering.silent(key, profile)
 
 
 def _canned(sender: "Sender", message: Localized, their_words: str = "") -> list[dict]:
@@ -1073,7 +1145,7 @@ def _canned(sender: "Sender", message: Localized, their_words: str = "") -> list
     these paths keep no record, and a stranger over the daily cap is still one.
     """
     profile = user_store.get(sender.key)
-    if _person_has_it(profile):
+    if _person_has_it(profile, sender.key):
         logger.info("swallowing a canned reply to %s: a person has it", sender.key)
         return []
     known = language.detect(their_words) or (profile.language if profile else None)
@@ -1124,7 +1196,8 @@ def _handle_text_message(
     """
     if text.strip().lower() in MENU_KEYWORDS:
         logger.info("Menu reset requested by %s", sender.key)
-        _start_over(sender)
+        if not _start_over(sender, by_menu=True):
+            return []
         return _menu(sender, text, source)
 
     profile = user_store.get_or_create(sender.key)
@@ -1133,7 +1206,7 @@ def _handle_text_message(
     # language this very message was written in.
     language.remember(profile, text if their_words is None else their_words)
 
-    if _person_has_it(profile):
+    if _person_has_it(profile, sender.key):
         # A person has this conversation. The message is filed so the transcript
         # is whole and so the bot has read it when it gets the conversation back,
         # and then nothing is sent: whoever is typing on the console is the only
@@ -1155,7 +1228,8 @@ def _handle_text_message(
 
     bot = get_bot(profile.bot_id)
     if not bot:
-        # A demo that was retired between one message and the next.
+        # A demo that was retired between one message and the next. Not `menu`:
+        # on a channel that assigns, a round in the queue stays there (6.3).
         _start_over(sender)
         return _menu(sender, text, source)
 
@@ -1191,7 +1265,7 @@ def _handle_text_message(
         # the record objects this turn's `begin` was given. No round before the
         # model was called: the check above returned if there was one.
         taken = user_store.get(sender.key)
-        if _person_has_it(taken) and not handover.begun_this_turn(profile):
+        if _person_has_it(taken, sender.key) and not handover.begun_this_turn(profile):
             logger.info("dropping the bot's answer to %s: a person took over mid-turn", sender.key)
             # Written onto the record as it is NOW, not onto the copy this turn
             # has been holding. The first version saved the stale copy and was
@@ -1251,7 +1325,7 @@ def _handle_interactive_reply(sender: Sender, interactive: dict) -> list[dict]:
     profile = user_store.get_or_create(sender.key)
     _remember_identity(profile, sender)
 
-    if _person_has_it(profile):
+    if _person_has_it(profile, sender.key):
         # The seventh leak, and the only one that is not an apology: a customer
         # taken over before they had picked a demo taps one off the list, and the
         # bot sends the greeting and the quick-question buttons over the top of
@@ -1309,7 +1383,7 @@ def _handle_flow_reply(sender: Sender, nfm_reply: dict) -> list[dict]:
     profile = user_store.get_or_create(sender.key)
     _remember_identity(profile, sender)
 
-    if _person_has_it(profile):
+    if _person_has_it(profile, sender.key):
         # Same leak the tapped-button path closed: a person is typing, and the
         # bot must not answer over them. The booking is still filed -- it is the
         # customer's, not the bot's -- and the colleague sees it on the screen.
