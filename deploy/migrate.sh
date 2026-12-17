@@ -22,9 +22,9 @@ set -euo pipefail
 if ! docker compose -f docker-compose.prod.yml run --rm -T --no-deps backend alembic upgrade head; then
   echo "the migrations failed; no container has been switched, and what was serving still is"
   echo "fix what the error above names, then run this deploy again"
-  # Worded against the wrong reading on purpose: with migrate off the switch
-  # goes ahead unchecked, and on a database the migrations have not reached the
-  # new container refuses to start.
+  # Worded against the wrong reading on purpose: with migrate off, deploy/check.sh
+  # refuses a database the migrations have not reached, so the deploy stays red
+  # either way; only a commit from before check.sh would switch unchecked.
   echo "do not turn the workflow's migrate input off to get past this: that is only for rolling back to a commit older than the database's schema"
   exit 1
 fi
