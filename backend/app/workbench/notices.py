@@ -10,7 +10,9 @@ accounts.py's (CHAT-TASK-043) and is not touched.
   the caller's to judge, from the result it already has: `group_deleted`
   reads CHAT-TASK-053's `bulk.GroupDeleted` (its `default_queue_was_empty`
   and `queued_moved`); for anything else the caller calls `queue_waiting`
-  once it knows.
+  once it knows. After an assignment is committed, followup.py
+  (CHAT-TASK-061) judges it itself and writes these rows by
+  `queue_waiting_rows` and `reclaimed_rows`.
 - `reply_timeout` and `reclaimed_from_you`: one conversation taken back on
   time, as CHAT-TASK-056's `timers.Reclaimed` tells of it. Each supervisor
   gets `reply_timeout` about the conversation, its group and the colleague
@@ -183,8 +185,8 @@ def reclaimed_rows(accounts: Iterable[Account], result: Reclaimed, now: datetime
 # -- in the caller's transaction ------------------------------------------------------------
 
 
-def _accounts(connection: Connection, tenant_id: int) -> list[Account]:
-    """Every account of the tenant, under a shared lock."""
+def tenant_accounts(connection: Connection, tenant_id: int) -> list[Account]:
+    """Every account of the tenant, under a shared lock: whom `queue_waiting_rows` and `reclaimed_rows` choose from."""
     rows = connection.execute(_SHARE_ACCOUNTS, {"tenant_id": tenant_id}).all()
     return [Account(row.id, row.role, row.expires_at, row.disabled_at) for row in rows]
 
@@ -217,7 +219,7 @@ def queue_waiting(
     _check_tenant(connection, _GROUP_TENANT, group_id, tenant_id, "group")
     _check_tenant(connection, _CONVERSATION_TENANT, conversation_id, tenant_id, "conversation")
     rows = queue_waiting_rows(
-        _accounts(connection, tenant_id),
+        tenant_accounts(connection, tenant_id),
         tenant_id=tenant_id,
         group_id=group_id,
         now=now,
@@ -258,4 +260,4 @@ def reclaimed(connection: Connection, result: Reclaimed, *, now: datetime) -> tu
     now = _moment(now)
     _check_tenant(connection, _CONVERSATION_TENANT, result.conversation_id, tenant_id, "conversation")
     _check_tenant(connection, _GROUP_TENANT, result.group_id, tenant_id, "group")
-    return _write(connection, reclaimed_rows(_accounts(connection, tenant_id), result, now))
+    return _write(connection, reclaimed_rows(tenant_accounts(connection, tenant_id), result, now))

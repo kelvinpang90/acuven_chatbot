@@ -209,6 +209,11 @@ class Reclaimed:
     the group it had (None when none). `ended`: the round was not the
     customer's and ended. `assignee_id`: who it was chosen for, None when
     queued or ended.
+
+    For followup.py (CHAT-TASK-061), and not compared: `previous_group_id`,
+    the group it had before it was taken back (None when none);
+    `queued_at`, when it is in a queue after the choice, the moment it went
+    in; `due_at`, the `reply_due_at` it was taken back at.
     """
 
     tenant_id: int
@@ -220,6 +225,9 @@ class Reclaimed:
     ended: bool
     assignee_id: int | None = None
     selection: assignment.Selection | None = None
+    previous_group_id: int | None = field(default=None, compare=False)
+    queued_at: datetime | None = field(default=None, compare=False)
+    due_at: datetime | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -375,6 +383,9 @@ def reclaim_due(engine: Engine, *, now: datetime, limit: int = BATCH) -> Swept:
             ended=ended,
             assignee_id=after["assignee_id"],
             selection=selection,
+            previous_group_id=row.group_id,
+            queued_at=after["queued_at"],
+            due_at=row.reply_due_at,
         )
 
     done, failed = _each(
