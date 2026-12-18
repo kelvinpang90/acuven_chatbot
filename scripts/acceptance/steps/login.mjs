@@ -11,23 +11,20 @@ const TENANT = 'input[autocomplete="organization"]'
 const USERNAME = 'input[autocomplete="username"]'
 const PASSWORD = 'input[autocomplete="current-password"]'
 
+const FORM_WAIT_MS = 20_000
 const PAGE_WAIT_MS = 30_000
 const LOGIN_WAIT_MS = 30_000
 
 export async function login(page, { tenant, username, password }) {
-  await page.open(PAGE)
-  const form = await page.until(
-    () => page.run((fields) => fields.every((field) => document.querySelector(field)), [TENANT, USERNAME, PASSWORD]),
-    PAGE_WAIT_MS,
-  )
-  page.checkNothingThrew()
+  // A second look does no harm, and a failed acceptance cannot be run again: one lost
+  // answer to the page's own question must not be the end of it.
+  const form = (await openForm(page)) ?? (await openForm(page))
   // Also what a workbench that is switched off looks like: a card, and no form.
   if (!form) throw fail('element_missing')
 
   await page.type(TENANT, tenant)
   await page.type(USERNAME, username)
   await page.type(PASSWORD, password)
-  const since = page.requestCount
   const submitted = await page.run((field) => {
     const button = document.querySelector(field)?.form?.querySelector('button[type="submit"], button:not([type])')
     if (!button || button.disabled) return false
@@ -37,9 +34,26 @@ export async function login(page, { tenant, username, password }) {
   if (submitted !== true) throw fail('element_missing')
 
   // Once only: a wrong password tried again and again locks out the account and its network.
-  const status = await page.until(() => page.answered('POST', SESSION, since), LOGIN_WAIT_MS)
+  const status = await page.until(() => page.answered('POST', SESSION), LOGIN_WAIT_MS)
   if (status !== 200) throw fail('login_failed')
 
+  await checkSignedIn(page, username)
+  // The answer to the login is enough for the page to greet us. Opened again, it has only the cookie.
+  await page.open(PAGE)
+  await checkSignedIn(page, username)
+}
+
+async function openForm(page) {
+  await page.open(PAGE)
+  const form = await page.until(
+    () => page.run((fields) => fields.every((field) => document.querySelector(field)), [TENANT, USERNAME, PASSWORD]),
+    FORM_WAIT_MS,
+  )
+  page.checkNothingThrew()
+  return form
+}
+
+async function checkSignedIn(page, username) {
   const shown = await page.until(() => page.run(whatIsShown, username.trim()), PAGE_WAIT_MS)
   page.checkNothingThrew()
   // Still on its temporary password: only a person may choose the new one.

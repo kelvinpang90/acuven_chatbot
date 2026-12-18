@@ -5,7 +5,8 @@
 //
 // It asks for the account. The password is not shown, stored or passed as an argument.
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
@@ -13,6 +14,7 @@ import { createInterface } from 'node:readline/promises'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { Cdp } from './lib/cdp.mjs'
+import { HOST } from './lib/protocol.mjs'
 
 const SCRIPT = fileURLToPath(new URL('./workbench.mjs', import.meta.url))
 const BROWSER_START_MS = 30_000
@@ -45,28 +47,48 @@ export async function runOnce({ chrome, host, steps, credentials, browserArgs, s
     browser.once('exit', resolve)
     browser.once('error', resolve)
   })
+  // Ctrl+C ends the two of them, and then this goes the usual way: the profile holds the session's cookie.
+  let script
+  const interrupt = () => {
+    script?.kill()
+    browser.kill()
+  }
+  process.on('SIGINT', interrupt)
   try {
-    const cdp = await debuggingAddress(profile)
-    const script = spawn(process.execPath, [SCRIPT], { stdio: ['pipe', 'pipe', 'inherit'] })
+    const cdp = await debuggingAddress(profile, browser)
+    script = spawn(process.execPath, [SCRIPT], { stdio: ['pipe', 'pipe', 'inherit'] })
     let output = ''
     script.stdout.setEncoding('utf8').on('data', (chunk) => (output += chunk))
     const ended = new Promise((resolve) => script.once('close', resolve))
     const input = { steps, writes: false, attempt: 1, cdp, hosts: [host], credentials }
     script.stdin.end(`${line ?? JSON.stringify(input)}\n`)
     const code = await ended
-    if (screenshot) await savePage(cdp, screenshot)
+    if (screenshot) await savePage(cdp, screenshot).catch(() => console.error('the screenshot could not be saved'))
     return { code, output }
   } finally {
     browser.kill()
     await gone
-    // The browser's helpers hold the profile for a moment after it has gone.
-    rmSync(profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 })
+    await removeProfile(profile)
+    process.off('SIGINT', interrupt)
   }
 }
 
-async function debuggingAddress(profile) {
+/** The browser's helpers hold the profile, and write to it, for a moment after it has gone. */
+async function removeProfile(profile) {
+  for (let tries = 0; tries < 40; tries += 1) {
+    // From the top each time: what is left may be new. rm's own retries do not look again.
+    await rm(profile, { recursive: true, force: true }).catch(() => {})
+    if (!existsSync(profile)) return
+    await sleep(250)
+  }
+  // Said, not thrown: the verdict matters more.
+  console.error(`delete this folder by hand, it holds a session: ${profile}`)
+}
+
+async function debuggingAddress(profile, browser) {
   const file = join(profile, 'DevToolsActivePort')
   for (const end = Date.now() + BROWSER_START_MS; Date.now() < end; await sleep(50)) {
+    if (browser.exitCode !== null || browser.signalCode !== null) break
     if (!existsSync(file)) continue
     const [port, path] = readFileSync(file, 'utf8').split('\n')
     if (path) return `ws://127.0.0.1:${port}${path.trim()}`
@@ -100,6 +122,8 @@ function askHidden(question) {
   return new Promise((resolve) => {
     const typed = []
     const onData = (chunk) => {
+      // An arrow or another such key, which arrives as one piece.
+      if (chunk.startsWith('\u001b')) return
       for (const char of chunk) {
         if (char === '\u0003') process.exit(130)
         if (char === '\r' || char === '\n') {
@@ -120,8 +144,8 @@ function askHidden(question) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [chrome, host, screenshot] = process.argv.slice(2)
-  if (!chrome || !host || !process.stdin.isTTY) {
-    console.error('usage, in a terminal: node scripts/acceptance/local.mjs <chrome> <host> [screenshot.png]')
+  if (!chrome || !HOST.test(host ?? '') || !process.stdin.isTTY) {
+    console.error('usage, in a terminal: node scripts/acceptance/local.mjs <chrome> <host name alone> [screenshot.png]')
     process.exit(2)
   }
   const credentials = {

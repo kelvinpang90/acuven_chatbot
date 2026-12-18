@@ -7,7 +7,7 @@ const INPUT_TIMEOUT_MS = 10_000
 const INPUT_MAX_CHARS = 64 * 1024
 
 const STEP = /^[a-z][a-z0-9_]{1,31}$/
-const HOST = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/
+export const HOST = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/
 const CREDENTIALS = ['tenant', 'username', 'password']
 
 /** A step that failed, as one of the contract's codes. It carries no message, so none can be printed. */

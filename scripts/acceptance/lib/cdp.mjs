@@ -46,7 +46,7 @@ export class Cdp {
     this.#listeners.push(listener)
   }
 
-  send(method, params = {}, sessionId = undefined) {
+  send(method, params = {}, sessionId = undefined, limitMs = COMMAND_TIMEOUT_MS) {
     return new Promise((resolve, reject) => {
       if (this.#socket.readyState !== WebSocket.OPEN) {
         reject(new Error(''))
@@ -59,7 +59,7 @@ export class Cdp {
         if (result === null) reject(new Error(''))
         else resolve(result)
       }
-      const timer = setTimeout(() => settle(null), COMMAND_TIMEOUT_MS)
+      const timer = setTimeout(() => settle(null), limitMs)
       this.#waiting.set(id, settle)
       this.#socket.send(JSON.stringify({ id, method, params, sessionId }))
     })

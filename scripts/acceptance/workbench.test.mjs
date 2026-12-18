@@ -24,22 +24,29 @@ const CHROME = [
 const HOST = 'workbench.test'
 const ACCOUNT = { tenant: 'made-up-tenant', username: 'made.up', password: 'a "made-up" pässword\\' }
 
-/** The page: signs in as the real one does, then shows what `signedIn(username)` gives. */
-const workbench = (signedIn) => `<!doctype html><title>made up</title>
-<div id="root"><form>
+const FORM = `<form>
   <input autocomplete="organization"><input autocomplete="username">
   <input type="password" autocomplete="current-password"><button type="submit">Sign in</button>
-</form></div>
+</form>`
+
+/** The page: as the real one, it asks who is signed in, and shows the form or what `signedIn(username)` gives. */
+const workbench = (signedIn) => `<!doctype html><title>made up</title>
+<div id="root"></div>
 <script>
-  document.querySelector('form').addEventListener('submit', async (event) => {
-    event.preventDefault()
-    const [tenant, username, password] = [...document.querySelectorAll('input')].map((field) => field.value)
-    const answer = await fetch('/api/workbench/session', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ tenant, username, password }),
+  const root = document.querySelector('#root')
+  const show = (session) => (root.innerHTML = (${signedIn})(session.username))
+  const ask = (more) => fetch('/api/workbench/session', more)
+  ask().then(async (answer) => {
+    if (answer.ok) return show(await answer.json())
+    if (answer.status !== 401) return (root.textContent = 'Can’t connect')
+    root.innerHTML = \`${FORM}\`
+    document.querySelector('form').addEventListener('submit', async (event) => {
+      event.preventDefault()
+      const [tenant, username, password] = [...document.querySelectorAll('input')].map((field) => field.value)
+      const headers = { 'Content-Type': 'application/json' }
+      const login = await ask({ method: 'POST', headers, body: JSON.stringify({ tenant, username, password }) })
+      if (login.ok) show(await login.json())
     })
-    if (answer.ok) document.querySelector('#root').innerHTML = (${signedIn})(username)
   })
 </script>`
 
@@ -60,15 +67,35 @@ before(() => {
 
 after(() => files && rmSync(files, { recursive: true, force: true }))
 
-/** One run against a made-up workbench: what the script printed, and the logins the page sent. */
-async function run({ page = HOME, pageStatus = 200, loginStatus = 200, steps = ['login'], away = false, line } = {}) {
+/**
+ * One run against a made-up workbench: what the script printed, and the logins the page sent.
+ * `lost`: how many times the page's first question goes unanswered; `cookie`: whether a login gives one.
+ */
+async function run({
+  page = HOME,
+  pageStatus = 200,
+  loginStatus = 200,
+  steps = ['login'],
+  away = false,
+  lost = 0,
+  cookie = true,
+  line,
+} = {}) {
   const logins = []
+  const answer = (response, status, headers) =>
+    response
+      .writeHead(status, { 'Content-Type': 'application/json', ...headers })
+      .end(JSON.stringify({ username: ACCOUNT.username }))
   const server = createServer(tls, async (request, response) => {
     if (request.method === 'POST' && request.url === '/api/workbench/session') {
       let body = ''
       for await (const chunk of request) body += chunk
       logins.push(JSON.parse(body))
-      response.writeHead(loginStatus, { 'Content-Type': 'application/json' }).end('{}')
+      answer(response, loginStatus, cookie ? { 'Set-Cookie': '__Host-made-up=1; HttpOnly; Path=/; SameSite=Strict; Secure' } : {})
+    } else if (request.url === '/api/workbench/session') {
+      if (lost > 0) answer(response, 502)
+      else answer(response, request.headers.cookie === '__Host-made-up=1' ? 200 : 401)
+      lost -= 1
     } else if (request.url === '/workbench') {
       response.writeHead(pageStatus, { 'Content-Type': 'text/html; charset=utf-8' }).end(page)
     } else {
@@ -100,7 +127,7 @@ async function run({ page = HOME, pageStatus = 200, loginStatus = 200, steps = [
 
 const failed = (step, code) => [`ACCEPTANCE_VERDICT: FAIL ${step} ${code}`]
 
-// Side by side: three of these wait out the script's own 30 seconds.
+// Side by side: the first four wait out the script's own 30 or 40 seconds.
 describe('the acceptance script', { concurrency: 4 }, () => {
   it('a workbench that is switched off, or a blank page, has no form', async () => {
     const { lines, logins } = await run({ page: '<!doctype html><h1>Nothing to sign in to yet</h1>' })
@@ -109,13 +136,37 @@ describe('the acceptance script', { concurrency: 4 }, () => {
   })
 
   it('somebody else signed in is not a pass', async () => {
-    const page = workbench(() => '<span>somebody.else</span>')
+    const page = workbench((username) => `<span>${username}.else</span>`)
     assert.deepEqual((await run({ page })).lines, failed('login', 'assertion_failed'))
   })
 
   it('a username that is in the page but hidden is not a pass', async () => {
     const page = workbench((username) => `<span style="display: none">${username}</span>`)
     assert.deepEqual((await run({ page })).lines, failed('login', 'assertion_failed'))
+  })
+
+  it('a username beside a password field is not a pass', async () => {
+    const page = workbench((username) => `<span>${username}</span><input type="password">`)
+    assert.deepEqual((await run({ page })).lines, failed('login', 'assertion_failed'))
+  })
+
+  it('a login that leaves no session is not a pass', async () => {
+    const { lines, logins } = await run({ cookie: false })
+    assert.deepEqual(lines, failed('login', 'assertion_failed'))
+    assert.equal(logins.length, 1)
+  })
+
+  it('opens the page a second time when its first question is lost', async () => {
+    const { lines, logins } = await run({ lost: 1 })
+    assert.deepEqual(lines, ['ACCEPTANCE_STEP: login ok', 'ACCEPTANCE_VERDICT: PASS'])
+    assert.equal(logins.length, 1)
+  })
+
+  it('a field that does not take the whole text is not submitted', async () => {
+    const page = HOME.replace('type="password"', 'type="password" maxlength="5"')
+    const { lines, logins } = await run({ page })
+    assert.deepEqual(lines, failed('login', 'assertion_failed'))
+    assert.deepEqual(logins, [])
   })
 
   it('signs in once, with exactly the account given, and prints only the contract', async () => {
@@ -145,7 +196,9 @@ describe('the acceptance script', { concurrency: 4 }, () => {
       })
       return `<span>${username}</span>`
     })
-    assert.deepEqual((await run({ page: before })).lines, failed('login', 'page_error'))
+    const early = await run({ page: before })
+    assert.deepEqual(early.lines, failed('login', 'page_error'))
+    assert.deepEqual(early.logins, [])
     assert.deepEqual((await run({ page: after })).lines, failed('login', 'page_error'))
   })
 

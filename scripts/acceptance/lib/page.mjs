@@ -5,6 +5,9 @@ import { Cdp } from './cdp.mjs'
 import { fail } from './protocol.mjs'
 
 const POLL_MS = 200
+// Longer than the Worker's proxy takes to give up on a host (15 seconds), so that a
+// host out of reach is told from a page that failed: only the first is tried again.
+const NAVIGATION_LIMIT_MS = 45_000
 const DOCUMENT_WAIT_MS = 5_000
 // What the proxies in front of the app answer while it is away, e.g. mid-restart.
 const AWAY = [502, 503, 504]
@@ -45,8 +48,8 @@ export class Page {
     })
   }
 
-  #send(method, params) {
-    return this.#cdp.send(method, params, this.#session)
+  #send(method, params, limitMs) {
+    return this.#cdp.send(method, params, this.#session, limitMs)
   }
 
   #observe(method, params) {
@@ -68,7 +71,7 @@ export class Page {
   async open(path) {
     let opened
     try {
-      opened = await this.#send('Page.navigate', { url: `https://${this.#host}${path}` })
+      opened = await this.#send('Page.navigate', { url: `https://${this.#host}${path}` }, NAVIGATION_LIMIT_MS)
     } catch {
       throw fail('navigation_failed')
     }
@@ -76,6 +79,8 @@ export class Page {
     if (status === undefined) throw fail(opened.errorText ? 'host_unreachable' : 'navigation_failed')
     if (AWAY.includes(status)) throw fail('service_unavailable')
     if (status !== 200) throw fail('navigation_failed')
+    // A redirect may have led elsewhere, and what comes next may be a password.
+    if ((await this.run(() => location.host)) !== this.#host) throw fail('navigation_failed')
   }
 
   /** Poll until `look` gives something other than undefined, null or false; undefined when time is up. */
@@ -119,15 +124,9 @@ export class Page {
     if (length !== text.length) throw fail('assertion_failed')
   }
 
-  /** How many requests there have been, to tell the ones made later from these. */
-  get requestCount() {
-    return this.#requests.size
-  }
-
-  /** The status of the first answered request of this kind made after `since`; undefined while there is none. */
-  answered(method, path, since) {
-    const later = [...this.#requests.values()].slice(since)
-    return later.find((made) => made.method === method && made.path === path && made.status !== null)?.status
+  /** The status of the first answered request of this kind; undefined while there is none. */
+  answered(method, path) {
+    return [...this.#requests.values()].find((made) => made.method === method && made.path === path && made.status !== null)?.status
   }
 
   /** Fail if any script on the page has thrown. */
