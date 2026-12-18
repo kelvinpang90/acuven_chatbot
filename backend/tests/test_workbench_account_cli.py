@@ -23,11 +23,10 @@ from app.workbench import accounts, auth, switch, templates
 from tests.test_migrations import (
     _snapshot,
     account_row,
+    at_head,
     channel_row,
-    empty,
     insert,
     meta_app_row,
-    migrate,
     raw,
     tenant_row,
 )
@@ -234,8 +233,7 @@ def test_two_passwords_that_differ_or_input_that_stops_are_refused(monkeypatch, 
 @pytest.fixture
 def migrated(mysql_url, monkeypatch):
     """The demo instance's database, migrated, with an active tenant and a closed one."""
-    empty(mysql_url)
-    migrate(monkeypatch, mysql_url, "demo")
+    at_head(monkeypatch, mysql_url, "demo")
     monkeypatch.setenv("CHATBOT_ENV", "demo")
     monkeypatch.setenv("MYSQL_URL", mysql_url)
     _insert(mysql_url, "tenant", tenant_row(SLUG))

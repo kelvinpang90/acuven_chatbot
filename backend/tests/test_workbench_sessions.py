@@ -22,7 +22,7 @@ from app.config import settings
 from app.tenancy import db as tenancy_db
 from app.workbench import auth, sessions
 from tests.test_audit_tenant_migration import _execute, _select
-from tests.test_migrations import account_row, empty, insert, migrate, raw, tenant_row
+from tests.test_migrations import account_row, at_head, insert, raw, tenant_row
 
 NOW = datetime(2026, 12, 13, 10, 0, 0, 123456)
 # NOW as DATETIME(3) keeps it.
@@ -184,8 +184,7 @@ def digest():
 @pytest.fixture
 def database(mysql_url, monkeypatch):
     """The url of an empty database migrated to head, which the runtime engine reads."""
-    empty(mysql_url)
-    migrate(monkeypatch, mysql_url, "demo")
+    at_head(monkeypatch, mysql_url, "demo")
     with patch.object(settings, "mysql_url", mysql_url):
         yield mysql_url
 

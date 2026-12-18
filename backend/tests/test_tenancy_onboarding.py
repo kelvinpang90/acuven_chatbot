@@ -23,7 +23,7 @@ import sqlalchemy as sa
 from app.config import settings
 from app.tenancy import cli, db, service, vault, whatsapp_onboard
 from app.tenancy.whatsapp_onboard import GraphFailed
-from tests.test_migrations import _snapshot, empty, migrate, raw
+from tests.test_migrations import _snapshot, at_head, raw
 
 KEY = base64.b64encode(bytes([5]) * 32).decode()
 CODE = "demo-code"
@@ -116,8 +116,7 @@ def test_channel_sync_takes_one_sync_type_of_meta_s(capsys, monkeypatch):
 @pytest.fixture
 def migrated(mysql_url, monkeypatch):
     """The demo instance's database, migrated; MYSQL_URL and CHATBOT_ENV point at it."""
-    empty(mysql_url)
-    migrate(monkeypatch, mysql_url, "demo")
+    at_head(monkeypatch, mysql_url, "demo")
     monkeypatch.setenv("CHATBOT_ENV", "demo")
     monkeypatch.setenv("MYSQL_URL", mysql_url)
     with patch.multiple(settings, chatbot_secrets_key=KEY, chatbot_secrets_key_previous=""):

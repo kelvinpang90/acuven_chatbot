@@ -24,7 +24,7 @@ from app.conversations.rules import Handover
 from app.tenancy import db as tenancy_db
 from app.tenancy.resolve import ResolvedChannel
 from tests.test_audit_tenant_migration import _select, _tenant_with_channels
-from tests.test_migrations import empty, migrate, raw
+from tests.test_migrations import at_head, raw
 
 pytestmark = pytest.mark.integration
 
@@ -54,8 +54,7 @@ def _channel(channel_id: int, tenant_id: int, phone_number_id: str) -> ResolvedC
 @pytest.fixture
 def channels(mysql_url, monkeypatch):
     """The url, and two channels of one tenant, in a database migrated to head."""
-    empty(mysql_url)
-    migrate(monkeypatch, mysql_url, "demo")
+    at_head(monkeypatch, mysql_url, "demo")
     numbers = ("100000000000001", "100000000000002")
     tenant, ids = _tenant_with_channels(mysql_url, "first-example", *numbers)
     with patch.object(settings, "mysql_url", mysql_url):

@@ -22,7 +22,7 @@ import sqlalchemy as sa
 
 from app.config import settings
 from app.tenancy import db, service, vault
-from tests.test_migrations import MOMENT, channel_row, empty, insert, meta_app_row, migrate, raw, tenant_row
+from tests.test_migrations import MOMENT, at_head, channel_row, insert, meta_app_row, raw, tenant_row
 
 BACKEND = Path(__file__).resolve().parents[1]
 
@@ -278,8 +278,7 @@ def test_config_change_is_only_ever_inserted_into():
 
 
 def _migrated(url, monkeypatch, env):
-    empty(url)
-    migrate(monkeypatch, url, env)
+    at_head(monkeypatch, url, env)
     # The suite runs as demo; whatever the database is, the process says demo.
     monkeypatch.setenv("CHATBOT_ENV", "demo")
     return url

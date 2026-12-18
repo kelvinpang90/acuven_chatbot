@@ -20,7 +20,7 @@ import pytest
 from app.bots import registry
 from app.config import settings
 from app.tenancy import cli, db, service, vault
-from tests.test_migrations import _snapshot, empty, migrate, raw
+from tests.test_migrations import _snapshot, at_head, raw
 
 KEY = base64.b64encode(bytes([3]) * 32).decode()
 OTHER_KEY = base64.b64encode(bytes([4]) * 32).decode()
@@ -286,8 +286,7 @@ def test_a_template_body_file_that_is_missing_or_not_utf8_is_refused(tmp_path):
 @pytest.fixture
 def migrated(mysql_url, monkeypatch):
     """The demo instance's database, migrated; MYSQL_URL and CHATBOT_ENV point at it."""
-    empty(mysql_url)
-    migrate(monkeypatch, mysql_url, "demo")
+    at_head(monkeypatch, mysql_url, "demo")
     monkeypatch.setenv("CHATBOT_ENV", "demo")
     monkeypatch.setenv("MYSQL_URL", mysql_url)
     with patch.multiple(settings, chatbot_secrets_key=KEY, chatbot_secrets_key_previous=""):

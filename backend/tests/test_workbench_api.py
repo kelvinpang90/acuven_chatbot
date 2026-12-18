@@ -30,7 +30,7 @@ from app.routers import workbench
 from app.tenancy import db as tenancy_db
 from app.workbench import auth, sessions
 from tests.test_audit_tenant_migration import _select
-from tests.test_migrations import account_row, empty, insert, migrate, raw, tenant_row
+from tests.test_migrations import account_row, at_head, insert, raw, tenant_row
 
 BASE_URL = "https://testserver"
 SESSION_PATH = "/api/workbench/session"
@@ -713,8 +713,7 @@ def digest():
 @pytest.fixture
 def database(mysql_url, monkeypatch):
     """The url of an empty database migrated to head, which the runtime engine reads."""
-    empty(mysql_url)
-    migrate(monkeypatch, mysql_url, "demo")
+    at_head(monkeypatch, mysql_url, "demo")
     with patch.object(settings, "mysql_url", mysql_url):
         yield mysql_url
 

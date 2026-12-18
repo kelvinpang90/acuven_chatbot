@@ -30,14 +30,13 @@ from app.tenancy import resolve
 from app.workbench import bulk, loop, operations, telling
 from tests.test_migrations import (
     account_row,
+    at_head,
     channel_row,
     conversation_row,
-    empty,
     group_row,
     insert,
     member_row,
     meta_app_row,
-    migrate,
     raw,
     settings_row,
     template_row,
@@ -60,8 +59,7 @@ DING_NUMBER = "60120000065"
 @pytest.fixture
 def database(mysql_url, monkeypatch):
     """The url of an empty database migrated to head, and the app's runtime engine on it."""
-    empty(mysql_url)
-    migrate(monkeypatch, mysql_url, "demo")
+    at_head(monkeypatch, mysql_url, "demo")
     tenancy_db.drop_runtime_engine()
     monkeypatch.setattr(settings, "mysql_url", mysql_url)
     yield mysql_url

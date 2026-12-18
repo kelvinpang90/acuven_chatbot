@@ -33,13 +33,12 @@ from app.tenancy import resolve
 from app.workbench import actions, auth, desk, operations, outgoing, replies, rounds, sending, sessions, telling, views
 from tests.test_migrations import (
     account_row,
+    at_head,
     channel_row,
     conversation_row,
-    empty,
     group_row,
     member_row,
     meta_app_row,
-    migrate,
     raw,
     settings_row,
     tenant_row,
@@ -759,8 +758,7 @@ def digest():
 @pytest.fixture
 def database(mysql_url, monkeypatch):
     """The url of an empty database migrated to head, which the runtime engine reads and writes."""
-    empty(mysql_url)
-    migrate(monkeypatch, mysql_url, "demo")
+    at_head(monkeypatch, mysql_url, "demo")
     tenancy_db.drop_runtime_engine()
     with patch.object(settings, "mysql_url", mysql_url):
         yield mysql_url

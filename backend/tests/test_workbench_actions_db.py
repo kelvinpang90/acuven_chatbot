@@ -26,14 +26,13 @@ from app.tenancy import db as tenancy_db
 from app.workbench import actions, followup, telling, views
 from tests.test_migrations import (
     account_row,
+    at_head,
     channel_row,
     conversation_row,
-    empty,
     group_row,
     insert,
     member_row,
     meta_app_row,
-    migrate,
     raw,
     settings_row,
     tenant_row,
@@ -49,8 +48,7 @@ MORNING = datetime(2026, 12, 15, 8, 0, 0)
 @pytest.fixture
 def database(mysql_url, monkeypatch):
     """The url of an empty database migrated to head, which the runtime engine reads and writes."""
-    empty(mysql_url)
-    migrate(monkeypatch, mysql_url, "demo")
+    at_head(monkeypatch, mysql_url, "demo")
     tenancy_db.drop_runtime_engine()
     with patch.object(settings, "mysql_url", mysql_url):
         yield mysql_url

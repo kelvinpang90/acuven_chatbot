@@ -10,7 +10,7 @@ import pytest
 
 from app import main, switch_check
 from app.tenancy import db
-from tests.test_migrations import HEAD, VERSION_TABLE, empty, migrate, raw
+from tests.test_migrations import HEAD, VERSION_TABLE, at_head, empty, migrate, raw
 
 
 def _set_revision(url, revision):
@@ -49,8 +49,7 @@ def test_a_revision_behind_the_head_or_none_is_refused(current, refusal):
 
 @pytest.fixture
 def migrated(mysql_url, monkeypatch):
-    empty(mysql_url)
-    migrate(monkeypatch, mysql_url, "demo")
+    at_head(monkeypatch, mysql_url, "demo")
     return mysql_url
 
 

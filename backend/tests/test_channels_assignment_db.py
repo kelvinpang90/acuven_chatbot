@@ -28,14 +28,13 @@ from app.tenancy import resolve
 from app.workbench import answering
 from tests.test_migrations import (
     account_row,
+    at_head,
     channel_row,
     conversation_row,
-    empty,
     group_row,
     insert,
     member_row,
     meta_app_row,
-    migrate,
     raw,
     settings_row,
     tenant_row,
@@ -93,8 +92,7 @@ class World:
 
 @pytest.fixture
 def world(mysql_url, monkeypatch) -> World:
-    empty(mysql_url)
-    migrate(monkeypatch, mysql_url, "demo")
+    at_head(monkeypatch, mysql_url, "demo")
     url = mysql_url
     tenant = _insert(url, "tenant", tenant_row("first-example", default_handover="workbench"))
     app = _insert(url, "meta_app", meta_app_row())
