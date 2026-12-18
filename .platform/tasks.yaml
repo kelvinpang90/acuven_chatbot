@@ -2585,7 +2585,7 @@ tasks:
       提交之后：上限调高了的，用 assignment.fill_openings 把队列分一遍，出错只记一行日志，由后台兜底。
       不引用 app.tenancy.service：它的调用方名单由测试守着，这里用不到。当前时间由调用方给，模块不读时钟。
       明确不碰：组、成员、类别、接口、开关分配、选人与计时的规则、数据库结构与迁移、模型、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-071
       - CHAT-TASK-077
