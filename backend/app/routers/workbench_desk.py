@@ -29,6 +29,9 @@ any other value is as if not given); reading its templates; marking a notice
 read; going online or away. The changes, the list, the team and the list of
 notices do not count, nor does a 404.
 
+The operations' endpoints (`workbench_actions.py`, CHAT-TASK-083) share
+`changing`, `viewer_of`, `path_id`, `invalid`, `operation` and `as_json`.
+
 Every answer is a JSON object; the fields are the result dataclasses' own,
 every one given, by the same names (W-18 builds on these):
 
@@ -101,7 +104,7 @@ BACKGROUND = "1"
 PRESENCE_FIELDS = {"presence": (1, max(len(presence) for presence in desk.PRESENCES))}
 
 
-def _invalid() -> Exception:
+def invalid() -> Exception:
     return workbench.refusal(422, workbench.INVALID_REQUEST)
 
 
@@ -109,12 +112,12 @@ def _not_found() -> Exception:
     return workbench.refusal(404, NOT_FOUND)
 
 
-def _viewer(signed: SignedIn) -> views.Viewer:
+def viewer_of(signed: SignedIn) -> views.Viewer:
     session = signed.session
     return views.Viewer(session.tenant_id, session.account_id, session.role)
 
 
-async def _changing(
+async def changing(
     signed: SignedIn = Depends(workbench.password_changed),
     checked: SignedIn = Depends(workbench.csrf_checked),
 ) -> SignedIn:
@@ -133,7 +136,7 @@ def _positive(text: str) -> int | None:
     return value if 0 < value <= MAX_ID else None
 
 
-def _path_id(text: str) -> int:
+def path_id(text: str) -> int:
     """An id in the path; 404 not_found when it is none."""
     value = _positive(text)
     if value is None:
@@ -145,7 +148,7 @@ def _query(request: Request, name: str) -> str | None:
     """The query parameter `name`, None when not given; 422 when given more than once."""
     given = request.query_params.getlist(name)
     if len(given) > 1:
-        raise _invalid()
+        raise invalid()
     return given[0] if given else None
 
 
@@ -155,7 +158,7 @@ def _query_id(request: Request, name: str) -> int | None:
         return None
     value = _positive(text)
     if value is None:
-        raise _invalid()
+        raise invalid()
     return value
 
 
@@ -165,17 +168,17 @@ def read_moment(text: str | None) -> datetime:
     A space stands for a `+` sent unencoded: no moment written so has one.
     """
     if text is None or len(text) > _SINCE_CHARS:
-        raise _invalid()
+        raise invalid()
     try:
         given = datetime.fromisoformat(text.replace(" ", "+"))
     except ValueError:
-        raise _invalid() from None
+        raise invalid() from None
     if given.utcoffset() is None:
-        raise _invalid()
+        raise invalid()
     try:
         return given.astimezone().replace(tzinfo=None)
     except (OverflowError, ValueError, OSError):
-        raise _invalid() from None
+        raise invalid() from None
 
 
 def _background(request: Request) -> bool:
@@ -208,7 +211,7 @@ async def _run(work: Callable[..., T], *args, **kwargs) -> T:
         raise workbench.unreachable(error) from None
 
 
-async def _operation(viewer: views.Viewer) -> None:
+async def operation(viewer: views.Viewer) -> None:
     """One operation (7.3), after the endpoint succeeded. desk.touch logs its own failure and never raises."""
     await run_in_threadpool(desk.touch, viewer, now=workbench.local_now())
 
@@ -220,7 +223,7 @@ async def _operation(viewer: views.Viewer) -> None:
 async def changes(request: Request, signed: SignedIn = Depends(workbench.password_changed)) -> JSONResponse:
     """What changed since `since`, the `read_at` given last time (D-11). No operation."""
     since = read_moment(_query(request, "since"))
-    found = await _run(desk.changes, _viewer(signed), since=since, now=workbench.local_now())
+    found = await _run(desk.changes, viewer_of(signed), since=since, now=workbench.local_now())
     return _answer(as_json(found))
 
 
@@ -231,14 +234,14 @@ async def conversations(request: Request, signed: SignedIn = Depends(workbench.p
     if show is None:
         show = views.ALL
     elif show not in views.FILTERS:
-        raise _invalid()
+        raise invalid()
     group_id = _query_id(request, "group")
     channel_id = _query_id(request, "channel")
     page = _query(request, "cursor")
     try:
         found = await _run(
             views.conversations,
-            _viewer(signed),
+            viewer_of(signed),
             now=workbench.local_now(),
             show=show,
             group_id=group_id if show == views.QUEUE else None,
@@ -246,7 +249,7 @@ async def conversations(request: Request, signed: SignedIn = Depends(workbench.p
             page=page,
         )
     except ValueError:  # a cursor the list did not give, refused before anything is read
-        raise _invalid() from None
+        raise invalid() from None
     return _answer(as_json(found))
 
 
@@ -255,33 +258,33 @@ async def conversation(
     conversation_id: str, request: Request, signed: SignedIn = Depends(workbench.password_changed)
 ) -> JSONResponse:
     """One conversation and a page of its messages. An operation, unless `background=1` (D-32)."""
-    found_id = _path_id(conversation_id)
+    found_id = path_id(conversation_id)
     before = _query_id(request, "before")
-    viewer = _viewer(signed)
+    viewer = viewer_of(signed)
     found = await _run(views.conversation, viewer, found_id, now=workbench.local_now(), before=before)
     if found is None:
         raise _not_found()
     if not _background(request):
-        await _operation(viewer)
+        await operation(viewer)
     return _answer(as_json(found))
 
 
 @router.get("/conversations/{conversation_id}/templates")
 async def templates(conversation_id: str, signed: SignedIn = Depends(workbench.password_changed)) -> JSONResponse:
     """The templates a colleague may send in the conversation (D-29). An operation."""
-    found_id = _path_id(conversation_id)
-    viewer = _viewer(signed)
+    found_id = path_id(conversation_id)
+    viewer = viewer_of(signed)
     found = await _run(views.templates, viewer, found_id, now=workbench.local_now())
     if found is None:
         raise _not_found()
-    await _operation(viewer)
+    await operation(viewer)
     return _answer({"templates": as_json(found)})
 
 
 @router.get("/team")
 async def team(signed: SignedIn = Depends(workbench.password_changed)) -> JSONResponse:
     """The tenant's accounts enabled and not expired. No operation."""
-    found = await _run(desk.team, _viewer(signed), now=workbench.local_now())
+    found = await _run(desk.team, viewer_of(signed), now=workbench.local_now())
     return _answer({"members": as_json(found)})
 
 
@@ -289,34 +292,34 @@ async def team(signed: SignedIn = Depends(workbench.password_changed)) -> JSONRe
 async def notices(request: Request, signed: SignedIn = Depends(workbench.password_changed)) -> JSONResponse:
     """A page of one's own notices. No operation."""
     before = _query_id(request, "before")
-    found = await _run(desk.notices, _viewer(signed), now=workbench.local_now(), before=before)
+    found = await _run(desk.notices, viewer_of(signed), now=workbench.local_now(), before=before)
     return _answer(as_json(found))
 
 
 @router.post("/notices/{notice_id}/read")
-async def read_notice(notice_id: str, signed: SignedIn = Depends(_changing)) -> Response:
+async def read_notice(notice_id: str, signed: SignedIn = Depends(changing)) -> Response:
     """Mark one of one's own notices read. An operation."""
-    found_id = _path_id(notice_id)
-    viewer = _viewer(signed)
+    found_id = path_id(notice_id)
+    viewer = viewer_of(signed)
     read_at = await _run(desk.mark_notice_read, viewer, found_id, now=workbench.local_now())
     if read_at is None:
         raise _not_found()
-    await _operation(viewer)
+    await operation(viewer)
     return Response(status_code=204, headers=NO_STORE)
 
 
 @router.put("/presence")
-async def presence(request: Request, signed: SignedIn = Depends(_changing)) -> JSONResponse:
+async def presence(request: Request, signed: SignedIn = Depends(changing)) -> JSONResponse:
     """Go online or away; the presence as it now is. An operation."""
     workbench.check_media_type(request)
     wanted = (await workbench.json_fields(request, PRESENCE_FIELDS))["presence"]
     if wanted not in desk.PRESENCES:
-        raise _invalid()
+        raise invalid()
     go = desk.go_online if wanted == desk.ONLINE else desk.go_away
-    viewer = _viewer(signed)
+    viewer = viewer_of(signed)
     change = await _run(go, viewer, now=workbench.local_now())
     if not change.done:
         # Disabled or expired since the session was read: the session is no longer in force.
         raise workbench.refusal(401, workbench.NOT_AUTHENTICATED)
-    await _operation(viewer)
+    await operation(viewer)
     return _answer(as_json(change))
