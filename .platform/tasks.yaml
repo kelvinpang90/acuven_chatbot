@@ -2409,7 +2409,7 @@ tasks:
       transfer、assign、transfer_to_group 在这些情况下照旧回 NOT_ASSIGNING。模块说明里「由现有的接手服务做」那两句随之改；rounds.py 里同样的一句只改注释。
       不通知导演台与 CRM：接手方式是工作台的渠道不推给 CRM，050 的回复在这种渠道上也不通知。
       明确不碰：开了分配时的任何行为、回复的规则、接手服务 services/handover.py、接口、数据库结构与迁移、模型、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-049
       - CHAT-TASK-050
