@@ -2858,7 +2858,7 @@ tasks:
       语言照行业后台：英文与中文两种，默认英文，右上角切换，选择记在 localStorage（键名另起，不与后台共用），切换时已显示的错误跟着换，不清掉填好的内容。文字放在 frontend/src/i18n/workbench.ts。样式手写 CSS、用 index.css 已有的变量，类名带自己的前缀；375 像素宽的手机上不横向滚动，也不用 overflow-x 为 hidden 去遮。
       页面测试加在 frontend/tests/workbench.spec.ts。假后端 fixtures.ts 现在对每个接口都要导演台口令、每次都回 JSON，要加上：/api/workbench/ 下的接口不看导演台口令，收到了反而算失败；除登录外改数据的请求，防跨站头不等于测试给的值就回 403 csrf_failed；登录与改密码的 Content-Type 不是 application/json 就回 415 unsupported_media_type；能回没有正文的 204，能拖住应答。现有各测试的行为与严格程度不变。
       明确不碰：后端、nginx、开发服务器配置、依赖与锁文件、现有各页面的内容与样式、api.ts、对话列表等后一半的内容、浏览器验收的脚本与契约、生产实例的前端（W-17 的生产部分）。
-    status: ready
+    status: blocked
     depends_on:
       - CHAT-TASK-045
     acceptance_criteria:
