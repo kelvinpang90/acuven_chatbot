@@ -54,12 +54,12 @@ jobs:
       - name: Unit tests
         run: python -m pytest -q -p no:cacheprovider -m "not integration"
 
-  integration:
-    name: integration
+  integration-tests:
+    name: integration tests
     runs-on: ubuntu-latest
-    # Most of these tests build their database from empty, against a real
-    # MySQL. OpenClaw's Worker waits about 20 minutes for a PR's checks, so the
-    # suite runs in parallel; the limit here is only for a job that hangs.
+    # Every one of these tests starts from a fresh database, in a real MySQL.
+    # OpenClaw's Worker waits about 20 minutes for a PR's checks, so the suite
+    # runs in parallel; the limit here is only for a job that hangs.
     timeout-minutes: 35
     # A throwaway database of the same major version as the shared infra_mysql;
     # the account exists only on this CI machine.
@@ -87,25 +87,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # A PR's merge commit and its parents: what the next step compares.
+          # A PR's merge commit and its parents: what only-documents.sh compares.
           fetch-depth: 2
 
-      # A PR that changes only Markdown or the task contract skips the steps
-      # below: nothing they run reads those files, and more than half of the PRs
-      # are such. The job itself still runs and passes, being a required check.
-      # Anything else, a push to master, or a comparison that fails runs it all.
       - name: Only documents changed?
         id: changes
         working-directory: .
-        run: |
-          docs_only=false
-          if [ "$GITHUB_EVENT_NAME" = pull_request ] \
-            && git rev-parse -q --verify HEAD^1 >/dev/null \
-            && ! git diff --quiet HEAD^1 HEAD \
-            && git diff --quiet HEAD^1 HEAD -- . ':(exclude)*.md' ':(exclude).platform/tasks.yaml'; then
-            docs_only=true
-          fi
-          echo "docs_only=$docs_only" | tee -a "$GITHUB_OUTPUT"
+        run: bash .github/only-documents.sh
 
       - uses: actions/setup-python@v5
         if: steps.changes.outputs.docs_only != 'true'
@@ -134,22 +122,53 @@ jobs:
           CHATBOT_TEST_MYSQL_URL: mysql://ci:ci@127.0.0.1:3306/ci
         run: python -m pytest -q -p no:cacheprovider -n 4 -m integration
 
+  rehearsal:
+    name: deploy rehearsal
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # As in integration-tests.
+          fetch-depth: 2
+
+      - name: Only documents changed?
+        id: changes
+        run: bash .github/only-documents.sh
+
       # The deploy's migrate-then-switch step (CHAT-007), run for real on this
       # machine's Docker: the committed docker-compose.prod.yml and
       # deploy/migrate.sh, the backend image built from this commit, and a MySQL
-      # of the rehearsal's own. In this job because it is a required check: a PR
-      # that adds a migration, or changes the image, is held to it.
+      # of the rehearsal's own. The integration check waits for it, so a PR that
+      # adds a migration, or changes the image, is held to it.
       - name: Deploy rehearsal
         if: steps.changes.outputs.docs_only != 'true'
-        working-directory: .
         run: bash deploy/rehearse.sh
 
       # frontend/nginx.conf in a real nginx: what it hands the backend as the
       # visitor's address, which the workbench's sign-in lock counts by.
       - name: Proxy rules
         if: steps.changes.outputs.docs_only != 'true'
-        working-directory: .
         run: bash deploy/proxy.sh
+
+  # The required check: green only if both jobs above are. They run side by side,
+  # under names the branch protection does not know.
+  integration:
+    name: integration
+    needs: [integration-tests, rehearsal]
+    # Always, because GitHub counts a required check that was skipped as passed,
+    # and without this a failed job above would have this one skipped.
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Both jobs passed?
+        env:
+          TESTS: ${{ needs.integration-tests.result }}
+          REHEARSAL: ${{ needs.rehearsal.result }}
+        run: |
+          echo "integration tests: $TESTS; deploy rehearsal: $REHEARSAL"
+          [ "$TESTS" = success ] && [ "$REHEARSAL" = success ]
 
   frontend:
     name: frontend
