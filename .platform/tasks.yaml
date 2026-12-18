@@ -2847,14 +2847,14 @@ tasks:
     title: 工作台前端：登录页，与黑白两套主题的外观底座
     purpose: >-
       按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.5 的 D-3、D-5、第 4.1、4.2 节与第 8 节，以及已批准方案 docs/product/DESIGN_BROWSER_ACCEPTANCE.md 0.2 第 4 节第 2 步的第 4 行，做 W-18 的前一半的前半：外观底座、打开页面时的几种情形、登录页，和登录之后的一个空壳。改密码页与退出是 CHAT-TASK-104；对话列表、详情、回复、交还另行登记。本任务不带浏览器验收，由页面测试把关。
-      外观照 Kelvin 2026-12-18 确认的视觉稿 docs/design/workbench/：规则以那里的 README.md 为准（主题、宽度、外框、提示的颜色、动的东西、读屏），颜色照抄 colors.css 的变量名与取值，文案照抄 COPY.md。照这几张画板做：login-desktop、login-phone、login-desktop-zh、login-phone-zh、login-wrong-phone、home-desktop、home-phone、state-loading、state-off、state-offline、state-signing-in、state-locked、state-crowded。画板是静态页面，尺寸、间距、圆角、字号都写在行内样式里，标记与电路线的 SVG 可以直接搬；实现时样式写进 Workbench.css 的类，不照搬行内样式。
+      外观照 Kelvin 2026-12-18 确认的视觉稿 docs/design/workbench/：规则以那里的 README.md 为准（主题、宽度、外框、提示的颜色、动的东西、读屏），颜色照抄 colors.css 的变量名与取值，文案照抄 COPY.md；AI Chatbot、Acuven Technology、English、中文是名字，不进文案表也不翻译。照这几张画板做：marks（两个标记）、login-desktop、login-phone、login-desktop-zh、login-phone-zh、login-wrong-phone、home-desktop、home-phone、state-loading、state-off、state-offline、state-signing-in、state-locked、state-crowded。画板是静态页面，尺寸、间距、圆角、字号都写在行内样式里，标记与电路线的 SVG 可以直接搬；实现时样式写进 Workbench.css 的类，不照搬行内样式；类名一律以 wb- 开头，所有页面共用一份 CSS，bubble、page 这些名字别的页面已经在用。画板里没有 form、按钮都是 type 为 button，只是画的样子，实现要用 form，按回车就能提交。
       页面放在现有前端工程里，地址是 /workbench（末尾带不带斜杠都行，main.tsx 已经去掉），照 main.tsx 现有的做法加一行，不加路由、不加任何依赖；各种状态是同一个地址下的，不各有地址。它不经过 App，不要也不读导演台口令，不发 X-Console-Token。nginx 与开发服务器都不用改，/api 已经整段转发。
       接口都已上线（CHAT-TASK-045），字段、状态码与错误代号以 backend/app/routers/workbench.py 为准。本任务只用两个：GET 与 POST /api/workbench/session；不调别的工作台接口，尤其不调 presence。请求写在 frontend/src/workbenchApi.ts：登录带 Content-Type: application/json，不带的后端回 415，谁都登录不了；错误带着状态码与 detail 抛出，可以用 api.ts 已有的 ApiError。会话在 cookie 里，页面碰不到；应答里的 csrf_token 只放内存，留给 104 用；密码不进 localStorage、sessionStorage、地址栏与控制台，任何请求都不自动重发。
       打开页面先读会话：200 进空壳；401 not_authenticated 进登录页；404 说明这里没有开工作台，不给登录框（总开关关着时就是这样，Demo 现在如此）；其它状态、断网、应答不是 JSON，说明连不上，给一个重试按钮，不当成没登录。读的过程中显示 state-loading，不闪登录框。must_change_password 为真时本任务也先进空壳，强制改密码由 104 接上；两个都合并之前不打开工作台的总开关，所以没有人会走到这里，测试里也不要对这种情形下断言。
-      登录页三项：公司代号（后端的 tenant）、用户名、密码。代号与用户名提交前去掉首尾空白，密码原样；有一项空着（代号与用户名按去了空白之后算）不发请求，在那一项下面说 empty；长度上限照接口（64、64、256），提交前核对，按码点数，代号与用户名按去了空白之后的算；超过的不发请求，说法与 401 同一句，不用 maxlength 截断。登录成功后把代号记在 localStorage，下次预填；浏览器不让存也照样能用。登录成功的应答与读会话的字段相同，直接用它进空壳，不再读一次。失败的说法（COPY.md 的键）：401 用 wrong，不猜是哪一项错；429 用 locked；503 login_busy 用 crowded；其余（含断网与读不懂的应答）用 in_fail。401 时清空密码框，别的失败三项都留着。
-      空壳照 home-desktop 与 home-phone：标记、页名、用户名、角色（agent 用 agent，supervisor 用 lead）、语言与主题按钮、一句对话列表还没做好；画板上的改密码与退出两个按钮由 104 加，本任务不放。
+      登录页三项：公司代号（后端的 tenant）、用户名、密码。代号与用户名提交前去掉首尾空白，密码原样；有一项空着（代号与用户名按去了空白之后算）不发请求，在那一项下面说 empty；长度上限照接口（64、64、256），提交前核对，按码点数，代号与用户名按去了空白之后的算；超过的不发请求，说法与 401 同一句，密码框也照 401 清空，不用 maxlength 截断；有空着的项时只说空着，不再核对长度。登录成功后把代号记在 localStorage，下次预填；浏览器不让存也照样能用。登录成功的应答与读会话的字段相同，直接用它进空壳，不再读一次。失败的说法（COPY.md 的键）：401 用 wrong，不猜是哪一项错；429 用 locked；503 login_busy 用 crowded；其余（含断网与读不懂的应答）用 in_fail。401 时清空密码框，别的失败三项都留着。
+      空壳照 home-desktop 与 home-phone：标记、页名、用户名、角色（agent 用 agent，supervisor 用 lead）、语言与主题按钮、一句对话列表还没做好；用户名最长 32 个字符，放不下时用省略号截短；画板上的改密码与退出两个按钮由 104 加，本任务不放。
       提交按钮在请求途中禁用，按回车与连点都只发一次。输入框都有看得见的 label，密码框是 password 类型；autocomplete 为 organization、username、current-password；出错的话放在 role 为 alert 的元素里。
-      主题：第一次打开一律白色，不看设备的深浅色设置；右上角按钮切换，选择记在 localStorage（键名自己起，不与别的页面共用），浏览器不让存时当次照样能切。整个页面跟着所选主题走，包括滚动条、浏览器自带控件和页面拉过头时露出的底色；index.css 在设备为深色时会换掉一批变量与 h1、h2 的颜色，工作台不能受它影响。颜色都定义在 Workbench.css，只在打开工作台时生效，不改别的页面。
+      主题：第一次打开一律白色，不看设备的深浅色设置；右上角按钮切换，选择记在 localStorage（键名自己起，不与别的页面共用），浏览器不让存时当次照样能切。整个页面跟着所选主题走，包括滚动条、浏览器自带控件和页面拉过头时露出的底色；index.css 在设备为深色时会换掉一批变量与 h1、h2 的颜色，工作台不能受它影响。颜色变量都定义在 Workbench.css，只挂在工作台自己加的 data-wb-theme 属性上，不挂在没有条件的 :root 上，不改别的页面；公司标记的四个渐变色不随主题变，留在标记的 SVG 里。
       语言：英文与中文两种，默认英文，右上角切换，选择记在 localStorage（键名另起，不与后台共用），html 的 lang 跟着换；切换语言或主题时已显示的提示跟着换，不清掉填好的内容。全部文案放在 frontend/src/i18n/workbench.ts，键与 COPY.md 的表相同，一次写全（含 104 要用的）。375 像素宽的手机上不横向滚动，也不用 overflow-x 为 hidden 去遮整页；装饰的 SVG 可以在自己的容器里裁掉。
       页面测试加在 frontend/tests/workbench.spec.ts。假后端 fixtures.ts 现在对每个接口都要导演台口令，要加上：/api/workbench/ 下的接口不看导演台口令，收到了反而算失败；登录的 Content-Type 不是 application/json 就回 415 unsupported_media_type；能拖住应答，能断网，能回不是 JSON 的正文。现有各测试的行为与严格程度不变。测试可以用 node 的 fs 读仓库里的 docs/design/workbench/。
       明确不碰：后端、nginx、开发服务器配置、依赖与锁文件、index.html、index.css、网站图标、现有各页面的内容与样式、api.ts、docs/、改密码与退出、对话列表等后一半的内容、浏览器验收的脚本与契约、生产实例的前端（W-17 的生产部分）。
@@ -2863,10 +2863,10 @@ tasks:
       - CHAT-TASK-045
     acceptance_criteria:
       - 打开页面的几种情形各有页面测试：没登录、已登录、404、连不上（503、断网、200 而不是 JSON）；后一种点重试后能进去；读会话途中看不到登录框
-      - 登录：媒体类型是 application/json，请求正文恰好是三项且代号与用户名去了首尾空白、密码原样；成功后重新打开页面时代号已预填；空着一项、超过长度都不发请求；401、429、两种 503 各说各的，401 清空密码、其余保留；请求途中连点只发一次；有页面测试
-      - 主题：设备设为深色时第一次打开仍是白色，切换成黑色后重新打开还是黑色，切换不清掉填好的内容；Workbench.css 里两套主题的变量名与取值和 docs/design/workbench/colors.css 逐项相同，由测试读两个文件比对；页面底色与 h1 的颜色等于所选主题的取值，与设备设置无关；有页面测试
+      - 登录：媒体类型是 application/json，请求正文恰好是三项且代号与用户名去了首尾空白、密码原样；成功后重新打开页面时代号已预填；空着一项、超过长度都不发请求；401、429、两种 503 各说各的，401 清空密码、其余保留；wrong 与 crowded 的底色各等于 --wb-err-bg 与 --wb-warn-bg；按回车恰好发一次，请求途中连点与再按回车不再发；有页面测试
+      - 主题：设备设为深色时第一次打开仍是白色，切换成黑色后重新打开还是黑色，切换不清掉填好的内容；Workbench.css 里两套主题的变量名与取值和 docs/design/workbench/colors.css 逐项相同，由测试读两个文件比对；页面底色与 h1 的颜色等于所选主题的取值，与设备设置无关；设备设为深色时打开 /admin，html 的 color-scheme 与底色仍是 index.css 的深色那一套；有页面测试
       - 文案：i18n/workbench.ts 的英文、中文与 docs/design/workbench/COPY.md 的表逐键逐字相同，由测试比对；中英两种都打开过，切换后已显示的提示跟着换、填好的内容还在
-      - 两个标记、电路线与示例对话照画板画出，对读屏隐藏；系统设了减少动态效果时动画都停；1280 像素宽时登录页是左右两栏，375 像素宽时是单栏，登录页、空壳与三种整页状态下文档与页面根容器的 scrollWidth 都不超过各自的 clientWidth；有页面测试
+      - 两个标记、电路线与示例对话照画板画出，对读屏隐藏；平时电路线的光在动，系统设了减少动态效果时动画都停；登录页 1000 像素宽时是左右两栏，999 像素宽时是单栏；375 像素宽时登录页、空壳（用户名 32 个字符、角色是主管、英文界面）与三种整页状态下，文档与页面根容器的 scrollWidth 都不超过各自的 clientWidth；有页面测试
       - 测试走完登录之后，localStorage、sessionStorage 与地址栏里没有密码与防跨站令牌；除那两个接口外没有别的后端请求，没有带导演台口令，也没有向别的网站要东西；有页面测试
       - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、后端、nginx 与 docs/；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
       - 构建与页面测试由 PR 的必需 CI 检查 frontend 执行并通过，现有的页面测试一条不少、照样通过
@@ -2891,12 +2891,12 @@ tasks:
     title: 工作台前端：改密码页与退出
     purpose: >-
       接着 CHAT-TASK-092，按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.5 的 D-3、D-5、第 4.1、4.2 节与第 8 节，做 W-18 的前一半的后半：改密码页（含临时密码登录后必须先改）与退出。对话列表、详情、回复、交还另行登记。本任务不带浏览器验收，由页面测试把关。
-      外观照 Kelvin 2026-12-18 确认的视觉稿 docs/design/workbench/，规则以那里的 README.md 为准，颜色用 092 已写好的变量，文案用 092 已写进 frontend/src/i18n/workbench.ts 的键，不另写、不改字。照这几张画板做：first-password-desktop、first-password-phone、password-desktop、password-phone、home-desktop、home-phone、state-password-rules、state-password-wrong、state-password-unsure、state-password-changed、state-signed-out、state-sign-out-failed。外框、标记、主题与语言按钮用 092 的组件。
+      外观照 Kelvin 2026-12-18 确认的视觉稿 docs/design/workbench/，规则以那里的 README.md 为准，颜色用 092 已写好的变量，文案用 092 已写进 frontend/src/i18n/workbench.ts 的键，不另写、不改字，类名以 wb- 开头，提交用 form。照这几张画板做：first-password-desktop、first-password-phone、password-desktop、password-phone、home-desktop、home-phone、state-password-rules、state-password-wrong、state-password-unsure、state-password-changed、state-signed-out、state-sign-out-failed。外框、标记、主题与语言按钮用 092 的组件。
       接口都已上线（CHAT-TASK-045），字段、状态码与错误代号以 backend/app/routers/workbench.py 为准。在 092 的两个之外再用两个：DELETE /api/workbench/session 与 POST /api/workbench/password；不调别的工作台接口。改密码带 Content-Type: application/json；改密码与退出带 X-CSRF-Token，值取最近一次登录或读会话的应答；应答 204 没有正文。防跨站令牌只放内存；密码不进 localStorage、sessionStorage、地址栏与控制台，任何请求都不自动重发。
-      读会话与登录的应答里 must_change_password 为真时，进强制改密码页，不进空壳；为假进空壳。下面说的「按打开页面时的规则」都指重新读会话之后照 092 的几种情形加上这一条。强制改密码页照 first-password 两张画板：第一项叫临时密码（temp），多一句为什么要改，能做的只有改密码与退出，没有取消。自己改密码页从空壳的按钮进，可以取消回空壳。
-      改密码页三项：当前密码（或临时密码）、新密码、再输一次新密码。提交前先在页面上核对，不合的不发请求，在对应那一项下面说明是哪一条（COPY.md 的键）：有一项空着用 empty；当前密码超过 256 个字符用 bad；新密码 12 到 128 个字符（按码点数，与后端的数法一致，不按 JavaScript 的 length），短了用 short、长了用 long；转小写后等于用户名的小写用 same_user；等于当前密码用 same_old（后端不拦这一条，但临时密码原样再设一次就等于没改）；两次不一致用 differ。密码都不去空白，三个密码框不设长度上限截断，免得悄悄改掉粘贴进来的密码。
+      读会话与登录的应答里 must_change_password 为真时，进强制改密码页，不进空壳；为假进空壳。下面说的「按打开页面时的规则」都指重新读会话之后照 092 的几种情形加上这一条；要带过去显示的说明，如果这次读会话连不上，就留到点重试成功之后再显示。强制改密码页照 first-password 两张画板：第一项叫临时密码（temp），多一句为什么要改，能做的只有改密码与退出，没有取消。自己改密码页从空壳的按钮进，可以取消回空壳。
+      改密码页三项：当前密码（或临时密码）、新密码、再输一次新密码。提交前先在页面上核对，不合的不发请求，在对应那一项下面说明是哪一条（COPY.md 的键），同一项违反几条时只说下面先列的那一条：有一项空着用 empty；当前密码超过 256 个字符用 bad；新密码 12 到 128 个字符（按码点数，与后端的数法一致，不按 JavaScript 的 length），短了用 short、长了用 long；转小写后等于用户名的小写用 same_user；等于当前密码用 same_old（后端不拦这一条，但临时密码原样再设一次就等于没改）；两次不一致用 differ，写在第三项下面，可以与前两项的同时出现。密码都不去空白，三个密码框不设长度上限截断，免得悄悄改掉粘贴进来的密码。
       204 之后重新读一次会话，按打开页面时的规则决定去哪一页，并带上 changed。失败的说法：403 bad_current_password 用 bad，清空当前密码框；422 weak_password 在新密码下面重说 rule；401 回登录页并用 expired；403 csrf_failed 用 other_tab（多半是在别的标签页换了账号），三个框清空，重新读会话，按打开页面时的规则决定去哪一页，说明带过去显示，不替人再提交；断网、5xx 与读不懂的应答，后端可能已经改成了，不能说没改成，用 unsure，填的都留着；其余（415、422 invalid_request 等）用 not_saved，填的都留着。
-      空壳加上改密码与退出两个按钮，桌面用 ch_h 与 out，手机上改密码的按钮用 ch_short。退出：204 与 401 都回登录页；403 csrf_failed 重新读会话，按打开页面时的规则决定去哪一页，并用 out_tab；其它失败（含断网）用 not_out、留在原页，不能让人以为已经退出；强制改密码页上的退出也照此。回到登录页时内存里的令牌与各密码框都清掉。
+      空壳加上改密码与退出两个按钮，桌面用 ch_h 与 out，手机上改密码的按钮用 ch_short；用户名放不下时用省略号截短，按钮不缩、不换行。退出：204 与 401 都回登录页；403 csrf_failed 重新读会话，按打开页面时的规则决定去哪一页，并用 out_tab；其它失败（含断网）用 not_out、留在原页，不能让人以为已经退出；强制改密码页上的退出也照此。回到登录页时内存里的令牌与各密码框都清掉。
       每个提交按钮在请求途中禁用，按回车与连点都只发一次。输入框都有看得见的 label，密码框是 password 类型，autocomplete 为 current-password 与两个 new-password；出错的话放在 role 为 alert 的元素里。切换语言或主题时已显示的提示跟着换，不清掉填好的内容。375 像素宽的手机上不横向滚动。
       页面测试加在 frontend/tests/workbench.spec.ts。假后端 fixtures.ts 再加上：工作台除登录外改数据的请求，防跨站头不等于测试给的值就回 403 csrf_failed；改密码的 Content-Type 不是 application/json 就回 415 unsupported_media_type；能回没有正文的 204。现有各测试的行为与严格程度不变；092 的测试里空壳没有这两个按钮的断言（如果有）照本任务改。
       明确不碰：后端、nginx、开发服务器配置、依赖与锁文件、i18n/workbench.ts 的文案、登录页的行为、现有各页面的内容与样式、api.ts、docs/、对话列表等后一半的内容、浏览器验收的脚本与契约、生产实例的前端（W-17 的生产部分）。
@@ -2906,10 +2906,10 @@ tasks:
     acceptance_criteria:
       - 临时密码：登录后与重新打开页面都进强制改密码页，那里没有取消，也看不到空壳；改好之后进空壳；有页面测试
       - 改密码：页面自己核对的每一条各有测试且都没有发出请求；按码点数：11 个表情符号与 129 个不发请求，12 个与 128 个发出请求；204 后重新读会话、进空壳并说明已改；有页面测试
-      - 改密码的失败各有页面测试：当前密码错、规则不合、登录失效、防跨站头不符、断网与 503 时说不确定、415 时说没改成；各自清空或保留输入框照任务所写
+      - 改密码的失败各有页面测试：当前密码错、规则不合、登录失效、防跨站头不符、断网与 503 时说不确定、415 时说没改成；各自清空或保留输入框照任务所写；expired 与 unsure 的底色等于 --wb-warn-bg，changed 的等于 --wb-ok-bg
       - 退出：204 与 401 回登录页，503 与断网留在原页并说明没能确认退出，防跨站头不符重新读会话并说明没有退出；空壳与强制改密码页上都能退出；有页面测试
-      - 改密码与退出都带了正确的防跨站头，改密码的媒体类型是 application/json；请求途中连点只发一次；有页面测试
-      - 测试走完登录、改密码、退出之后，localStorage、sessionStorage 与地址栏里没有密码与防跨站令牌；除那四个接口外没有别的后端请求，也没有带导演台口令；切换语言与主题后提示跟着换、填好的内容还在；375 像素宽时两种改密码页与空壳的文档与页面根容器的 scrollWidth 都不超过各自的 clientWidth；有页面测试
+      - 改密码与退出都带了正确的防跨站头，改密码的媒体类型是 application/json；改密码按回车恰好发一次，请求途中连点与再按回车不再发，退出连点只发一次；有页面测试
+      - 测试走完登录、改密码、退出之后，localStorage、sessionStorage 与地址栏里没有密码与防跨站令牌；除那四个接口外没有别的后端请求，也没有带导演台口令；切换语言与主题后提示跟着换、填好的内容还在；375 像素宽时两种改密码页与空壳（用户名 32 个字符、角色是主管、英文界面）的文档与页面根容器的 scrollWidth 都不超过各自的 clientWidth；有页面测试
       - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、后端、nginx 与 docs/；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
       - 构建与页面测试由 PR 的必需 CI 检查 frontend 执行并通过，现有的页面测试一条不少、照样通过
     allowed_change_paths:
