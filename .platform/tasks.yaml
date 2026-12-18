@@ -2749,7 +2749,7 @@ tasks:
       怎么删：每样先用普通读按编号从小到大取一批，最多 500 行，一批一个短事务、按编号删，删的语句里再带一次同样的条件，都经 operations.transaction 做，遇到死锁整个重来；每样一天最多 20 批，剩下的第二天继续并在日志里说。对话行一段一个事务，经 operations.transaction 做，锁的次序照 CHAT-TASK-049（租户设置行，租户行共享，对话行排他；没有设置行的租户 operations.lock 什么都不锁，这时只锁后两样），锁住后重新核对条件，先删指着它的 assignment_event、workbench_notice、agent_outbound，再删这一行；这几句要走对话编号的索引，小表上优化器可能改成全表扫、把每一行都锁住，照 bulk.py 的 _LOCK_ON_CHANNEL 那段说明处理（DELETE 用不了 FORCE INDEX 时，先按索引取出编号再按主键删）；一天最多 2000 段。整次最多花 30 秒（用单调时钟量，每批、每段之前看一次），到了就停，剩下的第二天继续；这期间后台的各计时晚做，到期时刻都在行上、不会漏，有意接受。一样或一段出错只记一行日志，别的照做。
       做完记一行日志：各样删了几行、哪样没删完、哪样出错；只有数目、编号与错误类型，没有顾客标识。
       绝不删：chat_messages 等对话记录、config_change、账号、组、类别、设置、模板。
-      明确不碰：共存号的同步文件清理、手工执行的 Demo 清理、现有各计时、数据库结构与迁移、模型、配置项、部署配置。
+      明确不碰：推过 CRM 的对话行先不删这一处例外（D-22，由 CHAT-TASK-101 加，这时还没有那一列）、共存号的同步文件清理、手工执行的 Demo 清理、现有各计时、数据库结构与迁移、模型、配置项、部署配置。
     status: ready
     depends_on:
       - CHAT-TASK-050
@@ -3089,8 +3089,8 @@ tasks:
       范围：现在只推实际接手方式是 crm_inbox 的渠道上的一轮，改成 crm_linked 为真，或接手方式是 crm_inbox。没有当前渠道的、渠道没有说接手方式的照旧推。backend/app/tenancy/resolve.py 的 ResolvedChannel 在末尾加 crm_linked，默认 False，读渠道的语句带上它；它与别的字段一样最多旧几秒（CACHE_SECONDS），切换的那一刻两种说法都推，没有空档。
       对话编号：每个事件（delivery_status 除外）在顶层加 conversation_ref，是对话行 customer_conversation 的编号写成的字符串。delivery_status 不带、也不为它读库：CRM 忽略它，它说的是一条早已推过的消息。没有当前渠道时没有对话行，不带这个键。
       哪一行：调用处知道顾客记录的 key_id 的，把它交给 enqueue（顾客来信、接手状态变化、按顾客记录发出的消息）；不知道的（CRM 发起的 agent_reply、没有顾客记录的发出消息），按号码、再按 BSUID 找这个渠道上已有的行；都没有行的，照 crm_send.py 的 _record_for 那样先号码后 BSUID 找顾客记录，有记录就用它的 key_id，免得随后开接手时另建一行；也没有记录（或读不出）才用号码（没有号码用 BSUID）的归档编号。归档编号用 user_store.identity 算；号码算不出来（它抛 ValueError）而有 BSUID 的只用 BSUID，两个都算不出来的当作没有对话行，事件照样入队、不带编号，记一行警告。交来 key_id 的就按它，不另找：顾客先以 BSUID 归档、后来带着号码来，来信本来就归到号码那一份新记录，这里跟着它，不改归档的规则。
-      行要在：crm_inbox 的渠道上，对话行现在到有人接手时才有。推过的对话必须有行，否则没有编号，也没处记 crm_pushed，以后删消息时就通知不到 CRM；所以没有的就建一行，状态是 AI 在回答，别的照 store 现有的建行语句。已有的行只在 crm_pushed 为假时把它改成真，不动 updated_at 与别的任何列（工作台靠 updated_at 看变化）。只有一处例外：接手方式不是工作台的渠道（它的对话不在工作台里显示），行的 updated_at 早于一天以前的，推的时候把它推到现在，一天最多写一次。别的代码在这种渠道上不动它，而每日清理按它判断有没有动静，不推的话，一直在来往的对话也会在满保留期时被删，再来就换了编号。读到之后、改之前行被每日清理删掉的（更新匹配不到行），当作没有行，重新建一行再取编号：事件里的编号必须指着一行在的、已标成推过的。这些写在 backend/app/conversations/store.py 的一个新函数里，说明里「别的渠道上不留行」的那句随之改。已经为真的只多一次普通读。
-      次序：先写库、再入队，标记因此不会漏。写库失败：记一行 error 日志，只有错误类型，事件照样入队、不带编号；推送不能因此停，也不能让回答顾客的那条路出错或停住。开关关着、不在范围里的，什么都不读不写。
+      行要在：crm_inbox 的渠道上，对话行现在到有人接手时才有。推过的对话必须有行，否则没有编号，也没处记 crm_pushed，以后删消息时就通知不到 CRM；所以没有的就建一行，状态是 AI 在回答，别的照 store 现有的建行语句。已有的行只在 crm_pushed 为假时把它改成真，不动 updated_at 与别的任何列（工作台靠 updated_at 看变化）。读到之后、改之前行被每日清理删掉的（更新匹配不到行），当作没有行，重新建一行再取编号：事件里的编号必须指着一行在的、已标成推过的。这些写在 backend/app/conversations/store.py 的一个新函数里，说明里「别的渠道上不留行」的那句随之改。已经为真的只多一次普通读。
+      次序：先写库、再入队，标记因此不会漏；正在 Redis 出错后的 30 秒丢弃期里、反正要丢的事件，不读写库。写库失败：记一行 error 日志，只有错误类型，事件照样入队、不带编号；推送不能因此停，也不能让回答顾客的那条路出错或停住。开关关着、不在范围里的，什么都不读不写。
       测试替身（backend/tests/conftest.py 的 FakeConversationStore）给这个新函数默认答「没有编号」，这样现有的单元测试除了 enqueue 多出的参数都不用改。
       事件原有的字段、签名、队列、重试与死信都不变；crm_events.py 与 resolve.py 说明里留给 L-T4 的那几句随之改。
       明确不碰：workbench_reply、phone_reply 与工作台操作的推送（CHAT-TASK-099）、负责人（CHAT-TASK-100）、messages_purged（CHAT-TASK-101）、CRM 的旧接口怎么选渠道、数据库结构与迁移、模型、配置项、部署配置。
@@ -3101,7 +3101,7 @@ tasks:
       - 四种渠道（关联的工作台、没关联的工作台、手机 App、CRM 收件箱）上各推一次，只有第一与第四种入队；没有当前渠道的照旧入队且不带编号；有测试
       - 顾客来信、机器人回复、导演台回复、接手开始与结束、CRM 的回复，事件里的 conversation_ref 都等于那段对话的行编号；delivery_status 没有这个键，也没有读库；有 integration 测试
       - 没有交来 key_id 时，顾客只有 BSUID 那一行而事件带着号码与 BSUID 的，编号是已有的那一行，没有多建；没有行而有一份按 BSUID 归档的顾客记录的，CRM 回复的事件与随后接手的事件编号相同；没有行的建一行，状态是 AI 在回答；读到之后行被删掉的，编号指着重新建的、标成推过的那一行；有 integration 测试
-      - 推过之后 crm_pushed 为真，updated_at 与其余各列不变；第二次推不再写库；接手方式是 CRM 收件箱而 updated_at 早于一天以前的推到现在，接手方式是工作台的不推；不在范围的渠道与开关关着时，对话表不读不写；有 integration 测试
+      - 推过之后 crm_pushed 为真，updated_at 与其余各列不变；第二次推不再写库；不在范围的渠道与开关关着时，对话表不读不写；有 integration 测试
       - 数据库出错、号码与 BSUID 都算不出归档编号时，事件照样入队、没有编号，日志里没有顾客标识，回答顾客的那条路照常；Redis 出错时的行为与现在一样；有测试
       - 除了多出的 conversation_ref，现有各种事件的内容与先后不变，现有测试只为这个键与渠道的新字段改；工作台的列表与变化在演示渠道推送前后没有多出东西；有测试
       - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
@@ -3234,16 +3234,18 @@ tasks:
     creates_branch: true
     creates_pull_request: true
   - id: CHAT-TASK-101
-    title: 删消息时通知 CRM 的事件：入不了队就报错，被拒收就一直重试
+    title: 删消息时通知 CRM 的事件，以及推过 CRM 的对话行不按期删
     purpose: >-
       按已批准设计 docs/product/DESIGN_CRM_LINK.md 0.3 的 L-11、第 6.5 节与第 14 节的 messages_purged，在 backend/app/services/crm_events.py 加一个专用的入队函数，并改这种事件被 CRM 拒收时的处理。本仓库现在没有任何删 chat_messages 的任务，所以这条只备好给它们调用的函数，不删任何消息。
       入队函数收：对话行的编号、它的渠道编号、customer_ref、crm_pushed、before（容器本地时间，或空表示全删）、reason（retention、erasure、tenant_closed 三者之一）。crm_pushed 为假的什么都不做，回「不用通知」；为真的必须入队，入了队才返回，调用方先调它、成功了再删。只看这个标记，不看渠道现在是否关联、接手方式是什么、有没有当前渠道。
       事件：type 是 messages_purged，event_id 与 occurred_at 照别的事件；conversation_ref 是编号写成的字符串；before 这个键一定在，是 UTC、向下取整到秒、以 Z 结尾的 ISO 字符串，或 null；reason；visitor 里号码与 BSUID 有哪个带哪个，取顾客记录，没有记录就从 customer_ref 来，没有 profile_name 也行。顾客记录按渠道归档，而删消息的任务不在任何一轮里，所以函数自己用 resolve.channel_by_id 取渠道（停用的、租户关闭的也取得到），在它的一轮里（resolve.serving）读记录，读完就退出来。走同一条队列，排在已有的事件之后。
       抛错的情形，都抛同一种异常，信息里没有顾客标识：推送开关关着或配置不全、渠道读不出或找不到、Redis 写不进、顾客记录的存取正在跳过 Redis（读之前与读之后都要查：读失败时它不抛错，会当成没有记录，标识就不全，CRM 那边没有编号的旧副本对不上）、参数不对。它不看也不设 enqueue 的那段「30 秒内直接丢」，每次都真的试。
       拒收：这种事件收到 422 时不进死信、不移出队列，当作要重试，照现有的退避与告警记 error 日志，说清是删除事件被拒收、它后面的都停着；别的事件收到 422 照旧进死信。队头读不出类型的照旧当别的事件处理。堵住队列是设计有意的（L-11）。其余应答照旧。
-      明确不碰：删 chat_messages 的任务、CRM 那边、别的事件、每日清理（推过 CRM 的对话行到期时怎么办，设计第 15 节第 5 条还没定）、数据库结构与迁移、模型、配置项、部署配置。
+      每日清理让一步（设计第 15 节第 5 条，Kelvin 2026-12-18 定）：CHAT-TASK-088 会删过了保留期没动静的对话行，而 crm_pushed 与对话编号都在这一行上，行先没了，以后删消息时就通知不到 CRM。所以 backend/app/workbench/retention.py 取对话行、与锁住之后重新核对，两处都加一个条件：crm_pushed 为真的不删，也不算进当天的段数。这样的行留给将来删消息的任务；属于这些对话的、到期的分配记录、提醒与 agent_outbound 照旧清理。模块说明写清这一点。
+      明确不碰：删 chat_messages 的任务、CRM 那边、别的事件、每日清理的其余规则、数据库结构与迁移、模型、配置项、部署配置。
     status: ready
     depends_on:
+      - CHAT-TASK-088
       - CHAT-TASK-098
     acceptance_criteria:
       - 推过的对话入队一条，各键与说明一致；before 从本地时间换成 UTC 并去掉秒以下，给空时是 null 而键还在；三种 reason 放行，别的拒绝；有测试
@@ -3251,12 +3253,16 @@ tasks:
       - 顾客记录里号码与 BSUID 都有的都带上，只有一个的带一个，没有记录的从 customer_ref 来；有测试
       - 开关关着、没配密钥、渠道读不出、Redis 出错、顾客记录正在跳过 Redis、读记录的那一下才坏掉时都抛错且没有入队；刚有别的事件因 Redis 出错进入 30 秒丢弃期时照样真的去试；有测试
       - 队头是它而 CRM 回 422：不进死信、留在队头、按退避再试并告警，后面的事件没有先发；CRM 改回 200 后移出并继续；别的事件回 422 照旧进死信；有测试
+      - 每日清理：推过的对话行过了保留期不删，没推过的照删；取出之后、锁住之前才标成推过的不删；推过的对话到期的分配记录、提醒与 agent_outbound 照删；推过的行再多，也不挡住没推过的到期行被删；有 integration 测试
       - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
       - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration；报错与日志里没有顾客标识；测试的结果不随跑的时刻与时区变
     allowed_change_paths:
       - backend/app/services/crm_events.py
+      - backend/app/workbench/retention.py
       - backend/tests/test_crm_purge.py
       - backend/tests/test_crm_events.py
+      - backend/tests/test_workbench_retention.py
+      - backend/tests/test_workbench_retention_db.py
     allowed_commands:
       - lint.check
     creates_branch: true
