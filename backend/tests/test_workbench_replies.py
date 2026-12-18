@@ -159,6 +159,43 @@ def test_recording_refuses_what_it_cannot_keep_before_anything_is_begun(override
     assert BODY not in str(raised.value)
 
 
+def _prepare(connection, conversation):
+    return replies.Prepared(BODY)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"body": BODY, "prepare": _prepare},
+        {"body": None},
+        {"body": None, "prepare": None},
+        {"body": None, "prepare": "window_closed"},
+    ],
+)
+def test_recording_takes_the_text_or_a_function_preparing_it_and_not_both(overrides):
+    engine = _Engine()
+    with pytest.raises(ValueError) as raised:
+        _record(engine, **overrides)
+    assert engine.begun == 0
+    assert BODY not in str(raised.value)
+
+
+@pytest.mark.parametrize("answer", ["", None, 17, replies.Prepared(""), replies.Prepared("长" * 30_000)])
+def test_what_prepare_answers_is_checked_without_being_quoted(answer):
+    with pytest.raises(ValueError) as raised:
+        replies._prepared(answer)
+    assert "长" not in str(raised.value)
+
+
+def test_what_is_prepared_shows_neither_the_text_nor_what_sending_takes():
+    prepared = replies.Prepared(BODY, send=(CUSTOMER_REF, "Puan Aminah"))
+    recorded = replies.Recorded(2, status=replies.PENDING, outbound_id=4, send=prepared.send)
+    for text in (repr(prepared), repr(recorded)):
+        assert BODY not in text and CUSTOMER_REF not in text and "Aminah" not in text
+    assert replies._prepared(prepared) is prepared
+    assert replies._prepared("window_closed") == "window_closed"
+
+
 def test_a_text_too_long_is_refused_without_being_quoted():
     engine = _Engine()
     body = BODY * 2000
