@@ -2843,3 +2843,45 @@ tasks:
       - lint.check
     creates_branch: true
     creates_pull_request: true
+  - id: CHAT-TASK-092
+    title: 工作台前端：登录页与改密码页
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.5 的 D-3、D-5、第 4.1、4.2 节与第 8 节，以及已批准方案 docs/product/DESIGN_BROWSER_ACCEPTANCE.md 0.2 第 4 节第 2 步的第 4 行，做 W-18 的前一半：登录页、改密码页，和登录之后的一个空壳。对话列表、详情、回复、交还是后一半，另行登记。本任务不带浏览器验收，由页面测试把关。
+      页面放在现有前端工程里，地址是 /workbench（末尾带不带斜杠都行，main.tsx 已经去掉），照 main.tsx 现有的做法加一行，不加路由、不加任何依赖；登录、改密码、空壳是同一个地址下的三种状态，不各有地址。它不经过 App，不要也不读导演台口令，不发 X-Console-Token。nginx 与开发服务器都不用改，/api 已经整段转发。
+      接口都已上线（CHAT-TASK-045），字段、状态码与错误代号以 backend/app/routers/workbench.py 为准。只用这四个：GET、POST、DELETE /api/workbench/session 与 POST /api/workbench/password；不调别的工作台接口，尤其不调 presence。请求写在 frontend/src/workbenchApi.ts：改密码与退出带 X-CSRF-Token，值取最近一次登录或读会话的应答；应答 204 没有正文；错误带着状态码与 detail 抛出，可以用 api.ts 已有的 ApiError。会话在 cookie 里，页面碰不到；防跨站令牌只放内存；密码不进 localStorage、sessionStorage、地址栏与控制台，任何请求都不自动重发。
+      打开页面先读会话：200 且 must_change_password 为真，进强制改密码页；200 而为假，进空壳；401 not_authenticated，进登录页；404，说明这个实例没有开工作台，不给登录框（总开关关着时就是这样，Demo 现在如此）；其它状态、断网、应答不是 JSON，说明暂时连不上，给一个重试按钮，不当成没登录。读的过程中不闪登录框。
+      登录页三项：租户代号、用户名、密码。代号与用户名提交前去掉首尾空白，密码原样；有一项空着不发请求；长度上限照接口（64、64、256）。登录成功后把租户代号记在 localStorage，下次预填；浏览器不让存也照样能用。登录成功的应答与读会话的字段相同，直接用它决定进哪一页。失败的说法：401 一律是同一句，说代号、用户名或密码不对，并提一句临时密码 72 小时后失效、要找开通的人重设，不猜是哪一项错；429 说试错太多次、最长一小时后自动解除；503 login_busy 说登录的人太多、稍等再试；其余都说暂时登录不了、稍后再试。401 时清空密码框，别的失败三项都留着。
+      改密码页：当前密码、新密码、再输一次新密码。提交前先在页面上核对，不合的不发请求并说明是哪一条：新密码 12 到 128 个字符（按码点数，与后端的数法一致，不按 JavaScript 的 length）；转小写后不等于用户名的小写；不等于当前密码（后端不拦这一条，但临时密码原样再设一次就等于没改）；两次一致。密码都不去空白，三个密码框的输入长度不设上限截断，免得悄悄改掉粘贴进来的密码；当前密码空着或超过 256 个字符的也不发。204 之后重新读一次会话，按打开页面时的规则决定去哪一页，并说明密码已改、别处的登录都已退出。失败的说法：403 bad_current_password 说当前密码不对、连续错满 5 次会被退出登录，清空当前密码框；422 weak_password 重说一遍规则；401 回登录页并说明登录已失效；403 csrf_failed 说明登录状态变了（多半是在别的标签页换了账号），重新读会话，不替人再提交；其余说没改成、稍后再试，填的都留着。
+      强制改密码页（临时密码）只多一句为什么要改，能做的只有改密码与退出。空壳里显示用户名与角色（同事、主管），一句对话列表还没做好，改密码与退出两个按钮；从这里进的改密码页可以取消。
+      退出：204 与 401 都回登录页；403 csrf_failed 重新读会话并说明登录状态变了、没有退出；其它失败说明没有退出成功、留在原页，不能让人以为已经退出。回到登录页时内存里的令牌与各密码框都清掉。
+      每个提交按钮在请求途中禁用，按回车与连点都只发一次。输入框都有看得见的 label，密码框是 password 类型并带正确的 autocomplete（登录与当前密码 current-password，新密码两项 new-password，用户名 username）；出错的话放在 role 为 alert 的元素里。
+      语言照行业后台：英文与中文两种，默认英文，右上角切换，选择记在 localStorage（键名另起，不与后台共用），切换时已显示的错误跟着换，不清掉填好的内容。文字放在 frontend/src/i18n/workbench.ts。样式手写 CSS、用 index.css 已有的变量，类名带自己的前缀；375 像素宽的手机上不横向滚动。
+      页面测试加在 frontend/tests/workbench.spec.ts。假后端 fixtures.ts 现在对每个接口都要导演台口令、每次都回 JSON，要加上：/api/workbench/ 下的接口不看导演台口令，收到了反而算失败；除登录外改数据的请求，防跨站头不等于测试给的值就回 403 csrf_failed；能回没有正文的 204。现有各测试的行为与严格程度不变。
+      明确不碰：后端、nginx、开发服务器配置、依赖与锁文件、现有各页面的内容与样式、api.ts、对话列表等后一半的内容、浏览器验收的脚本与契约、生产实例的前端（W-17 的生产部分）。
+    status: ready
+    depends_on:
+      - CHAT-TASK-045
+    acceptance_criteria:
+      - 打开页面的五种情形各有页面测试：没登录、已登录、临时密码、404、连不上（503 与断网）；后一种点重试后能进去；读会话途中看不到登录框
+      - 登录：请求正文恰好是三项且代号与用户名去了首尾空白、密码原样；成功后重新打开页面时代号已预填；空着一项不发请求；401、429、两种 503 各说各的，401 清空密码、其余保留；有页面测试
+      - 改密码：页面自己核对的每一条各有测试且都没有发出请求，含 12 个表情符号算 12 个字符；204 后重新读会话并进空壳；四种失败（当前密码错、规则不合、登录失效、防跨站头不符）各有测试；强制改密码页上没有取消，也看不到空壳
+      - 退出：204 与 401 回登录页，503 留在原页并说明没有退出；改密码与退出都带了正确的防跨站头；请求途中连点只发一次；有页面测试
+      - 测试走完登录、改密码之后，localStorage、sessionStorage 与地址栏里没有密码与防跨站令牌；除那四个接口外没有别的后端请求，也没有带导演台口令；有页面测试
+      - 中英两种都打开过，切换后已显示的错误跟着换、填好的内容还在；375 像素宽时三种状态都不横向滚动；有页面测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、后端与 nginx；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 构建与页面测试由 PR 的必需 CI 检查 frontend 执行并通过，现有的页面测试一条不少、照样通过
+    allowed_change_paths:
+      - frontend/src/main.tsx
+      - frontend/src/workbenchApi.ts
+      - frontend/src/i18n/workbench.ts
+      - frontend/src/pages/Workbench.tsx
+      - frontend/src/pages/Workbench.css
+      - frontend/src/components/WorkbenchLogin.tsx
+      - frontend/src/components/WorkbenchPassword.tsx
+      - frontend/tests/workbench.spec.ts
+      - frontend/tests/fixtures.ts
+      - frontend/tests/data.ts
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
