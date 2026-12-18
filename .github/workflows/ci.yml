@@ -57,9 +57,9 @@ jobs:
   integration-tests:
     name: integration tests
     runs-on: ubuntu-latest
-    # Most of these tests build their database from empty, against a real
-    # MySQL. OpenClaw's Worker waits about 20 minutes for a PR's checks, so the
-    # suite runs in parallel; the limit here is only for a job that hangs.
+    # Every one of these tests starts from a fresh database, in a real MySQL.
+    # OpenClaw's Worker waits about 20 minutes for a PR's checks, so the suite
+    # runs in parallel; the limit here is only for a job that hangs.
     timeout-minutes: 35
     # A throwaway database of the same major version as the shared infra_mysql;
     # the account exists only on this CI machine.
