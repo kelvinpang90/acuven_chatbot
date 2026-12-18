@@ -697,9 +697,17 @@ def test_each_is_an_operation_once_done(client, fake, name):
 
 
 @pytest.mark.parametrize("name", ACTIONS)
-def test_an_action_done_is_finished_after_the_answer_off_the_event_loop(client, fake, name):
-    assert _send(client, name).status_code == 200
-    assert fake.names() == [CALLS[name], "touch", "finish"]
+def test_an_action_done_is_finished_after_the_answer_off_the_event_loop(app, fake, name):
+    async def noting_the_answer(scope, receive, send):
+        async def sent(message):
+            await send(message)
+            if message["type"] == "http.response.body" and not message.get("more_body"):
+                fake.calls.append(("answered", {}))
+
+        await app(scope, receive, sent)
+
+    assert _send(TestClient(noting_the_answer, base_url=BASE_URL), name).status_code == 200
+    assert fake.names() == [CALLS[name], "touch", "answered", "finish"]
     assert fake.args("finish")["action"] is fake.action
     assert not any(fake.on_loop)
 

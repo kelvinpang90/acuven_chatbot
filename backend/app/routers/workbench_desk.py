@@ -108,7 +108,7 @@ def invalid() -> Exception:
     return workbench.refusal(422, workbench.INVALID_REQUEST)
 
 
-def not_found() -> Exception:
+def _not_found() -> Exception:
     return workbench.refusal(404, NOT_FOUND)
 
 
@@ -128,7 +128,7 @@ async def changing(
 # -- what is given --------------------------------------------------------------------
 
 
-def positive(text: str) -> int | None:
+def _positive(text: str) -> int | None:
     """The positive integer `text` writes in ASCII digits, no larger than `MAX_ID`; else None."""
     if not text or len(text) > _ID_DIGITS or not (text.isascii() and text.isdigit()):
         return None
@@ -138,9 +138,9 @@ def positive(text: str) -> int | None:
 
 def path_id(text: str) -> int:
     """An id in the path; 404 not_found when it is none."""
-    value = positive(text)
+    value = _positive(text)
     if value is None:
-        raise not_found()
+        raise _not_found()
     return value
 
 
@@ -156,7 +156,7 @@ def _query_id(request: Request, name: str) -> int | None:
     text = _query(request, name)
     if text is None:
         return None
-    value = positive(text)
+    value = _positive(text)
     if value is None:
         raise invalid()
     return value
@@ -263,7 +263,7 @@ async def conversation(
     viewer = viewer_of(signed)
     found = await _run(views.conversation, viewer, found_id, now=workbench.local_now(), before=before)
     if found is None:
-        raise not_found()
+        raise _not_found()
     if not _background(request):
         await operation(viewer)
     return _answer(as_json(found))
@@ -276,7 +276,7 @@ async def templates(conversation_id: str, signed: SignedIn = Depends(workbench.p
     viewer = viewer_of(signed)
     found = await _run(views.templates, viewer, found_id, now=workbench.local_now())
     if found is None:
-        raise not_found()
+        raise _not_found()
     await operation(viewer)
     return _answer({"templates": as_json(found)})
 
@@ -303,7 +303,7 @@ async def read_notice(notice_id: str, signed: SignedIn = Depends(changing)) -> R
     viewer = viewer_of(signed)
     read_at = await _run(desk.mark_notice_read, viewer, found_id, now=workbench.local_now())
     if read_at is None:
-        raise not_found()
+        raise _not_found()
     await operation(viewer)
     return Response(status_code=204, headers=NO_STORE)
 
