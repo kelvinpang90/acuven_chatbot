@@ -47,6 +47,24 @@ written while this waited for the lock is kept. Refused or no answer: the
 reply's status only, its text kept, the conversation as it is -- the claim
 stays, and its timer runs on.
 
+What is sent may be checked first (CHAT-TASK-080, DESIGN_WORKBENCH.md 0.5
+section 8 「先看幂等键」): `record` is given either the text or `prepare`, a
+function of the transaction's connection and the conversation's row as
+locked that answers a reason to refuse or `Prepared`, the text and, for the
+caller, what sending takes (a template's name, language and parameters).
+It is called only when the reply is really to be sent -- a new key, or a
+`failed` one sent again -- after the key is looked up and the replier and the
+assignment checked (a replier who is not the holder is `not_holder`, as
+before), and before anything is claimed, begun or kept; once a time, again
+when a deadlock runs the whole transaction again. A key `sent`, `pending`,
+`unknown` or another colleague's is answered as before without calling it.
+Its refusal rolls the transaction back -- nothing claimed, no round begun, no
+`pending` left, a `failed` reply as it was -- and is given as it is, with who
+has the conversation now. A new reply is inserted with no text first, and
+the text written in the same transaction. What sending takes is handed back
+in the result as it came: never stored, never in the repr. app.workbench.
+outgoing has the two checks, a text's and a template's.
+
 No assignment record is written for a reply sent (CHAT-TASK-048): 5.9 has no
 kind for it, who replied is in `chat_messages` and here, and 6.3's "every
 row writes one" does not hold for it, as docs/TODO.md says.
@@ -84,8 +102,9 @@ the conversation's row before and after, for the caller to push the change.
 
 Neither the message's text nor the customer's number is in an error, a log
 line or a result's repr; a database error is raised as `ReplyUnavailable`,
-whose message names its type and MySQL's number only. Sending, the 24-hour
-window, the bot's history and marking `unknown` after 60 seconds are not here.
+whose message names its type and MySQL's number only. Sending, the bot's
+history and marking `unknown` after 60 seconds are not here; the 24-hour
+window and the templates are app.workbench.outgoing's, called by `prepare`.
 The caller gives the moment; no clock is read here. Moments are naive
 datetimes in the container's local time, cut to the millisecond.
 """
@@ -170,6 +189,8 @@ _LOCK_KEY = sa.text(
 )
 _BODY = sa.text("SELECT body FROM agent_outbound WHERE id = :id")
 _ROUND = sa.text("UPDATE agent_outbound SET round_no = :round_no WHERE id = :id")
+# A reply inserted before its text was known: the text, and the round, written in.
+_FILL = sa.text("UPDATE agent_outbound SET body = :body, round_no = :round_no WHERE id = :id")
 _AGAIN = sa.text(
     "UPDATE agent_outbound SET status = 'pending', body = :body, round_no = :round_no, created_at = :created_at,"
     " sent_at = NULL WHERE id = :id"
@@ -231,8 +252,8 @@ def _key(key: object) -> str:
     return key
 
 
-def _body(body: object) -> str:
-    """The text, unchanged. The messages never quote it."""
+def check_body(body: object) -> str:
+    """The text, unchanged; ValueError when it is not one a reply can keep. The messages never quote it."""
     if not isinstance(body, str) or not body.strip():
         raise ValueError("the reply's text must be text, and not empty")
     if len(body.encode("utf-8")) > BODY_BYTES:
@@ -319,7 +340,8 @@ class Recorded:
     (None when it is not the tenant's; left out of the repr, it holds the
     customer's number). `freed_account_id`: whose lapsed round the claim
     ended; `openings`: what filling the queue then did, None when it was not
-    tried or failed.
+    tried or failed. `send`: `Prepared.send` as `prepare` gave it, when this
+    reply is to be sent now; left out of the repr.
     """
 
     conversation_id: int
@@ -335,6 +357,7 @@ class Recorded:
     after: dict[str, Any] | None = field(default=None, repr=False)
     freed_account_id: int | None = None
     openings: tuple | None = None
+    send: Any = field(default=None, repr=False)
 
     @property
     def done(self) -> bool:
@@ -347,6 +370,33 @@ class Recorded:
     @property
     def already_sent(self) -> bool:
         return self.refused is None and self.status == SENT
+
+
+@dataclass(frozen=True)
+class Prepared:
+    """What `prepare` says is to be sent: the text kept, and what sending it takes, for the caller.
+
+    Neither is in the repr: the text is the customer's to read, and `send` may hold a template's parameters.
+    """
+
+    body: str = field(repr=False)
+    send: Any = field(default=None, repr=False)
+
+
+# `prepare`: the transaction's connection and the conversation's row as locked; a reason, or what is to be sent.
+Prepare = Callable[[Connection, Mapping[str, Any]], "Prepared | str"]
+
+
+def _prepared(answer: object) -> Prepared | str:
+    """`prepare`'s answer, checked: a reason as it is, or a Prepared whose text a reply can keep."""
+    if isinstance(answer, str):
+        if not answer:
+            raise ValueError("a reason to refuse must say something")
+        return answer
+    if not isinstance(answer, Prepared):
+        raise ValueError("prepare must answer a reason or a Prepared")
+    check_body(answer.body)
+    return answer
 
 
 def _insert_or_find(
@@ -370,13 +420,24 @@ def record(
     conversation_id: int,
     account_id: int,
     idempotency_key: str,
-    body: str,
+    body: str | None = None,
+    prepare: Prepare | None = None,
     now: datetime,
 ) -> Recorded:
-    """Keep the colleague's reply to send, claiming the conversation on the way (6.3 回复（第一步）)."""
+    """Keep the colleague's reply to send, claiming the conversation on the way (6.3 回复（第一步）).
+
+    Given `body`, that text is kept. Given `prepare` instead, it is called
+    when the reply is really to be sent, as the module says, and its text
+    kept; its reason, refused with, is in `refused` as it is.
+    """
     now = _moment(now)
     key = _key(idempotency_key)
-    body = _body(body)
+    if (body is None) == (prepare is None):
+        raise ValueError("give the reply's text or a function preparing it, not both and not neither")
+    if prepare is not None and not callable(prepare):
+        raise ValueError("prepare must be a function of the connection and the conversation's row")
+    if body is not None:
+        body = check_body(body)
 
     def work(connection: Connection) -> Recorded:
         place = connection.execute(_PLACE, {"id": conversation_id}).first()
@@ -459,53 +520,72 @@ def record(
         if _expired(actor, now):
             return refuse(ACTOR_EXPIRED)
 
-        claimed = False
+        # Judged first, written only once what is sent is known.
+        claim = started = None
         row = operations.rules_row(before)
         if held.assigning and not operations.unassigned_round(row, now):
             holder = None if rounds.lapsed(row, now) else row.assignee_id
             if holder is None:
                 settings = operations.rules_settings(held.settings)
-                outcome = rounds.claim(row, now, operations.rules_account(actor), settings, by_reply=True)
-                if outcome.refused is not None:
-                    return refuse(outcome.refused)
-                operations.write(
-                    connection, tenant_id=tenant_id, conversation_id=conversation_id, outcome=outcome, now=now
-                )
-                claimed = True
+                claim = rounds.claim(row, now, operations.rules_account(actor), settings, by_reply=True)
+                if claim.refused is not None:
+                    return refuse(claim.refused)
             elif holder != account_id and actor["role"] != rounds.SUPERVISOR:
                 return refuse(NOT_HOLDER)
         else:
             # Not assigned (section 8, D-23): a round begun when none is going on, one going on left.
             top = operations.handover_row(before)
             if not handover_rules.in_progress(top, now):
-                started = handover_rules.act(
-                    top, now, rounds.VIA_WORKBENCH, app_settings.handover_idle_seconds
+                started = handover_rules.act(top, now, rounds.VIA_WORKBENCH, app_settings.handover_idle_seconds)
+
+        text, send = body, None
+        if prepare is not None:
+            prepared = _prepared(prepare(connection, before))
+            if isinstance(prepared, str):
+                # The whole transaction rolled back: the reply inserted, or nothing at all.
+                raise _Undone(
+                    Recorded(
+                        conversation_id,
+                        refused=prepared,
+                        assignee_id=before["assignee_id"],
+                        assigned_at=before["assigned_at"],
+                        before=before,
+                        after=before,
+                    )
                 )
-                connection.execute(
-                    _START,
-                    {
-                        "id": conversation_id,
-                        "now": now,
-                        "state": started.state,
-                        "via": started.via,
-                        "since": started.since,
-                        "last_human_at": started.last_human_at,
-                        "expires_at": started.expires_at,
-                        "hold": started.hold,
-                        "round_no": started.round_no,
-                    },
-                )
+            text, send = prepared.body, prepared.send
+
+        claimed = claim is not None
+        if claimed:
+            operations.write(connection, tenant_id=tenant_id, conversation_id=conversation_id, outcome=claim, now=now)
+        if started is not None:
+            connection.execute(
+                _START,
+                {
+                    "id": conversation_id,
+                    "now": now,
+                    "state": started.state,
+                    "via": started.via,
+                    "since": started.since,
+                    "last_human_at": started.last_human_at,
+                    "expires_at": started.expires_at,
+                    "hold": started.hold,
+                    "round_no": started.round_no,
+                },
+            )
 
         after = _conversation(connection, conversation_id)
         if existing is None:
             created_at = now
-            if after["round_no"] != before["round_no"]:
+            if body is None:
+                connection.execute(_FILL, {"id": outbound_id, "body": text, "round_no": after["round_no"]})
+            elif after["round_no"] != before["round_no"]:
                 connection.execute(_ROUND, {"id": outbound_id, "round_no": after["round_no"]})
         else:
             outbound_id = existing["id"]
             created_at = resent_at(existing["created_at"], now)
             connection.execute(
-                _AGAIN, {"id": outbound_id, "body": body, "round_no": after["round_no"], "created_at": created_at}
+                _AGAIN, {"id": outbound_id, "body": text, "round_no": after["round_no"], "created_at": created_at}
             )
         return Recorded(
             conversation_id,
@@ -519,6 +599,7 @@ def record(
             before=before,
             after=after,
             freed_account_id=operations.freed(before, after),
+            send=send,
         )
 
     result = _run(engine, "record the reply", work)

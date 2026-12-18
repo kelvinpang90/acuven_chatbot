@@ -25,7 +25,7 @@ import sqlalchemy as sa
 from app.config import settings
 from app.tenancy import db as tenancy_db
 from app.tenancy import service as tenancy_service
-from app.workbench import assignment, operations, replies
+from app.workbench import assignment, operations, outgoing, replies
 from tests.test_migrations import (
     account_row,
     channel_row,
@@ -669,6 +669,177 @@ def test_first_replies_to_two_conversations_at_once_do_not_deadlock(world, engin
     assert not errors and not any(thread.is_alive() for thread in threads)
     assert len(results) == 24 and all(result.done for result in results)
     assert len(_messages(world.url)) == 12
+
+
+# -- the first step: what is sent, prepared (CHAT-TASK-080) ----------------------------------------
+
+
+class _Spy:
+    """A `prepare` that counts its calls and answers as `inner` does."""
+
+    def __init__(self, inner):
+        self.inner = inner
+        self.calls = 0
+
+    def __call__(self, connection, conversation):
+        self.calls += 1
+        return self.inner(connection, conversation)
+
+
+def _template(world: World, *, channel=None, status="active") -> int:
+    channel = world.channel if channel is None else channel
+    return _insert(
+        world.url,
+        "channel_template",
+        {
+            "channel_id": channel,
+            "purpose": "agent_reply",
+            "name": f"follow_up_{status}",
+            "language": "en",
+            "body": "Hello {{1}}, about your order.",
+            "slot_count": 1,
+            "status": status,
+        },
+    )
+
+
+def _prepared(engine, world, conversation, actor, prepare, key="k-1", now=NOW):
+    return replies.record(
+        engine,
+        tenant_id=world.tenant,
+        conversation_id=conversation,
+        account_id=actor,
+        idempotency_key=key,
+        prepare=prepare,
+        now=now,
+    )
+
+
+@pytest.mark.parametrize("status", ["sent", "pending", "unknown", "taken"])
+@pytest.mark.parametrize("what", ["text", "template"])
+def test_a_key_already_there_is_answered_first_with_the_window_closed_or_the_template_disabled(
+    world, engine, status, what
+):
+    # The window is closed (no message from the customer yet), the template disabled.
+    conversation = _held(world, world.jia)
+    disabled = _template(world, status="disabled")
+    first = _record(engine, world, conversation, world.jia)
+    if status == "sent":
+        _report(engine, world, first)
+    elif status == "unknown":
+        _report(engine, world, first, outcome=replies.NO_ANSWER)
+    actor = world.ding if status == "taken" else world.jia
+    before = _everything(world.url)
+    spy = _Spy(outgoing.text(OTHER_BODY, now=NOW) if what == "text" else outgoing.template(disabled, ["Aminah"]))
+
+    result = _prepared(engine, world, conversation, actor, spy, now=LATER)
+
+    assert spy.calls == 0
+    expected = {"sent": None, "pending": "reply_pending", "unknown": "reply_unknown", "taken": "key_taken"}[status]
+    assert result.refused == expected
+    if status == "sent":
+        assert result.already_sent and result.outbound_id == first.outbound_id and result.send is None
+    assert _everything(world.url) == before
+
+
+@pytest.mark.parametrize("kind", ["queued", "with_the_ai", "quiet", "lapsed"])
+def test_a_new_key_prepared_and_refused_claims_begins_and_keeps_nothing(world, engine, kind):
+    _online(world, world.yi)
+    _queued(world, since=MORNING + timedelta(minutes=5))
+    yesterday = MORNING - timedelta(days=2)
+    conversation = {
+        "queued": lambda: _queued(world),
+        "with_the_ai": lambda: _conversation(world),
+        "quiet": lambda: _conversation(world, channel=world.quiet),
+        "lapsed": lambda: _held(world, world.yi, since=yesterday, expires_at=yesterday + timedelta(hours=24)),
+    }[kind]()
+    before = _everything(world.url)
+    spy = _Spy(outgoing.text(OTHER_BODY, now=NOW))
+
+    result = _prepared(engine, world, conversation, world.jia, spy)
+
+    assert spy.calls == 1
+    assert (result.refused, result.outbound_id, result.claimed, result.freed_account_id) == (
+        "window_closed", None, False, None,
+    )
+    assert (result.assignee_id, result.assigned_at) == (
+        before["customer_conversation"][-1]["assignee_id"], before["customer_conversation"][-1]["assigned_at"],
+    )
+    assert result.openings is None
+    assert _everything(world.url) == before
+
+
+def test_a_failed_key_prepared_and_refused_is_left_as_it_was(world, engine):
+    conversation = _held(world, world.jia)
+    first = _record(engine, world, conversation, world.jia)
+    _report(engine, world, first, outcome=replies.REJECTED)
+    # The round ends: sent again, the reply would claim a round of its own.
+    assert operations.handback(
+        engine, tenant_id=world.tenant, conversation_id=conversation, actor_id=world.jia, now=NOW
+    ).done
+    before = _everything(world.url)
+    spy = _Spy(outgoing.text(OTHER_BODY, now=LATER))
+
+    result = _prepared(engine, world, conversation, world.jia, spy, now=LATER)
+
+    assert spy.calls == 1
+    assert (result.refused, result.outbound_id, result.assignee_id) == ("window_closed", None, None)
+    assert _everything(world.url) == before
+    [reply] = _replies(world.url, conversation)
+    assert (reply["status"], reply["body"], reply["created_at"], reply["round_no"]) == ("failed", BODY, NOW_MS, 1)
+
+
+def test_the_replier_and_the_assignment_are_checked_before_preparing(world, engine):
+    conversation = _held(world, world.yi, last_customer_message_at=NOW_MS)
+    _execute(world.url, "UPDATE workbench_account SET disabled_at = %s WHERE id = %s", (MORNING, world.bing))
+    before = _everything(world.url)
+    spy = _Spy(outgoing.text(OTHER_BODY, now=NOW))
+
+    assert _prepared(engine, world, conversation, world.jia, spy).refused == "not_holder"
+    assert _prepared(engine, world, conversation, world.bing, spy).refused == "actor_disabled"
+    assert _prepared(engine, world, conversation, world.other_account, spy).refused == "actor_not_found"
+
+    assert spy.calls == 0
+    assert _everything(world.url) == before
+
+
+def test_a_new_key_prepared_keeps_the_text_and_hands_back_what_sending_takes(world, engine):
+    yesterday = MORNING - timedelta(days=2)
+    conversation = _held(
+        world, world.yi, since=yesterday, expires_at=yesterday + timedelta(hours=24), last_customer_message_at=MORNING
+    )
+    template = _template(world)
+    spy = _Spy(outgoing.template(template, ["  Puan Aminah "]))
+
+    result = _prepared(engine, world, conversation, world.jia, spy)
+
+    assert spy.calls == 1
+    assert result.done and result.to_send and result.claimed and result.round_no == 2
+    assert result.send == outgoing.TemplateSend("follow_up_active", "en", ("Puan Aminah",))
+    assert "Aminah" not in repr(result)
+    [reply] = _replies(world.url, conversation)
+    assert (reply["status"], reply["body"], reply["round_no"], reply["created_at"]) == (
+        "pending", "Hello Puan Aminah, about your order.", 2, NOW_MS,
+    )
+
+    assert _report(engine, world, result).status == "sent"
+    [message] = _messages(world.url, conversation)
+    assert message["content"] == "Hello Puan Aminah, about your order."
+
+
+def test_a_failed_key_prepared_is_sent_again_with_the_text_of_this_time(world, engine):
+    conversation = _held(world, world.jia, last_customer_message_at=NOW_MS)
+    first = _record(engine, world, conversation, world.jia)
+    _report(engine, world, first, outcome=replies.REJECTED)
+    spy = _Spy(outgoing.text(OTHER_BODY, now=NOW))
+
+    again = _prepared(engine, world, conversation, world.jia, spy)
+
+    assert spy.calls == 1 and again.to_send and again.outbound_id == first.outbound_id and again.send is None
+    [reply] = _replies(world.url, conversation)
+    assert (reply["status"], reply["body"], reply["created_at"]) == (
+        "pending", OTHER_BODY, NOW_MS + timedelta(milliseconds=1),
+    )
 
 
 # -- the second step: sent -----------------------------------------------------------------------
