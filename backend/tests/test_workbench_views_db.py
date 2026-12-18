@@ -322,6 +322,25 @@ def test_only_the_tenants_workbench_channels_are_seen_in_all_three(world):
     assert views.templates(other, main, now=NOW) is None
 
 
+def test_one_conversations_summary_is_seen_as_the_list_sees_it(world):
+    """CHAT-TASK-081's `one`: the same condition, and not seen and not there answered alike."""
+    jia = _viewer(world, world.jia)
+    held = _new(world, _held_row(world, world.jia, last_message_at=MORNING))
+    stopped = _conversation(world, channel=world.stopped)
+    phone = _conversation(world, channel=world.phone)
+    others = _conversation(world, tenant=world.other_tenant, channel=world.other_channel)
+    crm_inbox = _conversation(world, tenant=world.crm_tenant, channel=world.crm_inbox)
+
+    [listed] = views.conversations(jia, now=NOW, show=views.MINE).conversations
+    assert views.one(jia, held, now=NOW) == listed
+    assert views.one(jia, stopped, now=NOW).id == stopped
+    for hidden in (phone, others, crm_inbox, 999_999):
+        assert views.one(jia, hidden, now=NOW) is None
+    assert views.one(_viewer(world, world.other_account, "supervisor", tenant=world.other_tenant), held, now=NOW) is None
+    with pytest.raises(TypeError):
+        views.one(jia, str(held), now=NOW)
+
+
 def test_two_workbench_channels_of_a_tenant_are_in_one_list(world):
     """R-1.3 as narrowed: the tenant's conversations on two workbench channels, found in one place."""
     first = _conversation(world, last_message_at=MORNING)
@@ -718,3 +737,7 @@ def test_a_database_error_is_the_fixed_error_not_an_empty_answer(world, caplog):
     _execute(world.url, "RENAME TABLE agent_group TO agent_group_away")
     with pytest.raises(views.ViewsUnavailable, match=r"^cannot list the conversations \(ProgrammingError, MySQL error 1146\)$"):
         views.conversations(jia, now=NOW)
+    with pytest.raises(
+        views.ViewsUnavailable, match=r"^cannot read the conversation's summary \(ProgrammingError, MySQL error 1146\)$"
+    ):
+        views.one(jia, conversation_id, now=NOW)
