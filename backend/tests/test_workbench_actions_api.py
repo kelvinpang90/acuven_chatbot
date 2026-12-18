@@ -810,7 +810,7 @@ def world(database, digest) -> World:
     sales = _insert(url, "agent_group", group_row(tenant, "Sales"))
     _insert(url, "assignment_settings", settings_row(tenant, default_group_id=sales))
     jia = _insert(url, "workbench_account", account_row(tenant, "jia", password_hash=digest))
-    yi = _insert(url, "workbench_account", account_row(tenant, "yi", password_hash=digest))
+    yi = _insert(url, "workbench_account", account_row(tenant, "yiyi", password_hash=digest))
     boss = _insert(url, "workbench_account", account_row(tenant, "boss", password_hash=digest, role="supervisor"))
     for account in (jia, yi):
         _insert(url, "agent_group_member", member_row(sales, account))
@@ -920,7 +920,7 @@ def test_two_colleagues_replying_at_once_send_one_and_the_other_is_told_who_has_
     """Example 6: two colleagues reply to the same conversation no one has, at the same moment."""
     conversation = _queued(world)
     clients = {account: TestClient(app, base_url=BASE_URL) for account in (world.jia, world.yi)}
-    tokens = {world.jia: _logged_in(clients[world.jia], "jia"), world.yi: _logged_in(clients[world.yi], "yi")}
+    tokens = {world.jia: _logged_in(clients[world.jia], "jia"), world.yi: _logged_in(clients[world.yi], "yiyi")}
     _execute(world.url, "UPDATE workbench_account SET idle_due_at = %s WHERE tenant_id = %s", (OLD, world.tenant))
     together = threading.Barrier(2)
     answers = {}
