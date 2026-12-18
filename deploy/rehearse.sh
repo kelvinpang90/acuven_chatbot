@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # A rehearsal of the deploy's migrate-then-switch step (CHAT-007), on this
-# machine's Docker. CI's integration job runs it; nothing on the host does.
+# machine's Docker. CI's rehearsal job runs it; nothing on the host does.
 #
 # What is real: docker-compose.prod.yml and deploy/migrate.sh exactly as
 # committed, and the backend image built from this checkout. What stands in: a

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # frontend/nginx.conf, as committed, in the nginx its image runs on: what does
-# the backend receive as the visitor's address? CI's integration job runs it;
+# the backend receive as the visitor's address? CI's rehearsal job runs it;
 # nothing on the host does.
 #
 # The workbench locks a source address after too many failed sign-ins, so the
