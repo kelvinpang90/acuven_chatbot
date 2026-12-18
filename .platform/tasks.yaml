@@ -2819,7 +2819,7 @@ tasks:
       拒绝（什么都不写，原因说清楚，退出码 1）：库里的实例记录不是 demo；这个代号的租户已在而不是 demo 类，或它的默认接手方式不是 workbench；假的 phone_number_id 已属于别的租户或别的 Meta App；渠道已在而它的实际接手方式不是工作台、开着分配（ChannelView 里没有这一项，模块自己读那一列）、或回复范围不是 nobody——这些说明有人拿它做了别的事，命令不替人改回来。渠道或租户被停用的不拒绝也不改，在输出里说明。
       输出：租户、渠道、两段对话各一行，说新建了、已在没动、还是只刷新了时刻，带编号；不输出占位令牌与任何消息内容。命令的说明写清：接着用 workbench-account create 在这个租户里开账号，账号永不点上线（B-4）。cli.py 的模块说明与 demo 组的说明随之改一句。
       明确不碰：seed_demo.py 与行业演示租户、账号的命令、每日清理与 Demo 重置、导演台、后台、验收脚本、.platform 与 Worker 配置、数据库结构与迁移、模型、配置项、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-073
       - CHAT-TASK-074
