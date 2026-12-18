@@ -22,7 +22,7 @@ import pytest
 from app.tenancy import cli
 from app.tenancy import db as tenancy_db
 from app.workbench import notices_whatsapp, templates
-from tests.test_migrations import channel_row, empty, insert, meta_app_row, migrate, raw, tenant_row
+from tests.test_migrations import at_head, channel_row, insert, meta_app_row, raw, tenant_row
 
 pytestmark = pytest.mark.integration
 
@@ -42,8 +42,7 @@ WAIT = 1.0
 @pytest.fixture
 def database(mysql_url, monkeypatch):
     """The url of an empty database migrated to head; CHATBOT_ENV and MYSQL_URL point at it for the commands."""
-    empty(mysql_url)
-    migrate(monkeypatch, mysql_url, "demo")
+    at_head(monkeypatch, mysql_url, "demo")
     monkeypatch.setenv("CHATBOT_ENV", "demo")
     monkeypatch.setenv("MYSQL_URL", mysql_url)
     return mysql_url

@@ -24,11 +24,10 @@ from app.config import settings
 from app.tenancy import cli, db, seed_demo, service, vault
 from tests.test_migrations import (
     _snapshot,
+    at_head,
     channel_row,
-    empty,
     insert,
     meta_app_row,
-    migrate,
     raw,
     tenant_row,
 )
@@ -158,8 +157,7 @@ def _configured(**overrides):
 @pytest.fixture
 def migrated(mysql_url, monkeypatch):
     """The demo instance's database, migrated; MYSQL_URL and CHATBOT_ENV point at it."""
-    empty(mysql_url)
-    migrate(monkeypatch, mysql_url, "demo")
+    at_head(monkeypatch, mysql_url, "demo")
     monkeypatch.setenv("CHATBOT_ENV", "demo")
     monkeypatch.setenv("MYSQL_URL", mysql_url)
     with _configured():
@@ -566,8 +564,7 @@ def test_the_command_refuses_a_tenant_that_is_not_the_demo_one(migrated, run):
 
 @pytest.mark.integration
 def test_the_production_instance_is_refused_as_the_service_says(mysql_url, monkeypatch, run):
-    empty(mysql_url)
-    migrate(monkeypatch, mysql_url, "production")
+    at_head(monkeypatch, mysql_url, "production")
     monkeypatch.setenv("CHATBOT_ENV", "production")
     monkeypatch.setenv("MYSQL_URL", mysql_url)
     before = _snapshot(mysql_url)

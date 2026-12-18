@@ -20,7 +20,7 @@ import pytest
 
 from app.config import settings
 from app.tenancy import db, resolve, seed_demo, vault
-from tests.test_migrations import empty, migrate, raw
+from tests.test_migrations import at_head, raw
 from tests.test_seed_demo import (
     ACTOR,
     APP_ID,
@@ -394,8 +394,7 @@ def test_a_database_that_cannot_be_reached_is_unavailable_and_its_url_is_not_sho
 @pytest.fixture
 def seeded(mysql_url, monkeypatch):
     """The demo instance's database with the demo seed run in it; settings.mysql_url names it."""
-    empty(mysql_url)
-    migrate(monkeypatch, mysql_url, "demo")
+    at_head(monkeypatch, mysql_url, "demo")
     monkeypatch.setenv("CHATBOT_ENV", "demo")
     engine = db.engine_from_url(mysql_url, feature="the resolve tests")
     try:

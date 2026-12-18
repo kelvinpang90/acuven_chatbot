@@ -25,7 +25,7 @@ from app.routers.whatsapp_webhook import router as whatsapp_webhook_router
 from app.services import crm_events
 from app.tenancy import db as tenancy_db
 from app.tenancy import seed_demo
-from tests.test_migrations import empty, migrate
+from tests.test_migrations import at_head, empty
 from tests.test_seed_demo import ACTOR, APP_ID, APP_NAME, NUMBER, WABA_ID, _configured
 
 BACKEND = Path(__file__).resolve().parents[1]
@@ -191,8 +191,7 @@ def test_without_mysql_url_the_app_refuses_to_start():
 @pytest.fixture
 def migrated_as_demo(mysql_url, monkeypatch):
     """A database the deploy's migrations ran against as the demo instance."""
-    empty(mysql_url)
-    migrate(monkeypatch, mysql_url, instance.DEMO)
+    at_head(monkeypatch, mysql_url, instance.DEMO)
     with patch.object(settings, "mysql_url", mysql_url):
         yield mysql_url
 

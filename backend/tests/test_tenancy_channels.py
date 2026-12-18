@@ -21,12 +21,11 @@ from app.bots import registry
 from app.config import settings
 from app.tenancy import db, service, vault
 from tests.test_migrations import (
+    at_head,
     bot_row,
     channel_row,
-    empty,
     insert,
     meta_app_row,
-    migrate,
     raw,
     tenant_row,
 )
@@ -336,8 +335,7 @@ def test_a_refused_business_token_never_reaches_the_vault():
 
 @pytest.fixture
 def migrated(mysql_url, monkeypatch):
-    empty(mysql_url)
-    migrate(monkeypatch, mysql_url, "demo")
+    at_head(monkeypatch, mysql_url, "demo")
     monkeypatch.setenv("CHATBOT_ENV", "demo")
     return mysql_url
 
@@ -601,8 +599,7 @@ def test_without_an_instance_record_no_bot_is_imported(engine, migrated):
 
 @pytest.fixture
 def production(mysql_url, monkeypatch):
-    empty(mysql_url)
-    migrate(monkeypatch, mysql_url, "production")
+    at_head(monkeypatch, mysql_url, "production")
     monkeypatch.setenv("CHATBOT_ENV", "production")
     engine = db.engine_from_url(mysql_url, feature="the channel tests")
     yield engine

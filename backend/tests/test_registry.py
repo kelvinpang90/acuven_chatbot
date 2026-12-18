@@ -13,7 +13,7 @@ from app.main import BotsError, check_bots, create_app
 from app.tenancy import db as tenancy_db
 from app.tenancy.seed_demo import SLUG
 from app.tools import registry as tool_registry
-from tests.test_migrations import bot_row, empty, insert, migrate, raw, tenant_row
+from tests.test_migrations import at_head, bot_row, insert, raw, tenant_row
 
 
 # `banking` was retired in task 30: it was the one demo with no system behind it,
@@ -297,8 +297,7 @@ def database(mysql_url, monkeypatch):
     connections = []
 
     def migrated(env):
-        empty(mysql_url)
-        migrate(monkeypatch, mysql_url, env)
+        at_head(monkeypatch, mysql_url, env)
         conn = raw(mysql_url)
         connections.append(conn)
         return conn

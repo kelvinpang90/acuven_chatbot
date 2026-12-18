@@ -18,7 +18,7 @@ from app.tasks import migrate_handover as migration
 from app.tenancy import db
 from tests.test_audit_tenant_migration import _select, _tenant_with_channels
 from tests.test_migrate_redis_layout import FakeRedis
-from tests.test_migrations import empty, migrate
+from tests.test_migrations import at_head
 
 ONE = "60100000001"
 TWO = "60100000002"
@@ -411,8 +411,7 @@ def test_a_failure_part_way_is_reported_by_its_type_and_a_second_run_finishes(fa
 @pytest.fixture
 def database(mysql_url, monkeypatch):
     """The url, a tenant and its channel, in a database migrated to head as the demo instance's."""
-    empty(mysql_url)
-    migrate(monkeypatch, mysql_url, "demo")
+    at_head(monkeypatch, mysql_url, "demo")
     tenant, [channel] = _tenant_with_channels(mysql_url, "first-example", "100000000000001")
     with patch.object(settings, "mysql_url", mysql_url):
         yield mysql_url, tenant, channel

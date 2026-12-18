@@ -32,7 +32,7 @@ from app.tools import human, local
 from app.services.user_store import user_store
 from app.session_store import session_store
 from tests.test_audit_tenant_migration import _tenant_with_channels
-from tests.test_migrations import empty, migrate
+from tests.test_migrations import at_head
 
 client = TestClient(app)
 
@@ -1465,8 +1465,7 @@ DATABASE_PHONE = "60100000001"
 @pytest.fixture
 def on_a_database(mysql_url, monkeypatch):
     """A turn on a channel of a freshly migrated database; yields `handover`'s clock to set."""
-    empty(mysql_url)
-    migrate(monkeypatch, mysql_url, "demo")
+    at_head(monkeypatch, mysql_url, "demo")
     tenant, [channel_id] = _tenant_with_channels(mysql_url, "first-example", "100000000000001")
     channel = resolve.ResolvedChannel(
         id=channel_id,

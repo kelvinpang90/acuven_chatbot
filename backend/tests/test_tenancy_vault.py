@@ -25,7 +25,7 @@ from fastapi.testclient import TestClient
 from app.config import Settings, settings
 from app.main import create_app
 from app.tenancy import db, vault
-from tests.test_migrations import channel_row, empty, insert, meta_app_row, migrate, raw, tenant_row
+from tests.test_migrations import at_head, channel_row, insert, meta_app_row, raw, tenant_row
 
 BACKEND = Path(__file__).resolve().parents[1]
 
@@ -444,8 +444,7 @@ SECRETS = {
 
 @pytest.fixture
 def migrated(mysql_url, monkeypatch):
-    empty(mysql_url)
-    migrate(monkeypatch, mysql_url, "demo")
+    at_head(monkeypatch, mysql_url, "demo")
     return mysql_url
 
 
