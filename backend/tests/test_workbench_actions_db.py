@@ -344,10 +344,12 @@ def test_straight_to_a_colleague_or_refused_writes_no_notice(world):
     claimed = _queued(world)
     already = _queued(world, world.after_sales)
 
+    # Refused first: jia's transfer frees a place, and filling it hands `already` to bing.
+    refused = actions.transfer_to_group(_viewer(world, world.ding), already, group_id=world.after_sales, now=NOW)
     results = [
         actions.transfer_to_group(_viewer(world, world.jia), to_bing, group_id=world.after_sales, now=NOW),
         actions.claim(_viewer(world, world.yi), claimed, now=NOW),
-        actions.transfer_to_group(_viewer(world, world.ding), already, group_id=world.after_sales, now=NOW),
+        refused,
     ]
 
     assert results[0].summary.assignee == views.Named(world.bing, "bing")
