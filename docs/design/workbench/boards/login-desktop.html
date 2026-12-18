@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en" data-wb-theme="light">
+<head>
+<meta charset="utf-8">
+<title>登录（桌面）</title>
+<link rel="stylesheet" href="../colors.css">
+<style>
+body{margin:0}
+input:focus-visible,button:focus-visible{outline:3px solid var(--wb-flow);outline-offset:2px}
+@keyframes flow{to{stroke-dashoffset:-626}}
+@keyframes pulse{50%{opacity:.35}}
+.flow{animation:flow 9s linear infinite}
+.pulse{animation:pulse 1.8s ease-in-out infinite}
+@media (prefers-reduced-motion: reduce){.flow,.pulse{animation:none}}
+:root[data-wb-theme='light'] .to-light,:root[data-wb-theme='dark'] .to-dark{display:none}
+</style>
+<script>
+const names = { light: 'Switch to dark mode', dark: 'Switch to light mode' }
+function flip(button) {
+  const root = document.documentElement.dataset
+  root.wbTheme = root.wbTheme === 'light' ? 'dark' : 'light'
+  button.title = names[root.wbTheme]
+  button.setAttribute('aria-label', button.title)
+}
+if (location.hash === '#dark') document.documentElement.dataset.wbTheme = 'dark'
+</script>
+</head>
+<body>
+<div style="box-sizing: border-box; min-height: 100vh; display: flex; flex-direction: row; flex-wrap: wrap; background-color: var(--wb-bg); color: var(--wb-text); font-family: system-ui, 'Segoe UI', Roboto, 'PingFang SC', 'Microsoft YaHei', sans-serif; font-size: 16px; line-height: 1.5">
+<section style="position: relative; overflow: hidden; box-sizing: border-box; flex: 1.25 1 520px; display: flex; flex-direction: column; justify-content: space-between; gap: 36px; padding: 36px 48px; background-color: var(--wb-hero); background-image: linear-gradient(var(--wb-grid) 1px, transparent 1px), linear-gradient(90deg, var(--wb-grid) 1px, transparent 1px); background-size: 32px 32px">
+<svg aria-hidden="true" viewBox="0 0 720 800" preserveAspectRatio="xMidYMid slice" fill="none" style="position: absolute; inset: 0; width: 100%; height: 100%; opacity: 1.0"><path d="M0 128H245l40 40H562l34 -34H720" stroke-width="1.5" style="stroke: var(--wb-wire)"></path><path class="flow" d="M0 128H245l40 40H562l34 -34H720" stroke-width="2" stroke-linecap="round" stroke-dasharray="46 520" stroke-dashoffset="-60" style="stroke: var(--wb-flow)"></path><path d="M605 0V96l46 46V400l-36 36V800" stroke-width="1.5" style="stroke: var(--wb-wire)"></path><path class="flow" d="M605 0V96l46 46V400l-36 36V800" stroke-width="2" stroke-linecap="round" stroke-dasharray="46 520" stroke-dashoffset="-180" style="stroke: var(--wb-flow)"></path><path d="M0 672H144l48 -48H504l60 60H720" stroke-width="1.5" style="stroke: var(--wb-wire)"></path><path class="flow" d="M0 672H144l48 -48H504l60 60H720" stroke-width="2" stroke-linecap="round" stroke-dasharray="46 520" stroke-dashoffset="-300" style="stroke: var(--wb-flow)"></path><circle cx="285" cy="168" r="9" fill-opacity="0.28" style="fill: var(--wb-accent)"></circle><circle cx="285" cy="168" r="3.5" style="fill: var(--wb-flow)"></circle><circle cx="651" cy="400" r="9" fill-opacity="0.28" style="fill: var(--wb-accent)"></circle><circle cx="651" cy="400" r="3.5" style="fill: var(--wb-flow)"></circle><circle cx="192" cy="624" r="9" fill-opacity="0.28" style="fill: var(--wb-accent)"></circle><circle cx="192" cy="624" r="3.5" style="fill: var(--wb-flow)"></circle><circle cx="562" cy="168" r="9" fill-opacity="0.28" style="fill: var(--wb-accent)"></circle><circle cx="562" cy="168" r="3.5" style="fill: var(--wb-flow)"></circle></svg>
+<div style="position: relative">
+<div style="display: inline-flex; align-items: center; gap: 10px">
+<svg aria-hidden="true" width="44" height="44" viewBox="0 0 48 48" fill="none" style="flex: none"><defs><linearGradient id="b4" x1="4" y1="6" x2="44" y2="44" gradientUnits="userSpaceOnUse"><stop style="stop-color: var(--wb-mark)"></stop><stop offset="1" style="stop-color: var(--wb-accent)"></stop></linearGradient></defs><path d="M24 5v7" stroke-width="3" style="stroke: var(--wb-mark)"></path><circle cx="24" cy="4.5" r="3.5" style="fill: var(--wb-mark)"></circle><path d="M13 11h22a9 9 0 0 1 9 9v10a9 9 0 0 1-9 9H23l-10 7v-7a9 9 0 0 1-9-9V20a9 9 0 0 1 9-9z" fill="url(#b4)"></path><rect x="14.5" y="19" width="5" height="11" rx="2.5" style="fill: var(--wb-on-accent)"></rect><rect x="28.5" y="19" width="5" height="11" rx="2.5" style="fill: var(--wb-on-accent)"></rect></svg><span style="font-size: 22px; font-weight: 700; letter-spacing: -0.2px; white-space: nowrap; color: var(--wb-text)">AI Chatbot</span></div></div>
+<div style="position: relative; display: flex; flex-direction: column; gap: 32px">
+<p style="margin: 0; max-width: 520px; font-size: 36px; line-height: 1.25; font-weight: 700; color: var(--wb-text)">AI replies first. You step in when it matters.</p>
+<div aria-hidden="true" style="position: relative; width: 100%; max-width: 480px; display: flex; flex-direction: column; gap: 16px">
+<div style="align-self: flex-start; max-width: 78%; padding: 11px 15px; border-radius: 4px 16px 16px 16px; background: var(--wb-ask); border: 1px solid var(--wb-ask-line); color: var(--wb-text); font-size: 15px; line-height: 1.5">Hi! Do you have a room for two tomorrow night?</div>
+<div style="align-self: flex-end; display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--wb-tool); background: var(--wb-control); color: var(--wb-tool); font-size: 13px; line-height: 1.4"><span class="pulse" style="width: 7px; height: 7px; border-radius: 50%; background: var(--wb-tool)"></span>Checking availability</div>
+<div style="align-self: flex-end; max-width: 88%; display: flex; align-items: flex-end; gap: 10px">
+<div style="padding: 11px 15px; border-radius: 16px 16px 4px 16px; background: var(--wb-reply); color: var(--wb-on-accent); font-size: 15px; line-height: 1.5">We do! There’s a sea-view double left. Shall I book it for you?</div>
+<svg aria-hidden="true" width="30" height="30" viewBox="0 0 48 48" fill="none" style="flex: none"><defs><linearGradient id="b5" x1="4" y1="6" x2="44" y2="44" gradientUnits="userSpaceOnUse"><stop style="stop-color: var(--wb-mark)"></stop><stop offset="1" style="stop-color: var(--wb-accent)"></stop></linearGradient></defs><path d="M24 5v7" stroke-width="3" style="stroke: var(--wb-mark)"></path><circle cx="24" cy="4.5" r="3.5" style="fill: var(--wb-mark)"></circle><path d="M13 11h22a9 9 0 0 1 9 9v10a9 9 0 0 1-9 9H23l-10 7v-7a9 9 0 0 1-9-9V20a9 9 0 0 1 9-9z" fill="url(#b5)"></path><rect x="14.5" y="19" width="5" height="11" rx="2.5" style="fill: var(--wb-on-accent)"></rect><rect x="28.5" y="19" width="5" height="11" rx="2.5" style="fill: var(--wb-on-accent)"></rect></svg></div>
+<div style="align-self: flex-start; max-width: 78%; padding: 11px 15px; border-radius: 4px 16px 16px 16px; background: var(--wb-ask); border: 1px solid var(--wb-ask-line); color: var(--wb-text); font-size: 15px; line-height: 1.5">Could I talk to someone first?</div>
+<div style="align-self: center; display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--wb-passed); background: var(--wb-control); color: var(--wb-passed); font-size: 13px; line-height: 1.4"><span class="pulse" style="width: 7px; height: 7px; border-radius: 50%; background: var(--wb-passed)"></span>Passed to your team</div></div></div>
+<div style="position: relative">
+<div style="display: inline-flex; align-items: center; gap: 10px">
+<svg aria-hidden="true" width="38" height="26" viewBox="634 354 292 197"><defs><linearGradient id="al6" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#009dff"></stop><stop offset="1" stop-color="#0a4fe6"></stop></linearGradient><linearGradient id="ar6" x1="0" y1="0" x2="0.6" y2="1"><stop offset="0" stop-color="#0090ff"></stop><stop offset="1" stop-color="#12307c"></stop></linearGradient></defs><path d="M737 360L765 360L752 412L697 515L765 515L748 545L640 545Z" fill="url(#al6)"></path><path d="M765 360L861 545L820 545L752 412Z" fill="url(#ar6)"></path><path d="M765 360L861 545" stroke-width="4" style="stroke: var(--wb-brand-edge)"></path><path d="M884 420L920 420L867 512L848 484Z" style="fill: var(--wb-brand-stroke)"></path></svg><span style="font-size: 16px; font-weight: 700; letter-spacing: -0.2px; color: var(--wb-text)">Acuven <span style="color: var(--wb-brand)">Technology</span></span></div></div></section>
+<div style="box-sizing: border-box; flex: 1 1 400px; display: flex; flex-direction: column; padding: 24px 32px">
+<div style="display: flex; justify-content: flex-end; gap: 8px">
+<div role="group" aria-label="Language" style="display: inline-flex; flex: none; border: 1px solid var(--wb-control-line); border-radius: 10px; background: var(--wb-control); overflow: hidden">
+<button type="button" aria-pressed="true" style="min-height: 44px; padding: 0 13px; border: 0; background: var(--wb-control-on); color: var(--wb-text); font: inherit; font-size: 14px; font-weight: 600">English</button>
+<button type="button" aria-pressed="false" style="min-height: 44px; padding: 0 13px; border: 0; background: transparent; color: var(--wb-dim); font: inherit; font-size: 14px; font-weight: 400">中文</button></div>
+<button type="button" onclick="flip(this)" aria-label="Switch to dark mode" title="Switch to dark mode" style="box-sizing: border-box; flex: none; width: 46px; min-height: 46px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--wb-control-line); border-radius: 10px; background: var(--wb-control); color: var(--wb-text)">
+<svg class="to-light" aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4.2"></circle><path d="M12 2.5v2.6M12 18.9v2.6M2.5 12h2.6M18.9 12h2.6M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8"></path></svg>
+<svg class="to-dark" aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.2A8.3 8.3 0 0 1 9.8 4a8.3 8.3 0 1 0 10.2 10.2z"></path></svg></button></div>
+<div style="flex: 1; display: flex; align-items: center; justify-content: center; padding: 20px 0">
+<main style="position: relative; box-sizing: border-box; width: 100%; max-width: 420px; display: flex; flex-direction: column; gap: 18px; padding: 30px; background: var(--wb-panel); border: 1px solid var(--wb-line); border-radius: 16px">
+<div style="display: flex; flex-direction: column; gap: 8px">
+<h1 style="margin: 0; font-size: 24px; line-height: 1.3; font-weight: 600; color: var(--wb-text)">Welcome back</h1>
+<p style="margin: 0; font-size: 15px; line-height: 1.6; color: var(--wb-dim)">Sign in to your team inbox.</p></div>
+<div style="display: flex; flex-direction: column; gap: 6px">
+<label for="f1" style="font-size: 14px; font-weight: 600; color: var(--wb-text)">Company ID</label>
+<input id="f1" type="text" autocomplete="organization" value="" style="box-sizing: border-box; width: 100%; height: 44px; padding: 0 12px; border: 1px solid var(--wb-field-line); border-radius: 10px; background: var(--wb-field); color: var(--wb-text); font: inherit; font-size: 16px"></div>
+<div style="display: flex; flex-direction: column; gap: 6px">
+<label for="f2" style="font-size: 14px; font-weight: 600; color: var(--wb-text)">Username</label>
+<input id="f2" type="text" autocomplete="username" value="" style="box-sizing: border-box; width: 100%; height: 44px; padding: 0 12px; border: 1px solid var(--wb-field-line); border-radius: 10px; background: var(--wb-field); color: var(--wb-text); font: inherit; font-size: 16px"></div>
+<div style="display: flex; flex-direction: column; gap: 6px">
+<label for="f3" style="font-size: 14px; font-weight: 600; color: var(--wb-text)">Password</label>
+<input id="f3" type="password" autocomplete="current-password" value="" style="box-sizing: border-box; width: 100%; height: 44px; padding: 0 12px; border: 1px solid var(--wb-field-line); border-radius: 10px; background: var(--wb-field); color: var(--wb-text); font: inherit; font-size: 16px"></div>
+<button type="button" style="box-sizing: border-box; width: 100%; min-height: 44px; padding: 0 16px; border-radius: 10px; white-space: nowrap; font-family: inherit; font-size: 16px; border: 0; background: var(--wb-accent); color: var(--wb-on-accent); font-weight: 600; box-shadow: 0 6px 24px var(--wb-glow)">Sign in</button></main></div></div></div>
+</body>
+</html>
