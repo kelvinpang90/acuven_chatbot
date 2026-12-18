@@ -2481,7 +2481,7 @@ tasks:
       不重复写对话记录（report 已经写了）、不写工具记录、不推 CRM 事件、不发导演台事件、不动接手状态。日志只写对话、渠道、回复的编号与错误类型、状态码，不写顾客标识、正文、参数、幂等键与 Meta 的原话。
       结果给：拒绝的原因或 sent、failed、unknown 之一，回复的编号，认领了没有，还有做完之后这段对话的摘要（views.one 重新读，拒绝的也带，供接口回答当前归谁）；这一次读不出来的，摘要为空、记一行日志，不改变结果。
       明确不碰：record 与 report 的规则、接口、算一次操作、whatsapp.py、resolve.py、数据库结构与迁移、模型、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-080
     acceptance_criteria:
