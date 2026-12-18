@@ -1,0 +1,86 @@
+/* 工作台两套主题的颜色。前端照抄这份取值；第一次打开一律是白色，不看设备的深浅色设置。 */
+:root,
+:root[data-wb-theme='light'] {
+  color-scheme: light;
+  --wb-bg: #f6f9fe; /* 页面底色 */
+  --wb-panel: #ffffff; /* 卡片、登录之后的页头 */
+  --wb-line: #d8e2f1; /* 卡片与分隔线 */
+  --wb-text: #0f1b33; /* 正文与标题 */
+  --wb-dim: #4d5d7a; /* 次要文字 */
+  --wb-accent: #1e6bff; /* 主按钮、项目标记渐变的末端、圆点的光晕 */
+  --wb-reply: #1557e0; /* AI 那句话的气泡 */
+  --wb-on-accent: #ffffff; /* 主按钮与 AI 气泡上的字、项目标记的眼睛 */
+  --wb-busy: #4f74ba; /* 等待时的主按钮 */
+  --wb-glow: rgba(30,107,255,0.28); /* 主按钮的光 */
+  --wb-field: #ffffff; /* 输入框底色 */
+  --wb-field-line: #7686a5; /* 输入框与次要按钮的边 */
+  --wb-error: #b42318; /* 输入框出错时的边与文字 */
+  --wb-control: #ffffff; /* 语言与主题按钮、示例对话小标签的底色 */
+  --wb-control-line: #b9c7de; /* 语言与主题按钮的边 */
+  --wb-control-on: #dbe8ff; /* 选中的语言 */
+  --wb-chip: #dfeaff; /* 角色标签底色 */
+  --wb-chip-text: #1450c0; /* 角色标签文字 */
+  --wb-hero: #e4eefe; /* 有示例对话的那一块的底色 */
+  --wb-ask: #ffffff; /* 顾客那句话的气泡 */
+  --wb-ask-line: #c9d8ef; /* 顾客气泡的边 */
+  --wb-tool: #0a5fb8; /* AI 正在查的小标签 */
+  --wb-passed: #0f7042; /* 已转给同事的小标签 */
+  --wb-grid: rgba(40,90,190,0.07); /* 网格底纹 */
+  --wb-wire: #b7cdf0; /* 电路线 */
+  --wb-flow: #1e6bfe; /* 电路线上流动的光、圆点、键盘焦点框 */
+  --wb-err-bg: #fdecea; /* 出错提示的底色 */
+  --wb-err-text: #8f1d12; /* 出错提示的字 */
+  --wb-err-line: #efb3aa; /* 出错提示的边 */
+  --wb-warn-bg: #fff4d6; /* 提醒的底色 */
+  --wb-warn-text: #6b4700; /* 提醒的字 */
+  --wb-warn-line: #e2c26c; /* 提醒的边 */
+  --wb-ok-bg: #e3f6ec; /* 成功提示的底色 */
+  --wb-ok-text: #0b5c37; /* 成功提示的字 */
+  --wb-ok-line: #a0d9bc; /* 成功提示的边 */
+  --wb-mark: #12b5e5; /* 项目标记渐变的起点与天线 */
+  --wb-brand: #1c5bd8; /* 公司标记里 Technology 这个词 */
+  --wb-brand-edge: #5f93ff; /* 公司标记 A 的亮边 */
+  --wb-brand-stroke: #8ba2c4; /* 公司标记右边那一笔 */
+}
+:root[data-wb-theme='dark'] {
+  color-scheme: dark;
+  --wb-bg: #080d18;
+  --wb-panel: #0f1729;
+  --wb-line: #25324f;
+  --wb-text: #eef3ff;
+  --wb-dim: #a3b3d1;
+  --wb-accent: #1e6bff;
+  --wb-reply: #1557e0;
+  --wb-on-accent: #ffffff;
+  --wb-busy: #2b4a86;
+  --wb-glow: rgba(30,107,255,0.45);
+  --wb-field: #0a1120;
+  --wb-field-line: #5f739c;
+  --wb-error: #ffab9b;
+  --wb-control: #0b1424;
+  --wb-control-line: #3a4b70;
+  --wb-control-on: #1b3566;
+  --wb-chip: #12305f;
+  --wb-chip-text: #9cc3ff;
+  --wb-hero: #0a1a3d;
+  --wb-ask: #1a2742;
+  --wb-ask-line: #2e4066;
+  --wb-tool: #3ee1ff;
+  --wb-passed: #7ef0b4;
+  --wb-grid: rgba(96,140,220,0.09);
+  --wb-wire: #23406f;
+  --wb-flow: #3ee2ff;
+  --wb-err-bg: #3a1a1a;
+  --wb-err-text: #ffb9ac;
+  --wb-err-line: #8a3f38;
+  --wb-warn-bg: #33280f;
+  --wb-warn-text: #ffdc93;
+  --wb-warn-line: #7a6027;
+  --wb-ok-bg: #0e3024;
+  --wb-ok-text: #95f0bf;
+  --wb-ok-line: #23694c;
+  --wb-mark: #3ee0ff;
+  --wb-brand: #7fb0ff;
+  --wb-brand-edge: #a9c6ff;
+  --wb-brand-stroke: #c9daf5;
+}
