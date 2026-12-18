@@ -1,7 +1,7 @@
 """What the workbench reads of its conversations: the list, one conversation, its templates (CHAT-TASK-076).
 
 DESIGN_WORKBENCH.md 0.5 section 8, D-9 and D-29 to D-31, and the first half of
-W-12. Three plain, synchronous functions, each given who is looking (a
+W-12. Plain, synchronous functions, each given who is looking (a
 `Viewer`: tenant, account, role) and the moment, each answering with
 dataclasses; the endpoints are CHAT-TASK-078's, the changes, the team, the
 notices and presence CHAT-TASK-077's.
@@ -45,6 +45,10 @@ given, to a supervisor neither. A page further back has none of the three.
 
 The templates (`templates`, D-29): the conversation's channel's, for
 `agent_reply`, active, by name and language.
+
+Its summary alone (`one`, CHAT-TASK-081): what a reply or a template sent
+reads first, to see the conversation as the list does, and again after, to
+answer who has it now.
 
 Each function takes the runtime engine of app.tenancy.db itself and reads in
 one transaction, plainly: no lock and no write, all of it the same snapshot.
@@ -597,7 +601,20 @@ def conversation(
     return _read("read the conversation", work)
 
 
-# -- the templates --------------------------------------------------------------------------
+def one(viewer: Viewer, conversation_id: int, *, now: datetime) -> Summary | None:
+    """The summary of one conversation `viewer` sees; None when it is not seen or not there."""
+    viewer = check_viewer(viewer)
+    now = _moment(now)
+    _id(conversation_id, "the conversation")
+
+    def work(connection: Connection) -> Summary | None:
+        row = _one(connection, viewer, conversation_id)
+        return None if row is None else summary(row, now)
+
+    return _read("read the conversation's summary", work)
+
+
+# -- the templates--------------------------------------------------------------------------
 
 _TEMPLATES = sa.text(
     "SELECT id, name, language, body, slot_count FROM channel_template"
