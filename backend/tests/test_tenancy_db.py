@@ -25,6 +25,7 @@ from tests.test_migrations import (
     MOMENT,
     VERSION_TABLE,
     account_row,
+    at_head,
     bot_row,
     channel_row,
     conversation_row,
@@ -194,8 +195,7 @@ def test_every_check_is_exercised_below():
 
 @pytest.fixture
 def migrated(mysql_url, monkeypatch):
-    empty(mysql_url)
-    migrate(monkeypatch, mysql_url, "demo")
+    at_head(monkeypatch, mysql_url, "demo")
     return mysql_url
 
 

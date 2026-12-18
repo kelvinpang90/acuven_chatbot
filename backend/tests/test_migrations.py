@@ -8,8 +8,10 @@ prints them, which is what the design asks for and what a person would check.
 Runs in CI's integration job (see conftest's `mysql_url`).
 """
 import json
+import os
 import re
 import runpy
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -75,25 +77,32 @@ def empty(url) -> str:
     return url
 
 
-# What upgrading an empty database to head made, by CHATBOT_ENV: each table's
+# What upgrading an empty database made, by CHATBOT_ENV and target: each table's
 # CREATE TABLE, and the rows of those that have any -- tables and rows only, so a
-# migration that adds a trigger or a routine has to have it recorded here too.
-# Filled by this process's first such upgrade.
-_HEADS: dict[str, tuple[list[str], dict[str, list[tuple]]]] = {}
+# migration that adds a trigger or a routine has to have it recorded here too,
+# and looked for in `_clear`. Filled by this process's first such upgrade.
+_MADE: dict[tuple[str, str], tuple[list[str], dict[str, list[tuple]]]] = {}
 
 
-def _recorded_head(url) -> tuple[list[str], dict[str, list[tuple]]]:
+def _statement(structure: str) -> str:
+    """A CREATE TABLE as printed, as the statement that makes the same table again.
+
+    Without the counter; and a column takes its table's collation, as in the
+    migrations: written out, MySQL would print the column with a CHARACTER SET
+    it did not have.
+    """
+    return re.sub(r" AUTO_INCREMENT=\d+", "", structure).replace(" COLLATE utf8mb4_unicode_ci", "")
+
+
+def _recorded(url) -> tuple[list[str], dict[str, list[tuple]]]:
     snapshot = _snapshot(url)
     return (
-        # A column takes its table's collation, as in the migrations: written out,
-        # MySQL would print the column with a CHARACTER SET it did not have.
-        [structure.replace(" COLLATE utf8mb4_unicode_ci", "") for structure, _ in snapshot.values()],
+        [_statement(structure) for structure, _ in snapshot.values()],
         {table: rows for table, (_, rows) in snapshot.items() if rows},
     )
 
 
-def _replay_head(url, head: tuple[list[str], dict[str, list[tuple]]]) -> None:
-    structures, rows_of = head
+def _replay(url, structures: list[str], rows_of: dict[str, list[tuple]]) -> None:
     conn = raw(url)
     try:
         with conn.cursor() as cursor:
@@ -116,25 +125,67 @@ def migrate(monkeypatch, url, env, action="upgrade", target="head", *, real=Fals
     whole suite. Logging is left alone: this is the suite's process, and
     fileConfig would replace the root logger's handlers under every later test.
 
-    An empty database is brought to head by the migrations only once per
+    An empty database is brought to a target by the migrations only once per
     process and instance; after that the tables and rows they made are written
-    back directly, which is most of the integration job's time saved. `real`
-    runs the migrations whatever was recorded, for the tests about them.
+    back directly. `real` runs the migrations whatever was recorded, for the
+    tests about them. A test that only needs a database at head takes `at_head`.
     """
     monkeypatch.setenv("MYSQL_URL", url)
     if env is None:
         monkeypatch.delenv("CHATBOT_ENV", raising=False)
     else:
         monkeypatch.setenv("CHATBOT_ENV", env)
-    from_empty = not real and env is not None and (action, target) == ("upgrade", "head") and not _tables(url)
-    if from_empty and env in _HEADS:
-        _replay_head(url, _HEADS[env])
+    from_empty = not real and env is not None and action == "upgrade" and not _tables(url)
+    if from_empty and (env, target) in _MADE:
+        _replay(url, *_MADE[env, target])
         return
     config = Config(str(BACKEND / "alembic.ini"))
     config.attributes["configure_logger"] = False
     getattr(command, action)(config, target)
     if from_empty:
-        _HEADS[env] = _recorded_head(url)
+        _MADE[env, target] = _recorded(url)
+
+
+def _clear(url, structures: list[str]) -> bool:
+    """Remove every row and restart every counter, if the tables are exactly `structures`.
+
+    False, and nothing touched, if a test left any table missing, added or altered.
+    """
+    conn = raw(url)
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute("SHOW TABLES")
+            found = {}
+            for (table,) in cursor.fetchall():
+                cursor.execute(f"SHOW CREATE TABLE `{table}`")
+                found[table] = cursor.fetchone()[1]
+            if [_statement(structure) for structure in found.values()] != structures:
+                return False
+            cursor.execute("SET FOREIGN_KEY_CHECKS = 0")
+            for table, structure in found.items():
+                cursor.execute(f"DELETE FROM `{table}`")
+                if " AUTO_INCREMENT=" in structure:
+                    cursor.execute(f"ALTER TABLE `{table}` AUTO_INCREMENT = 1")
+            return True
+    finally:
+        conn.close()
+
+
+def at_head(monkeypatch, url, env) -> None:
+    """The database as `empty` and then `migrate` to head leave it, for a test that starts there.
+
+    The tables the test before left are kept when they are head's to the letter,
+    and only their rows are replaced: making every table again for each test was
+    more than half of the integration job. Otherwise it is `empty` and `migrate`.
+    """
+    made = _MADE.get((env, "head"))
+    if made is None or not _clear(url, made[0]):
+        empty(url)
+        migrate(monkeypatch, url, env)
+        return
+    monkeypatch.setenv("MYSQL_URL", url)
+    monkeypatch.setenv("CHATBOT_ENV", env)
+    _replay(url, [], made[1])
 
 
 def insert(conn, table: str, values: dict) -> int:
@@ -501,17 +552,108 @@ def test_example_2_an_empty_database_gets_every_table(database, monkeypatch):
             assert f"`{column}`" in structure, (table, column)
 
 
-def test_a_replayed_head_is_what_the_migrations_make(database, monkeypatch):
-    migrate(monkeypatch, database, "demo", real=True)
+@pytest.mark.parametrize("target", [*(f"{n:04}" for n in range(1, int(HEAD))), "head"])
+def test_a_replayed_upgrade_is_what_the_migrations_make(database, monkeypatch, target):
+    migrate(monkeypatch, database, "demo", target=target, real=True)
     made = _snapshot(database)
-    monkeypatch.setitem(_HEADS, "demo", _recorded_head(database))
+    monkeypatch.setitem(_MADE, ("demo", target), _recorded(database))
 
     empty(database)
-    with monkeypatch.context() as patched:
-        patched.setattr(command, "upgrade", lambda *args: pytest.fail("ran the migrations"))
-        migrate(monkeypatch, database, "demo")
+    with _no_migrations(monkeypatch):
+        migrate(monkeypatch, database, "demo", target=target)
 
     assert _snapshot(database) == made
+
+
+@contextmanager
+def _no_migrations(monkeypatch):
+    with monkeypatch.context() as patched:
+        patched.setattr(command, "upgrade", lambda *args: pytest.fail("ran the migrations"))
+        yield
+
+
+def _printed(url) -> dict[str, str]:
+    """SHOW CREATE TABLE of each table, its AUTO_INCREMENT counter included."""
+    conn = raw(url)
+    try:
+        with conn.cursor() as cursor:
+            printed = {}
+            for table in _tables(url):
+                cursor.execute(f"SHOW CREATE TABLE `{table}`")
+                printed[table] = cursor.fetchone()[1]
+            return printed
+    finally:
+        conn.close()
+
+
+@pytest.fixture
+def made_at_head(database, monkeypatch):
+    """The url of a database the migrations themselves brought to head, recorded as such."""
+    migrate(monkeypatch, database, "demo", real=True)
+    monkeypatch.setitem(_MADE, ("demo", "head"), _recorded(database))
+    return database
+
+
+def test_at_head_leaves_nothing_of_the_test_before(made_at_head, monkeypatch):
+    url = made_at_head
+    rows, printed = _snapshot(url), _printed(url)
+    conn = raw(url)
+    try:
+        tenant = insert(conn, "tenant", tenant_row("first-example"))
+        insert(conn, "workbench_account", account_row(tenant))
+        # A row gone again leaves its table empty, but not its counter at the start.
+        insert(conn, "meta_app", meta_app_row())
+        with conn.cursor() as cursor:
+            cursor.execute("DELETE FROM meta_app")
+            cursor.execute("UPDATE chatbot_instance SET env = 'production'")
+    finally:
+        conn.close()
+    assert _snapshot(url) != rows and _printed(url) != printed
+
+    with _no_migrations(monkeypatch), monkeypatch.context() as patched:
+        patched.setitem(globals(), "empty", lambda url: pytest.fail("dropped the tables"))
+        at_head(monkeypatch, url, "demo")
+
+    assert _snapshot(url) == rows
+    assert _printed(url) == printed
+
+
+@pytest.mark.parametrize(
+    "altered",
+    [
+        "ALTER TABLE tenant ADD COLUMN extra INT NULL",
+        "ALTER TABLE tenant ALTER COLUMN kind SET DEFAULT 'demo'",
+        "CREATE TABLE extra (id INT PRIMARY KEY)",
+        "DROP TABLE workbench_notice",
+    ],
+)
+def test_at_head_makes_the_tables_again_if_one_is_not_heads(made_at_head, monkeypatch, altered):
+    url = made_at_head
+    rows, printed = _snapshot(url), _printed(url)
+    conn = raw(url)
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(altered)
+    finally:
+        conn.close()
+    assert _printed(url) != printed
+
+    at_head(monkeypatch, url, "demo")
+
+    assert _snapshot(url) == rows
+    assert _printed(url) == printed
+
+
+def test_at_head_goes_from_one_instance_to_the_other(made_at_head, monkeypatch):
+    at_head(monkeypatch, made_at_head, "production")
+    assert [row[1] for row in _rows(made_at_head, "chatbot_instance")] == ["production"]
+
+    monkeypatch.delenv("MYSQL_URL")
+    with _no_migrations(monkeypatch):
+        at_head(monkeypatch, made_at_head, "demo")
+    assert [row[1] for row in _rows(made_at_head, "chatbot_instance")] == ["demo"]
+    # As `migrate` leaves them: the code under test reads both.
+    assert (os.environ["MYSQL_URL"], os.environ["CHATBOT_ENV"]) == (made_at_head, "demo")
 
 
 def test_example_3_the_other_instance_is_refused_and_nothing_changes(example_1, monkeypatch):

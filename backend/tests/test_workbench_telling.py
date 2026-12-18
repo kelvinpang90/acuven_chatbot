@@ -22,7 +22,7 @@ from app.services.user_store import user_store
 from app.session_store import session_store
 from app.tenancy import db, resolve, seed_demo
 from app.workbench import customer_texts, telling
-from tests.test_migrations import empty, migrate, raw
+from tests.test_migrations import at_head, raw
 from tests.test_seed_demo import ACTOR, APP_ID, APP_NAME, APP_SECRET, NUMBER, PNID, TOKEN, WABA_ID, _configured
 
 CHANNEL_ID = 7
@@ -310,8 +310,7 @@ def test_only_the_two_lines_are_taken(meta, channel_id, customer_ref, line):
 @pytest.fixture
 def seeded(mysql_url, monkeypatch):
     """The demo seed's channel, handing over to the workbench in coexistence; settings.mysql_url names it."""
-    empty(mysql_url)
-    migrate(monkeypatch, mysql_url, "demo")
+    at_head(monkeypatch, mysql_url, "demo")
     monkeypatch.setenv("CHATBOT_ENV", "demo")
     engine = db.engine_from_url(mysql_url, feature="the telling tests")
     try:

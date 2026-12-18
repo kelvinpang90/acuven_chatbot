@@ -23,9 +23,10 @@ A session made with a temporary password may use only these four endpoints:
 every other workbench endpoint takes its session from `password_changed`,
 which refuses one with 403 password_change_required.
 
-The desk's endpoints (`workbench_desk.py`, CHAT-TASK-078) share the session's
-dependencies here and these: `local_now`, `refusal`, `unreachable`,
-`check_media_type`, `json_fields` and `iso_moment`.
+The desk's endpoints (`workbench_desk.py`, CHAT-TASK-078) and the actions'
+(`workbench_actions.py`, CHAT-TASK-083) share the session's dependencies here
+and these: `local_now`, `refusal`, `unreachable`, `check_media_type`,
+`json_object`, `json_fields` and `iso_moment`.
 """
 from __future__ import annotations
 
@@ -106,7 +107,7 @@ def refusal(status: int, code: str, *, clear_cookie: bool = False) -> HTTPExcept
 
 
 def unreachable(error: Exception) -> HTTPException:
-    """503 database_unreachable, for a SessionsUnavailable or a ViewsUnavailable."""
+    """503 database_unreachable, for a SessionsUnavailable, a ViewsUnavailable or a ReplyUnavailable."""
     # Their messages name no secret; the answer names nothing at all.
     logger.warning("workbench: %s", error)
     return refusal(503, DATABASE_UNREACHABLE)
@@ -158,15 +159,15 @@ def check_media_type(request: Request) -> None:
         raise refusal(415, UNSUPPORTED_MEDIA_TYPE)
 
 
-async def json_fields(request: Request, wanted: dict[str, tuple[int, int]]) -> dict[str, str]:
-    """The wanted fields of a JSON object of at most 4096 bytes, each text of its length; else 422."""
+async def json_object(request: Request, limit: int = MAX_BODY_BYTES) -> dict:
+    """The body, a JSON object of at most `limit` bytes; else 422."""
     declared = request.headers.get("content-length", "")
-    if declared.isascii() and declared.isdigit() and int(declared) > MAX_BODY_BYTES:
+    if declared.isascii() and declared.isdigit() and int(declared) > limit:
         raise refusal(422, INVALID_REQUEST)
     body = bytearray()
     async for chunk in request.stream():
         body += chunk
-        if len(body) > MAX_BODY_BYTES:
+        if len(body) > limit:
             raise refusal(422, INVALID_REQUEST)
     try:
         parsed = json.loads(bytes(body))
@@ -174,6 +175,12 @@ async def json_fields(request: Request, wanted: dict[str, tuple[int, int]]) -> d
         raise refusal(422, INVALID_REQUEST) from None
     if not isinstance(parsed, dict):
         raise refusal(422, INVALID_REQUEST)
+    return parsed
+
+
+async def json_fields(request: Request, wanted: dict[str, tuple[int, int]]) -> dict[str, str]:
+    """The wanted fields of a JSON object of at most 4096 bytes, each text of its length; else 422."""
+    parsed = await json_object(request)
     found = {}
     for name, (least, most) in wanted.items():
         value = parsed.get(name)

@@ -24,14 +24,13 @@ from app.workbench import accounts, followup, switch
 from tests.test_migrations import (
     _snapshot,
     account_row,
+    at_head,
     channel_row,
     conversation_row,
-    empty,
     group_row,
     insert,
     member_row,
     meta_app_row,
-    migrate,
     raw,
     settings_row,
     tenant_row,
@@ -309,8 +308,7 @@ def test_telling_the_supervisors_failing_is_only_logged(capsys, monkeypatch, off
 @pytest.fixture
 def migrated(mysql_url, monkeypatch):
     """The demo instance's database, migrated, with the tenants below."""
-    empty(mysql_url)
-    migrate(monkeypatch, mysql_url, "demo")
+    at_head(monkeypatch, mysql_url, "demo")
     monkeypatch.setenv("CHATBOT_ENV", "demo")
     monkeypatch.setenv("MYSQL_URL", mysql_url)
     yield mysql_url
