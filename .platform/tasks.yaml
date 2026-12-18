@@ -2513,7 +2513,7 @@ tasks:
       慢的两件事不在返回之前做，而是放进结果里，由另一个公开函数 finish 在应答之后做：先按 operations 给的 tell 用 telling.tell 告诉顾客（operations.TELL_ASSIGNED 或 TELL_QUEUED 那一句，TELL_NOTHING 不发），再用 followup.remind 发主管的 WhatsApp 提醒。finish 不抛任何异常，一件出错不影响另一件，各记一行日志，只含对话编号与错误类型。进程在应答之后、finish 做完之前停了的，顾客少收一句、主管少一条 WhatsApp，页面内提醒还在，有意接受。
       结果带做完之后这段对话的摘要（views.one 重新读；没做成的也带，供接口回答当前归谁）；这一次读不出来的，摘要为空、记一行日志，不把已经做成的说成没做成。库在操作本身出错的，以及 operations 因开关反复变而抛的 RuntimeError，都换成 views.ViewsUnavailable 一类的固定错误，不含 MySQL 的原话。
       明确不碰：各操作的规则与锁、话术、提醒的判断与发送、接口、算一次操作、数据库结构与迁移、模型、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-061
       - CHAT-TASK-064
