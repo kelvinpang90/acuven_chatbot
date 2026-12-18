@@ -95,6 +95,8 @@ def test_no_arguments_prints_the_usage(capsys, monkeypatch):
         ["channel-template", "--help"],
         ["channel-template", "add", "--help"],
         ["channel-template", "disable", "--help"],
+        ["demo", "--help"],
+        ["demo", "seed-acceptance", "--help"],
     ],
 )
 def test_help_prints_the_usage(capsys, monkeypatch, argv):
