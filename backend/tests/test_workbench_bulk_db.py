@@ -484,7 +484,8 @@ def test_operations_begun_first_and_locked_second_see_the_channel_off(world, eng
 
     assert not any(thread.is_alive() for thread in threads)
     assert switched.unassigned == (queued, held)
-    assert results["claim"].refused == operations.NOT_ASSIGNING
+    # Claimed as on a channel that does not assign (section 8): the top half alone, no record.
+    assert results["claim"].done and results["claim"].after["state"] == "human"
     assert results["transfer"].refused == operations.NOT_ASSIGNING
     assert results["request"].outcome == inbound.NOT_ASSIGNING
     assert [event["kind"] for event in _events(world.url, queued)] == ["unassigned"]

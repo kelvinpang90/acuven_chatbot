@@ -422,11 +422,11 @@ def test_after_it_a_new_round_is_assigned_and_one_from_before_is_not(world, engi
     new = inbound.request(engine, tenant_id=world.tenant, channel_id=world.channel, customer_ref="60122222222", now=later)
     assert (new.outcome, new.assignee_id) == (inbound.ASSIGNED, world.jia)
 
-    # The round from before is left as it was: not assigned, and no one's to claim by the assignment.
+    # The round from before is not assigned: claimed as on a channel that does not assign, the top half alone.
     again = inbound.request(engine, tenant_id=world.tenant, channel_id=world.channel, customer_ref=ref, now=later)
     assert again.outcome == inbound.ROUND_IN_PROGRESS
     claimed = operations.claim(engine, tenant_id=world.tenant, conversation_id=before, actor_id=world.jia, now=later)
-    assert claimed.refused == operations.NOT_ASSIGNING
+    assert claimed.done and claimed.after["state"] == "human"
     row = _conversation_of(world, before)
     assert (row["round_origin"], row["assignee_id"], row["group_id"]) == (None, None, None)
     assert _rows(world.url, "SELECT * FROM assignment_event WHERE customer_conversation_id = %s", (before,)) == []

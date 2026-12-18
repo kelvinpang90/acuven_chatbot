@@ -61,8 +61,9 @@ the channel assigns); one going on is left. A reply sent renews it with
 conversation's row as locked, as `record` does. A round over on a channel that assigns is
 claimed, not this.
 
-The locks are CHAT-TASK-049's (`operations.lock`), and a deadlock runs the
-whole transaction again (`operations.transaction`). A plain read first says
+The locks are CHAT-TASK-049's (`operations.lock`, taken by `operations.hold`,
+which claiming and handing back share), and a deadlock runs the whole
+transaction again (`operations.transaction`). A plain read first says
 whether the channel assigns. Where it does not, the settings row is not
 locked: the tenant's row (shared), the channel's (shared, its switch checked
 again), the conversation's. The conversation's row first would deadlock with
@@ -91,7 +92,7 @@ datetimes in the container's local time, cut to the millisecond.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, TypeVar
@@ -153,19 +154,12 @@ BODY_BYTES = 65_535
 AUDIT_CONVERSATION_CHARS = 36
 BOT_ID_CHARS = 32
 # How many times a transaction starts again the other way when the channel's switch turned.
-SWITCH_TRIES = 3
+SWITCH_TRIES = operations.SWITCH_TRIES
 # A failed reply sent again is kept at least this much after the time before.
 RESEND_STEP = timedelta(milliseconds=1)
 
 _PLACE = sa.text("SELECT tenant_id, channel_id FROM customer_conversation WHERE id = :id")
-_CHANNEL_ASSIGNS = sa.text("SELECT assignment_enabled FROM channel WHERE id = :id")
-_HAS_SETTINGS = sa.text("SELECT COUNT(*) FROM assignment_settings WHERE tenant_id = :tenant_id")
-_SHARE_TENANT = sa.text("SELECT id FROM tenant WHERE id = :id FOR SHARE")
-_SHARE_CHANNEL = sa.text("SELECT id, assignment_enabled FROM channel WHERE id = :id FOR SHARE")
 _LOCK_CONVERSATION = sa.text("SELECT * FROM customer_conversation WHERE id = :id FOR UPDATE")
-_SHARE_ACCOUNT = sa.text(
-    "SELECT id, tenant_id, role, presence, disabled_at, expires_at FROM workbench_account WHERE id = :id FOR SHARE"
-)
 _REPLY_PLACE = sa.text("SELECT tenant_id, customer_conversation_id, account_id FROM agent_outbound WHERE id = :id")
 _LOCK_REPLY = sa.text(
     "SELECT id, account_id, status, round_no, created_at FROM agent_outbound WHERE id = :id FOR UPDATE"
@@ -282,10 +276,6 @@ def resent_at(previous: datetime, now: datetime) -> datetime:
 # -- the transaction and the locks ------------------------------------------------------------
 
 
-class _Switched(Exception):
-    """The channel's switch is not what the plain read said: roll back and start again."""
-
-
 class _Undone(Exception):
     """Refused after something was written: roll it back, and answer with `result`."""
 
@@ -295,79 +285,20 @@ class _Undone(Exception):
 
 
 def _run(engine: Engine, what: str, work: Callable[[Connection], T]) -> T:
-    """`work` in `operations.transaction`, again when the switch turned; a database error as ReplyUnavailable."""
-    for _ in range(SWITCH_TRIES):
-        try:
-            return operations.transaction(engine, work)
-        except _Switched:
-            continue
-        except _Undone as undone:
-            return undone.result
-        except sa.exc.SQLAlchemyError as error:
-            cause = type(getattr(error, "orig", None) or error).__name__
-            raise ReplyUnavailable(f"cannot {what} ({cause}, MySQL error {_error_code(error)})") from None
-    raise ReplyUnavailable(f"cannot {what}: the channel's assignment switch kept turning")
-
-
-@dataclass(frozen=True)
-class _Held:
-    """What `_hold` locked: whether the channel assigns, and the rows."""
-
-    assigning: bool
-    settings: Mapping[str, Any] | None
-    conversation: dict[str, Any] | None
-    accounts: dict[int, Mapping[str, Any]]
-
-
-def _assigns(connection: Connection, tenant_id: int, channel_id: int) -> bool:
-    """Whether the channel assigns, by a plain read: it is switched on, and the tenant has settings."""
-    enabled = connection.execute(_CHANNEL_ASSIGNS, {"id": channel_id}).scalar()
-    return bool(enabled) and bool(connection.execute(_HAS_SETTINGS, {"tenant_id": tenant_id}).scalar_one())
-
-
-def _hold(
-    connection: Connection, *, tenant_id: int, channel_id: int, conversation_id: int, account_ids: Iterable[int]
-) -> _Held:
-    """The locks, in their order for the way the plain read says; `_Switched` when the lock says otherwise."""
-    if _assigns(connection, tenant_id, channel_id):
-        locked = operations.lock(
-            connection,
-            tenant_id=tenant_id,
-            channel_id=channel_id,
-            conversation_ids=(conversation_id,),
-            read_account_ids=account_ids,
-        )
-        if locked is None or locked.channel is None or not locked.channel["assignment_enabled"]:
-            raise _Switched()
-        return _Held(True, locked.settings, locked.conversations.get(conversation_id), locked.accounts)
-    connection.execute(_SHARE_TENANT, {"id": tenant_id}).one()
-    channel = connection.execute(_SHARE_CHANNEL, {"id": channel_id}).mappings().one()
-    if channel["assignment_enabled"] and connection.execute(_HAS_SETTINGS, {"tenant_id": tenant_id}).scalar_one():
-        raise _Switched()
-    row = connection.execute(_LOCK_CONVERSATION, {"id": conversation_id}).mappings().first()
-    accounts = {}
-    for account_id in sorted({id_ for id_ in account_ids if id_ is not None}):
-        account = connection.execute(_SHARE_ACCOUNT, {"id": account_id}).mappings().first()
-        if account is not None and account["tenant_id"] == tenant_id:
-            accounts[account_id] = account
-    return _Held(False, None, None if row is None else dict(row), accounts)
+    """`work` in `operations.switching`, again when the switch turned; a database error as ReplyUnavailable."""
+    try:
+        return operations.switching(engine, work)
+    except _Undone as undone:
+        return undone.result
+    except operations.SwitchKeptTurning:
+        raise ReplyUnavailable(f"cannot {what}: the channel's assignment switch kept turning") from None
+    except sa.exc.SQLAlchemyError as error:
+        cause = type(getattr(error, "orig", None) or error).__name__
+        raise ReplyUnavailable(f"cannot {what} ({cause}, MySQL error {_error_code(error)})") from None
 
 
 def _conversation(connection: Connection, conversation_id: int) -> dict[str, Any]:
     return dict(connection.execute(_LOCK_CONVERSATION, {"id": conversation_id}).mappings().one())
-
-
-def _handover(row: Mapping[str, Any]) -> handover_rules.Handover:
-    """The top half of a `customer_conversation` row, as conversations/rules.py sees it."""
-    return handover_rules.Handover(
-        state=row["state"],
-        via=row["via"],
-        since=row["since"],
-        last_human_at=row["last_human_at"],
-        expires_at=row["expires_at"],
-        hold=bool(row["hold"]),
-        round_no=row["round_no"],
-    )
 
 
 # -- the first step ----------------------------------------------------------------------------
@@ -451,7 +382,7 @@ def record(
         place = connection.execute(_PLACE, {"id": conversation_id}).first()
         if place is None or place.tenant_id != tenant_id:
             return Recorded(conversation_id, refused=CONVERSATION_NOT_FOUND)
-        held = _hold(
+        held = operations.hold(
             connection,
             tenant_id=tenant_id,
             channel_id=place.channel_id,
@@ -545,7 +476,7 @@ def record(
                 return refuse(NOT_HOLDER)
         else:
             # Not assigned (section 8, D-23): a round begun when none is going on, one going on left.
-            top = _handover(before)
+            top = operations.handover_row(before)
             if not handover_rules.in_progress(top, now):
                 started = handover_rules.act(
                     top, now, rounds.VIA_WORKBENCH, app_settings.handover_idle_seconds
@@ -662,7 +593,7 @@ def report(
             return Reported(outbound_id, refused=REPLY_NOT_FOUND)
         conversation_id = found.customer_conversation_id
         place = connection.execute(_PLACE, {"id": conversation_id}).one()
-        held = _hold(
+        held = operations.hold(
             connection,
             tenant_id=tenant_id,
             channel_id=place.channel_id,
@@ -732,7 +663,7 @@ def report(
                     renewed = replied.row
         else:
             # Not assigned (section 8, D-23): the same round, still going on, renewed by `act`; no bottom half.
-            top = _handover(before)
+            top = operations.handover_row(before)
             if handover_rules.in_progress(top, now) and top.round_no == reply["round_no"]:
                 acted = handover_rules.act(top, now, rounds.VIA_WORKBENCH, app_settings.handover_idle_seconds)
                 connection.execute(

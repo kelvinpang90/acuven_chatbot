@@ -1,7 +1,7 @@
 """The manual operations' ground, without a database (CHAT-TASK-049).
 
 DESIGN_WORKBENCH.md sections 6.3 and 6.4: the transaction run again on a
-deadlock, the rows as the rules see them and as they are written back, what
+deadlock and when the channel's switch turned under the lock (CHAT-TASK-079), the rows as the rules see them and as they are written back, what
 the customer is told, whose room opened up, and filling the queue after the
 commit, whose failure is one line of log without the customer's number. The
 operations themselves, the locks and the examples are in
@@ -100,6 +100,66 @@ def test_any_other_error_is_raised_at_once():
     with pytest.raises(sa.exc.OperationalError):
         operations.transaction(engine, work)
     assert len(calls) == 1
+
+
+# -- the switch turned under the lock ----------------------------------------------------------
+
+
+def test_a_switch_that_turned_starts_the_whole_transaction_again():
+    engine = _Engine()
+    calls = []
+
+    def work(connection):
+        calls.append(connection)
+        if len(calls) == 1:
+            raise operations.Switched()
+        return "done"
+
+    assert operations.switching(engine, work) == "done"
+    assert (engine.begun, engine.committed, engine.rolled_back) == (2, 1, 1)
+
+
+class _Place:
+    tenant_id = 1
+    channel_id = 2
+
+
+class _Placed:
+    """A connection that finds the conversation in tenant 1, channel 2; nothing else is asked of it."""
+
+    def execute(self, statement, params=None):
+        return self
+
+    def first(self):
+        return _Place()
+
+
+@pytest.mark.parametrize("operation", [operations.claim, operations.handback])
+def test_a_switch_that_keeps_turning_is_a_runtime_error_without_the_customer(monkeypatch, operation):
+    engine = _Engine()
+    engine.connection = _Placed()
+
+    def hold(connection, **kwargs):
+        raise operations.Switched()
+
+    monkeypatch.setattr(operations, "hold", hold)
+    with pytest.raises(RuntimeError) as raised:
+        operation(engine, tenant_id=1, conversation_id=3, actor_id=4, now=NOW)
+
+    assert isinstance(raised.value, operations.SwitchKeptTurning)
+    assert CUSTOMER_REF not in str(raised.value)
+    assert (engine.begun, engine.committed, engine.rolled_back) == (operations.SWITCH_TRIES, 0, operations.SWITCH_TRIES)
+
+
+def test_any_other_error_while_switching_is_raised_as_it_is():
+    engine = _Engine()
+
+    def work(connection):
+        raise _error(1205)
+
+    with pytest.raises(sa.exc.OperationalError):
+        operations.switching(engine, work)
+    assert engine.begun == 1
 
 
 # -- between the rows and the rules -----------------------------------------------------------
