@@ -684,39 +684,242 @@ def test_a_disabled_or_expired_colleague_is_not_given_it(world, engine):
     assert _everything(world.url) == before
 
 
-def test_on_a_channel_that_does_not_assign_nothing_is_done(world, engine):
+# -- where it is not assigned: claiming and handing back as R-4.5 (section 8, D-23) ---------
+
+
+def _switched_off(world: World) -> None:
     _execute(world.url, "UPDATE channel SET assignment_enabled = 0 WHERE id = %s", (world.channel,))
-    with_ai = _with_ai(world)
-    handed = _conversation(
-        world, state="human", via="workbench", since=MORNING, last_human_at=MORNING, expires_at=NOW_MS + timedelta(hours=1)
-    )
-    before = _everything(world.url)
-    for conversation in (with_ai, handed):
-        for name, result in _all_five(engine, world, conversation).items():
-            assert result.refused == operations.NOT_ASSIGNING, name
-    assert _everything(world.url) == before
 
 
-def test_a_tenant_without_settings_is_one_that_does_not_assign_and_gets_none(world, engine):
+def _no_settings(world: World) -> None:
     _execute(world.url, "DELETE FROM assignment_settings WHERE tenant_id = %s", (world.tenant,))
+
+
+def _still_assigning(world: World) -> None:
+    pass
+
+
+def _going_on(world: World, **overrides) -> int:
+    """A round the customer asked for with no origin: before the channel assigned, or where it does not (D-23).
+
+    丙 had the one before, as switching assignment off leaves it.
+    """
+    row = {
+        "state": "requested",
+        "via": "customer",
+        "since": MORNING,
+        "expires_at": MORNING + timedelta(hours=24),
+        "round_no": 1,
+        "last_agent_id": world.bing,
+        "updated_at": MORNING,
+    }
+    return _conversation(world, **{**row, **overrides})
+
+
+def _the_other_three(engine, world, conversation):
+    """Transferring, assigning and transferring to a group, as a supervisor would ask."""
+    return {
+        "transfer": _transfer(engine, world, conversation, world.ding, world.yi),
+        "assign": _assign(engine, world, conversation, world.ding, world.yi),
+        "transfer_to_group": _to_group(engine, world, conversation, world.ding, world.after_sales),
+    }
+
+
+def _top_cleared(row: dict, updated_at: datetime) -> dict:
+    return {
+        **row,
+        "state": "ai",
+        "via": None,
+        "since": None,
+        "last_human_at": None,
+        "expires_at": None,
+        "hold": 0,
+        "updated_at": updated_at,
+    }
+
+
+@pytest.mark.parametrize("not_assigning", [_switched_off, _no_settings], ids=["switched off", "no settings"])
+def test_where_it_does_not_assign_a_claim_begins_a_round_and_handing_it_back_ends_it(world, engine, not_assigning):
+    not_assigning(world)
+    # 丙 had it before assignment was switched off; any colleague claims it now.
+    conversation = _with_ai(world, last_agent_id=world.bing, round_no=3, updated_at=MORNING)
+    before = _conversation_of(world.url, conversation)
+    others = _everything(world.url)
+
+    claimed = _claim(engine, world, conversation, world.jia)
+
+    assert claimed.done and claimed.tell == operations.TELL_NOTHING
+    assert (claimed.assignee_id, claimed.queued_group_id, claimed.freed_account_id, claimed.openings) == (
+        None, None, None, None,
+    )
+    after = _conversation_of(world.url, conversation)
+    assert after == {
+        **before,
+        "state": "human",
+        "via": "workbench",
+        "since": NOW_MS,
+        "last_human_at": NOW_MS,
+        "expires_at": NOW_MS + _idle(),
+        "round_no": 4,
+        "updated_at": NOW_MS,
+    }
+    assert claimed.before == before and claimed.after == after
+
+    later = NOW_MS + timedelta(minutes=5)
+    handed = _handback(engine, world, conversation, world.yi, now=later)
+
+    assert handed.done and handed.tell == operations.TELL_NOTHING and handed.freed_account_id is None
+    assert _conversation_of(world.url, conversation) == _top_cleared(after, later)
+    assert _events(world.url, conversation) == []
+    everything = _everything(world.url)
+    assert {k: v for k, v in everything.items() if k != "customer_conversation"} == {
+        k: v for k, v in others.items() if k != "customer_conversation"
+    }
+
+
+@pytest.mark.parametrize(
+    "not_assigning",
+    [_switched_off, _no_settings, _still_assigning],
+    ids=["switched off", "no settings", "a round from before it assigned"],
+)
+def test_where_it_is_not_assigned_a_claim_renews_the_round_going_on(world, engine, not_assigning):
+    not_assigning(world)
+    conversation = _going_on(world)
+    before = _conversation_of(world.url, conversation)
+
+    claimed = _claim(engine, world, conversation, world.ding)
+
+    assert claimed.done and claimed.assignee_id is None
+    after = _conversation_of(world.url, conversation)
+    # The same round: its number, who began it and when, as they were.
+    assert after == {
+        **before,
+        "state": "human",
+        "last_human_at": NOW_MS,
+        "expires_at": NOW_MS + _idle(),
+        "updated_at": NOW_MS,
+    }
+
+    handed = _handback(engine, world, conversation, world.jia)
+
+    assert handed.done
+    assert _conversation_of(world.url, conversation) == _top_cleared(after, NOW_MS)
+    assert _events(world.url, conversation) == []
+
+
+def test_where_it_does_not_assign_a_claim_leaves_the_latest_messages_moment(world, engine):
+    _switched_off(world)
+    conversation = _going_on(world)
+    later = NOW_MS + timedelta(minutes=1)
+    _execute(
+        world.url,
+        "UPDATE customer_conversation SET last_message_at = %s, updated_at = %s WHERE id = %s",
+        (later, later, conversation),
+    )
+
+    assert _claim(engine, world, conversation, world.jia).done
+
+    after = _conversation_of(world.url, conversation)
+    assert (after["state"], after["last_message_at"], after["updated_at"]) == ("human", later, later)
+
+
+@pytest.mark.parametrize("not_assigning", [_switched_off, _no_settings], ids=["switched off", "no settings"])
+def test_where_it_does_not_assign_handing_back_with_no_round_is_refused(world, engine, not_assigning):
+    not_assigning(world)
     conversation = _with_ai(world)
     before = _everything(world.url)
-    for name, result in _all_five(engine, world, conversation).items():
-        assert result.refused == operations.NOT_ASSIGNING, name
+
+    result = _handback(engine, world, conversation, world.jia)
+
+    assert result.refused == "no_round" and result.before == result.after
     assert _everything(world.url) == before
-    assert _rows(world.url, "SELECT * FROM assignment_settings WHERE tenant_id = %s", (world.tenant,)) == []
 
 
-def test_a_round_from_before_the_channel_assigned_is_left_to_the_handover_service(world, engine):
-    # D-23: going on, no origin.
-    conversation = _conversation(
-        world, state="human", via="workbench", since=MORNING, last_human_at=MORNING, expires_at=NOW_MS + timedelta(hours=1),
-        round_no=1,
+def test_where_it_does_not_assign_a_held_round_is_handed_back(world, engine):
+    _switched_off(world)
+    # `#hold` from a management number: thirty days with the colleagues.
+    conversation = _going_on(
+        world, state="human", via="admin", last_human_at=MORNING, expires_at=MORNING + timedelta(days=30), hold=1
+    )
+    before = _conversation_of(world.url, conversation)
+
+    result = _handback(engine, world, conversation, world.jia)
+
+    assert result.done
+    assert _conversation_of(world.url, conversation) == _top_cleared(before, NOW_MS)
+    assert _events(world.url, conversation) == []
+
+
+@pytest.mark.parametrize("not_assigning", [_switched_off, _no_settings], ids=["switched off", "no settings"])
+def test_where_it_does_not_assign_an_operator_who_cannot_is_refused_with_nothing_changed(world, engine, not_assigning):
+    not_assigning(world)
+    _execute(world.url, "UPDATE channel SET assignment_enabled = 0 WHERE id = %s", (world.other_channel,))
+    with_ai = _with_ai(world)
+    going_on = _going_on(world)
+    theirs = _conversation(world, tenant=world.other_tenant, channel=world.other_channel)
+    _execute(world.url, "UPDATE workbench_account SET disabled_at = %s WHERE id = %s", (MORNING, world.jia))
+    _execute(
+        world.url,
+        "UPDATE workbench_account SET platform_staff = 1, expires_at = %s WHERE id = %s",
+        (NOW_MS, world.ding),
+    )
+    before = _everything(world.url)
+
+    for conversation, operate in ((with_ai, _claim), (going_on, _claim), (going_on, _handback)):
+        assert operate(engine, world, conversation, world.jia).refused == "actor_disabled"
+        assert operate(engine, world, conversation, world.ding).refused == "actor_expired"
+        assert operate(engine, world, conversation, world.other_account).refused == "actor_not_found"
+        assert operate(engine, world, conversation, 999999).refused == "actor_not_found"
+    for operate in (_claim, _handback):
+        result = operate(engine, world, theirs, world.yi)
+        assert result.refused == "conversation_not_found" and result.before is None
+        assert operate(engine, world, 999999, world.yi).refused == "conversation_not_found"
+    assert _everything(world.url) == before
+
+
+@pytest.mark.parametrize(
+    "not_assigning",
+    [_switched_off, _no_settings, _still_assigning],
+    ids=["switched off", "no settings", "a round from before it assigned"],
+)
+def test_where_it_is_not_assigned_transferring_and_assigning_are_refused(world, engine, not_assigning):
+    not_assigning(world)
+    conversations = [_going_on(world)]
+    if not_assigning is not _still_assigning:
+        conversations.append(_with_ai(world))
+    before = _everything(world.url)
+    for conversation in conversations:
+        for name, result in _the_other_three(engine, world, conversation).items():
+            assert result.refused == operations.NOT_ASSIGNING, name
+    assert _everything(world.url) == before
+    if not_assigning is _no_settings:
+        assert _rows(world.url, "SELECT * FROM assignment_settings WHERE tenant_id = %s", (world.tenant,)) == []
+
+
+@pytest.mark.parametrize("last_agent", [None, "bing"])
+def test_where_it_does_not_assign_a_row_with_an_origin_is_left_as_it_is(world, engine, last_agent):
+    _switched_off(world)
+    # A staff round, which may be no one's (a customer's round must have a place, 5.8's constraint 5).
+    conversation = _going_on(
+        world, round_origin="staff", last_agent_id=None if last_agent is None else getattr(world, last_agent)
     )
     before = _everything(world.url)
     for name, result in _all_five(engine, world, conversation).items():
         assert result.refused == operations.NOT_ASSIGNING, name
     assert _everything(world.url) == before
+
+
+def test_on_a_channel_that_assigns_a_lapsed_round_from_before_is_claimed_by_the_assignment(world, engine):
+    # Its expiry passed and the loop has not ended it yet: no round going on, so not D-23's.
+    yesterday = MORNING - timedelta(days=2)
+    conversation = _going_on(world, since=yesterday, expires_at=yesterday + timedelta(hours=24))
+
+    result = _claim(engine, world, conversation, world.jia)
+
+    assert result.done and result.assignee_id == world.jia
+    after = _conversation_of(world.url, conversation)
+    assert (after["round_no"], after["round_origin"]) == (2, "staff")
+    assert [event["kind"] for event in _events(world.url, conversation)] == ["round_ended", "round_started", "assigned"]
 
 
 # -- the latest committed, and operations at the same time ------------------------------------
@@ -747,7 +950,8 @@ def _change_switched_off(world, cursor, conversation):
     [
         (_change_jia_disabled, "actor_disabled", None),
         (_change_assigned_to_yi, "already_assigned", "yi"),
-        (_change_switched_off, operations.NOT_ASSIGNING, None),
+        # Claimed as where it does not assign (section 8): no one's, no record.
+        (_change_switched_off, None, None),
     ],
 )
 def test_one_begun_first_and_locked_second_sees_what_was_just_committed(world, engine, change, refused, assignee):
@@ -774,6 +978,63 @@ def test_one_begun_first_and_locked_second_sees_what_was_just_committed(world, e
     assert result.refused == refused
     assert result.assignee_id == (None if assignee is None else getattr(world, assignee))
     assert _events(world.url, conversation) == []
+
+
+def _turned_off(world, cursor, conversation):
+    """As switching off (CHAT-TASK-053) would: the settings row first, then the switch and the conversation."""
+    cursor.execute("SELECT tenant_id FROM assignment_settings WHERE tenant_id = %s FOR UPDATE", (world.tenant,))
+    cursor.execute("UPDATE channel SET assignment_enabled = 0 WHERE id = %s", (world.channel,))
+    cursor.execute(
+        "UPDATE customer_conversation SET round_origin = NULL, group_id = NULL, assignee_id = NULL,"
+        " assigned_at = NULL, round_last_replier_id = NULL, last_agent_id = %s WHERE id = %s",
+        (world.jia, conversation),
+    )
+
+
+def _turned_on(world, cursor, conversation):
+    """As switching on would: the tenant's row exclusive, then the switch."""
+    cursor.execute("SELECT id FROM tenant WHERE id = %s FOR UPDATE", (world.tenant,))
+    cursor.execute("UPDATE channel SET assignment_enabled = 1 WHERE id = %s", (world.channel,))
+
+
+@pytest.mark.parametrize("turned", [_turned_off, _turned_on], ids=["switched off", "switched on"])
+def test_a_switch_turned_after_the_plain_read_starts_the_claim_again_as_it_is_under_the_lock(world, engine, turned):
+    if turned is _turned_off:
+        conversation = _held(world, world.jia)
+    else:
+        _switched_off(world)
+        conversation = _with_ai(world)
+    holder = raw(world.url)
+    results = []
+    try:
+        holder.begin()
+        with holder.cursor() as cursor:
+            turned(world, cursor, conversation)
+        # Its plain read sees the switch as it was; then it waits on the lock the switch holds.
+        thread = threading.Thread(target=lambda: results.append(_claim(engine, world, conversation, world.yi)))
+        thread.start()
+        thread.join(WAIT)
+        assert thread.is_alive() and not results
+        holder.commit()
+        thread.join(30)
+    finally:
+        holder.close()
+
+    assert not thread.is_alive()
+    [result] = results
+    after = _conversation_of(world.url, conversation)
+    assert result.done and result.after == after
+    if turned is _turned_off:
+        # Not assigned: the round going on renewed for 乙, the top half alone, no record.
+        assert (after["state"], after["round_origin"], after["assignee_id"], after["last_agent_id"]) == (
+            "human", None, None, world.jia,
+        )
+        assert (after["last_human_at"], after["expires_at"]) == (NOW_MS, NOW_MS + _idle())
+        assert _events(world.url, conversation) == []
+    else:
+        # Assigned: a staff round, 乙's.
+        assert (after["state"], after["round_origin"], after["assignee_id"]) == ("human", "staff", world.yi)
+        assert [event["kind"] for event in _events(world.url, conversation)] == ["round_started", "assigned"]
 
 
 def test_operations_at_the_same_time_neither_deadlock_nor_leave_half(world, engine):

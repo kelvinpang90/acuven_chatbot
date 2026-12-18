@@ -38,8 +38,9 @@ are given together, and when it does not, neither is.
 A round going on with no `round_origin` began before the channel assigned
 (D-23): everything but a reply sent, an echo or `#hold`, and ending it is
 refused, and those three change only the top half, ending alone recording.
-Claiming and handing it back go through the existing handover service
-(W-13). One over already is ended first as above, and is no such round.
+Claiming and handing it back are done on the top half alone by
+app.workbench.operations, as on a channel that does not assign (section 8,
+W-13). One over already is ended first as above, and is no such round.
 
 The records (5.9 gives the values; how they are laid out is this):
 

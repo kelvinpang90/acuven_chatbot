@@ -32,11 +32,11 @@ there (a row's tenant never changes, so the snapshot is enough for that).
 
 An operation, in its transaction: the conversation must be the tenant's; the
 channel must assign, and a round going on must not be one from before it did
-(`round_origin` empty, D-23) -- either way `NOT_ASSIGNING`, nothing changed,
-and claiming and handing back are then the existing handover service's
-(W-13, section 8); the operator must be the tenant's, enabled and not past
-their expiry; the colleague or group it goes to the tenant's, enabled or not
-deleted. Then the rule. Refused, nothing is written and the result carries
+(`round_origin` empty, D-23) -- either way transferring, assigning and
+transferring to a group are `NOT_ASSIGNING`, nothing changed, and claiming
+and handing back are done as below; the operator must be the tenant's,
+enabled and not past their expiry; the colleague or group it goes to the
+tenant's, enabled or not deleted. Then the rule. Refused, nothing is written and the result carries
 the fixed reason and who has it now (the API's 409). Done, the row is written
 with `updated_at` (which only moves later: a later moment a message left is
 kept), the rule's records in order, and when the rule says to
@@ -50,6 +50,26 @@ that first ended a lapsed round of theirs), `assignment.fill_openings` is
 called: the earliest in the queue goes to whoever has room. Its failure is
 logged in one line, with no customer's number, and the operation still
 succeeded; the background loop fills them too.
+
+Claiming and handing back where the channel does not assign, the tenant has
+no settings row, or the round going on is one from before it did (section
+8, D-23, W-13): as R-4.5, any of the tenant's accounts, enabled and not past
+their expiry, does it, with conversations/rules.py's rules and the
+handover's idle time (settings.handover_idle_seconds), as replies.py does.
+Claiming is `act`: with no round going on one starts (via `workbench`, the
+round's number one more), one going on is renewed, `human`. Handing back is
+`end`, a held round's too; one with the AI already is `NO_ROUND`. Only the
+top half and `updated_at` are written -- not the bottom half, not
+`last_message_at`, no record -- and the customer is told nothing, no one's
+room opens up. A channel that does not assign with a row whose
+`round_origin` is set (switching it off clears that) is `NOT_ASSIGNING`,
+nothing changed. Which way it goes is judged under the locks, in the same
+transaction it is written in: `hold` takes them as a plain read says, the
+settings row's way or (not assigning) the tenant's row shared, the
+channel's shared, the conversation's; a switch that turned out the other
+way under the lock rolls it back and `switching` starts it again, at most
+`SWITCH_TRIES` times, then `SwitchKeptTurning`. The supervisors and the CRM
+are not told: a workbench channel is not pushed to the CRM.
 
 Sending the customer anything, the supervisors' notices and moving the
 operator's idle time on are the callers'. The caller gives the moment; no
@@ -69,6 +89,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
 from app.config import settings as app_settings
+from app.conversations import rules as handover_rules
 from app.conversations import store
 from app.tenancy.models import AssignmentEvent
 from app.workbench import assignment, rounds
@@ -101,8 +122,12 @@ TELL_ASSIGNED = rounds.TELL_ASSIGNED  # 「已为您转给同事，请稍等」
 TELL_QUEUED = "queued"  # 「同事现在不在线……」
 TELLS = (TELL_NOTHING, TELL_ASSIGNED, TELL_QUEUED)
 
+# How many times a transaction starts again the other way when the channel's switch turned.
+SWITCH_TRIES = 3
+
 _CONVERSATION_PLACE = sa.text("SELECT tenant_id, channel_id FROM customer_conversation WHERE id = :id")
 _HAS_SETTINGS = sa.text("SELECT COUNT(*) FROM assignment_settings WHERE tenant_id = :tenant_id")
+_CHANNEL_ASSIGNS = sa.text("SELECT assignment_enabled FROM channel WHERE id = :id")
 _LOCK_SETTINGS = sa.text(
     "SELECT tenant_id, strategy, default_group_id, menu_wait_seconds, idle_away_seconds, reply_timeout_seconds,"
     " max_auto_assigned FROM assignment_settings WHERE tenant_id = :tenant_id FOR UPDATE"
@@ -129,6 +154,12 @@ _WRITE = sa.text(
     " reply_due_at = :reply_due_at, phone_touched = :phone_touched,"
     " round_last_replier_id = :round_last_replier_id, last_agent_id = :last_agent_id,"
     " updated_at = GREATEST(updated_at, :now) WHERE id = :id"
+)
+# Claiming or handing back a round not assigned (section 8, D-23): the top half alone.
+_WRITE_TOP = sa.text(
+    "UPDATE customer_conversation SET state = :state, via = :via, since = :since, last_human_at = :last_human_at,"
+    " expires_at = :expires_at, hold = :hold, round_no = :round_no, updated_at = GREATEST(updated_at, :now)"
+    " WHERE id = :id"
 )
 
 
@@ -165,6 +196,27 @@ def transaction(engine: Engine, work: Callable[[Connection], T]) -> T:
                 continue
             raise
     raise AssertionError("unreachable")  # pragma: no cover
+
+
+class Switched(Exception):
+    """The channel's switch is not what the plain read said: roll back and start again."""
+
+
+class SwitchKeptTurning(RuntimeError):
+    """The channel's switch turned under the lock every time it was tried; nothing was changed."""
+
+
+def switching(engine: Engine, work: Callable[[Connection], T]) -> T:
+    """`work` in `transaction`, again from nothing when it raised `Switched`; at most `SWITCH_TRIES` times.
+
+    Any other error is raised as it is, with nothing written.
+    """
+    for _ in range(SWITCH_TRIES):
+        try:
+            return transaction(engine, work)
+        except Switched:
+            continue
+    raise SwitchKeptTurning("the channel's assignment switch kept turning")
 
 
 # -- the locks ----------------------------------------------------------------------------
@@ -246,6 +298,55 @@ def lock(
     return Locked(tenant_id, settings, tenant, channel, conversations, accounts, groups)
 
 
+@dataclass(frozen=True)
+class Held:
+    """What `hold` locked: whether the channel assigns, and the rows."""
+
+    assigning: bool
+    settings: Mapping[str, Any] | None
+    conversation: dict[str, Any] | None
+    accounts: dict[int, Mapping[str, Any]]
+
+
+def _assigns(connection: Connection, tenant_id: int, channel_id: int) -> bool:
+    """Whether the channel assigns, by a plain read: it is switched on, and the tenant has settings."""
+    enabled = connection.execute(_CHANNEL_ASSIGNS, {"id": channel_id}).scalar()
+    return bool(enabled) and bool(connection.execute(_HAS_SETTINGS, {"tenant_id": tenant_id}).scalar_one())
+
+
+def hold(
+    connection: Connection, *, tenant_id: int, channel_id: int, conversation_id: int, account_ids: Iterable[int]
+) -> Held:
+    """The locks, in their order for the way the plain read says; `Switched` when the lock says otherwise.
+
+    Assigning, they are `lock`'s. Not, the settings row is not locked: the
+    tenant's row (shared), the channel's (shared, its switch checked again),
+    the conversation's, then the accounts (shared), the tenant's alone returned.
+    """
+    if _assigns(connection, tenant_id, channel_id):
+        locked = lock(
+            connection,
+            tenant_id=tenant_id,
+            channel_id=channel_id,
+            conversation_ids=(conversation_id,),
+            read_account_ids=account_ids,
+        )
+        if locked is None or locked.channel is None or not locked.channel["assignment_enabled"]:
+            raise Switched()
+        return Held(True, locked.settings, locked.conversations.get(conversation_id), locked.accounts)
+    connection.execute(_SHARE_TENANT, {"id": tenant_id}).one()
+    channel = connection.execute(_SHARE_CHANNEL, {"id": channel_id}).mappings().one()
+    if channel["assignment_enabled"] and connection.execute(_HAS_SETTINGS, {"tenant_id": tenant_id}).scalar_one():
+        raise Switched()
+    row = connection.execute(_LOCK_CONVERSATION, {"id": conversation_id}).mappings().first()
+    accounts = {}
+    for account_id in sorted({id_ for id_ in account_ids if id_ is not None}):
+        account = connection.execute(_SHARE_ACCOUNT, {"id": account_id}).mappings().first()
+        if account is not None and account["tenant_id"] == tenant_id:
+            accounts[account_id] = account
+    return Held(False, None, None if row is None else dict(row), accounts)
+
+
 # -- between the rows and the rules ---------------------------------------------------------
 
 
@@ -273,6 +374,19 @@ def rules_row(row: Mapping[str, Any]) -> rounds.Conversation:
         phone_touched=bool(row["phone_touched"]),
         round_last_replier_id=row["round_last_replier_id"],
         last_agent_id=row["last_agent_id"],
+    )
+
+
+def handover_row(row: Mapping[str, Any]) -> handover_rules.Handover:
+    """The top half of a `customer_conversation` row, as conversations/rules.py sees it."""
+    return handover_rules.Handover(
+        state=row["state"],
+        via=row["via"],
+        since=row["since"],
+        last_human_at=row["last_human_at"],
+        expires_at=row["expires_at"],
+        hold=bool(row["hold"]),
+        round_no=row["round_no"],
     )
 
 
@@ -430,6 +544,46 @@ _Rule = Callable[
     [rounds.Conversation, datetime, rounds.Account, rounds.Account | None, int | None, rounds.Settings],
     rounds.Outcome,
 ]
+# The top half's rule where it is not assigned (section 8, D-23): the row's top half and the moment; None when
+# there is nothing to do (`NO_ROUND`).
+_TopRule = Callable[[handover_rules.Handover, datetime], handover_rules.Handover | None]
+
+
+def _not_assigned_claim(top: handover_rules.Handover, now: datetime) -> handover_rules.Handover:
+    """R-4.5: a round begun (via `workbench`) when none is going on, one going on renewed."""
+    return handover_rules.act(top, now, rounds.VIA_WORKBENCH, app_settings.handover_idle_seconds)
+
+
+def _not_assigned_handback(top: handover_rules.Handover, now: datetime) -> handover_rules.Handover | None:
+    """R-4.5: the round ends, a held one too; None with the AI already."""
+    if top.state == handover_rules.AI:
+        return None
+    return handover_rules.end(top, now)
+
+
+def _top_half(
+    connection: Connection, rule: _TopRule, conversation_id: int, before: dict[str, Any], now: datetime
+) -> Result:
+    """`rule` on the top half alone, written with `updated_at`; no record, nothing told, no one's room opened."""
+    top = rule(handover_row(before), now)
+    if top is None:
+        return _result(conversation_id, before, before, refused=rounds.NO_ROUND)
+    connection.execute(
+        _WRITE_TOP,
+        {
+            "id": conversation_id,
+            "now": now,
+            "state": top.state,
+            "via": top.via,
+            "since": top.since,
+            "last_human_at": top.last_human_at,
+            "expires_at": top.expires_at,
+            "hold": top.hold,
+            "round_no": top.round_no,
+        },
+    )
+    after = dict(connection.execute(_LOCK_CONVERSATION, {"id": conversation_id}).mappings().one())
+    return _result(conversation_id, before, after)
 
 
 def _operate(
@@ -442,24 +596,40 @@ def _operate(
     now: datetime,
     target_id: int | None = None,
     group_id: int | None = None,
+    not_assigned: _TopRule | None = None,
 ) -> Result:
+    """The operation in its transaction; `not_assigned`, given, is done where it is not assigned (section 8, D-23)."""
     now = _moment(now)
 
     def work(connection: Connection) -> Result:
         place = connection.execute(_CONVERSATION_PLACE, {"id": conversation_id}).first()
         if place is None or place.tenant_id != tenant_id:
             return Result(conversation_id, refused=CONVERSATION_NOT_FOUND)
-        locked = lock(
-            connection,
-            tenant_id=tenant_id,
-            channel_id=place.channel_id,
-            conversation_ids=(conversation_id,),
-            read_account_ids=(actor_id, target_id),
-            group_ids=(group_id,),
-        )
-        if locked is None:
-            return Result(conversation_id, refused=NOT_ASSIGNING)
-        before = locked.conversations.get(conversation_id)
+        if not_assigned is None:
+            locked = lock(
+                connection,
+                tenant_id=tenant_id,
+                channel_id=place.channel_id,
+                conversation_ids=(conversation_id,),
+                read_account_ids=(actor_id, target_id),
+                group_ids=(group_id,),
+            )
+            if locked is None:
+                return Result(conversation_id, refused=NOT_ASSIGNING)
+            before = locked.conversations.get(conversation_id)
+            assigning = locked.channel is not None and bool(locked.channel["assignment_enabled"])
+            settings, accounts, groups = locked.settings, locked.accounts, locked.groups
+        else:
+            held = hold(
+                connection,
+                tenant_id=tenant_id,
+                channel_id=place.channel_id,
+                conversation_id=conversation_id,
+                account_ids=(actor_id,),
+            )
+            before = held.conversation
+            assigning = held.assigning
+            settings, accounts, groups = held.settings, held.accounts, {}
         if before is None:
             return Result(conversation_id, refused=CONVERSATION_NOT_FOUND)
 
@@ -467,26 +637,30 @@ def _operate(
             return _result(conversation_id, before, before, refused=reason)
 
         row = rules_row(before)
-        if locked.channel is None or not locked.channel["assignment_enabled"] or unassigned_round(row, now):
+        assigned = assigning and not unassigned_round(row, now)
+        # Where it does not assign, a row with an origin should not be: switching off clears it.
+        if not assigned and (not_assigned is None or row.round_origin is not None):
             return refuse(NOT_ASSIGNING)
-        actor = locked.accounts.get(actor_id)
+        actor = accounts.get(actor_id)
         if actor is None:
             return refuse(ACTOR_NOT_FOUND)
         if actor["disabled_at"] is not None:
             return refuse(ACTOR_DISABLED)
         if _expired(actor, now):
             return refuse(ACTOR_EXPIRED)
+        if not assigned:
+            return _top_half(connection, not_assigned, conversation_id, before, now)
         target = None
         if target_id is not None:
-            if target_id not in locked.accounts:
+            if target_id not in accounts:
                 return refuse(TARGET_NOT_FOUND)
-            target = rules_account(locked.accounts[target_id])
+            target = rules_account(accounts[target_id])
         if group_id is not None:
-            group = locked.groups.get(group_id)
+            group = groups.get(group_id)
             if group is None or group["deleted_at"] is not None:
                 return refuse(GROUP_NOT_FOUND)
 
-        outcome = rule(row, now, rules_account(actor), target, group_id, rules_settings(locked.settings))
+        outcome = rule(row, now, rules_account(actor), target, group_id, rules_settings(settings))
         if outcome.refused is not None:
             return refuse(outcome.refused)
         write(connection, tenant_id=tenant_id, conversation_id=conversation_id, outcome=outcome, now=now)
@@ -508,7 +682,7 @@ def _operate(
             freed_account_id=freed(before, after),
         )
 
-    result = transaction(engine, work)
+    result = transaction(engine, work) if not_assigned is None else switching(engine, work)
     if result.freed_account_id is not None:
         openings = fill_openings(engine, tenant_id=tenant_id, conversation_id=conversation_id, now=now)
         result = replace(result, openings=openings)
@@ -520,7 +694,8 @@ def claim(engine: Engine, *, tenant_id: int, conversation_id: int, actor_id: int
 
     Claimed while it waits for its group, the customer is told it went to a
     colleague (D-26). Two at once: the second is `ALREADY_ASSIGNED`, with
-    whoever got it (6.4, example 6).
+    whoever got it (6.4, example 6). Where it is not assigned (section 8,
+    D-23): `human` for anyone, a round begun or the one going on renewed.
     """
     return _operate(
         engine,
@@ -529,6 +704,7 @@ def claim(engine: Engine, *, tenant_id: int, conversation_id: int, actor_id: int
         conversation_id=conversation_id,
         actor_id=actor_id,
         now=now,
+        not_assigned=_not_assigned_claim,
     )
 
 
@@ -582,7 +758,10 @@ def transfer_to_group(
 
 
 def handback(engine: Engine, *, tenant_id: int, conversation_id: int, actor_id: int, now: datetime) -> Result:
-    """The colleague who has it, or a supervisor, gives it back to the AI: the round ends (6.3 交还)."""
+    """The colleague who has it, or a supervisor, gives it back to the AI: the round ends (6.3 交还).
+
+    Where it is not assigned (section 8, D-23), anyone does, a held round too.
+    """
     return _operate(
         engine,
         lambda row, at, actor, target, group, times: rounds.handback(row, at, actor),
@@ -590,4 +769,5 @@ def handback(engine: Engine, *, tenant_id: int, conversation_id: int, actor_id: 
         conversation_id=conversation_id,
         actor_id=actor_id,
         now=now,
+        not_assigned=_not_assigned_handback,
     )

@@ -13,7 +13,7 @@ import pytest
 import sqlalchemy as sa
 
 from app.conversations import store
-from app.workbench import replies
+from app.workbench import operations, replies
 
 NOW = datetime(2026, 12, 15, 10, 0, 0, 123456)
 NOW_MS = datetime(2026, 12, 15, 10, 0, 0, 123000)
@@ -213,6 +213,41 @@ def test_a_deadlock_is_run_again_as_the_operations_are_then_raised_as_unavailabl
         _record(engine)
 
     assert engine.begun == 1 + store.DEADLOCK_RETRIES and engine.committed == 0
+
+
+class _Place:
+    tenant_id = 1
+    channel_id = 5
+    account_id = 3
+    customer_conversation_id = 2
+
+
+class _Placed:
+    """A connection that finds the reply and its conversation in tenant 1; nothing else is asked of it."""
+
+    def execute(self, statement, params=None):
+        return self
+
+    def first(self):
+        return _Place()
+
+    def one(self):
+        return _Place()
+
+
+@pytest.mark.parametrize("step", [_record, _report])
+def test_a_switch_that_keeps_turning_is_still_unavailable(monkeypatch, step):
+    engine = _Engine(_Placed())
+
+    def hold(connection, **kwargs):
+        raise operations.Switched()
+
+    monkeypatch.setattr(operations, "hold", hold)
+    with pytest.raises(replies.ReplyUnavailable, match="kept turning") as raised:
+        step(engine)
+
+    assert BODY not in str(raised.value) and CUSTOMER_REF not in str(raised.value)
+    assert engine.begun == replies.SWITCH_TRIES and engine.committed == 0
 
 
 # -- what a result shows -------------------------------------------------------------------------
