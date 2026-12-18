@@ -9,6 +9,7 @@ from app.config import settings
 from app.routers.internal_crm import router as internal_crm_router
 from app.routers.whatsapp_webhook import router as whatsapp_webhook_router
 from app.routers.workbench import router as workbench_router
+from app.routers.workbench_actions import router as workbench_actions_router
 from app.routers.workbench_desk import router as workbench_desk_router
 from app.services import crm_events, handover
 from app.tenancy import db as tenancy_db
@@ -75,10 +76,11 @@ def create_app() -> FastAPI:
     # Both instances: the WhatsApp channel, and the CRM inbox's way back in.
     app.include_router(whatsapp_webhook_router)
     app.include_router(internal_crm_router)
-    # Both instances, only when WORKBENCH_ENABLED is on (CHAT-TASK-045, CHAT-TASK-078).
+    # Both instances, only when WORKBENCH_ENABLED is on (CHAT-TASK-045, CHAT-TASK-078, CHAT-TASK-083).
     if settings.workbench_enabled:
         app.include_router(workbench_router)
         app.include_router(workbench_desk_router)
+        app.include_router(workbench_actions_router)
     if instance.mounts_demo_routes(env):
         for router in instance.DEMO_ONLY_ROUTERS:
             app.include_router(router)
