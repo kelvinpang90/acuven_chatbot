@@ -8,6 +8,7 @@ prints them, which is what the design asks for and what a person would check.
 Runs in CI's integration job (see conftest's `mysql_url`).
 """
 import json
+import os
 import re
 import runpy
 from contextlib import contextmanager
@@ -647,8 +648,12 @@ def test_at_head_goes_from_one_instance_to_the_other(made_at_head, monkeypatch):
     at_head(monkeypatch, made_at_head, "production")
     assert [row[1] for row in _rows(made_at_head, "chatbot_instance")] == ["production"]
 
-    at_head(monkeypatch, made_at_head, "demo")
+    monkeypatch.delenv("MYSQL_URL")
+    with _no_migrations(monkeypatch):
+        at_head(monkeypatch, made_at_head, "demo")
     assert [row[1] for row in _rows(made_at_head, "chatbot_instance")] == ["demo"]
+    # As `migrate` leaves them: the code under test reads both.
+    assert (os.environ["MYSQL_URL"], os.environ["CHATBOT_ENV"]) == (made_at_head, "demo")
 
 
 def test_example_3_the_other_instance_is_refused_and_nothing_changes(example_1, monkeypatch):
