@@ -2885,3 +2885,419 @@ tasks:
       - lint.check
     creates_branch: true
     creates_pull_request: true
+  - id: CHAT-TASK-093
+    title: 关联 CRM 的加列与约束：渠道、绑定账号、负责人、登录结果（迁移与模型）
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_CRM_LINK.md 0.3 第 5 节表格的前四行与第 11 节 L-T1，新增迁移 0010（上一版 0009），模型同步。
+      channel 加 crm_linked，BOOLEAN、非空、默认 false。
+      workbench_account 加 crm_user_ref，VARCHAR(64)、可空；(tenant_id, crm_user_ref) 唯一；password_hash 改为可空。加一条 CHECK：crm_user_ref 为空时 password_hash 必须非空；crm_user_ref 非空时 password_hash 必须为空、platform_staff 必须为假。
+      customer_conversation 加 crm_owner_ref，VARCHAR(64)、可空；crm_owner_set_at，DATETIME(3)、可空，模型里注明它存的是 CRM 给的 UTC 时刻，只和 CRM 给的时刻比，不与本库的本地时间比；crm_pushed，BOOLEAN、非空、默认 false。都不加索引。crm_user_ref 与 crm_owner_ref 两列用 utf8mb4_bin 排序规则：两边逐字节相同才算同一个人，表默认的排序规则不分大小写。
+      迁移里把实际接手方式（渠道自己的，没有就取租户默认值）是 crm_inbox 的渠道上已有的对话行 crm_pushed 置真，别的列（包括 updated_at）不动。
+      workbench_login_attempt 的 outcome 从 VARCHAR(16) 加宽到 VARCHAR(32)，取值加 crm_token_invalid、crm_token_reused、crm_token_expired、crm_user_unlinked。两处与设计的表不同，是登记时定的：现在的 16 个字符放不下其中三个；设计说签名对、只是过期的不计入锁定，而锁定是按 outcome 数的，所以过期要有自己的取值。throttle_key 保持非空，设计说的「记空」由写入方写空字符串，这里不用改列。
+      照 0007 的做法半途失败可续跑：每一步之前先查 information_schema，已在的跳过；失败时报出哪一步、异常类型与错误号，不带别的。outcome 的 CHECK 名字不变，只看名字分不出换没换，所以加宽列与换 CHECK 写在同一条 ALTER 里，按列的长度判断做没做；password_hash 按它现在可不可空判断；回填每次都重做，重做结果一样。
+      降级去掉这些列与约束、把 outcome 与 password_hash 改回去。有下面任一种数据时，降级在动任何东西之前拒绝，不替人删：crm_user_ref 非空的账号；有新取值的登录记录；crm_linked 为真的渠道；crm_pushed 为真、而所在渠道的实际接手方式不是 crm_inbox 的对话行（去掉这一列再升级，回填不会把它标回来）。
+      回填只管已有的对话行。早先推过 CRM 而没有对话行的顾客，由 CHAT-TASK-098 在下次推送时建行；本任务之后、098 上线之前新建的行标着假，下次推送时会标成真；这两种里一直不再来的，由将来删消息的任务照设计第 15 节第 7 条处理，本任务不为他们建行，也不重复回填。
+      升级途中旧容器照旧读写这些表，不受影响：新列都有默认值或可空，旧代码写账号时 password_hash 总有值。现有代码不写这些新列与新取值。
+      明确不碰：迁移 0001 至 0009、tenant.default_handover 与 channel.handover 的取值（那是 L-T9）、读写这些列的代码（后面几条任务）、部署配置。
+    status: ready
+    depends_on:
+      - CHAT-TASK-087
+    acceptance_criteria:
+      - 迁移 0010 的上一版是 0009；各新列的类型、可空、默认值、排序规则、唯一约束与上面一致，outcome 为 VARCHAR(32)；有 integration 测试
+      - 账号的 CHECK 把四种写错的组合都挡住（没绑定而没密码、绑定而有密码、绑定而是 Acuven 人员、绑定且两样都错），两种对的放行；同一租户同一编号第二个账号被拒，不同租户、或都为空的不拒；只差大小写的两个编号算两个；有 integration 测试
+      - 升级前已有的行，原来各列的值不变；crm_pushed 只在实际接手方式是 crm_inbox 的渠道上为真，自己写明的与跟随租户默认值的各有一例，自己写明 workbench 而租户默认 crm_inbox 的为假；有 integration 测试
+      - 登录结果的旧取值与四种新取值都写得进去，别的写不进去；有 integration 测试
+      - 停在任一步之后再跑都能走完，结果与一次走完一样；失败的报错只含步骤、异常类型与错误号；降级后回到 0009 的样子，说明里四种拒绝的情形各拒绝且什么都没动；有 integration 测试
+      - 模型与迁移一致，由现有的 Alembic 自动比对测试核对；现有测试只有核对最新迁移版本号、取值清单，以及把整行或全部列与写死的清单比对的地方随之改
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、已有迁移；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/migrations/versions/0010_crm_link.py
+      - backend/app/tenancy/models.py
+      - backend/tests/test_crm_link_migration.py
+      - backend/tests/test_migrations.py
+      - backend/tests/test_tenancy_db.py
+      - backend/tests/test_workbench_migration.py
+      - backend/tests/test_tenancy_channels.py
+      - backend/tests/test_workbench_accounts.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-094
+    title: 渠道打开与关掉关联 CRM 的服务层，与关联期间的几条拒绝
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_CRM_LINK.md 0.3 第 5 节「服务层校验」与 L-1、L-2、L-5，新增 backend/app/workbench/crm_link.py，两个操作 link 与 unlink，写法照 backend/app/workbench/switch.py：按渠道的 phone_number_id，要操作人与原因，拿 Engine 自己开一个事务（operations.transaction）并提交，拒绝用 app.tenancy.service 的拒绝类型加固定的种类，时刻由调用方给。运营命令是 CHAT-TASK-102 的事。
+      link 在一个事务里把渠道自己的 handover 明写成 workbench（不靠租户默认值）、crm_linked 置真。拒绝：库里的实例记录不是 demo；渠道不是 WhatsApp 的；assignment_enabled 为真；实例上已有别的租户的渠道关联着；租户没有一位 R-9.5 那样的主管（启用、不是 Acuven 人员，判法与 switch.py 共用）。已经关联的照实说没有改动，什么都不写。渠道停用、租户暂停的不拒绝，照 switch.py。
+      unlink 在一个事务里把 crm_linked 置假、渠道自己的 handover 写成调用方指定的那一种（三种取值之一，必须给，不能是空）。没有关联的：什么都不改、照实说，接手方式也不动，免得它变成改接手方式的另一个入口。unlink 不核对是不是 demo、有没有主管，但同样先锁实例那一行，两个同时关掉的才数得清还剩几个关联着。
+      两个操作都只写一条 config_change：操作人、原因、两列各自的 from 与 to；值没变的列不记；动作名是 crm_link_enable 与 crm_link_disable，写成模块里的常量。
+      link 真的打开时，另把这个渠道上对话行的 crm_owner_ref 清成空，crm_owner_set_at 留着：没关联的那段时间 CRM 换了负责人，这里收不到，留着旧值会让早先的负责人看到已经不归他的对话。清掉之后只有主管看得到，等 CRM 的下一个应答或通知再写上。除此之外对话行不动：正在进行的一轮、crm_pushed、updated_at 都留着。unlink 不碰对话行。
+      两个操作的结果是同一种：租户与渠道的编号、有没有改动、改之前与改之后渠道自己的接手方式（可以是空）、做完之后实例上还有几个关联着的渠道；CHAT-TASK-102 要拿它们写提示。
+      拒绝的种类写成常量并集中列出，照 switch.py：invalid_actor、invalid_reason、invalid_channel、invalid_handover、channel_not_found、not_demo、not_whatsapp、assigning、other_tenant_linked、no_supervisor。
+      锁的次序：chatbot_instance 那一行排他（它只有一行，锁住它就能核对是不是 demo，又让两个租户同时打开的排成一前一后），然后照 CHAT-TASK-049 的次序：租户设置行排他（没有设置行就没有账号，link 因此以没有主管拒绝）、租户行共享、渠道行排他、要清负责人的对话行排他（按编号从小到大）、该租户的账号行共享；清了之后才发现没有主管的，整笔回滚。看别的渠道有没有关联，在锁自己的渠道行那一步用锁定读（不提前，免得渠道先于租户设置行锁住）：普通读看的是事务开头的快照，会漏掉另一个租户刚提交的打开。
+      关联期间的拒绝，都在已有的函数里加：service.py 的 set_channel_handover 与 set_tenant_default_handover，渠道已关联而改完之后的实际接手方式不是 workbench 的拒绝，说明先关掉关联；改完仍是 workbench 的不拒绝；switch.py 的 enable，渠道已关联的拒绝，新的种类 crm_linked，命令的提示表（backend/app/tenancy/cli.py）加上它，test_workbench_switch.py 里列全种类的断言随之改；accounts.py 的「最后一位主管」那条判断，现在只看租户有没有渠道开着分配，改成开着分配或有渠道关联，停用与降级两处都生效；种类仍是 last_supervisor，cli.py 里它的提示现在只说关掉分配，改成两种都说：开着分配的先关掉分配，关联着 CRM 的先关掉关联。
+      test_tenancy_service.py 里核对谁能引用租户服务的守卫测试加上新模块。
+      明确不碰：可见范围（CHAT-TASK-095）、推送（CHAT-TASK-098）、新的命令（CHAT-TASK-102）、bulk.py 关掉分配的做法、数据库结构与迁移、模型、配置项、部署配置。
+    status: ready
+    depends_on:
+      - CHAT-TASK-071
+      - CHAT-TASK-093
+    acceptance_criteria:
+      - 打开之后 crm_linked 为真、渠道自己的 handover 是 workbench；关掉之后 crm_linked 为假、handover 是指定的那一种（三种各一例）；重复执行没有改动也没有记录；有 integration 测试
+      - 打开的每一种拒绝各有 integration 测试，拒绝时渠道行与 config_change 都不变；同一租户的第二个渠道可以关联
+      - 两个租户的渠道同时打开关联，只有一个成；打开关联与打开分配同时来、打开关联与停用最后一位主管同时来，不会出现两样都成；有 integration 测试
+      - 已关联时，改渠道的接手方式、改它跟随的租户默认值、打开分配各被拒且什么都没写；改完仍是工作台的不拒；没关联的渠道行为与现在一样；有 integration 测试
+      - 已关联时停用、降级最后一位这样的主管被拒，还有另一位时放行；Acuven 人员的主管不算数；没有关联也没开分配的租户照旧不拦；有 integration 测试
+      - 打开之后这个渠道的对话行 crm_owner_ref 都是空、crm_owner_set_at 与其余各列不变，别的渠道的行不变；关掉前后对话行一列不差；每次真的改动恰好一条 config_change，带操作人、原因与变了的列；有 integration 测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration；现有测试的断言只有三处随之改：守卫测试的名单、switch 的种类清单、最后一位主管的提示
+    allowed_change_paths:
+      - backend/app/workbench/crm_link.py
+      - backend/app/workbench/switch.py
+      - backend/app/workbench/accounts.py
+      - backend/app/tenancy/service.py
+      - backend/app/tenancy/cli.py
+      - backend/tests/test_workbench_crm_link.py
+      - backend/tests/test_workbench_crm_link_db.py
+      - backend/tests/test_workbench_switch.py
+      - backend/tests/test_workbench_switch_db.py
+      - backend/tests/test_workbench_accounts.py
+      - backend/tests/test_tenancy_service.py
+      - backend/tests/test_workbench_account_cli.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-095
+    title: 关联 CRM 的渠道上，同事只看得到、只能操作负责人是自己的对话
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_CRM_LINK.md 0.3 的 L-4 与第 6.3 节，收窄工作台的可见范围，并让每个操作在事务里按当时的负责人重新核对。
+      规则只有一条，读与操作共用：渠道没有关联 CRM，照旧；关联了，主管看得到、能操作全部，同事只有在对话行的 crm_owner_ref 等于自己账号的 crm_user_ref 时才看得到、能操作。两边有一边为空都算不等，所以负责人未知、负责人对不上任何账号、账号没有绑定 CRM 的同事，都是看不到。角色与 crm_user_ref 取账号行上现在的值。比较逐字节，两列的排序规则已由 CHAT-TASK-093 定好。
+      读：加在 backend/app/workbench/views.py 的 visible 里，它是列表、详情、单段摘要、模板与 desk.py 的变化共同的入口，不在别处另写。同事自己的 crm_user_ref 由这个条件从账号行读，Viewer 的字段不加。供筛选的渠道列表与同事名单不变。看不到的与不存在的一样回 None，接口因此是 404，接口代码不用改。
+      操作：backend/app/workbench/operations.py 的 hold 锁住渠道、对话、账号三行之后，判断这条规则要用的列都已在锁住的行上：锁渠道与锁账号的语句多带 crm_linked 与 crm_user_ref，把渠道是否关联放进 hold 的结果。认领、转同事、主管指定、转组、交还（_operate）与记下回复（replies.py 的 record）在锁住之后、写任何东西之前核对，排在所有别的判断前面（账号停用、到期、没开分配等）；账号行不在的跳过它，照旧回 ACTOR_NOT_FOUND。不合的一律按 CONVERSATION_NOT_FOUND 拒绝，与跨租户一样，结果里不带这段对话现在归谁。转同事、主管指定、转组走的是 lock，不是 hold，在没开分配的渠道上本来就回 NOT_ASSIGNING：这三个也先核对负责人、再回 NOT_ASSIGNING，免得用它试出一段看不到的对话在不在；租户没有设置行、lock 什么都没锁的，照旧回 NOT_ASSIGNING，那样的租户没有账号，没有人能走到这里。记下回复时先核对它再看幂等键，所以负责人换了以后，用旧键重来也是找不到。
+      已经写进 agent_outbound、正在发的，负责人换了照常发出、照常记结果：report 不核对。操作成功、随后负责人换了的，应答里的摘要读不到就是空，现有代码已经这样处理。
+      关联的渠道不开分配（CHAT-TASK-094 保证），所以认领、交还、回复走的都是没开分配的那一半，规则不另写；后台循环、手机回音、管理指令、导演台、CRM 的旧接口不按人收窄，不碰。
+      views.py 与 operations.py 说明里「关联 CRM 只在这里收窄」「工作台渠道不推给 CRM」这类句子，凡因本任务变得不对的随之改；推送的句子留给 CHAT-TASK-099。
+      明确不碰：负责人怎么写进来（CHAT-TASK-100）、变化接口的 held 与 gone（CHAT-TASK-097）、Viewer 与各接口的形状、推送、数据库结构与迁移、模型、部署配置。
+    status: ready
+    depends_on:
+      - CHAT-TASK-083
+      - CHAT-TASK-093
+    acceptance_criteria:
+      - 关联的渠道上，负责人是自己、是别人、为空、对不上任何账号，各由同事、没绑定的同事、主管来看列表、详情、模板与变化，结果符合规则；有 integration 测试
+      - 没关联的工作台渠道，上面各种读与操作的结果与现在一样；另一个租户里绑定了同一个 CRM 编号的同事看不到；有 integration 测试
+      - 认领、交还、回复、发模板：读到之后、锁住之前负责人换了人的，按找不到拒绝，对话行、agent_outbound 与分配记录都没写；转同事、主管指定、转组对看不到的也是找不到，对看得到的照旧是没开分配；有 integration 测试
+      - 回复已记下、还没报告结果时负责人换了人：结果照常记下，聊天记录照常写；之后用新键或旧键再回都按找不到拒绝；有 integration 测试
+      - 主管在关联的渠道上能认领、回复、交还任何一段；同事被改成主管后立即看得到全部，改回来立即收窄，不用重新登录；有 integration 测试
+      - 负责人编号只差大小写的不算同一个人；拒绝的结果、日志与报错里没有负责人编号与顾客标识；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration；现有测试的断言不改，只有两处随之改：为锁住的行多出的列补替身，test_workbench_views.py 里写死查询参数的那条
+    allowed_change_paths:
+      - backend/app/workbench/views.py
+      - backend/app/workbench/operations.py
+      - backend/app/workbench/replies.py
+      - backend/tests/test_workbench_crm_scope_db.py
+      - backend/tests/test_workbench_views.py
+      - backend/tests/test_workbench_views_db.py
+      - backend/tests/test_workbench_operations.py
+      - backend/tests/test_workbench_operations_db.py
+      - backend/tests/test_workbench_replies.py
+      - backend/tests/test_workbench_replies_db.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-096
+    title: 用 CRM 签的一次性令牌登录工作台的规则，绑定账号不能用密码
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_CRM_LINK.md 0.3 的 L-7、L-8 与第 6.2 节第 2、4、5、6 步，新增 backend/app/workbench/crm_login.py：核对令牌、占用令牌编号、建会话。接口与两项配置是 CHAT-TASK-097 的事，所以密钥由调用方传进来（一到两把，空的不算；一把都没有时任何令牌都验不过）。
+      令牌是 HS256 的 JWT。不装依赖，用标准库的 hmac 与 base64 自己核对，比较用 hmac.compare_digest。恰好三段，各段是不带填充的 base64url；头与声明都是 JSON 对象；头里 alg 必须恰好是 HS256，其余头（kid、typ）不看；先验签名（两把都试，密钥取字符串的 UTF-8 字节），签名对了才看声明。声明：iss 恰好是 crm；aud 恰好是字符串 acuven-workbench；sub 是 1 到 64 个可见的 ASCII 字符（0x21 到 0x7E，不含空格，下同）；ten 过 sessions.normalize_slug；iat、exp 是整数（布尔不算）；jti 是 1 到 64 个可见的 ASCII 字符；conv 可以没有，它只决定打开哪一段，所以不拒绝：是 1 到 19 位 ASCII 数字、首位不是 0 的字符串（CRM 这样发），或 JSON 的正整数，并且不超过 BIGINT 的上限，才算有，结果里是 int；别的写法、没有、null、布尔都当作没有。时刻：iat 不晚于现在加 30 秒，exp 减 iat 大于 0 且不超过 60 秒，exp 晚于现在。声明的时刻是 Unix 秒，函数另收一个 Unix 时刻来比；登录记录与会话的时刻照 sessions.py，是容器本地时间。两个时刻都由调用方给，测试给得出任何时刻。
+      次序与登录记录（workbench_login_attempt，每次恰好一条，来源摘要照现有的算法）：窗口与两个上限都用 sessions.py 现有的常量（60 分钟、来源 30 次、来源加用户名 10 次）。先看这个来源的失败是否满 30 次，满了记 locked。然后验签名；验不过、或令牌的样子不对，记 crm_token_invalid，用户名摘要写空字符串。各声明的写法对不对、有没有，都在占用编号之前判完。签名对了，用户名摘要用现有的 throttle_key 算法，租户代号取 ten、用户名取 crm: 加 sub（取不出的按空算）。密码登录的摘要取的是没核对过的用户名，有人故意用 crm: 开头的用户名试密码，会与同一来源上这个人的计数撞上；那最多让同一来源上的他被锁，与来源计数的后果一样，接受，看这一项是否满 10 次，满了记 locked。声明不对记 crm_token_invalid；其余都对、只是 exp 不晚于现在的记 crm_token_expired。占用编号：Redis 里按 ten 与 jti 写一个键，SET NX，过期时间是 exp 减现在再加 30 秒；已被占用记 crm_token_reused；Redis 出错或没有配置就拒绝，记 crm_token_invalid，另记一行 error 日志；它照常计入锁定，Redis 坏着的时候从 CRM 谁都进不来；反复点满 30 次还会把同一来源上用密码登录的人也锁住最多 60 分钟。有意接受，不另加取值。然后：租户不存在、已关闭、没有任何关联了 CRM 的渠道（停用的渠道也算）、或 (租户, sub) 没有绑定的账号，记 crm_user_unlinked；账号停用或过期记 disabled。租户暂停的照密码登录的做法，不拒绝。都过了建会话（照 sessions.login 的写法：锁住账号行、12 小时、不延长），记 success。
+      结果只有三种，与 sessions.login 的一样：登录成功、被锁、失败；失败的各种原因只在登录记录里分得清，调用方看不出。成功的结果带会话与令牌里的对话编号（没有就是空）。
+      哪些算失败：sessions.py 的 FAILURES 加 crm_token_invalid、crm_token_reused、crm_user_unlinked；crm_token_expired 不加，人点慢了不该被锁。两种登录的失败都算在同一个来源头上。
+      分三步：第一个事务判锁定，被锁的在里面记下 locked 就结束；然后占用编号；最后一个事务查租户与账号、建会话、写登录记录，不再判锁定。并发时多放过几次，接受。占用编号在数据库事务之外做一次：事务遇到死锁重来时用第一次的结果，不再占一次，否则自己会把自己判成重复使用。过期的秒数向上取整。占用失败的也在最后那个事务里记。登录记录的租户与账号编号，查到了就记、没查到留空，照 sessions.login；占用之前就失败的两项都留空。占用了编号、随后数据库出错的，这张令牌作废，人回 CRM 再点一次，有意接受。
+      Redis 的连接照 backend/app/services/crm_send.py 的写法，超时一秒，测试可以换掉；不用 user_store 的连接与它的熔断。
+      绑定账号（password_hash 为空）不能用密码，改三处：sessions.login 查到这样的账号，按用户名不存在处理，做一次假的摘要、记 unknown_user、不带账号编号；sessions.change_password 在会话仍有效时回一种新的结果，什么都不改，不计错误次数；accounts.reset_password 以一种新的种类拒绝，什么都不写。它没有临时密码，所以没有「必须改密码」。
+      令牌原文、密钥、jti、sub 不进日志、报错与对象的 repr。
+      明确不碰：接口与配置（CHAT-TASK-097）、开通绑定账号（CHAT-TASK-102）、会话的其余规则、数据库结构与迁移、模型、依赖、部署配置。
+    status: ready
+    depends_on:
+      - CHAT-TASK-093
+    acceptance_criteria:
+      - 用标准库现签的令牌，新旧两把密钥都能登录；CRM 那样带 kid 与 typ 头的也能；结果带会话、12 小时与对话编号；有 integration 测试
+      - 每一种不对各有测试且都是同一种失败：alg 是 none、HS512 或大小写不同、签名错、段数不对、不是 base64url、不是 JSON 对象、各声明缺失或类型不对、iss 与 aud 不对、iat 晚于 30 秒、寿命超过 60 秒、已过期；登录记录的取值与用户名摘要符合说明；界线两侧各一例
+      - 同一张令牌第二次用失败并记 crm_token_reused；两个请求同时用同一张只有一个成；占用的键按令牌剩下的时间加 30 秒过期；Redis 出错时拒绝且没有建会话；事务遇死锁重来不会把自己判成重复；有测试
+      - 租户关闭、没有关联的渠道、没有绑定账号、绑定在别的租户、账号停用，各失败并记对应的取值；有 integration 测试
+      - 同一来源失败满 30 次、同一来源加同一个人满 10 次被锁，验不过签名的只计前一条，过期的两条都不计；被锁时不占用令牌编号；密码登录的失败也算在来源头上；有 integration 测试
+      - 绑定账号用密码登录与用户名不存在时的结果、记录一样，也做一次摘要；改密码与重设密码都被拒且什么都没写；没绑定的账号三样照旧；有 integration 测试
+      - 日志、报错与 repr 里没有令牌、密钥、jti 与 CRM 用户编号；改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration；测试里的密钥是一眼看得出的假值，Redis 用替身
+    allowed_change_paths:
+      - backend/app/workbench/crm_login.py
+      - backend/app/workbench/sessions.py
+      - backend/app/workbench/accounts.py
+      - backend/tests/test_workbench_crm_login.py
+      - backend/tests/test_workbench_crm_login_db.py
+      - backend/tests/test_workbench_sessions.py
+      - backend/tests/test_workbench_accounts.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-097
+    title: 从 CRM 进入工作台的接口与两项配置，变化接口报出已看不到的对话
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_CRM_LINK.md 0.3 第 5 节的配置表、第 6.2 节第 3 至 6 步、第 6.3 节末与第 7 节，把 CHAT-TASK-096 的规则接成接口，并给变化接口加 held 与 gone。
+      配置：backend/app/config.py 加 crm_login_secret 与 crm_login_secret_previous，默认都是空字符串；空的等于不接受 CRM 的令牌。两把都填时都能用，只为轮换；只填旧的那把也当没有，照 crm_send_secret 的做法。仓库是公开的，不给默认值。示例值已在登记时写进 backend/.env.example，本任务不碰它。
+      POST /api/workbench/session/crm，写在 backend/app/routers/workbench.py，正文是 {"token": "…"}：与 POST /session 一样拒绝跨站请求（403 cross_site_request）、只收 JSON（415）、正文不超过 4096 字节（422）；token 是 1 到 4096 个字符的文本，其它字段忽略。来源地址、Cache-Control、503 的写法都用现有的。规则放在线程池里跑；它不算摘要，不占摘要与登录的名额。失败一律 401 invalid_credentials，被锁 429 login_locked，不说是哪一种原因。成功：设 cookie，撤销这个浏览器原来的会话（cookie 里那一个，照 log_in 的做法，撤销失败不影响登录），应答与 GET /session 的内容相同，另加 open_conversation：令牌里的对话编号，这个账号看得到（views.one）就是它，是整数；没有编号、看不到、读的时候出错都是 null，登录照样成功。它不要求防跨站头，因为还没有会话。
+      POST /password：绑定账号的新结果回 403，代号 password_not_used。
+      GET /api/workbench/changes 加参数 held：页面手上关联渠道对话的编号，用半角逗号隔开，最多 200 个（按逗号隔开的项数算，重复的也算），每个是不超过 BIGINT 上限的正整数；不给等于空；写错、超过 200 个、给了两次，都是 422 invalid_request，照这个接口现有的写法。应答多一项 gone：held 里这个账号现在看不到的那些编号，去重、从小到大；看不到与不存在一样算。用 views.visible 的同一个条件、在读变化的同一个事务里判断，不看是不是关联的渠道，也不看有没有超过 200 段变化。只回页面自己给的编号。desk.changes 的 held 参数有默认值，不给时不多查一次，gone 是空的。
+      workbench.py 与 workbench_desk.py 说明里列出的接口、字段与错误代号随之补上。
+      明确不碰：前端（L-T7）、令牌的规则本身、可见范围的规则、nginx 与开发服务器（/api 已经整段转发，来源地址的转发已由 W-17 的 Demo 部分做好）、数据库结构与迁移、模型、部署配置、docker compose。
+    status: ready
+    depends_on:
+      - CHAT-TASK-078
+      - CHAT-TASK-095
+      - CHAT-TASK-096
+    acceptance_criteria:
+      - 用令牌登录后，cookie 的写法与密码登录一样，应答的字段与 GET /session 一样另加 open_conversation；接着用这个 cookie 读会话、读列表都行；有 integration 测试
+      - 跨站、媒体类型不对、正文太大、不是 JSON 对象、token 缺失或不是文本，各回对应的错误且没有登录记录；没配密钥、令牌不对、重复使用、没有绑定账号都是同一个 401，应答逐字节相同；被锁 429；数据库出错 503；有测试
+      - open_conversation 在看得到、看不到、没有编号、读的时候出错四种情况下都对，后三种登录照样成功；浏览器原来的会话被撤销，撤销出错不影响登录；有 integration 测试
+      - 绑定账号改密码回 403 password_not_used，没绑定的照旧；有测试
+      - held 里负责人换走的、别的租户的、不存在的都在 gone 里，看得到的不在；负责人变更的时刻早于 since 的也在；变化超过 200 段时 gone 照样给；有 integration 测试
+      - held 写错、201 个、给两次回 422，200 个与空的放行；不给 held 时应答除了多一个空的 gone 与现在一样；有测试
+      - 日志与错误里没有令牌与密钥；改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration；现有测试只在变化的应答多一项的地方随之改
+    allowed_change_paths:
+      - backend/app/config.py
+      - backend/app/routers/workbench.py
+      - backend/app/routers/workbench_desk.py
+      - backend/app/workbench/desk.py
+      - backend/tests/test_workbench_crm_login_api.py
+      - backend/tests/test_workbench_api.py
+      - backend/tests/test_workbench_desk.py
+      - backend/tests/test_workbench_desk_api.py
+      - backend/tests/test_workbench_desk_db.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-098
+    title: 推给 CRM 的事件：范围加上关联的渠道，带对话编号，并记下推过
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_CRM_LINK.md 0.3 第 6.4 节前两条与第 14 节的 conversation_ref，改 backend/app/services/crm_events.py 的推送范围、给事件加对话编号、把对话行标成推过。
+      范围：现在只推实际接手方式是 crm_inbox 的渠道上的一轮，改成 crm_linked 为真，或接手方式是 crm_inbox。没有当前渠道的、渠道没有说接手方式的照旧推。backend/app/tenancy/resolve.py 的 ResolvedChannel 在末尾加 crm_linked，默认 False，读渠道的语句带上它；它与别的字段一样最多旧几秒（CACHE_SECONDS），切换的那一刻两种说法都推，没有空档。
+      对话编号：每个事件（delivery_status 除外）在顶层加 conversation_ref，是对话行 customer_conversation 的编号写成的字符串。delivery_status 不带、也不为它读库：CRM 忽略它，它说的是一条早已推过的消息。没有当前渠道时没有对话行，不带这个键。
+      哪一行：调用处知道顾客记录的 key_id 的，把它交给 enqueue（顾客来信、接手状态变化、按顾客记录发出的消息）；不知道的（CRM 发起的 agent_reply、没有顾客记录的发出消息），按号码、再按 BSUID 找这个渠道上已有的行；都没有行的，照 crm_send.py 的 _record_for 那样先号码后 BSUID 找顾客记录，有记录就用它的 key_id，免得随后开接手时另建一行；也没有记录（或读不出）才用号码（没有号码用 BSUID）的归档编号。归档编号用 user_store.identity 算；号码算不出来（它抛 ValueError）而有 BSUID 的只用 BSUID，两个都算不出来的当作没有对话行，事件照样入队、不带编号，记一行警告。交来 key_id 的就按它，不另找：顾客先以 BSUID 归档、后来带着号码来，来信本来就归到号码那一份新记录，这里跟着它，不改归档的规则。
+      行要在：crm_inbox 的渠道上，对话行现在到有人接手时才有。推过的对话必须有行，否则没有编号，也没处记 crm_pushed，以后删消息时就通知不到 CRM；所以没有的就建一行，状态是 AI 在回答，别的照 store 现有的建行语句。已有的行只在 crm_pushed 为假时把它改成真，不动 updated_at 与别的任何列（工作台靠 updated_at 看变化）。只有一处例外：接手方式不是工作台的渠道（它的对话不在工作台里显示），行的 updated_at 早于一天以前的，推的时候把它推到现在，一天最多写一次。别的代码在这种渠道上不动它，而每日清理按它判断有没有动静，不推的话，一直在来往的对话也会在满保留期时被删，再来就换了编号。读到之后、改之前行被每日清理删掉的（更新匹配不到行），当作没有行，重新建一行再取编号：事件里的编号必须指着一行在的、已标成推过的。这些写在 backend/app/conversations/store.py 的一个新函数里，说明里「别的渠道上不留行」的那句随之改。已经为真的只多一次普通读。
+      次序：先写库、再入队，标记因此不会漏。写库失败：记一行 error 日志，只有错误类型，事件照样入队、不带编号；推送不能因此停，也不能让回答顾客的那条路出错或停住。开关关着、不在范围里的，什么都不读不写。
+      测试替身（backend/tests/conftest.py 的 FakeConversationStore）给这个新函数默认答「没有编号」，这样现有的单元测试除了 enqueue 多出的参数都不用改。
+      事件原有的字段、签名、队列、重试与死信都不变；crm_events.py 与 resolve.py 说明里留给 L-T4 的那几句随之改。
+      明确不碰：workbench_reply、phone_reply 与工作台操作的推送（CHAT-TASK-099）、负责人（CHAT-TASK-100）、messages_purged（CHAT-TASK-101）、CRM 的旧接口怎么选渠道、数据库结构与迁移、模型、配置项、部署配置。
+    status: ready
+    depends_on:
+      - CHAT-TASK-093
+    acceptance_criteria:
+      - 四种渠道（关联的工作台、没关联的工作台、手机 App、CRM 收件箱）上各推一次，只有第一与第四种入队；没有当前渠道的照旧入队且不带编号；有测试
+      - 顾客来信、机器人回复、导演台回复、接手开始与结束、CRM 的回复，事件里的 conversation_ref 都等于那段对话的行编号；delivery_status 没有这个键，也没有读库；有 integration 测试
+      - 没有交来 key_id 时，顾客只有 BSUID 那一行而事件带着号码与 BSUID 的，编号是已有的那一行，没有多建；没有行而有一份按 BSUID 归档的顾客记录的，CRM 回复的事件与随后接手的事件编号相同；没有行的建一行，状态是 AI 在回答；读到之后行被删掉的，编号指着重新建的、标成推过的那一行；有 integration 测试
+      - 推过之后 crm_pushed 为真，updated_at 与其余各列不变；第二次推不再写库；接手方式是 CRM 收件箱而 updated_at 早于一天以前的推到现在，接手方式是工作台的不推；不在范围的渠道与开关关着时，对话表不读不写；有 integration 测试
+      - 数据库出错、号码与 BSUID 都算不出归档编号时，事件照样入队、没有编号，日志里没有顾客标识，回答顾客的那条路照常；Redis 出错时的行为与现在一样；有测试
+      - 除了多出的 conversation_ref，现有各种事件的内容与先后不变，现有测试只为这个键与渠道的新字段改；工作台的列表与变化在演示渠道推送前后没有多出东西；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration；测试不真的访问 Meta 与 CRM
+    allowed_change_paths:
+      - backend/app/services/crm_events.py
+      - backend/app/conversations/store.py
+      - backend/app/tenancy/resolve.py
+      - backend/app/services/handover.py
+      - backend/app/routers/whatsapp_webhook.py
+      - backend/tests/test_crm_events.py
+      - backend/tests/test_crm_events_wiring.py
+      - backend/tests/test_crm_events_db.py
+      - backend/tests/test_conversation_store.py
+      - backend/tests/test_tenancy_resolve.py
+      - backend/tests/test_handover.py
+      - backend/tests/conftest.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-099
+    title: 工作台与手机 App 的回复、工作台的接手与交还，推给关联的 CRM
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_CRM_LINK.md 0.3 的 L-10、第 6.4 节「新事件」与第 14 节定死的字段位置，补上关联渠道上还没有推的三样。都走 CHAT-TASK-098 的 enqueue，范围、对话编号、记下推过都由它管；字段与它要的顾客标识见那里。没关联的工作台渠道不推，也不为此多读库：渠道有没有关联，在 operations.py 与 replies.py 已经锁住的渠道行上（CHAT-TASK-095 加的列），从它们的结果带出来。回复人的 crm_user_ref 在确认关联之后才另读一次，读不出来的按 null 推、记一行警告。认领与交还的那条在提交之后、应答之前推（只是入队，不发消息）。渠道在提交之后读不出来、进不了它的一轮的，不推，记一行警告。
+      新增 backend/app/workbench/crm_copy.py，供工作台的两处调用：给它对话所在渠道与 customer_ref，它在那个渠道的一轮里（resolve.serving）入队；顾客标识取顾客记录（user_store，号码与 BSUID 有哪个带哪个），没有记录就用 customer_ref。它不抛异常，失败记一行日志，没有顾客标识与正文。
+      workbench_reply：工作台发出的文本或模板，Meta 收下并给了消息编号就立刻推，在报告结果之前，backend/app/workbench/sending.py 里：Meta 的送达状态很快会回来，CRM 不认得编号的状态会直接丢掉，晚推就丢了「已送达」（机器人的回复也是 Meta 一答应就推）。顶层：message 里是 wa_message_id 与 body（正文与聊天记录里那一条相同；模板是填好参数后的正文），发模板时另有 template，里面是 name 与 language，发文本时没有这个键；crm_user_ref 是回复人账号上绑定的 CRM 用户编号，没绑定的是 null。不带工作台的用户名与账号编号。发生时刻是报告用的那个时刻。现在 _to_meta 把 Meta 给的编号丢掉了，要带出来。没有发出去与结果不明的不推；报告写库失败不影响它，顾客确实收到了，与写进机器人历史的做法一致。用同一个键重来、早先已发出的不再推。
+      handover_changed：关联的渠道上，从工作台认领、交还，回复或发模板时开了一轮，回复成功把一轮往后续，都推一条，键与 backend/app/services/handover.py 现在推的一样，是 active 与 expires_at：提交后的行在这次操作的时刻有一轮在进行的，active 为真、expires_at 是它的到期；没有在进行、或已过期的，active 为假、expires_at 是 null。判断看提交前后对话行的接手那一半有没有变，没变的不推，被拒绝的不推。回复时开的一轮在记下回复之后、发给 Meta 之前推，所以在回复那条之前；续期的在报告之后推，所以在回复那条之后。回复开了一轮而消息没发出去的，接手照样推，因为这一轮确实开了。发生时刻是这次操作交给规则的那个时刻（开轮是记下的时刻，续期是报告的时刻，认领与交还是请求的时刻）。工作台的两处是 actions.py 与 sending.py；handover.py 不改，免得推两次。
+      phone_reply：手机 App 的回音记成同事的回复时推一条，backend/app/channels/echo.py 里，写进聊天记录之后。message 里是回音的消息编号与正文，没有 crm_user_ref；发生时刻取回音自带的时刻，读不出就用现在。没有文字的、撤回的、改写的、#bot 指令、重复的、我们自己发出的，都不推，与记不记成回复一致。接手状态照旧由 handover.py 推。
+      operations.py、actions.py、sending.py 说明里「不告诉 CRM」「工作台渠道不推给 CRM」的句子随之改。
+      明确不碰：导演台、机器人与延时推送的事件、开着分配的渠道上的推送（关联的渠道不开分配）、到时自动结束的一轮（CRM 看 expires_at，现在就不推）、可见范围、负责人、CRM 的旧接口、数据库结构与迁移、模型、部署配置。
+    status: ready
+    depends_on:
+      - CHAT-TASK-083
+      - CHAT-TASK-095
+      - CHAT-TASK-098
+    acceptance_criteria:
+      - 关联的渠道上回一条文本、发一个模板，各入队一条 workbench_reply，键的位置与说明一致，template 与 crm_user_ref 不在 message 里；没绑定的主管 crm_user_ref 是 null；正文与聊天记录里那一条相同；有测试
+      - Meta 拒绝、没有应答、没给编号、用同一个键重来，都不推 workbench_reply；报告写库失败而 Meta 已收下的推；有测试
+      - 认领、交还、回复时开一轮、回复后续期，各推一条 handover_changed，值与提交后的行一致，先后是开轮、回复、续期；被拒绝的与没有变化的不推；有 integration 测试
+      - 没关联的工作台渠道上做同样的事，一条都不推，也没有为推送读库；有测试
+      - 关联的共存号上，手机回音里的文字推一条 phone_reply，编号、正文、时刻都对；没有文字的、撤回、改写、指令、重复、自己发出的不推；有测试
+      - 入队出错不影响回复、操作与回音的结果；事件与日志里没有工作台用户名，日志里没有顾客标识与正文；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration；测试不真的访问 Meta 与 CRM
+    allowed_change_paths:
+      - backend/app/workbench/crm_copy.py
+      - backend/app/workbench/sending.py
+      - backend/app/workbench/actions.py
+      - backend/app/workbench/operations.py
+      - backend/app/workbench/replies.py
+      - backend/app/channels/echo.py
+      - backend/tests/test_workbench_crm_copy.py
+      - backend/tests/test_workbench_crm_copy_db.py
+      - backend/tests/test_workbench_sending.py
+      - backend/tests/test_workbench_sending_db.py
+      - backend/tests/test_workbench_actions.py
+      - backend/tests/test_echo.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-100
+    title: 记下 CRM 给的负责人：带条件的写入，与事件应答里的负责人
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_CRM_LINK.md 0.3 的 L-3 与第 6.1 节，把 CRM 给的负责人写进对话行。来源有两个：推给 CRM 的事件的应答（本任务），CRM 主动的通知（CHAT-TASK-103，用本任务的写入函数）。
+      写入：backend/app/conversations/store.py 加一个函数，收一到两个顾客标识（号码、BSUID，按 user_store.identity 归一，归一不了的当作没有）、负责人编号（可以是空，表示没有负责人）与 CRM 给的时刻，回有没有写到行。在实例上所有关联了 CRM 的渠道里，找 customer_ref 等于其中任一个的行；行上的 crm_owner_set_at 为空或不晚于收到的时刻才写（同一毫秒以后到的为准），两列一起写；负责人真的变了才把 updated_at 推到现在（只往后推），原值重写不动它，否则这段对话会反复出现在工作台的变化里。判断与写在同一句带条件的更新里，或在锁住行之后，先到后到都不会让旧的盖掉新的。没有对应的行不建，等顾客的下一个事件带回来。几行里写到任何一行就算写到。
+      两个时刻不混：crm_owner_set_at 存 UTC、截到毫秒，updated_at 是容器本地时间。CRM 给的时刻照原值存、照原值比，比现在晚的也一样：CRM 保证同一联系人的时刻一次比一次晚，改成按收到的时刻算，反而会让迟到的旧通知盖掉新的。
+      合规的值：负责人是空，或 1 到 64 个可见的 ASCII 字符（0x21 到 0x7E，不含空格）；时刻是带时区的 ISO 字符串。核对写成一处，CHAT-TASK-103 也用它。
+      事件的应答：backend/app/services/crm_events.py 投递成功（200）时，应答是 JSON 对象、owner_ref 与 owner_set_at 两个键都在才读；缺任一个键就什么都不改；owner_set_at 是 null 的（CRM 里从没定过负责人）也什么都不改、不记警告；别的值不合规的记一行警告、当作没有。顾客标识取这个事件自己的 visitor。写库失败只记一行日志，事件照样算投递成功、移出队列：后面的事件与通知会再带，不能让它堵住队列，也不能因此重发。写库不能堵住事件循环，照这个文件现有的做法放到线程里。
+      明确不碰：通知接口与旧接口的回绝（CHAT-TASK-103）、可见范围、推送的内容、打开关联时清负责人（CHAT-TASK-094）、数据库结构与迁移、模型、配置项、部署配置。
+    status: ready
+    depends_on:
+      - CHAT-TASK-098
+    acceptance_criteria:
+      - 行上没有时刻、更旧、同一毫秒、更新四种情形，写不写都对；负责人变成空也写得进去；值没变时 updated_at 不动而时刻更新，变了才动；有 integration 测试
+      - 两个不同时刻的写入同时来，结果是时刻较晚的；两个时刻都晚于现在、较旧的后到，也不会盖掉较新的；有 integration 测试
+      - 只带号码、只带 BSUID、两个都带，都写得到对应的行；没关联的渠道上同一位顾客的行不变；同一位顾客在两个关联的渠道上两行都写；没有行的不建；有 integration 测试
+      - 事件的应答有两个键的写，缺一个、没有、时刻是 null、值不合规（带空格、太长、时刻不带时区）的不改；应答不是 JSON 时照旧；有测试
+      - 写库失败时事件仍移出队列、不重发、下一个照发；有测试
+      - 日志与报错里没有顾客的完整标识与负责人编号；现有测试不改断言照样通过；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration；测试不真的访问 CRM
+    allowed_change_paths:
+      - backend/app/conversations/store.py
+      - backend/app/services/crm_events.py
+      - backend/tests/conftest.py
+      - backend/tests/test_crm_owner.py
+      - backend/tests/test_crm_owner_db.py
+      - backend/tests/test_crm_events.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-103
+    title: CRM 通知负责人变更的接口，关联之后旧的回复接口回已移到工作台
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_CRM_LINK.md 0.3 第 6.1 节、第 7 节与第 14 节末「CRM 交代的」第 3 点，接上 CRM 的负责人通知，并让 CRM 的旧接口在关联之后明确回绝。写入规则与值的核对用 CHAT-TASK-100 的。
+      通知：backend/app/routers/internal_crm.py 加 POST /internal/crm/owner，正文是 type、visitor、owner_ref、owner_set_at 四项，type 必须恰好是 owner_changed，这样抓到的别的接口的请求体投过来会被拒；visitor 照 handback 的写法，号码与 BSUID 至少一个，只带一个也收（CRM 给每个标识各发一条）；owner_ref 键必须在，可以是 null。验签、503、401、422 都照这个文件现有的写法，用现有的两把发送密钥。写到任何一行回 200、result 是 stored；没有对应的对话、时刻更旧、没有关联的渠道，回 200、result 是 ignored；数据库出错回 503，CRM 会重试。
+      旧接口：实例上有关联了 CRM 的渠道时（不看渠道停没停用；同一时刻阶段 3 前只有一套 CRM），/internal/crm/send、/send-template、/handback 回 422，正文恰好是 result 为 rejected、error_code 为 moved_to_workbench。必须是 422：CRM 把它当成明确没发出，409 会被当成结果不明。send 与 send-template 现有的核对（签名、字段、模板在不在名单里）照旧在前，不在名单里的照旧回它自己的 422；然后先占幂等键、再看这一条：早先已发出的同一个请求照旧回 duplicate，正在发的回 409；新的放掉键、回 422，不发、不推事件、不动接手。handback 一律回 422，不结束任何一轮。查不了库时照现在没有渠道可用那样回 503。关掉关联之后三个接口恢复原样。/internal/crm/templates 不变。
+      是否关联由 backend/app/tenancy/resolve.py 给，与别的渠道读法一样最多记 CACHE_SECONDS，clear_cache 一并清。单元测试没有数据库，backend/tests/conftest.py 里替掉渠道读取的那个 fixture 也替掉它，默认答没有关联，所以现有测试不用改。
+      明确不碰：这几个接口的删除（L-T8）、写入的规则、可见范围、推送的内容、签名的格式、数据库结构与迁移、模型、配置项、nginx、部署配置。
+    status: ready
+    depends_on:
+      - CHAT-TASK-100
+    acceptance_criteria:
+      - 通知接口：签名错、没配密钥、各字段缺失或写错、type 不对、把 handback 的请求体投过来，各回对应的错误且没写库；有测试
+      - 通知写到一行、两行里只写到一行的回 stored；没有对应的行、都更旧、没有关联渠道的回 ignored；数据库出错 503；有 integration 测试
+      - 有关联的渠道时三个旧接口回 422，正文与说明一致，没有调 Meta、没有推事件、没有动接手，幂等键放掉了；有测试
+      - 早先发出的同一个请求照旧回 duplicate，正在发的回 409；查不了库回 503；停用的关联渠道也算；有测试
+      - 没有关联、关掉关联之后，三个接口与现在一样，现有测试不改断言照样通过；模板接口不受影响；有测试
+      - 日志与报错里没有顾客的完整标识与负责人编号；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration；测试不真的访问 Meta 与 CRM
+    allowed_change_paths:
+      - backend/app/services/crm_send.py
+      - backend/app/routers/internal_crm.py
+      - backend/app/tenancy/resolve.py
+      - backend/tests/conftest.py
+      - backend/tests/test_crm_owner_api.py
+      - backend/tests/test_crm_owner_api_db.py
+      - backend/tests/test_internal_crm.py
+      - backend/tests/test_crm_send.py
+      - backend/tests/test_crm_send_template.py
+      - backend/tests/test_crm_handback.py
+      - backend/tests/test_inbox_channel.py
+      - backend/tests/test_tenancy_resolve.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-101
+    title: 删消息时通知 CRM 的事件：入不了队就报错，被拒收就一直重试
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_CRM_LINK.md 0.3 的 L-11、第 6.5 节与第 14 节的 messages_purged，在 backend/app/services/crm_events.py 加一个专用的入队函数，并改这种事件被 CRM 拒收时的处理。本仓库现在没有任何删 chat_messages 的任务，所以这条只备好给它们调用的函数，不删任何消息。
+      入队函数收：对话行的编号、它的渠道编号、customer_ref、crm_pushed、before（容器本地时间，或空表示全删）、reason（retention、erasure、tenant_closed 三者之一）。crm_pushed 为假的什么都不做，回「不用通知」；为真的必须入队，入了队才返回，调用方先调它、成功了再删。只看这个标记，不看渠道现在是否关联、接手方式是什么、有没有当前渠道。
+      事件：type 是 messages_purged，event_id 与 occurred_at 照别的事件；conversation_ref 是编号写成的字符串；before 这个键一定在，是 UTC、向下取整到秒、以 Z 结尾的 ISO 字符串，或 null；reason；visitor 里号码与 BSUID 有哪个带哪个，取顾客记录，没有记录就从 customer_ref 来，没有 profile_name 也行。顾客记录按渠道归档，而删消息的任务不在任何一轮里，所以函数自己用 resolve.channel_by_id 取渠道（停用的、租户关闭的也取得到），在它的一轮里（resolve.serving）读记录，读完就退出来。走同一条队列，排在已有的事件之后。
+      抛错的情形，都抛同一种异常，信息里没有顾客标识：推送开关关着或配置不全、渠道读不出或找不到、Redis 写不进、顾客记录的存取正在跳过 Redis（读之前与读之后都要查：读失败时它不抛错，会当成没有记录，标识就不全，CRM 那边没有编号的旧副本对不上）、参数不对。它不看也不设 enqueue 的那段「30 秒内直接丢」，每次都真的试。
+      拒收：这种事件收到 422 时不进死信、不移出队列，当作要重试，照现有的退避与告警记 error 日志，说清是删除事件被拒收、它后面的都停着；别的事件收到 422 照旧进死信。队头读不出类型的照旧当别的事件处理。堵住队列是设计有意的（L-11）。其余应答照旧。
+      明确不碰：删 chat_messages 的任务、CRM 那边、别的事件、每日清理（推过 CRM 的对话行到期时怎么办，设计第 15 节第 5 条还没定）、数据库结构与迁移、模型、配置项、部署配置。
+    status: ready
+    depends_on:
+      - CHAT-TASK-098
+    acceptance_criteria:
+      - 推过的对话入队一条，各键与说明一致；before 从本地时间换成 UTC 并去掉秒以下，给空时是 null 而键还在；三种 reason 放行，别的拒绝；有测试
+      - 没推过的不入队、不报错；关联已取消、渠道停用、不在任何一轮里调用、接手方式是手机 App 的照样入队，记录取的是那个渠道的；有测试
+      - 顾客记录里号码与 BSUID 都有的都带上，只有一个的带一个，没有记录的从 customer_ref 来；有测试
+      - 开关关着、没配密钥、渠道读不出、Redis 出错、顾客记录正在跳过 Redis、读记录的那一下才坏掉时都抛错且没有入队；刚有别的事件因 Redis 出错进入 30 秒丢弃期时照样真的去试；有测试
+      - 队头是它而 CRM 回 422：不进死信、留在队头、按退避再试并告警，后面的事件没有先发；CRM 改回 200 后移出并继续；别的事件回 422 照旧进死信；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration；报错与日志里没有顾客标识；测试的结果不随跑的时刻与时区变
+    allowed_change_paths:
+      - backend/app/services/crm_events.py
+      - backend/tests/test_crm_purge.py
+      - backend/tests/test_crm_events.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-102
+    title: 运营命令：开通绑定 CRM 的工作台账号，渠道打开与关掉关联 CRM
+    purpose: >-
+      按已批准设计 docs/product/DESIGN_CRM_LINK.md 0.3 的 L-8、L-9、第 5 节与第 11 节 L-T6，加三个运营命令，都在 backend/app/tenancy/cli.py，都要操作人与原因，写法照现有的 workbench-account 与 assignment 两组。
+      开通绑定账号：workbench-account create-crm，参数是租户代号、用户名、角色（agent 或 supervisor）、CRM 用户编号。不问密码、不读标准输入，没有临时密码，不能是 Acuven 人员的账号，没有到期日。规则写在 backend/app/workbench/accounts.py 的一个新函数里，锁、主管的提醒、config_change 都照 create_account：新账号是离开状态，租户关闭的拒绝，用户名已有的拒绝；CRM 用户编号是 1 到 64 个可见的 ASCII 字符（0x21 到 0x7E，不含空格），同一租户里已绑定过的拒绝，停用了的账号也算占着（编号绑定后不改，那个人要回来就重新启用旧账号），说出是哪个用户名占着。两个人同时开通同一个编号，只有一个成，另一个得到同样说得清的拒绝，不露出数据库的原话。config_change 记 crm_user_ref 的新值与没有密码，它是不透明的编号。命令不去 CRM 核对编号存不存在，说明里写明，并提一句：角色在这里定，不跟 CRM 的角色同步；CRM 里停用这个人，不会停用这里的账号。
+      已有的账号命令对绑定账号：停用、启用、改角色、设提醒号码照常；reset-password 由 CHAT-TASK-096 的拒绝挡住，命令把它说清楚，并且在问密码之前就拒绝，不让人白输一遍。现在没有查看账号的命令，也不加。
+      打开、关掉关联：crm-link enable 与 crm-link disable，按渠道的 phone_number_id，调 CHAT-TASK-094 的 link 与 unlink。disable 必须带 --handover，三种取值之一，没有默认值。输出说清有没有改动、接手方式从什么改成什么，都取自 link 与 unlink 的结果。enable 之后提醒下一步：CRM 那边填上工作台地址；已有的对话要等 CRM 的下一个事件带回负责人，之前只有主管看得到，重新打开的也一样。没有改动的只说没有改动，不印下面的提醒。disable 之后，实例上已经没有关联渠道的，提醒 CRM 那边要清空工作台地址并重启，指定了 crm_inbox 的另说明 CRM 的旧回复接口随之恢复；还有别的渠道关联着的，说还剩几个、CRM 那边先别动、旧回复接口仍然不可用。每一种拒绝都有一句能照着做的提示。tenant show 列出渠道的那几行里加一项是否关联 CRM。
+      cli.py 的模块说明随之改。
+      明确不碰：link 与 unlink 的规则、登录的规则、接口、把已有的账号改成绑定的（设计定了只在开通时绑定）、数据库结构与迁移、模型、配置项、部署配置；命令由运营者跑，本任务不在任何真实的库上执行。它依赖前面各条，是因为有了打开的命令就能打开：可见范围、推送与旧接口的回绝都要先在。
+    status: ready
+    depends_on:
+      - CHAT-TASK-094
+      - CHAT-TASK-095
+      - CHAT-TASK-096
+      - CHAT-TASK-097
+      - CHAT-TASK-099
+      - CHAT-TASK-101
+      - CHAT-TASK-103
+    acceptance_criteria:
+      - 开通后的账号逐列符合说明：没有密码、没有临时密码到期、不是 Acuven 人员、离开状态，绑定编号正确；从头到尾没有问过密码也没读标准输入；用 CHAT-TASK-096 的令牌能登录它，用密码不能；有 integration 测试
+      - 编号写错、已被启用中的或停用的账号占着、用户名已有、租户不存在或已关闭、角色写错，各拒绝且什么都没写；另一个租户绑定同一个编号可以；两个人同时开通同一个编号只有一个成；有 integration 测试
+      - 主管的提醒与 config_change 和 create_account 的做法一致；有 integration 测试
+      - reset-password 对绑定账号在问密码之前就拒绝；停用、启用、改角色、设提醒号码对它照常；有测试
+      - 打开、关掉关联的命令：成功、没有改动、每一种拒绝的输出与退出码都有测试；disable 不带 --handover 是用法错误，不连库；缺操作人或原因是用法错误
+      - tenant show 显示每个渠道是否关联；各命令的输出里没有密码、摘要、令牌与顾客标识；现有各命令的输出除此之外不变；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/tenancy/cli.py
+      - backend/app/tenancy/service.py
+      - backend/app/workbench/accounts.py
+      - backend/tests/test_workbench_crm_link_cli.py
+      - backend/tests/test_workbench_accounts.py
+      - backend/tests/test_workbench_account_cli.py
+      - backend/tests/test_tenancy_cli.py
+      - backend/tests/test_tenancy_service.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true

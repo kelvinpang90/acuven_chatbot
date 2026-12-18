@@ -62,11 +62,7 @@ def raw(url):
 
 
 def empty(url) -> str:
-    """Drop every table in the test database, whoever made it.
-
-    For a test that starts from no tables or from an older version. One that
-    starts at head takes `at_head`, which is much quicker.
-    """
+    """Drop every table in the test database, whoever made it."""
     conn = raw(url)
     try:
         with conn.cursor() as cursor:
