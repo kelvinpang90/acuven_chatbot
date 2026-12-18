@@ -2549,7 +2549,7 @@ tasks:
       算操作的：六个接口做成之后才算；reply 与 template 的 sent、failed、unknown 都算，同一个键已经发过的也算；没做成的不算。
       每个接口的字段与状态码写在模块说明里，供前端（W-18、W-19）照用。
       明确不碰：回复与分配的规则、读的接口、登录与会话、主管的设置接口（W-14）、前端与 nginx、数据库结构与迁移、模型、配置项、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-078
       - CHAT-TASK-081
