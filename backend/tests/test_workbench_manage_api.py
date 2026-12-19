@@ -167,7 +167,7 @@ class FakeManage:
         self.claims: tuple = ()
         self.remind_error: Exception | None = None
 
-    def _enter(self, name: str, **args) -> None:
+    def _enter(self, name: str, /, **args) -> None:
         with self.lock:
             self.calls.append((name, args))
             self.on_loop.append(_on_event_loop())
