@@ -523,6 +523,71 @@ def test_a_redis_that_is_down_costs_one_timeout_not_one_per_message(caplog):
     assert turn < crm_events.CONNECT_TIMEOUT_SECONDS + 0.5
 
 
+# --- the conversation each event names (CHAT-TASK-098) -------------------------
+#
+# conftest's stand-in store answers `mark_pushed` with `pushed_id`; the rows
+# themselves are test_crm_events_db.py's.
+
+
+def _refs_asked(conversations) -> list[list[str]]:
+    return [refs for _, refs, _ in conversations.pushed]
+
+
+def test_a_conversation_names_its_row_in_every_event_but_the_receipt(queue, console_token, conversations):
+    conversations.pushed_id = 501
+    _customer()
+    headers = {"X-Console-Token": TOKEN}
+
+    with _meta(), patch.object(llm, "get_reply", return_value="We have three."), \
+            patch.object(whatsapp_media, "send_message", side_effect=_meta_accepts):
+        _handle_incoming_message(_text("do you have earbuds", seq=1))
+        _handle_incoming_message(_text(HUMAN_PLEASE, seq=2))
+        client.post("/console/reply", json={"key_id": PHONE, "text": "hi"}, headers=headers)
+        client.post("/console/handover", json={"key_id": PHONE, "active": False}, headers=headers)
+    _post_webhook({"statuses": [_status("read")]})
+
+    events = queue()
+    assert {event["type"] for event in events} == {
+        "customer_message", "ai_reply", "handover_changed", "console_reply", "delivery_status",
+    }
+    for event in events:
+        if event["type"] == "delivery_status":
+            assert "conversation_ref" not in event
+        else:
+            assert event["conversation_ref"] == "501", event["type"]
+    # Each by the record's key, and the receipt asked nothing.
+    assert len(conversations.pushed) == len(events) - 1
+    assert all(refs == [PHONE] for refs in _refs_asked(conversations))
+
+
+def test_a_customer_message_names_the_key_its_record_is_filed_under(queue, conversations):
+    message = {"id": "wamid.in.b.1", "from_user_id": BSUID, "type": "text", "text": {"body": "hi"}}
+    with _meta():
+        dispatch_message(message, {"user_id": BSUID})
+
+    assert _refs_asked(conversations)[0] == [BSUID]
+
+
+def test_the_crm_inbox_channels_events_still_come_in_the_same_order(queue, conversations):
+    conversations.pushed_id = 501
+    _customer()
+    with _meta(), patch.object(llm, "get_reply", return_value="(the bot should not answer)"):
+        _handle_incoming_message(_text(HUMAN_PLEASE))
+
+    assert [event["type"] for event in queue()] == ["customer_message", "handover_changed", "ai_reply"]
+
+
+def test_a_database_that_fails_does_not_stop_the_answer(queue):
+    _customer()
+    with _meta() as send, patch.object(llm, "get_reply", return_value="We have three."), \
+            patch.object(crm_events.conversation_store, "mark_pushed", side_effect=RuntimeError("database down")):
+        _handle_incoming_message(_text("do you have earbuds"))
+
+    assert any(call.args[0].get("type") == "text" for call in send.call_args_list)
+    assert [event["type"] for event in queue()] == ["customer_message", "ai_reply"]
+    assert all("conversation_ref" not in event for event in queue())
+
+
 # --- switched off ------------------------------------------------------------
 
 

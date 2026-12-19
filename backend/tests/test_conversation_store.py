@@ -615,3 +615,141 @@ def test_with_the_customers_moment_a_database_error_is_logged_without_the_number
     [line] = _store_lines(caplog)
     assert "1205" in line.getMessage()
     assert CUSTOMER not in caplog.text
+
+
+# -- a conversation pushed to the CRM (CHAT-TASK-098) -------------------------------------------
+
+BSUID = "MY.4f9a2c7e"
+
+
+@contextmanager
+def _writes():
+    """Every INSERT and UPDATE the runtime engine sends inside, collected as it is sent."""
+    engine = tenancy_db.runtime_engine()
+    sent = []
+
+    def collect(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith(("INSERT", "UPDATE")):
+            sent.append(statement)
+
+    sa.event.listen(engine, "before_cursor_execute", collect)
+    try:
+        yield sent
+    finally:
+        sa.event.remove(engine, "before_cursor_execute", collect)
+
+
+def _count(url) -> int:
+    return _select(url, "SELECT COUNT(*) FROM customer_conversation")[0][0]
+
+
+@pytest.mark.parametrize("handover", [None, "phone_app", "crm_inbox", "workbench"])
+def test_a_conversation_pushed_with_no_row_gets_one_with_the_ai_marked(channels, handover):
+    url, [channel, _] = channels
+
+    row_id = store.mark_pushed(dataclasses.replace(channel, handover=handover), [CUSTOMER], NOW)
+
+    row = _whole(url, channel, CUSTOMER)
+    assert row["id"] == row_id
+    assert (row["tenant_id"], row["crm_pushed"], row["updated_at"]) == (channel.tenant_id, 1, NOW_MS)
+    assert (row["last_message_at"], row["crm_owner_ref"], row["round_origin"]) == (None, None, None)
+    assert store.get(channel, CUSTOMER) == Handover(state="ai", round_no=0)
+
+
+def test_a_row_not_yet_marked_has_crm_pushed_set_and_nothing_else(channels):
+    url, [channel, _] = channels
+    store.change(channel, CUSTOMER, _request(), NOW - timedelta(hours=1))
+    store.message_at(_workbench(channel), CUSTOMER, NOW - timedelta(minutes=30), customer_at=WROTE)
+    before = _whole(url, channel, CUSTOMER)
+    assert before["crm_pushed"] == 0
+
+    assert store.mark_pushed(channel, [CUSTOMER], NOW) == before["id"]
+
+    assert _whole(url, channel, CUSTOMER) == {**before, "crm_pushed": 1}
+
+
+def test_a_row_already_marked_is_only_read(channels):
+    url, [channel, _] = channels
+    row_id = store.mark_pushed(channel, [CUSTOMER], NOW - timedelta(hours=1))
+    before = _whole(url, channel, CUSTOMER)
+
+    with _writes() as sent:
+        assert store.mark_pushed(channel, [CUSTOMER], NOW) == row_id
+
+    assert sent == []
+    assert _whole(url, channel, CUSTOMER) == before
+
+
+def test_the_first_ref_with_a_row_is_the_row_and_no_other_is_made(channels):
+    """A visitor filed by their BSUID, later named by number too: the BSUID's row is theirs."""
+    url, [channel, _] = channels
+    store.change(channel, BSUID, _request(), NOW - timedelta(hours=1))
+    theirs = _whole(url, channel, BSUID)["id"]
+    asked = []
+
+    assert store.mark_pushed(channel, [CUSTOMER, BSUID], NOW, lambda: asked.append(1) or CUSTOMER) == theirs
+
+    assert asked == []
+    assert _count(url) == 1
+    assert _whole(url, channel, CUSTOMER) is None
+    assert _whole(url, channel, BSUID)["crm_pushed"] == 1
+
+
+def test_with_rows_under_both_the_first_in_order_wins(channels):
+    url, [channel, _] = channels
+    store.change(channel, BSUID, _request(), NOW - timedelta(hours=1))
+    store.change(channel, CUSTOMER, _request(), NOW - timedelta(hours=1))
+
+    assert store.mark_pushed(channel, [CUSTOMER, BSUID], NOW) == _whole(url, channel, CUSTOMER)["id"]
+    assert _whole(url, channel, BSUID)["crm_pushed"] == 0
+
+
+def test_with_no_row_one_is_made_under_the_ref_new_ref_gives(channels):
+    url, [channel, _] = channels
+
+    row_id = store.mark_pushed(channel, [CUSTOMER, BSUID], NOW, lambda: BSUID)
+
+    assert _whole(url, channel, BSUID)["id"] == row_id
+    assert _whole(url, channel, CUSTOMER) is None
+    # A takeover that follows, by the same record, changes that same row.
+    store.change(channel, BSUID, _act(), NOW + timedelta(seconds=1))
+    assert _count(url) == 1
+
+
+def test_another_channels_row_is_not_this_ones(channels):
+    url, [first, second] = channels
+    store.change(second, CUSTOMER, _request(), NOW - timedelta(hours=1))
+
+    row_id = store.mark_pushed(first, [CUSTOMER], NOW)
+
+    assert _whole(url, first, CUSTOMER)["id"] == row_id
+    assert _whole(url, second, CUSTOMER)["crm_pushed"] == 0
+
+
+def test_a_row_deleted_between_the_read_and_the_mark_is_made_again_and_marked(channels):
+    """The daily cleanup can delete a row in between: the id given is of a row that is there, and marked."""
+    url, [channel, _] = channels
+    store.change(channel, CUSTOMER, _request(), NOW - timedelta(days=400))
+    old = _whole(url, channel, CUSTOMER)["id"]
+    marked = store._mark_pushed
+
+    def deleted_first(row_id):
+        _execute(url, "DELETE FROM customer_conversation WHERE id = %s", (row_id,))
+        return marked(row_id)
+
+    with patch.object(store, "_mark_pushed", side_effect=deleted_first) as marking:
+        row_id = store.mark_pushed(channel, [CUSTOMER], NOW)
+
+    marking.assert_called_once_with(old)
+    assert row_id != old
+    row = _whole(url, channel, CUSTOMER)
+    assert (row["id"], row["crm_pushed"], row["state"], row["updated_at"]) == (row_id, 1, "ai", NOW_MS)
+    assert _count(url) == 1
+
+
+def test_mark_pushed_on_an_unreachable_database_is_conversation_unavailable_without_the_number():
+    with patch.object(settings, "mysql_url", "mysql://app:pw@127.0.0.1:1/chatbot"):
+        with pytest.raises(store.ConversationUnavailable) as refused:
+            store.mark_pushed(_channel(1, 1, "100000000000001"), [CUSTOMER], NOW)
+
+    assert CUSTOMER not in str(refused.value) and "pw" not in str(refused.value)

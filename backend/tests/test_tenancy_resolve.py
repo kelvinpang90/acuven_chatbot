@@ -143,6 +143,15 @@ def test_assignment_enabled_comes_after_the_admin_numbers_and_is_false_unless_gi
     assert _channel(assignment_enabled=True).assignment_enabled is True
 
 
+def test_crm_linked_comes_after_assignment_enabled_and_is_false_unless_given():
+    """CHAT-TASK-098: a channel built without it is not linked to the CRM."""
+    names = [field.name for field in dataclasses.fields(resolve.ResolvedChannel)]
+
+    assert names[names.index("assignment_enabled") + 1] == "crm_linked"
+    assert _channel().crm_linked is False
+    assert _channel(crm_linked=True).crm_linked is True
+
+
 def test_the_fields_come_first_in_this_order_and_later_ones_go_after():
     assert [field.name for field in dataclasses.fields(resolve.ResolvedChannel)][:9] == [
         "id",
@@ -544,6 +553,24 @@ def test_assignment_enabled_is_read_both_ways_and_a_change_seen_once_the_cache_h
     _execute(seeded, "UPDATE channel SET assignment_enabled = 0 WHERE phone_number_id = %s", (PNID,))
     clock.now += resolve.CACHE_SECONDS
     assert resolve.find_channel(PNID).assignment_enabled is False
+
+
+@pytest.mark.integration
+def test_crm_linked_is_read_both_ways_and_a_change_seen_once_the_cache_has_expired(seeded, clock):
+    """CHAT-TASK-098: the demo seed's channel is not linked; one linked, with its handover, is read so, and back."""
+    channel = resolve.find_channel(PNID)
+    assert (channel.crm_linked, channel.handover) == (False, "crm_inbox")
+
+    _execute(seeded, "UPDATE channel SET handover = 'workbench', crm_linked = 1 WHERE phone_number_id = %s", (PNID,))
+    assert resolve.find_channel(PNID).crm_linked is False
+    clock.now += resolve.CACHE_SECONDS
+    channel = resolve.find_channel(PNID)
+    assert (channel.crm_linked, channel.handover) == (True, "workbench")
+
+    _execute(seeded, "UPDATE channel SET handover = NULL, crm_linked = 0 WHERE phone_number_id = %s", (PNID,))
+    clock.now += resolve.CACHE_SECONDS
+    channel = resolve.find_channel(PNID)
+    assert (channel.crm_linked, channel.handover) == (False, "crm_inbox")
 
 
 @pytest.mark.integration

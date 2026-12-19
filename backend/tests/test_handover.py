@@ -1203,6 +1203,20 @@ def test_a_park_starts_a_round_by_admin_held_for_30_days_and_tells_the_crm(conve
     assert handover.active(profile) is True
 
 
+def test_every_change_the_crm_is_told_of_names_the_records_key(conversations):
+    """CHAT-TASK-098: the conversation the event names is the row just changed, found by the record's `key_id`."""
+    hidden = "MY.4f9a2c7e"
+    profile = _customer(hidden)
+
+    with patch.object(crm_events, "enqueue") as told:
+        assert handover.begin(profile) is True
+        assert handover.hold(user_store.get(hidden)) is not None
+        assert handover.end(user_store.get(hidden)) is True
+
+    assert [call.args[0] for call in told.call_args_list] == ["handover_changed"] * 3
+    assert [call.kwargs["key_id"] for call in told.call_args_list] == [hidden] * 3
+
+
 def test_a_park_keeps_the_via_of_a_round_already_in_progress(conversations):
     """031's rule: `#hold` on a round under way keeps who started it."""
     phone = "60129998072"

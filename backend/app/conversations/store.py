@@ -29,11 +29,21 @@ say -- is kept.
 DESIGN_WORKBENCH.md 0.4 7.4 step 1, 5.8, W-11), on a channel whose effective
 handover is the workbench only, assigning or not: the workbench lists those
 channels' conversations alone (D-9). 7.4's step 1 names no channel; on any
-other this reads and writes nothing, so a stranger who only saw the menu still
-leaves no row there. Given the moment the customer wrote, it moves
-`last_customer_message_at` on to that in the same UPDATE (CHAT-TASK-075,
-0.5 7.4 step 1, D-30, W-23), so the page never sees the message without the
-window it opened; not given, that column is left alone.
+other it reads and writes nothing, so a message alone leaves no row there.
+Given the moment the customer wrote, it moves `last_customer_message_at` on to
+that in the same UPDATE (CHAT-TASK-075, 0.5 7.4 step 1, D-30, W-23), so the
+page never sees the message without the window it opened; not given, that
+column is left alone.
+
+`mark_pushed` is the row of a conversation pushed to the CRM (CHAT-TASK-098,
+DESIGN_CRM_LINK.md 6.4 and section 15 point 3), on whatever channel the push
+is from: the CRM's copy needs the row's id as its `conversation_ref`, and the
+row's `crm_pushed` is how a later deletion knows to tell the CRM (6.5). So a
+conversation the CRM is told of has a row, one with the AI made if there was
+none -- the one way a conversation on a channel the workbench does not list
+gets a row before anybody takes it over. A row already marked is only read; one
+not yet marked has `crm_pushed` set and nothing else, `updated_at` included,
+since the workbench reads that as "something changed".
 
 Any database error is raised as `ConversationUnavailable`, which names neither
 the customer nor MySQL's own words -- those can quote a number -- and is raised
@@ -43,7 +53,7 @@ is raised as it is, and nothing is written.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import datetime
 
@@ -65,6 +75,8 @@ ER_DUP_ENTRY = 1062
 ER_LOCK_DEADLOCK = 1213
 # How many more times a transaction that deadlocked is run.
 DEADLOCK_RETRIES = 2
+# How many times `mark_pushed` reads the row again after it went away under it.
+PUSHED_ATTEMPTS = 4
 
 # A rule as `change` applies it: the locked row and the moment, to the row as it should be.
 Rule = Callable[[Handover, datetime], Handover]
@@ -114,6 +126,17 @@ _INSERT = sa.text(
     " VALUES (:tenant_id, :channel_id, :customer_ref, :state, :via, :since, :last_human_at,"
     " :expires_at, :hold, :round_no, :updated_at)"
 )
+_PUSHED_ROWS = sa.text(
+    f"SELECT id, customer_ref, crm_pushed FROM {TABLE}"
+    " WHERE channel_id = :channel_id AND customer_ref IN :customer_refs"
+).bindparams(sa.bindparam("customer_refs", expanding=True))
+# `_ENSURE`'s row, marked as pushed.
+_ENSURE_PUSHED = sa.text(
+    f"INSERT INTO {TABLE} (tenant_id, channel_id, customer_ref, state, hold, round_no, crm_pushed, updated_at)"
+    " VALUES (:tenant_id, :channel_id, :customer_ref, 'ai', 0, 0, 1, :updated_at)"
+    " ON DUPLICATE KEY UPDATE id = id"
+)
+_MARK_PUSHED = sa.text(f"UPDATE {TABLE} SET crm_pushed = 1 WHERE id = :id AND crm_pushed = 0")
 
 
 class ConversationUnavailable(RuntimeError):
@@ -264,6 +287,78 @@ def message_at(
         _transaction("move the conversation's last message on", work)
     except ConversationUnavailable as error:
         logger.warning("on channel %s: %s; left as it was", channel.id, error)
+
+
+def _pushed_row(channel: ResolvedChannel, customer_refs: list[str]):
+    """Of the rows of `customer_refs` on `channel`, the first in their order; None when none has one."""
+
+    def work(connection: Connection):
+        rows = {
+            row.customer_ref: row
+            for row in connection.execute(_PUSHED_ROWS, {"channel_id": channel.id, "customer_refs": customer_refs})
+        }
+        return next((rows[ref] for ref in customer_refs if ref in rows), next(iter(rows.values()), None))
+
+    return _transaction("read the conversation", work)
+
+
+def _make_pushed(channel: ResolvedChannel, customer_ref: str, now: datetime) -> None:
+    """A row with the AI for the conversation, marked as pushed, unless it has one already."""
+
+    def work(connection: Connection) -> None:
+        connection.execute(
+            _ENSURE_PUSHED,
+            {"tenant_id": channel.tenant_id, "channel_id": channel.id, "customer_ref": customer_ref, "updated_at": now},
+        )
+
+    _transaction("make the conversation's row", work)
+
+
+def _mark_pushed(row_id: int) -> bool:
+    """Set `crm_pushed` on row `row_id` if it is still there unmarked; whether it was."""
+
+    def work(connection: Connection) -> bool:
+        return connection.execute(_MARK_PUSHED, {"id": row_id}).rowcount > 0
+
+    return _transaction("mark the conversation as pushed", work)
+
+
+def mark_pushed(
+    channel: ResolvedChannel,
+    customer_refs: Sequence[str],
+    now: datetime,
+    new_ref: Callable[[], str] | None = None,
+) -> int:
+    """The id of the conversation's row on `channel`, marked as pushed to the CRM (CHAT-TASK-098).
+
+    The row is the first of `customer_refs`, in their order, that has one on
+    `channel`. When none has, one with the AI is made under `new_ref()` --
+    asked only then, and expected not to raise -- or, without it, the first of
+    `customer_refs`, its `updated_at` `now` and the rest as `change` makes a
+    row. A row not marked yet has `crm_pushed` set and no other column,
+    `updated_at` included; one marked already is only read. A row that went
+    away between the read and the mark (the daily cleanup) is looked for
+    again, and made again where there is none: the id given is of a row that
+    is there, and marked. Any database error is raised as
+    ConversationUnavailable; so is a row that keeps going away.
+    """
+    refs = list(dict.fromkeys(ref for ref in customer_refs if ref))
+    if not refs:
+        raise ValueError("a conversation is found by a customer_ref, and none was given")
+    now = _moment(now)
+    made_as = None
+    for _ in range(PUSHED_ATTEMPTS):
+        found = _pushed_row(channel, refs)
+        if found is None:
+            if made_as is None:
+                made_as = refs[0] if new_ref is None else new_ref()
+                if made_as not in refs:
+                    refs.append(made_as)
+            _make_pushed(channel, made_as, now)
+            continue
+        if found.crm_pushed or _mark_pushed(found.id):
+            return found.id
+    raise ConversationUnavailable("cannot mark the conversation as pushed: its row kept going away")
 
 
 def in_progress(channel: ResolvedChannel, now: datetime, limit: int) -> list[tuple[str, Handover]]:

@@ -18,11 +18,28 @@ Two promises, and everything below serves one of them:
    looked at before then. That holds only with one consumer, which is the same
    single-process assumption `session_store` has always made.
 
-Only the conversations of a channel that hands over to the CRM inbox are the
-CRM's (CHAT-TASK-029, DESIGN_CRM_LINK section 6.4): an event in a turn on a
-channel whose effective handover is something else is not queued. One with no
-turn channel, or a channel that does not say, is queued as before. DESIGN_CRM_LINK
-L-T4 adds crm_linked channels and moves this check into the CRM subscriber.
+Only the conversations of a channel linked to the CRM, or one that hands over
+to the CRM inbox, are the CRM's (CHAT-TASK-029, CHAT-TASK-098, DESIGN_CRM_LINK
+section 6.4): an event in a turn on any other channel is not queued, and
+nothing is read or written for it. One with no turn channel, or a channel that
+does not say how it hands over, is queued as before. The channel is as old as
+`resolve`'s cache; the command that links a channel sets both at once, and
+either says "push", so switching leaves no gap.
+
+Every event but `delivery_status` names its conversation (CHAT-TASK-098, 6.4,
+section 14): `conversation_ref`, the id of the conversation's row on the turn's
+channel as a string, the row marked `crm_pushed` before the event is queued, so
+the mark is never missing for an event the CRM has (`store.mark_pushed`). A
+caller that knows the customer's record hands over its `key_id`, and that row
+is the one; one that does not leaves the row to be found by the visitor's
+number, then their BSUID, and made, when there is none, under the record found
+the way `crm_send` finds it -- so a takeover that follows does not make a second
+row -- else under the number's filing identity. `delivery_status` carries none
+and reads nothing for it: the CRM ignores it, and it is about a message pushed
+long before. No turn channel, no row: the key is left out. The row is not read
+for an event the Redis breaker is about to drop; a database that fails is a
+line of log with its error's type alone, and the event is queued without the
+key all the same, since nothing here may stop the push or the answer.
 """
 from __future__ import annotations
 
@@ -38,8 +55,9 @@ from datetime import datetime, timezone
 import httpx
 
 from app.config import settings
+from app.conversations import store as conversation_store
 from app.services import phone
-from app.services.user_store import user_store
+from app.services.user_store import identity, user_store
 from app.tenancy import resolve
 
 logger = logging.getLogger(__name__)
@@ -125,10 +143,79 @@ def enabled() -> bool:
     return settings.crm_events_enabled and _missing_configuration() is None
 
 
+# The one event that names no conversation (see the module's note).
+DELIVERY_STATUS = "delivery_status"
+
+
 def _not_the_crms() -> bool:
-    """Whether the turn in progress is on a channel that hands over somewhere other than the CRM inbox."""
+    """Whether the turn in progress is on a channel the CRM is not told of: not linked, and handing over elsewhere."""
     channel = resolve.turn_channel()
-    return channel is not None and channel.handover is not None and channel.handover != resolve.CRM_INBOX
+    return (
+        channel is not None
+        and not channel.crm_linked
+        and channel.handover is not None
+        and channel.handover != resolve.CRM_INBOX
+    )
+
+
+def _filing_identities(who: dict) -> list[str]:
+    """The visitor's number, then their BSUID, as records are filed; one that will not file is left out."""
+    found = []
+    for identifier in (who.get("phone"), who.get("bsuid")):
+        if not identifier:
+            continue
+        try:
+            found.append(identity(identifier))
+        except ValueError:
+            continue
+    return found
+
+
+def _record_key(who: dict, fallback: str):
+    """What makes the row's key when the conversation has none: the record's, as `crm_send._record_for` finds it.
+
+    By number, then by BSUID; neither on file, or the records not to be read,
+    is `fallback`. Never raises.
+    """
+
+    def new_ref() -> str:
+        try:
+            for identifier in (who.get("phone"), who.get("bsuid")):
+                if identifier:
+                    profile = user_store.get(identifier)
+                    if profile is not None and profile.key_id:
+                        return profile.key_id
+        except Exception:
+            pass
+        return fallback
+
+    return new_ref
+
+
+def _conversation_ref(event_type: str, who: dict, key_id: str | None) -> str | None:
+    """The id of the event's conversation row, marked as pushed; None when it has none. Never raises."""
+    channel = resolve.turn_channel()
+    if event_type == DELIVERY_STATUS or channel is None:
+        return None
+    if key_id:
+        refs, new_ref = [key_id], None
+    else:
+        refs = _filing_identities(who)
+        if not refs:
+            logger.warning("crm events: a %s event's visitor files under nothing; queued without a conversation", event_type)
+            return None
+        new_ref = _record_key(who, refs[0])
+    try:
+        row_id = conversation_store.mark_pushed(channel, refs, datetime.fromtimestamp(_now()), new_ref)
+    except Exception as error:
+        # The type only: a database's own words can quote the customer.
+        logger.error(
+            "crm events: the conversation of a %s event was not marked as pushed (%s); queued without it",
+            event_type,
+            type(error).__name__,
+        )
+        return None
+    return None if row_id is None else str(row_id)
 
 
 def _redis():
@@ -157,12 +244,17 @@ def visitor(phone_number: str | None, bsuid: str | None, profile_name: str | Non
     }
 
 
-def enqueue(event_type: str, who: dict, *, occurred_at: float | None = None, **fields) -> None:
+def enqueue(
+    event_type: str, who: dict, *, occurred_at: float | None = None, key_id: str | None = None, **fields
+) -> None:
     """Queue one event for the CRM. Never raises; does nothing when switched off.
 
     `occurred_at` is when it happened (Unix seconds) -- Meta's own timestamp for
-    a customer's message -- and defaults to now. `fields` are the type's own
-    keys from the contract: `message`, `bot_id`, `handover`, `status`.
+    a customer's message -- and defaults to now. `key_id` is the customer's
+    record's, from a caller that has it: the conversation's row is that one;
+    without it the row is found from `who` (see the module's note). `fields`
+    are the type's own keys from the contract: `message`, `bot_id`, `handover`,
+    `status`.
 
     The event is stored as the exact string that will later be sent and signed,
     so what the CRM verifies is byte for byte what was queued. Not queued at
@@ -173,7 +265,7 @@ def enqueue(event_type: str, who: dict, *, occurred_at: float | None = None, **f
         return
     try:
         if _not_the_crms():
-            logger.debug("crm events: not queueing a %s event, the channel does not hand over to the CRM", event_type)
+            logger.debug("crm events: not queueing a %s event, the channel is not the CRM's", event_type)
             return
         if not (who.get("phone") or who.get("bsuid")):
             logger.error("crm events: dropped a %s event with neither a phone nor a bsuid", event_type)
@@ -188,6 +280,10 @@ def enqueue(event_type: str, who: dict, *, occurred_at: float | None = None, **f
         if _now() < _offline_until:
             logger.error("crm events: dropped a %s event, Redis failed a moment ago", event_type)
             return
+        # Written before it is queued, so an event the CRM has always has its row marked.
+        conversation_ref = _conversation_ref(event_type, who, key_id)
+        if conversation_ref is not None:
+            event["conversation_ref"] = conversation_ref
         try:
             _redis().rpush(QUEUE_KEY, json.dumps(event, ensure_ascii=False))
         except Exception:
@@ -260,7 +356,7 @@ def outbound(kind: str, payload: dict, response, text: str | None = None) -> Non
         fields = {"message": {"wa_message_id": wa_message_id, "body": outbound_body(payload, text)}}
         if kind == "ai_reply":
             fields["bot_id"] = profile.bot_id if profile else None
-        enqueue(kind, who, **fields)
+        enqueue(kind, who, key_id=profile.key_id if profile else None, **fields)
     except Exception:
         logger.exception("crm events: could not queue a %s", kind)
 
