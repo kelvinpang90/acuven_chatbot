@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN" data-wb-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>手机：打开的对话，中文</title>
+<link rel="stylesheet" href="../colors.css">
+<link rel="stylesheet" href="../inbox.css">
+<script>
+const names = { light: '换成深色', dark: '换成浅色' }
+function flip(button) {
+  const root = document.documentElement.dataset
+  root.wbTheme = root.wbTheme === 'light' ? 'dark' : 'light'
+  button.title = names[root.wbTheme]
+  button.setAttribute('aria-label', button.title)
+}
+if (location.hash === '#dark') document.documentElement.dataset.wbTheme = 'dark'
+addEventListener('load', () => { for (const el of document.querySelectorAll('.thread')) el.scrollTop = el.scrollHeight })
+</script>
+</head>
+<body>
+<div class="page phone"><header class="chathead"><button type="button" class="back" aria-label="返回列表"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"></path></svg></button><div class="heads"><h1>+60100000101</h1><p>由你处理</p></div><button type="button" class="second">交还给 AI</button></header><div class="thread grid" tabindex="0"><span class="day">今天</span><div class="msg in"><div class="bubble">你好，明晚还有双人房吗？</div><div class="by">下午 2:09</div></div><div class="msg out ai"><div class="bubble">有的，海景双人房还有一间，每晚 RM 320。要帮您订吗？</div><div class="by">AI · 下午 2:09</div></div><div class="msg in"><div class="bubble">我想先找真人问一下，我们会带轮椅。</div><div class="by">下午 2:14</div></div><div class="msg out person"><div class="bubble">您好，我是美玲。这间房没有台阶，浴室的门也够宽。</div><div class="by">我 · 下午 2:19</div></div><div class="msg in"><div class="bubble">太好了，几点可以入住？</div><div class="by">下午 2:21</div></div></div><footer class="composer"><textarea class="box" aria-label="写回复…" placeholder="写回复…">下午 3 点起可以入住，我会先跟前台打招呼。</textarea><div class="acts"><p class="hint">明天下午 2:21 前都能回复。</p><button type="button" class="second">发模板</button><button type="button" class="first">发送</button></div></footer></div>
+</body>
+</html>
