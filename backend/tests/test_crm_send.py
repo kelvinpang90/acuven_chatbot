@@ -16,6 +16,7 @@ import hmac
 import json
 import time
 from datetime import datetime
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -708,3 +709,94 @@ def test_a_renewal_that_was_not_written_is_not_reported_in_the_answer(redis, que
 
     assert response.json()["handover"] is None
     assert [event["type"] for event in queue()[queued:]] == ["agent_reply"]
+
+
+# --- moved to the workbench (CHAT-TASK-103, DESIGN_CRM_LINK section 7 and
+# section 15 rule 6) ----------------------------------------------------------------
+
+MOVED = {"result": "rejected", "error_code": "moved_to_workbench"}
+
+
+def linked(answer=True):
+    """This instance with a channel linked to the CRM -- disabled or not, `read_crm_linked` counts it."""
+    if isinstance(answer, Exception):
+        return patch.object(resolve, "read_crm_linked", MagicMock(side_effect=answer))
+    return patch.object(resolve, "read_crm_linked", MagicMock(return_value=answer))
+
+
+def test_with_a_linked_channel_a_new_request_is_422_and_nothing_is_sent_queued_or_taken_over(
+    redis, queue, conversations, caplog
+):
+    with linked(), patch.object(resolve, "read_inbox_channel") as inbox, _meta(ACCEPTED) as meta:
+        response = _post("a private message")
+
+    assert response.status_code == 422
+    assert response.json() == MOVED
+    meta.assert_not_called()
+    inbox.assert_not_called()
+    # Taken with NX first, then freed: a retry after unlinking really sends.
+    assert [call[0] for call in redis.calls] == ["set", "delete"]
+    assert KEY not in redis.values
+    assert queue() == []
+    assert conversations.rows == {}
+    assert user_store.get(PHONE) is None
+    logged = "\n".join(record.getMessage() for record in caplog.records)
+    assert REQUEST_ID in logged
+    assert PHONE not in logged and "a private message" not in logged
+
+
+def test_with_a_linked_channel_a_request_sent_before_is_still_a_duplicate(redis, queue, conversations):
+    first = _sent()
+    queued, held = len(queue()), _row(conversations)
+    # "Not linked", read for the first send, would be remembered otherwise.
+    resolve.clear_cache()
+
+    with linked(), _meta(ACCEPTED) as meta:
+        again = _post()
+
+    assert again.status_code == 200
+    assert again.json() == {"result": "duplicate", "wa_message_id": first.json()["wa_message_id"], "handover": None}
+    meta.assert_not_called()
+    assert len(queue()) == queued
+    assert _row(conversations) == held
+
+
+def test_with_a_linked_channel_a_request_being_sent_is_still_409_and_keeps_its_key(redis):
+    redis.values[KEY] = json.dumps({"state": "sending"})
+
+    with linked(), _meta(ACCEPTED) as meta:
+        response = _post()
+
+    assert response.status_code == 409
+    assert response.json() == {"result": "in_progress"}
+    assert _stored(redis) == {"state": "sending"}
+    meta.assert_not_called()
+
+
+def test_not_knowing_whether_a_channel_is_linked_is_503_and_frees_the_key(redis, queue):
+    unreadable = resolve.ChannelUnavailable("cannot read whether a channel is linked to the CRM (OperationalError)")
+    with linked(unreadable), _meta(ACCEPTED) as meta:
+        response = _post()
+
+    assert response.status_code == 503
+    assert response.json() == {"result": "unavailable"}
+    assert KEY not in redis.values
+    meta.assert_not_called()
+    assert queue() == []
+
+
+def test_unlinked_again_the_same_request_is_sent_once_the_cache_has_expired(redis, queue):
+    clock = SimpleNamespace(now=1000.0)
+    with patch.object(resolve, "time", SimpleNamespace(monotonic=lambda: clock.now)):
+        with linked():
+            assert _post().status_code == 422
+        # The answer is remembered for as long as the channels are.
+        with linked(False), _meta(ACCEPTED) as meta:
+            assert _post().status_code == 422
+            clock.now += resolve.CACHE_SECONDS
+            response = _post()
+
+    assert response.status_code == 200
+    assert response.json()["result"] == "sent"
+    meta.assert_called_once()
+    assert [event["type"] for event in queue()] == ["agent_reply", "handover_changed"]

@@ -3247,7 +3247,7 @@ tasks:
       旧接口：实例上有关联了 CRM 的渠道时（不看渠道停没停用；同一时刻阶段 3 前只有一套 CRM），/internal/crm/send、/send-template、/handback 回 422，正文恰好是 result 为 rejected、error_code 为 moved_to_workbench。必须是 422：CRM 把它当成明确没发出，409 会被当成结果不明。send 与 send-template 现有的核对（签名、字段、模板在不在名单里）照旧在前，不在名单里的照旧回它自己的 422；然后先占幂等键、再看这一条：早先已发出的同一个请求照旧回 duplicate，正在发的回 409；新的放掉键、回 422，不发、不推事件、不动接手。handback 一律回 422，不结束任何一轮。查不了库时照现在没有渠道可用那样回 503。关掉关联之后三个接口恢复原样。/internal/crm/templates 不变。
       是否关联由 backend/app/tenancy/resolve.py 给，与别的渠道读法一样最多记 CACHE_SECONDS，clear_cache 一并清。单元测试没有数据库，backend/tests/conftest.py 里替掉渠道读取的那个 fixture 也替掉它，默认答没有关联，所以现有测试不用改。
       明确不碰：这几个接口的删除（L-T8）、写入的规则、可见范围、推送的内容、签名的格式、数据库结构与迁移、模型、配置项、nginx、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-100
     acceptance_criteria:

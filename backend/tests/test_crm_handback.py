@@ -443,3 +443,66 @@ def test_a_hand_back_that_reached_redis_is_told_even_if_the_store_trips_just_aft
 
     assert response.json()["result"] == "ended"
     assert len(_changes(queue)) == 1
+
+
+# --- moved to the workbench (CHAT-TASK-103, DESIGN_CRM_LINK section 7) --------------
+
+MOVED = {"result": "rejected", "error_code": "moved_to_workbench"}
+
+
+def _linked(answer=True):
+    if isinstance(answer, Exception):
+        return patch.object(resolve, "read_crm_linked", MagicMock(side_effect=answer))
+    return patch.object(resolve, "read_crm_linked", MagicMock(return_value=answer))
+
+
+@pytest.mark.parametrize("visitor", [{"phone": PHONE, "bsuid": None}, {"bsuid": BSUID}], ids=["number", "bsuid"])
+def test_with_a_linked_channel_a_hand_back_is_422_and_ends_nothing(queue, conversations, caplog, visitor):
+    _held(PHONE)
+    _held(BSUID)
+    queue.clear()
+    caplog.clear()
+    rows = dict(conversations.rows)
+
+    with _linked(), patch.object(resolve, "read_inbox_channel") as inbox:
+        response = _post(_request(visitor=visitor))
+
+    assert response.status_code == 422
+    assert response.json() == MOVED
+    assert conversations.rows == rows
+    assert handover.active(user_store.get(PHONE)) and handover.active(user_store.get(BSUID))
+    assert queue == []
+    inbox.assert_not_called()
+    logged = "\n".join(record.getMessage() for record in caplog.records)
+    assert REQUEST_ID in logged
+    assert PHONE not in logged and BSUID not in logged
+
+
+def test_with_a_linked_channel_a_visitor_nobody_holds_is_422_too(queue):
+    with _linked():
+        response = _post()
+    assert (response.status_code, response.json()) == (422, MOVED)
+
+
+def test_not_knowing_whether_a_channel_is_linked_a_hand_back_is_503_and_ends_nothing(queue, conversations):
+    _held()
+    queue.clear()
+    with _linked(resolve.ChannelUnavailable("cannot read")):
+        response = _post()
+    assert (response.status_code, response.json()) == (503, {"result": "unavailable"})
+    assert handover.active(user_store.get(PHONE))
+    assert queue == []
+
+
+def test_unlinked_again_a_hand_back_ends_it_as_before(queue):
+    _held()
+    queue.clear()
+    with _linked():
+        assert _post().status_code == 422
+    resolve.clear_cache()
+    with _linked(False):
+        response = _post()
+
+    assert response.status_code == 200
+    assert response.json()["result"] == "ended"
+    assert len(_changes(queue)) == 1

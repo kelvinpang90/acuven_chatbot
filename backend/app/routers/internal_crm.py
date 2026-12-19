@@ -9,6 +9,11 @@ Only reachable inside the shared Docker networks -- neither nginx in front of
 this service forwards `/internal/` -- but the signature is the gate, not the
 network. This file is the gate (task 41.1); what a request that is through
 does is `services/crm_send.py`.
+
+`POST /internal/crm/owner` (CHAT-TASK-103, DESIGN_CRM_LINK section 7) is the
+CRM's notice that a visitor's owner changed, through the same door and keys.
+The signature does not cover the path, so its body names its own `type`, and
+a body captured from another route here is refused.
 """
 from __future__ import annotations
 
@@ -18,6 +23,8 @@ import logging
 import re
 import time
 import uuid
+from datetime import datetime
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -25,6 +32,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ValidationError, field_validator, model_validator
 
 from app.config import settings
+from app.conversations import store as conversation_store
 from app.services import crm_send, crm_templates, phone
 
 logger = logging.getLogger(__name__)
@@ -155,6 +163,28 @@ class HandbackRequest(BaseModel):
     request_id: uuid.UUID
     visitor: HandbackVisitor
     agent: Agent
+
+
+class OwnerRequest(BaseModel):
+    """`POST /internal/crm/owner`. Unknown keys are ignored.
+
+    `visitor` as a hand-back's: a number or a BSUID, one alone too -- the CRM
+    sends one notice per identifier (DESIGN_CRM_LINK section 14, point 3).
+    `owner_ref` must be there, null for no owner; it and `owner_set_at` are
+    checked by `conversation_store.crm_owner`, as the owner in an event's
+    answer is.
+    """
+
+    type: Literal["owner_changed"]
+    visitor: HandbackVisitor
+    owner_ref: str | None
+    owner_set_at: str
+
+    @model_validator(mode="after")
+    def _an_owner(self) -> "OwnerRequest":
+        # Says which of the two, never the value.
+        conversation_store.crm_owner(self.owner_ref, self.owner_set_at)
+        return self
 
 
 def _secrets() -> list[str]:
@@ -291,5 +321,24 @@ async def handback(request: Request) -> JSONResponse:
         bsuid=parsed.visitor.bsuid,
         agent_id=parsed.agent.id,
         agent_name=parsed.agent.name,
+    )
+    return JSONResponse(status_code=status, content=body)
+
+
+@router.post("/owner")
+async def owner(request: Request) -> JSONResponse:
+    """Write the owner the CRM gave a visitor (DESIGN_CRM_LINK 6.1 point 2, section 7).
+
+    Same door as `send`; on the threadpool, since the write is the database's.
+    """
+    parsed = _parsed(OwnerRequest, await _verified_body(request))
+    owner_ref, set_at = conversation_store.crm_owner(parsed.owner_ref, parsed.owner_set_at)
+    status, body = await run_in_threadpool(
+        crm_send.set_owner,
+        phone=parsed.visitor.phone,
+        bsuid=parsed.visitor.bsuid,
+        owner_ref=owner_ref,
+        set_at=set_at,
+        now=datetime.fromtimestamp(_now()),
     )
     return JSONResponse(status_code=status, content=body)
