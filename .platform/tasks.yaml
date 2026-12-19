@@ -3176,7 +3176,7 @@ tasks:
       phone_reply：手机 App 的回音记成同事的回复时推一条，backend/app/channels/echo.py 里，写进聊天记录之后。message 里是回音的消息编号与正文，没有 crm_user_ref；发生时刻取回音自带的时刻，读不出就用现在。没有文字的、撤回的、改写的、#bot 指令、重复的、我们自己发出的，都不推，与记不记成回复一致。接手状态照旧由 handover.py 推。
       operations.py、actions.py、sending.py 说明里「不告诉 CRM」「工作台渠道不推给 CRM」的句子随之改。
       明确不碰：导演台、机器人与延时推送的事件、开着分配的渠道上的推送（关联的渠道不开分配）、到时自动结束的一轮（CRM 看 expires_at，现在就不推）、可见范围、负责人、CRM 的旧接口、数据库结构与迁移、模型、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-083
       - CHAT-TASK-095
