@@ -10,6 +10,7 @@ import hmac
 import json
 import threading
 import uuid
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 import httpx
@@ -683,3 +684,164 @@ def test_a_reply_to_nobody_on_file_finds_the_row_by_the_number(switched_on, fake
         crm_events.outbound("ai_reply", payload, response)
 
     assert conversations.pushed == [(CRM_INBOX.id, [PHONE], None)]
+
+
+# --- the owner in the CRM's answer (CHAT-TASK-100) -----------------------------
+
+OWNER = "crm-user-0042"
+OWNER_SET_AT = "2026-12-10T16:00:00.123+08:00"
+
+
+def _answered(answer) -> httpx.Response:
+    if isinstance(answer, (dict, list)):
+        return httpx.Response(200, json=answer)
+    return httpx.Response(200, text=answer)
+
+
+def _deliver_answered(fake, answer) -> str:
+    crm_events.enqueue("customer_message", _someone(), message={})
+    return crm_events.deliver_one(fake, Crm(_answered(answer)).client())
+
+
+def test_an_answer_with_the_owner_writes_it_on_the_events_visitor(switched_on, fake, conversations, clock):
+    answer = {"result": "stored", "owner_ref": OWNER, "owner_set_at": OWNER_SET_AT}
+
+    assert _deliver_answered(fake, answer) == crm_events.DELIVERED
+
+    assert fake.queue() == []
+    (written,) = conversations.owners
+    assert written == (["60123456789", "MY.abc123"], OWNER, datetime(2026, 12, 10, 8, 0, 0, 123000, timezone.utc))
+
+
+def test_an_answer_with_no_owner_writes_none(switched_on, fake, conversations):
+    _deliver_answered(fake, {"result": "duplicate", "owner_ref": None, "owner_set_at": OWNER_SET_AT})
+
+    assert [(ref, at) for _, ref, at in conversations.owners] == [
+        (None, datetime(2026, 12, 10, 8, 0, 0, 123000, timezone.utc))
+    ]
+
+
+def test_the_visitor_is_the_events_own_with_only_a_bsuid(switched_on, fake, conversations):
+    crm_events.enqueue("customer_message", crm_events.visitor(None, "MY.abc123", None), message={})
+    answer = {"result": "stored", "owner_ref": OWNER, "owner_set_at": OWNER_SET_AT}
+    crm_events.deliver_one(fake, Crm(_answered(answer)).client())
+
+    assert [identifiers for identifiers, _, _ in conversations.owners] == [[None, "MY.abc123"]]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"result": "stored"},
+        {"result": "stored", "owner_ref": OWNER},
+        {"result": "stored", "owner_set_at": OWNER_SET_AT},
+        {"result": "stored", "owner_ref": OWNER, "owner_set_at": None},
+        {"result": "stored", "owner_ref": None, "owner_set_at": None},
+    ],
+    ids=["neither", "no-moment", "no-owner-key", "null-moment", "both-null"],
+)
+def test_an_answer_without_both_keys_or_with_a_null_moment_changes_nothing_and_says_nothing(
+    switched_on, fake, conversations, caplog, answer
+):
+    with caplog.at_level("WARNING"):
+        assert _deliver_answered(fake, answer) == crm_events.DELIVERED
+
+    assert fake.queue() == []
+    assert conversations.owners == []
+    assert [r for r in caplog.records if r.name == crm_events.__name__] == []
+
+
+@pytest.mark.parametrize(
+    "owner_ref, owner_set_at",
+    [
+        ("crm user 42", OWNER_SET_AT),
+        ("x" * 65, OWNER_SET_AT),
+        ("", OWNER_SET_AT),
+        ("销售-42", OWNER_SET_AT),
+        (42, OWNER_SET_AT),
+        (OWNER, "2026-12-10T08:00:00.123"),
+        (OWNER, "yesterday"),
+        (OWNER, 1765353600),
+    ],
+    ids=["space", "too-long", "empty", "not-ascii", "a-number", "no-timezone", "not-iso", "a-number-moment"],
+)
+def test_an_owner_that_is_not_valid_is_a_warning_and_changes_nothing(
+    switched_on, fake, conversations, caplog, owner_ref, owner_set_at
+):
+    answer = {"result": "stored", "owner_ref": owner_ref, "owner_set_at": owner_set_at}
+    with caplog.at_level("WARNING"):
+        assert _deliver_answered(fake, answer) == crm_events.DELIVERED
+
+    assert fake.queue() == []
+    assert conversations.owners == []
+    (warning,) = [r for r in caplog.records if r.name == crm_events.__name__]
+    assert warning.levelname == "WARNING"
+    assert "not valid" in warning.getMessage()
+    for said in (str(owner_ref), str(owner_set_at), "60123456789", "MY.abc123"):
+        # Too short a value could be any part of a log line.
+        if len(said) > 4:
+            assert said not in caplog.text
+
+
+@pytest.mark.parametrize("answer", ["not json at all", ["stored"]], ids=["not-json", "a-list"])
+def test_an_answer_that_is_not_an_object_is_delivered_and_warned_of_as_before(
+    switched_on, fake, conversations, caplog, answer
+):
+    with caplog.at_level("WARNING"):
+        assert _deliver_answered(fake, answer) == crm_events.DELIVERED
+
+    assert fake.queue() == []
+    assert conversations.owners == []
+    assert "took an event but answered" in caplog.text
+
+
+def test_an_unknown_result_with_an_owner_is_quoted_without_the_owner(switched_on, fake, conversations, caplog):
+    answer = {"result": "filed-somewhere", "owner_ref": OWNER, "owner_set_at": OWNER_SET_AT}
+    with caplog.at_level("WARNING"):
+        _deliver_answered(fake, answer)
+
+    assert "filed-somewhere" in caplog.text
+    assert OWNER not in caplog.text
+    assert len(conversations.owners) == 1
+
+
+def test_a_write_that_fails_still_delivers_the_event_once_and_the_next_goes_on(switched_on, fake, conversations, caplog):
+    crm_events.enqueue("customer_message", _someone(), message={"body": "first"})
+    crm_events.enqueue("customer_message", _someone(), message={"body": "second"})
+    conversations.fail_writes = True
+    first, second = (event["event_id"] for event in _queued(fake))
+    answer = {"result": "stored", "owner_ref": OWNER, "owner_set_at": OWNER_SET_AT}
+    crm = Crm(_answered(answer), _answered(answer))
+    http = crm.client()
+
+    with caplog.at_level("WARNING"):
+        assert crm_events.deliver_one(fake, http) == crm_events.DELIVERED
+        assert crm_events.deliver_one(fake, http) == crm_events.DELIVERED
+        assert crm_events.deliver_one(fake, http) == crm_events.EMPTY
+
+    assert crm.event_ids() == [first, second]
+    assert fake.queue() == [] and fake.dead() == []
+    errors = [r for r in caplog.records if r.name == crm_events.__name__]
+    assert [r.levelname for r in errors] == ["ERROR", "ERROR"]
+    assert "ConversationUnavailable" in errors[0].getMessage()
+    for said in (OWNER, "60123456789", "MY.abc123"):
+        assert said not in caplog.text
+
+
+def test_a_write_that_fails_is_not_retried_by_the_loop(switched_on, fake, conversations):
+    crm_events.enqueue("customer_message", _someone(), message={})
+    conversations.fail_writes = True
+    answer = {"result": "stored", "owner_ref": OWNER, "owner_set_at": OWNER_SET_AT}
+    crm = Crm(_answered(answer))
+    sleeps = []
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) >= 2:
+            raise Stop()
+
+    with pytest.raises(Stop):
+        crm_events.run_forever(fake, crm.client(), sleep=sleep)
+
+    assert len(crm.requests) == 1
+    assert sleeps == [crm_events.IDLE_POLL_SECONDS, crm_events.IDLE_POLL_SECONDS]

@@ -45,6 +45,19 @@ gets a row before anybody takes it over. A row already marked is only read; one
 not yet marked has `crm_pushed` set and nothing else, `updated_at` included,
 since the workbench reads that as "something changed".
 
+`set_crm_owner` writes the owner the CRM gives (CHAT-TASK-100, DESIGN_CRM_LINK.md
+0.3 L-3 and 6.1 point 4), from the answer to an event or the CRM's notice: on
+every channel of the instance linked to the CRM, the rows whose customer_ref
+is the customer's number or BSUID, filed as `user_store.identity` files them.
+One conditional UPDATE judges and writes, so whichever of two writes comes
+first, the older moment never overwrites the newer; of two in the same
+millisecond the later one stands. No row is made. `crm_owner_set_at` is the
+CRM's moment in UTC, kept and compared as the CRM gave it -- one later than now
+included, since the CRM promises each moment of a contact is later than the
+last -- and never against `updated_at`, which is local time and moves on only
+when the owner is another one. `crm_owner` is the one check of what the CRM
+may give, for both sources.
+
 Any database error is raised as `ConversationUnavailable`, which names neither
 the customer nor MySQL's own words -- those can quote a number -- and is raised
 `from None`; `message_at` logs it in one line instead. A ValueError of a rule
@@ -53,15 +66,17 @@ is raised as it is, and nothing is written.
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timezone
 
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection
 
 from app.conversations import rules
 from app.conversations.rules import Handover
+from app.services.user_store import identity
 from app.tenancy import db as tenancy_db
 from app.tenancy.resolve import ResolvedChannel
 
@@ -137,6 +152,21 @@ _ENSURE_PUSHED = sa.text(
     " ON DUPLICATE KEY UPDATE id = id"
 )
 _MARK_PUSHED = sa.text(f"UPDATE {TABLE} SET crm_pushed = 1 WHERE id = :id AND crm_pushed = 0")
+# The CRM's owner, on the rows of the linked channels it is not older than. A
+# single-table UPDATE assigns left to right, so `updated_at` is judged on the
+# owner as it was; compared as bytes, since the column's collation may not be.
+_SET_CRM_OWNER = sa.text(
+    f"UPDATE {TABLE} SET"
+    " updated_at = CASE WHEN CAST(crm_owner_ref AS BINARY) <=> CAST(:owner_ref AS BINARY)"
+    " THEN updated_at ELSE GREATEST(updated_at, :now) END,"
+    " crm_owner_ref = :owner_ref, crm_owner_set_at = :set_at"
+    " WHERE customer_ref IN :customer_refs"
+    " AND channel_id IN (SELECT id FROM channel WHERE crm_linked = 1)"
+    " AND (crm_owner_set_at IS NULL OR crm_owner_set_at <= :set_at)"
+).bindparams(sa.bindparam("customer_refs", expanding=True))
+
+# An owner the CRM may give: 1 to 64 visible ASCII characters, no space.
+_CRM_OWNER_REF = re.compile(r"[\x21-\x7e]{1,64}")
 
 
 class ConversationUnavailable(RuntimeError):
@@ -359,6 +389,83 @@ def mark_pushed(
         if found.crm_pushed or _mark_pushed(found.id):
             return found.id
     raise ConversationUnavailable("cannot mark the conversation as pushed: its row kept going away")
+
+
+def crm_owner(owner_ref, owner_set_at) -> tuple[str | None, datetime]:
+    """The owner and its moment as the CRM gave them, checked: (owner_ref, an aware datetime).
+
+    `owner_ref` is None, no owner, or 1 to 64 visible ASCII characters with
+    no space; `owner_set_at` an ISO string with its timezone. Anything else is
+    a ValueError saying which of the two, never what it was.
+    """
+    if owner_ref is not None and not (isinstance(owner_ref, str) and _CRM_OWNER_REF.fullmatch(owner_ref)):
+        raise ValueError("owner_ref is neither null nor 1 to 64 visible ASCII characters")
+    if not isinstance(owner_set_at, str):
+        raise ValueError("owner_set_at is not an ISO moment")
+    try:
+        at = datetime.fromisoformat(owner_set_at)
+    except ValueError:
+        raise ValueError("owner_set_at is not an ISO moment") from None
+    if at.tzinfo is None:
+        raise ValueError("owner_set_at has no timezone")
+    try:
+        _crm_moment(at)
+    except OverflowError:
+        raise ValueError("owner_set_at is out of range in UTC") from None
+    return owner_ref, at
+
+
+def _crm_moment(at: datetime) -> datetime:
+    """The CRM's moment `at` in UTC, without a timezone, cut to the millisecond, as `crm_owner_set_at` keeps it."""
+    if at.tzinfo is None:
+        raise ValueError("the CRM's moments carry their timezone")
+    utc = at.astimezone(timezone.utc).replace(tzinfo=None)
+    return utc.replace(microsecond=utc.microsecond // 1000 * 1000)
+
+
+def _filed(identifiers: Sequence[str | None]) -> list[str]:
+    """`identifiers` as customer records are filed, in order and once each; one that will not file is left out."""
+    found = []
+    for identifier in identifiers:
+        if not identifier or not isinstance(identifier, str):
+            continue
+        try:
+            found.append(identity(identifier))
+        except ValueError:
+            continue
+    return list(dict.fromkeys(found))
+
+
+def set_crm_owner(
+    identifiers: Sequence[str | None], owner_ref: str | None, set_at: datetime, now: datetime
+) -> bool:
+    """Write the CRM's owner on the customer's rows of every linked channel; whether any row was written.
+
+    `identifiers` are the customer's number and BSUID, either or both; one
+    that will not file is as if not given, and with none left nothing is read.
+    `owner_ref` None is "no owner". `set_at` is the CRM's moment, with its
+    timezone, as `crm_owner` gives it; `now` the container's local time.
+
+    A row is written, both columns at once, when its `crm_owner_set_at` is
+    empty or not later than `set_at`; its `updated_at` moves on to `now`,
+    never back, only when the owner is another one. A row the condition holds
+    for is written even if nothing in it changes. A customer with no row on a
+    linked channel gets none. Any database error is raised as
+    ConversationUnavailable.
+    """
+    refs = _filed(identifiers)
+    if not refs:
+        return False
+    set_at = _crm_moment(set_at)
+    now = _moment(now)
+
+    def work(connection: Connection) -> bool:
+        written = connection.execute(
+            _SET_CRM_OWNER, {"customer_refs": refs, "owner_ref": owner_ref, "set_at": set_at, "now": now}
+        )
+        return written.rowcount > 0
+
+    return _transaction("write the conversation's CRM owner", work)
 
 
 def in_progress(channel: ResolvedChannel, now: datetime, limit: int) -> list[tuple[str, Handover]]:
