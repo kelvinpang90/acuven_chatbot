@@ -6,7 +6,8 @@
 # approval, so this is the gate: every check in .platform/commands.yaml runs
 # here with the same arguments, and the checks the Worker sandbox cannot run
 # (the pytest suite, the tests against a real MySQL, the deploy rehearsal, the
-# frontend build) live only here.
+# frontend build) live only here. acceptance.browser is no such check: the
+# Worker runs it after a deploy, and only its own tests run here.
 name: CI
 
 on:

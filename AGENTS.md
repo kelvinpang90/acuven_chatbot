@@ -116,8 +116,10 @@
 
 ```text
 登记任务时的浏览器验收约定（OpenClaw 浏览器验收契约）：
-- 有用户可见页面的前端任务，登记时默认带 acceptance 块：沿用项目已有的验收命令，writes: false，第一步是 login，
-  再按页面新加 2–4 个只读步骤（小写下划线步骤名，合计不超过 8 个），timeout_seconds 写 300；验收命令不写进 allowed_commands；allowed_change_paths 加上验收脚本。
+- 有用户可见页面的前端任务，登记时默认带 acceptance 块：沿用项目已有的验收命令，writes: false，第一步是登录
+  （普通同事 login；主管页面用主管账号的步骤，方案里叫 login_supervisor，还没写），
+  再按页面新加 2–4 个只读步骤（小写下划线步骤名，合计不超过 8 个），timeout_seconds 写 300；验收命令不写进 allowed_commands；
+  allowed_change_paths 加上 scripts/acceptance/ 下要动的文件：入口 workbench.mjs（步骤名登记在里面）、steps/ 下对应的文件、workbench.test.mjs。
 - 验收标准里写清每个新步骤验什么，通用约束一句「沿用验收脚本已有的约束」带过；脚本只执行 stdin 里 steps 列出的步骤。
 - 纯后端、数据库、文档任务不带；运营者说「这个不验」时不带。
 - 任务的标题、目的与验收标准会原样进 PR 正文并过泄漏规则：不写任何 xxx:// 形式的地址、主机名、邮箱地址。
