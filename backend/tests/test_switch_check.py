@@ -1,4 +1,4 @@
-"""The deploy's check before a switch without migrating (app/switch_check.py).
+"""The deploy's check before every switch (app/switch_check.py).
 
 What it decides from the database's migration revision is tested with the
 revision handed in, and again against a real MySQL (integration); how it

@@ -29,9 +29,9 @@ on:
         # schema does not know the revision recorded there, so its
         # `alembic upgrade head` fails and the deploy stops before switching;
         # for that rollback, turn this off. The older code then runs on the
-        # newer schema, which is what a rollback across a migration is. Off, the
-        # deploy checks instead (deploy/check.sh) and refuses a database the
-        # image's migrations have not reached.
+        # newer schema, which is what a rollback across a migration is. On or
+        # off, the deploy then checks (deploy/check.sh) and refuses a database
+        # the image's migrations have not reached.
         description: "Run the database migrations before switching containers (turn off only to roll back to a commit older than the database's schema)"
         type: boolean
         default: true
@@ -155,12 +155,19 @@ jobs:
             # keep serving. The script comes from the commit being deployed, like
             # the compose file: a commit from before CHAT-007 has neither it nor
             # migrations in its image, so a rollback to one skips this step.
-            # With migrate off, deploy/check.sh stands in for it: the new image
-            # checks it would start on the database as it is, and that it is not
-            # one its migrations have yet to reach; if not, the script ends here
-            # the same way. A commit from before the check has no check.sh, and
-            # a rollback to one switches unchecked, as it always did.
-            if [ "${{ inputs.migrate }}" = "false" ]; then if [ -f deploy/check.sh ]; then echo "migrations are switched off for this run; checking instead"; bash deploy/check.sh; else echo "migrations are switched off for this run, and this commit has no deploy/check.sh; switching unchecked"; fi; elif [ -f deploy/migrate.sh ]; then bash deploy/migrate.sh; else echo "this commit has no deploy/migrate.sh (it predates CHAT-007); not migrating"; fi
+            # With migrate off (a manual run), this step is skipped.
+            if [ "${{ inputs.migrate }}" = "false" ]; then echo "migrations are switched off for this run; not migrating"; elif [ -f deploy/migrate.sh ]; then bash deploy/migrate.sh; else echo "this commit has no deploy/migrate.sh (it predates CHAT-007); not migrating"; fi
+            # Then, every run, migrated or not: the new image checks in a one-off
+            # container that it would start on the database as it is (the
+            # lifespan's own startup checks), and that it is not one its
+            # migrations have yet to reach (deploy/check.sh). If not, the script
+            # ends here the same way, before `up -d`: a database the migrations
+            # passed but the app would still refuse (no industry demo tenant, a
+            # bot with a tool this instance lacks) no longer gets its serving
+            # backend replaced by one that will not start. A commit from before
+            # the check has no check.sh, and a rollback to one switches
+            # unchecked, as it always did.
+            if [ -f deploy/check.sh ]; then bash deploy/check.sh; else echo "this commit has no deploy/check.sh; switching unchecked"; fi
             docker compose -f docker-compose.prod.yml up -d
             # Only once the new containers are up: point .env at the same images, so a
             # compose command run by hand here later starts this version, not whatever

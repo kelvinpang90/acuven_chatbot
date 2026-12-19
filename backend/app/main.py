@@ -59,7 +59,7 @@ def create_app() -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        # The deploy's check before a switch without migrating runs these same
+        # The deploy's check before every switch runs these same
         # three (app/switch_check.py); a fourth here belongs there too.
         instance.check(env, settings)
         # MYSQL_URL's database has to carry this instance's record, which the
