@@ -2859,7 +2859,7 @@ tasks:
       页面测试加在 frontend/tests/workbench.spec.ts。假后端 fixtures.ts 现在对每个接口都要导演台口令，要加上：/api/workbench/ 下的接口不看导演台口令，收到了反而算失败；登录的 Content-Type 不是 application/json 就回 415 unsupported_media_type；能拖住应答，能断网，能回不是 JSON 的正文。现有各测试的行为与严格程度不变。测试可以用 node 的 fs 读仓库里的 docs/design/workbench/。
       明确不碰：后端、nginx、开发服务器配置、依赖与锁文件、index.html、index.css、网站图标、现有各页面的内容与样式、api.ts、docs/、改密码与退出、对话列表等后一半的内容、浏览器验收的脚本与契约、生产实例的前端（W-17 的生产部分）。
       预计改动约 1500 行，到了上限仍不再拆：其中标记与电路线的 SVG、两套颜色、全部文案是照搬视觉稿；把外观单独拆出去，那一条就没有页面可以测。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-045
     acceptance_criteria:
