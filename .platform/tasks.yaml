@@ -2942,7 +2942,7 @@ tasks:
       回填只管已有的对话行。早先推过 CRM 而没有对话行的顾客，由 CHAT-TASK-098 在下次推送时建行；本任务之后、098 上线之前新建的行标着假，下次推送时会标成真；这两种里一直不再来的，由将来删消息的任务照设计第 15 节第 7 条处理，本任务不为他们建行，也不重复回填。
       升级途中旧容器照旧读写这些表，不受影响：新列都有默认值或可空，旧代码写账号时 password_hash 总有值。现有代码不写这些新列与新取值。
       明确不碰：迁移 0001 至 0009、tenant.default_handover 与 channel.handover 的取值（那是 L-T9）、读写这些列的代码（后面几条任务）、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-087
     acceptance_criteria:
