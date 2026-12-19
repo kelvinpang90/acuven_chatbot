@@ -79,6 +79,15 @@ the channel assigns); one going on is left. A reply sent renews it with
 conversation's row as locked, as `record` does. A round over on a channel that assigns is
 claimed, not this.
 
+On a channel linked to the CRM (DESIGN_CRM_LINK.md L-4, 6.3), `record` checks
+`operations.in_reach` on the rows as locked, before the key is looked up and
+before anything else: a colleague who is not the conversation's owner now is
+`CONVERSATION_NOT_FOUND`, as for another tenant's, nothing inserted and
+nothing said of who has it -- with a new key or one used before. A replier
+who is no account of the tenant's skips it, as before. `report` does not
+check it: a reply kept is sent and its outcome written whoever owns the
+conversation by then.
+
 The locks are CHAT-TASK-049's (`operations.lock`, taken by `operations.hold`,
 which claiming and handing back share), and a deadlock runs the whole
 transaction again (`operations.transaction`). A plain read first says
@@ -454,6 +463,9 @@ def record(
         if before is None:
             return Recorded(conversation_id, refused=CONVERSATION_NOT_FOUND)
         actor = held.accounts.get(account_id)
+        # Before the key: one the replier does not see now is not there, whatever key it is tried with.
+        if actor is not None and not operations.in_reach(held.linked, actor, before):
+            return Recorded(conversation_id, refused=CONVERSATION_NOT_FOUND)
         if actor is None:
             # Not the tenant's account: nothing inserted (its foreign key would fail), the key looked up all the
             # same, since another colleague's key is refused before anything else.
