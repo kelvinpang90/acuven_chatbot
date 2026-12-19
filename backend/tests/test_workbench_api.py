@@ -617,6 +617,8 @@ def test_changing_the_password_passes_the_token_and_both_passwords(client, fake)
         (sessions.PasswordChange(sessions.WRONG_PASSWORD_REVOKED), 401, "not_authenticated", True),
         (sessions.PasswordChange(sessions.NO_SESSION), 401, "not_authenticated", True),
         (sessions.PasswordChange(sessions.NEW_PASSWORD_REFUSED, auth.TOO_SHORT), 422, "weak_password", False),
+        # Bound to a CRM user (CHAT-TASK-097).
+        (sessions.PasswordChange(sessions.NO_PASSWORD), 403, "password_not_used", False),
     ],
 )
 def test_what_a_change_of_password_answers(client, fake, result, status, code, clears):

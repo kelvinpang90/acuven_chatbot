@@ -194,8 +194,8 @@ class FakeDesk:
         [found] = [args for called, args in self.calls if called == name]
         return found
 
-    def changes(self, viewer, *, since, now):
-        self._enter("changes", viewer=viewer, since=since, now=now)
+    def changes(self, viewer, *, since, now, held=()):
+        self._enter("changes", viewer=viewer, since=since, now=now, held=held)
         return self.changes_result
 
     def conversations(self, viewer, *, now, show="all", group_id=None, channel_id=None, page=None):
@@ -433,15 +433,83 @@ def test_the_changes(client, fake):
         "colleagues": [{"id": 2, "username": "alice", "presence": "online", "in_hand": 1}],
         "unread_notices": 3,
         "marked_seen": True,
+        "gone": [],
     }
     assert set(response.json()) == _fields(desk.Changes)
+    assert fake.args("changes")["held"] == ()
 
 
 def test_too_many_changes_give_an_empty_list_and_the_rest(client, fake):
-    fake.changes_result = dataclasses.replace(CHANGES, conversations=(), too_many=True)
+    fake.changes_result = dataclasses.replace(CHANGES, conversations=(), too_many=True, gone=(8, 12))
     answer = _send(client, "changes").json()
     assert (answer["too_many"], answer["conversations"]) == (True, [])
     assert answer["colleagues"] and answer["unread_notices"] == 3 and answer["read_at"] == _iso(MOMENT)
+    assert answer["gone"] == [8, 12]
+
+
+# -- held and gone (DESIGN_CRM_LINK.md 6.3) -----------------------------------------------------
+
+
+def _changes_with(client, held) -> object:
+    return _request(client, "GET", CHANGES_PATH, params={"since": SINCE, "held": held})
+
+
+@pytest.mark.parametrize(
+    "held, passed",
+    [
+        ("", ()),
+        ("7", (7,)),
+        ("12,7,12", (12, 7, 12)),
+        ("007", (7,)),
+        (str(2**63 - 1), (2**63 - 1,)),
+        (",".join(["7"] * 200), (7,) * 200),
+        (",".join(str(index) for index in range(1, 201)), tuple(range(1, 201))),
+    ],
+    ids=["empty", "one", "duplicates-kept", "leading-zeros", "largest", "200-the-same", "200"],
+)
+def test_held_is_passed_on_as_given(client, fake, held, passed):
+    assert _changes_with(client, held).status_code == 200
+    assert fake.args("changes")["held"] == passed
+
+
+def test_gone_is_answered_as_desk_gives_it(client, fake):
+    fake.changes_result = dataclasses.replace(CHANGES, gone=(7, 9))
+    answer = _changes_with(client, "9,7,30").json()
+    assert answer["gone"] == [7, 9]
+    assert answer["conversations"] == [SUMMARY_JSON]
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        ",",
+        "7,",
+        ",7",
+        "7,,8",
+        "0",
+        "-7",
+        "7.0",
+        "7 ",
+        " 7",
+        "+7",
+        "1e3",
+        "seven-QX7",
+        "７",
+        str(2**63),
+        "9" * 40,
+        "7;8",
+        ",".join(["7"] * 201),
+        ",".join(str(index) for index in range(1, 202)),
+        ["7", "8"],
+        ["", ""],
+    ],
+    ids=lambda value: value if isinstance(value, str) and len(value) < 24 else None,
+)
+def test_held_written_badly_too_many_or_twice_is_422_and_reads_nothing(client, fake, held):
+    response = _changes_with(client, held)
+    _invalid(response)
+    assert "QX7" not in response.text
+    assert fake.calls == []
 
 
 def test_the_list(client, fake):
@@ -1012,3 +1080,19 @@ def test_another_tenants_ids_are_not_found(world, client):
     assert _idle_due_at(world) == OLD
     listed = _request(client, "GET", LIST_PATH, token=token).json()
     assert world.other_conversation not in [summary["id"] for summary in listed["conversations"]]
+
+
+@pytest.mark.integration
+def test_held_ids_not_seen_come_back_gone_and_only_those(world, client):
+    token = _logged_in(client)
+    since = _iso(datetime.now())
+    largest = 2**63 - 1
+    held = f"{largest},{world.other_conversation},{world.conversation},{world.other_conversation}"
+
+    changed = _request(client, "GET", CHANGES_PATH, token=token, params={"since": since, "held": held})
+
+    assert changed.status_code == 200
+    assert changed.json()["gone"] == sorted([world.other_conversation, largest])
+    unheld = _request(client, "GET", CHANGES_PATH, token=token, params={"since": since})
+    assert unheld.status_code == 200 and unheld.json()["gone"] == []
+    assert set(unheld.json()) == set(changed.json()) == _fields(desk.Changes)

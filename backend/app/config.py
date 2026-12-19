@@ -172,6 +172,15 @@ class Settings(BaseSettings):
     # The previous key is only for rotating: either one passes while both are set.
     crm_send_secret: str = ""
     crm_send_secret_previous: str = ""
+    # The key the CRM signs its one-time workbench login tokens with
+    # (DESIGN_CRM_LINK.md section 6.2, `routers/workbench.py`'s
+    # POST /api/workbench/session/crm), the same value as the CRM's
+    # CHATBOT_LOGIN_SECRET. Empty means no CRM token is ever accepted. The
+    # previous key is only for rotating, as with crm_send_secret: either one
+    # passes while both are set, and the previous one alone counts for nothing.
+    # This repository is public: never give either a default.
+    crm_login_secret: str = ""
+    crm_login_secret_previous: str = ""
     # The templates the CRM may send outside the 24-hour window (task 46,
     # `services/crm_templates.py`): one line of JSON. Empty is a supported
     # state -- the CRM shows "no templates" and every send-template is a 422 --

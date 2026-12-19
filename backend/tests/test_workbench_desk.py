@@ -66,6 +66,11 @@ def test_the_idle_time_without_settings_is_the_columns_default():
         (lambda: desk.changes(VIEWER, since=NOW, now=None), TypeError),
         (lambda: desk.changes(object(), since=NOW, now=NOW), TypeError),
         (lambda: desk.changes(views.Viewer(1, 2, "owner"), since=NOW, now=NOW), ValueError),
+        (lambda: desk.changes(VIEWER, since=NOW, now=NOW, held="7,8"), TypeError),
+        (lambda: desk.changes(VIEWER, since=NOW, now=NOW, held=7), TypeError),
+        (lambda: desk.changes(VIEWER, since=NOW, now=NOW, held=(7, "8")), TypeError),
+        (lambda: desk.changes(VIEWER, since=NOW, now=NOW, held=(True,)), TypeError),
+        (lambda: desk.changes(VIEWER, since=NOW, now=NOW, held=(7,) * (desk.CHANGES_LIMIT + 1)), ValueError),
         (lambda: desk.team(views.Viewer(True, 2, "agent"), now=NOW), TypeError),
         (lambda: desk.notices(VIEWER, now=NOW, before="41"), TypeError),
         (lambda: desk.notices(VIEWER, now=NOW, before=True), TypeError),
@@ -132,7 +137,7 @@ def test_an_operation_that_fails_is_logged_in_one_line_and_not_raised(caplog):
 
 def test_marking_the_page_seen_failing_still_gives_the_changes(caplog):
     caplog.set_level(logging.WARNING, logger=desk.__name__)
-    read = ((), False, (desk.Colleague(2, "jia", "online", 1),), 3)
+    read = ((), False, (desk.Colleague(2, "jia", "online", 1),), 3, ())
     with (
         patch.object(desk, "_read", return_value=read),
         patch.object(tenancy_db, "runtime_engine", side_effect=_database_error()),

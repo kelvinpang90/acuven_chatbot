@@ -40,10 +40,16 @@ every one given, by the same names (W-18 builds on these):
   `group`, `waiting_for_group`, `queued_at`, `reply_due_at`, `phone_touched`,
   `assigning`. A *named* (a colleague, group or category): `id`, `name`;
   either may be null where it stands.
-- `GET /changes?since=`: `read_at` (give it back as `since` next time),
-  `conversations` (summaries; empty when `too_many`), `too_many`,
-  `colleagues` (`id`, `username`, `presence`, `in_hand`), `unread_notices`,
-  `marked_seen`.
+- `GET /changes?since=&held=`: `held` the ids of the conversations of
+  channels linked to the CRM the page has in hand, separated by commas, at
+  most 200 of them counted by the commas (one given twice counts twice), each
+  an id as in the path; not given, or empty, none (DESIGN_CRM_LINK.md 6.3).
+  One written badly, 201 or more, or `held` given twice, is 422. Answers
+  `read_at` (give it back as `since` next time), `conversations` (summaries;
+  empty when `too_many`), `too_many`, `colleagues` (`id`, `username`,
+  `presence`, `in_hand`), `unread_notices`, `marked_seen`, `gone` (the ids
+  held the viewer does not see now, one not there alike, each once, smallest
+  first; given when `too_many` too, and only ever ids the page gave).
 - `GET /conversations?view=&group=&channel=&cursor=`: `view` one of `mine`,
   `queue`, `requested`, `human`, `all` (the default); `group` a group's id,
   used with `queue` only; `channel` a channel's id; `cursor` a `next_page`
@@ -162,6 +168,20 @@ def _query_id(request: Request, name: str) -> int | None:
     return value
 
 
+def _held(request: Request) -> tuple[int, ...]:
+    """The ids `held` gives, as given, duplicates kept; empty when not given or empty; else 422."""
+    text = _query(request, "held")
+    if not text:
+        return ()
+    items = text.split(",")
+    if len(items) > desk.CHANGES_LIMIT:
+        raise invalid()
+    held = tuple(_positive(item) for item in items)
+    if None in held:
+        raise invalid()
+    return held
+
+
 def read_moment(text: str | None) -> datetime:
     """A moment with its offset, as `iso_moment` writes it, as the container's local time without one; else 422.
 
@@ -221,9 +241,10 @@ async def operation(viewer: views.Viewer) -> None:
 
 @router.get("/changes")
 async def changes(request: Request, signed: SignedIn = Depends(workbench.password_changed)) -> JSONResponse:
-    """What changed since `since`, the `read_at` given last time (D-11). No operation."""
+    """What changed since `since`, the `read_at` given last time (D-11), and which of `held` are gone. No operation."""
     since = read_moment(_query(request, "since"))
-    found = await _run(desk.changes, viewer_of(signed), since=since, now=workbench.local_now())
+    held = _held(request)
+    found = await _run(desk.changes, viewer_of(signed), since=since, now=workbench.local_now(), held=held)
     return _answer(as_json(found))
 
 
