@@ -16,12 +16,12 @@ from unittest.mock import Mock, patch
 import httpx
 import pytest
 
-from app.services import whatsapp
+from app.services import crm_events, whatsapp
 from app.services.user_store import user_store
 from app.session_store import session_store
 from app.tenancy import db as tenancy_db
 from app.tenancy import resolve
-from app.workbench import outgoing, replies, sending, views
+from app.workbench import crm_copy, outgoing, replies, sending, views
 
 NOW = datetime(2026, 12, 15, 10, 0, 0, 123456)
 NOW_MS = datetime(2026, 12, 15, 10, 0, 0, 123000)
@@ -117,6 +117,9 @@ class Record:
         self.kept = None
         self.answer = None
         self.connection = Mock()
+        # The channel's row as locked says it is linked to the CRM; the conversation's row as committed, None as it was.
+        self.linked = False
+        self.after = None
 
     def __call__(self, engine, *, tenant_id, conversation_id, account_id, idempotency_key, prepare, now, body=None):
         self.calls.append(
@@ -139,8 +142,9 @@ class Record:
             assigned_at=MORNING,
             claimed=True,
             before=self.row,
-            after=self.row,
+            after=self.row if self.after is None else self.after,
             send=prepared.send,
+            linked=self.linked,
         )
 
 
@@ -150,13 +154,18 @@ class Report:
     def __init__(self):
         self.calls = []
         self.error = None
+        self.linked = False
+        self.before = self.after = None
 
     def __call__(self, engine, **kwargs):
         self.calls.append(kwargs)
         if self.error is not None:
             raise self.error
         status = replies.next_status("pending", kwargs["outcome"])
-        return replies.Reported(kwargs["outbound_id"], conversation_id=CONVERSATION, status=status, changed=True)
+        return replies.Reported(
+            kwargs["outbound_id"], conversation_id=CONVERSATION, status=status, changed=True,
+            before=self.before, after=self.after, linked=self.linked,
+        )
 
 
 @pytest.fixture
@@ -677,3 +686,228 @@ def test_neither_the_customer_the_text_a_parameter_nor_the_key_is_logged_or_in_a
     shown = _shown(caplog, *results)
     for secret in (CUSTOMER, BODY, "Aminah", "4471", KEY, FILLED):
         assert secret not in shown
+
+
+# -- the CRM the channel is linked to (CHAT-TASK-099) -----------------------------------------------
+
+CRM_JIA = "6f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f"
+# The top half of the conversation's row: with the AI, a round begun by the reply, the round renewed by the report.
+WITH_THE_AI = {"state": "ai", "via": None, "since": None, "last_human_at": None, "expires_at": None, "hold": 0,
+               "round_no": 0}
+BEGUN = {"state": "human", "via": "workbench", "since": NOW_MS, "last_human_at": NOW_MS,
+         "expires_at": NOW_MS + timedelta(hours=2), "hold": 0, "round_no": 1}
+RENEWED = {**BEGUN, "last_human_at": LATER, "expires_at": LATER + timedelta(hours=2)}
+
+
+@pytest.fixture
+def crm(world):
+    """What the CRM is queued, in order with Meta's answer and the report; the replier bound to `CRM_JIA`."""
+    order = []
+    events = []
+
+    def enqueue(event_type, who, **kwargs):
+        order.append(event_type)
+        events.append({"type": event_type, "who": who, "turn": resolve.turn_channel(), **kwargs})
+
+    def meta_answers(*args, **kwargs):
+        order.append("meta")
+        return _answer()(*args, **kwargs)
+
+    real_report = world["report"]
+
+    def reporting(engine, **kwargs):
+        order.append("report")
+        return real_report(engine, **kwargs)
+
+    world["meta"].side_effect = meta_answers
+    with patch.object(crm_events, "enqueue", Mock(side_effect=enqueue)) as queued, \
+            patch.object(replies, "report", reporting), \
+            patch.object(crm_copy, "user_ref", Mock(return_value=CRM_JIA)) as user_ref:
+        yield {"order": order, "events": events, "enqueue": queued, "user_ref": user_ref}
+
+
+def _linked(world, *, begun=False, renewed=False):
+    """A linked channel; the reply in the round going on, or (`begun`) beginning one; the report renewing it or not."""
+    world["record"].linked = world["report"].linked = True
+    world["record"].row = _row(**(WITH_THE_AI if begun else BEGUN))
+    if begun:
+        world["record"].after = _row(**BEGUN)
+    if renewed:
+        world["report"].before = _row(**BEGUN)
+        world["report"].after = _row(**RENEWED)
+
+
+def _of(crm, event_type) -> list:
+    return [event for event in crm["events"] if event["type"] == event_type]
+
+
+def test_a_text_on_a_linked_channel_is_queued_as_the_crms_workbench_reply(world, crm):
+    _linked(world)
+
+    result = _reply()
+
+    assert result.status == "sent"
+    [event] = crm["events"]
+    assert event == {
+        "type": "workbench_reply",
+        "who": {"phone": CUSTOMER, "bsuid": None, "profile_name": None},
+        "turn": world["channel"],
+        "occurred_at": LATER.timestamp(),
+        "key_id": CUSTOMER,
+        "message": {"wa_message_id": MESSAGE_ID, "body": BODY},
+        "crm_user_ref": CRM_JIA,
+    }
+    # The body is the one the report writes to chat_messages: the text kept.
+    assert event["message"]["body"] == world["record"].kept
+    crm["user_ref"].assert_called_once_with(ENGINE, tenant_id=TENANT, account_id=JIA)
+    # Queued before the report, at the report's moment.
+    assert crm["order"] == ["meta", "workbench_reply", "report"]
+    assert world["report"].calls[0]["now"].timestamp() == event["occurred_at"]
+
+
+def test_a_template_on_a_linked_channel_carries_its_filled_text_name_and_language(world, crm):
+    _linked(world)
+    _with_template(world["record"])
+
+    assert _template().status == "sent"
+
+    [event] = crm["events"]
+    assert event["message"] == {"wa_message_id": MESSAGE_ID, "body": FILLED}
+    assert event["template"] == {"name": "order_update", "language": "en"}
+    assert "template" not in event["message"] and "crm_user_ref" not in event["message"]
+
+
+def test_a_replier_bound_to_no_crm_user_is_pushed_as_none(world, crm):
+    _linked(world)
+    crm["user_ref"].return_value = None
+
+    _reply()
+
+    [event] = crm["events"]
+    assert event["crm_user_ref"] is None
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        _answer(400, {"error": {"message": "no"}}),
+        _answer(500, {"error": {"message": "oops"}}),
+        httpx.ReadTimeout("timed out"),
+        _answer(200, {"messaging_product": "whatsapp"}),
+    ],
+    ids=["refused", "5xx", "no-answer", "no-message-id"],
+)
+def test_a_reply_meta_did_not_take_with_an_id_is_not_pushed(world, crm, answer):
+    _linked(world)
+    world["meta"].side_effect = answer
+
+    result = _reply()
+
+    assert result.status in ("failed", "unknown")
+    assert crm["events"] == []
+    crm["user_ref"].assert_not_called()
+
+
+def test_the_same_key_sent_before_is_not_pushed_again(world, crm):
+    world["record"].answer = replies.Recorded(
+        CONVERSATION, status="sent", outbound_id=OUTBOUND, created_at=NOW_MS, assignee_id=JIA, assigned_at=MORNING,
+        linked=True,
+    )
+
+    assert _reply().sent_before
+
+    assert crm["events"] == []
+
+
+def test_a_report_that_fails_after_meta_took_it_is_pushed_all_the_same(world, crm):
+    _linked(world)
+    world["report"].error = replies.ReplyUnavailable("cannot report the reply (OperationalError, MySQL error 2013)")
+
+    result = _reply()
+
+    assert result.status == "unknown"
+    assert [event["type"] for event in crm["events"]] == ["workbench_reply"]
+
+
+def test_a_round_the_reply_began_is_pushed_before_meta_and_its_renewal_after_the_report(world, crm):
+    _linked(world, begun=True, renewed=True)
+
+    assert _reply().status == "sent"
+
+    assert crm["order"] == ["handover_changed", "meta", "workbench_reply", "report", "handover_changed"]
+    begun, renewed = _of(crm, "handover_changed")
+    assert (begun["occurred_at"], begun["handover"]) == (
+        NOW_MS.timestamp(), {"active": True, "expires_at": crm_events.utc((NOW_MS + timedelta(hours=2)).timestamp())}
+    )
+    assert (renewed["occurred_at"], renewed["handover"]) == (
+        LATER.timestamp(), {"active": True, "expires_at": crm_events.utc((LATER + timedelta(hours=2)).timestamp())}
+    )
+    assert {event["turn"] for event in crm["events"]} == {world["channel"]}
+
+
+def test_a_round_the_reply_began_is_pushed_though_the_message_did_not_go(world, crm):
+    _linked(world, begun=True)
+    world["meta"].side_effect = _answer(400, {"error": {"message": "no"}})
+
+    assert _reply().status == "failed"
+
+    assert [event["type"] for event in crm["events"]] == ["handover_changed"]
+
+
+def test_a_round_begun_with_no_channel_to_be_had_is_not_pushed_and_is_a_warning(world, crm, caplog):
+    _linked(world, begun=True)
+
+    with patch.object(resolve, "channel_by_id", Mock(return_value=None)):
+        assert _reply().status == "failed"
+
+    assert crm["events"] == []
+    assert "handover_changed event is not pushed" in caplog.text
+
+
+def test_a_reply_in_the_round_going_on_and_a_report_that_changed_no_takeover_push_the_reply_alone(world, crm):
+    _linked(world)
+    world["report"].before = world["report"].after = _row(**BEGUN)
+
+    _reply()
+
+    assert [event["type"] for event in crm["events"]] == ["workbench_reply"]
+
+
+def test_nothing_is_pushed_or_read_for_a_channel_not_linked(world, crm):
+    world["record"].row = _row(**WITH_THE_AI)
+    world["record"].after = _row(**BEGUN)
+    world["report"].before, world["report"].after = _row(**BEGUN), _row(**RENEWED)
+    _with_template(world["record"])
+
+    results = [_reply(), _template()]
+
+    assert [result.status for result in results] == ["sent", "sent"]
+    crm["enqueue"].assert_not_called()
+    crm["user_ref"].assert_not_called()
+    # The channel was read to send on, and only that.
+    assert resolve.channel_by_id.call_count == 2
+
+
+def test_a_queue_that_raises_changes_nothing_of_the_reply_and_logs_neither_the_customer_nor_the_text(world, crm, caplog):
+    _linked(world, begun=True, renewed=True)
+    crm["enqueue"].side_effect = RuntimeError(f"cannot queue {CUSTOMER}: {BODY}")
+
+    result = _reply()
+
+    assert (result.status, result.outbound_id) == ("sent", OUTBOUND)
+    assert crm["enqueue"].call_count == 3
+    assert [m.content for m in _profile(world["channel"]).history] == [BODY]
+    shown = _shown(caplog, result)
+    for secret in (CUSTOMER, BODY, MESSAGE_ID, KEY):
+        assert secret not in shown
+
+
+def test_no_workbench_username_goes_to_the_crm(world, crm):
+    _linked(world, begun=True, renewed=True)
+
+    _reply()
+
+    assert len(crm["events"]) == 3
+    for event in crm["events"]:
+        assert "jia" not in repr({key: value for key, value in event.items() if key != "turn"})
+        assert JIA not in event.values()

@@ -53,8 +53,31 @@ at the same moment can lose one of the two, as it can today; accepted, on
 purpose. A record that cannot be read or written changes neither the sending
 nor the answer: one line in the log, and a fresh audit id.
 
+On a channel linked to the CRM (DESIGN_CRM_LINK.md L-10, 6.4 and section 14,
+CHAT-TASK-099), as the channel's row was locked by `record` and by `report`
+(their results' `linked`), the CRM is told through app.workbench.crm_copy, in
+this order:
+
+- A round `record` began (the row's top half changed): `handover_changed`
+  after it committed and before Meta is asked, at `record`'s moment -- even
+  when the message then does not go, since the round was begun.
+- Meta took it and gave a message id: `workbench_reply` at once, before the
+  report, at the report's moment, with Meta's id, the text kept (a template's
+  filled in, as `chat_messages` has it), a template's name and language, and
+  the replier's bound CRM user, read then (`crm_copy.user_ref`; none is
+  null). Meta's delivery statuses come back fast, and the CRM drops one whose
+  id it does not know yet. A report that then fails does not take it back:
+  the customer has it, as the bot's history has it. Refused, no answer, no
+  message id, or the same key sent before: nothing.
+- The report renewed the round (the top half changed): `handover_changed`
+  after the report, at its moment.
+
+On a channel not linked nothing is pushed and nothing is read for it. A push
+that fails is a line in the log and changes nothing of the sending or the
+answer; no workbench username goes with any of them.
+
 Not here: the conversation's message written again (`report` wrote it), a
-tool row, CRM events, director events, the takeover's state.
+tool row, director events, the takeover's state.
 
 A database error reading the conversation or keeping the reply is raised as
 `views.ViewsUnavailable` and `replies.ReplyUnavailable`, as they are; nothing
@@ -79,7 +102,7 @@ from app.services import audit, whatsapp
 from app.services.user_store import user_store
 from app.tenancy import db as tenancy_db
 from app.tenancy import resolve
-from app.workbench import outgoing, replies, views
+from app.workbench import crm_copy, outgoing, replies, views
 
 logger = logging.getLogger(__name__)
 
@@ -265,7 +288,7 @@ def _deliver(
             summary=_summary(viewer, conversation_id, now),
         )
 
-    status, reported_at = _send(engine, viewer, recorded, build)
+    status, reported_at = _send(engine, viewer, recorded, build, now)
     return Delivery(
         conversation_id,
         status=status,
@@ -290,9 +313,13 @@ def _summary(viewer: views.Viewer, conversation_id: int, now: datetime) -> views
 
 
 def _send(
-    engine, viewer: views.Viewer, recorded: replies.Recorded, build: Callable[[str, _Sending], dict]
+    engine,
+    viewer: views.Viewer,
+    recorded: replies.Recorded,
+    build: Callable[[str, _Sending], dict],
+    recorded_at: datetime,
 ) -> tuple[str, datetime]:
-    """Send what `record` kept, then report it; the reply's status as reported, and the report's moment."""
+    """Send what `record` kept at `recorded_at`, then report it; the reply's status as reported, and the report's moment."""
     conversation_id, outbound_id = recorded.conversation_id, recorded.outbound_id
     row = recorded.after
     channel_id, customer_ref = row["channel_id"], row["customer_ref"]
@@ -323,15 +350,23 @@ def _send(
                 )
                 outcome = replies.REJECTED
 
-    audit_id = bot_id = None
+    if recorded.linked:
+        # A round the reply began: before Meta is asked, so before the reply's own event; sent or not, it was begun.
+        crm_copy.handover_changed(channel, recorded.before, recorded.after, at=recorded_at)
+
+    audit_id = bot_id = message_id = None
     if outcome is None:
         with resolve.serving(channel):
             audit_id, bot_id = _audit_ids(where, customer_ref)
-            outcome = _to_meta(where, payload, channel)
+            outcome, message_id = _to_meta(where, payload, channel)
     if audit_id is None:
         audit_id, bot_id = audit.new_conversation_id(), ""
 
     reported_at = _moment(_now())
+    if outcome == replies.SENT and recorded.linked:
+        # Before the report: Meta's statuses come back fast, and the CRM drops one whose id it does not know.
+        _copy_reply(engine, viewer, channel, customer_ref, sending, message_id, reported_at)
+    reported = None
     try:
         reported = replies.report(
             engine,
@@ -363,37 +398,41 @@ def _send(
                 reported.refused or reported.status,
             )
 
+    if reported is not None and reported.linked:
+        # The round the reply renewed: after the report, so after the reply's own event.
+        crm_copy.handover_changed(channel, reported.before, reported.after, at=reported_at)
+
     if outcome == replies.SENT:
         with resolve.serving(channel):
             _remember(where, customer_ref, sending.body)
     return status, reported_at
 
 
-def _to_meta(where: tuple, payload: dict, channel: resolve.ResolvedChannel) -> str:
-    """Send once: `SENT` with a message id, `REJECTED` when it surely did not go, else `NO_ANSWER`."""
+def _to_meta(where: tuple, payload: dict, channel: resolve.ResolvedChannel) -> tuple[str, str | None]:
+    """Send once: `SENT` and Meta's message id, `REJECTED` when it surely did not go, else `NO_ANSWER`; no id but `SENT`'s."""
     try:
         response = whatsapp.send_raw(payload, channel=channel)
     except whatsapp.ChannelUnavailable:
         logger.warning("reply %s of conversation %s: no channel %s to send on; not sent", *where)
-        return replies.REJECTED
+        return replies.REJECTED, None
     except whatsapp.WhatsAppSendError as failure:
         code = failure.status_code
         if code is not None and 400 <= code < 500:
             logger.warning("reply %s of conversation %s on channel %s: Meta refused it (HTTP %s)", *where, code)
-            return replies.REJECTED
+            return replies.REJECTED, None
         logger.error(
             "reply %s of conversation %s on channel %s: Meta failed on its side (HTTP %s); not known whether sent",
             *where,
             code,
         )
-        return replies.NO_ANSWER
+        return replies.NO_ANSWER, None
     except Exception as error:
         logger.error(
             "reply %s of conversation %s on channel %s: no answer from Meta (%s); not known whether sent",
             *where,
             type(error).__name__,
         )
-        return replies.NO_ANSWER
+        return replies.NO_ANSWER, None
     try:
         message_id = response.json()["messages"][0]["id"]
         if not isinstance(message_id, str) or not message_id:
@@ -403,8 +442,30 @@ def _to_meta(where: tuple, payload: dict, channel: resolve.ResolvedChannel) -> s
             "reply %s of conversation %s on channel %s: Meta took it but gave no message id; not known whether sent",
             *where,
         )
-        return replies.NO_ANSWER
-    return replies.SENT
+        return replies.NO_ANSWER, None
+    return replies.SENT, message_id
+
+
+def _copy_reply(
+    engine,
+    viewer: views.Viewer,
+    channel: resolve.ResolvedChannel,
+    customer_ref: str,
+    sending: _Sending,
+    message_id: str,
+    at: datetime,
+) -> None:
+    """The reply Meta took, pushed to the CRM the channel is linked to, with the replier's CRM user read now."""
+    template = sending.send if isinstance(sending.send, outgoing.TemplateSend) else None
+    crm_copy.workbench_reply(
+        channel,
+        customer_ref,
+        at=at,
+        wa_message_id=message_id,
+        body=sending.body,
+        template=None if template is None else (template.name, template.language),
+        crm_user_ref=crm_copy.user_ref(engine, tenant_id=viewer.tenant_id, account_id=viewer.account_id),
+    )
 
 
 # -- the customer's record -------------------------------------------------------------------------
