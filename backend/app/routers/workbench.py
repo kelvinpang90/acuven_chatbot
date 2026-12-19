@@ -19,7 +19,25 @@ Every answer carries Cache-Control: no-store, and an error is
 `{"detail": <code>}`: never the request's values, an exception's words, a
 token or a password. Nothing here logs a password or a token.
 
-A session made with a temporary password may use only these four endpoints:
+Logging in from the CRM (CHAT-TASK-097, DESIGN_CRM_LINK.md 6.2 steps 3 to 6):
+`POST /session/crm` with `{"token": "…"}`, the one-time token the CRM signed,
+checked by app.workbench.crm_login with CRM_LOGIN_SECRET and, while it is set
+too, CRM_LOGIN_SECRET_PREVIOUS; the previous key alone is no key. Refused as
+a login is: cross-site 403 cross_site_request, not JSON 415, a body past 4096
+bytes, not a JSON object or without `token` as text of 1 to 4096 characters
+422 invalid_request, other fields ignored; none of these writes a login
+record. It runs on the threadpool, is no digest and takes no place among the
+digests or the logins in flight. Any failure, no key configured among them,
+is one 401 invalid_credentials, locked out 429 login_locked, never saying
+which. Logged in, as a login: the cookie set, the browser's earlier session
+revoked (failing to is no failure), and the answer `GET /session`'s with
+`open_conversation`: the id of the token's conversation when this account
+sees it (`views.one`), else null -- none named, not seen or failing to be
+read alike, the login succeeding all the same. It wants no anti-forgery
+header: there is no session yet. An account bound to a CRM user changing its
+password is 403 password_not_used.
+
+A session made with a temporary password may use only these five endpoints:
 every other workbench endpoint takes its session from `password_changed`,
 which refuses one with 403 password_change_required.
 
@@ -35,6 +53,7 @@ import asyncio
 import ipaddress
 import json
 import logging
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -42,7 +61,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 
-from app.workbench import auth, sessions
+from app.config import settings
+from app.workbench import auth, crm_login, sessions, views
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +80,7 @@ JSON_MEDIA_TYPE = "application/json"
 # Each field: its least and most characters. Any other field is ignored.
 LOGIN_FIELDS = {"tenant": (1, 64), "username": (1, 64), "password": (1, 256)}
 PASSWORD_FIELDS = {"current_password": (1, 256), "new_password": (1, 256)}
+CRM_LOGIN_FIELDS = {"token": (1, MAX_BODY_BYTES)}
 
 # Digests at once, logins and changes of password together; logins in flight.
 DIGESTS_AT_ONCE = 2
@@ -79,12 +100,25 @@ CSRF_FAILED = "csrf_failed"
 PASSWORD_CHANGE_REQUIRED = "password_change_required"
 BAD_CURRENT_PASSWORD = "bad_current_password"
 WEAK_PASSWORD = "weak_password"
+PASSWORD_NOT_USED = "password_not_used"
 DATABASE_UNREACHABLE = "database_unreachable"
 
 
 def local_now() -> datetime:
     """The moment, in the container's local time, without a timezone, as sessions takes it."""
     return datetime.now()
+
+
+def unix_now() -> float:
+    """The Unix moment, in seconds, a CRM token's claims are compared with."""
+    return time.time()
+
+
+def crm_login_keys() -> list[str]:
+    """The keys a CRM token is checked with: none without the current one, as crm_send_secret's pair."""
+    if not settings.crm_login_secret:
+        return []
+    return [key for key in (settings.crm_login_secret, settings.crm_login_secret_previous) if key]
 
 
 def iso_moment(at: datetime) -> str:
@@ -226,7 +260,7 @@ async def csrf_checked(request: Request, signed: SignedIn = Depends(signed_in)) 
 async def password_changed(signed: SignedIn = Depends(signed_in)) -> SignedIn:
     """`signed_in`, and not with a temporary password: 403 password_change_required otherwise.
 
-    For every workbench endpoint but the four here (section 4.2).
+    For every workbench endpoint but the five here (section 4.2).
     """
     if signed.session.temporary_password:
         raise refusal(403, PASSWORD_CHANGE_REQUIRED)
@@ -256,11 +290,29 @@ def _revoke_if_in_force(token: str, now: datetime) -> None:
 # -- the endpoints ---------------------------------------------------------------
 
 
+def _check_same_site(request: Request) -> None:
+    if request.headers.get("sec-fetch-site", "").strip().lower() == "cross-site":
+        raise refusal(403, CROSS_SITE_REQUEST)
+
+
+def _open_conversation(session: sessions.CurrentSession, conversation_id: int | None) -> int | None:
+    """The conversation the token names, when the account sees it; else None. Never raises."""
+    if conversation_id is None:
+        return None
+    viewer = views.Viewer(session.tenant_id, session.account_id, session.role)
+    try:
+        found = views.one(viewer, conversation_id, now=local_now())
+    except Exception as error:
+        # The login has succeeded whatever happens here; the type alone names nothing secret.
+        logger.warning("workbench: the conversation to open was not read (%s)", type(error).__name__)
+        return None
+    return None if found is None else found.id
+
+
 @router.post("/session")
 async def log_in(request: Request) -> JSONResponse:
     """Log in with a tenant slug, a username and a password; the session in a cookie."""
-    if request.headers.get("sec-fetch-site", "").strip().lower() == "cross-site":
-        raise refusal(403, CROSS_SITE_REQUEST)
+    _check_same_site(request)
     check_media_type(request)
     given = await json_fields(request, LOGIN_FIELDS)
 
@@ -293,6 +345,40 @@ async def log_in(request: Request) -> JSONResponse:
         await run_in_threadpool(_revoke_if_in_force, earlier, local_now())
     return JSONResponse(
         _described(result.token, result.session),
+        headers={**NO_STORE, "Set-Cookie": _cookie(result.token, COOKIE_MAX_AGE)},
+    )
+
+
+@router.post("/session/crm")
+async def log_in_from_the_crm(request: Request) -> JSONResponse:
+    """Log in with the one-time token the CRM signed; the session in a cookie and the conversation to open."""
+    _check_same_site(request)
+    check_media_type(request)
+    given = await json_fields(request, CRM_LOGIN_FIELDS)
+
+    try:
+        result = await run_in_threadpool(
+            crm_login.login,
+            token=given["token"],
+            keys=crm_login_keys(),
+            source=source_address(request),
+            now=local_now(),
+            unix_now=unix_now(),
+        )
+    except sessions.SessionsUnavailable as error:
+        raise unreachable(error) from None
+
+    if result.outcome == sessions.LOCKED_OUT:
+        raise refusal(429, LOGIN_LOCKED)
+    if result.outcome != sessions.LOGGED_IN:
+        raise refusal(401, INVALID_CREDENTIALS)
+
+    earlier = request.cookies.get(COOKIE)
+    if earlier:
+        await run_in_threadpool(_revoke_if_in_force, earlier, local_now())
+    opening = await run_in_threadpool(_open_conversation, result.session, result.conversation_id)
+    return JSONResponse(
+        {**_described(result.token, result.session), "open_conversation": opening},
         headers={**NO_STORE, "Set-Cookie": _cookie(result.token, COOKIE_MAX_AGE)},
     )
 
@@ -333,5 +419,8 @@ async def change_password(request: Request, signed: SignedIn = Depends(csrf_chec
         raise refusal(403, BAD_CURRENT_PASSWORD)
     if result.outcome == sessions.NEW_PASSWORD_REFUSED:
         raise refusal(422, WEAK_PASSWORD)
+    if result.outcome == sessions.NO_PASSWORD:
+        # Bound to a CRM user: it logs in from the CRM only (DESIGN_CRM_LINK.md 6.2 step 6).
+        raise refusal(403, PASSWORD_NOT_USED)
     # The fifth wrong password revoked the session, or it ended meanwhile.
     raise refusal(401, NOT_AUTHENTICATED, clear_cookie=True)

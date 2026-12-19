@@ -377,6 +377,117 @@ def test_marking_the_page_seen_failing_is_logged_and_the_changes_still_given(wor
     assert _conversation_of(world.url, conversation)["customer_ref"] not in caplog.text
 
 
+# -- held and gone (DESIGN_CRM_LINK.md 6.3, CHAT-TASK-097) -------------------------------------
+
+
+JIA_REF = "crm-jia"
+YI_REF = "crm-yi"
+
+
+def _linked(world: World) -> int:
+    """A channel of the tenant linked to the CRM, and 甲 and 乙 bound to CRM users."""
+    [app] = _rows(world.url, "SELECT id FROM meta_app")
+    channel = _insert(world.url, "channel", channel_row(world.tenant, app["id"], "444", crm_linked=1))
+    _set_account(world, world.jia, crm_user_ref=JIA_REF, password_hash=None)
+    _set_account(world, world.yi, crm_user_ref=YI_REF, password_hash=None)
+    return channel
+
+
+# How the statement that reads which of the ids held are seen tells itself apart.
+HELD_READ = "c.id IN ("
+
+
+def test_the_ids_held_not_seen_now_are_gone_whatever_the_reason_or_the_moment(world):
+    linked = _linked(world)
+    since = NOW - timedelta(seconds=3)
+    owned = _conversation(world, channel=linked, crm_owner_ref=JIA_REF, updated_at=NOW_MS)
+    # Its owner changed long before `since`: gone all the same.
+    moved = _conversation(
+        world, channel=linked, crm_owner_ref=YI_REF, crm_owner_set_at=MORNING, updated_at=datetime(1000, 1, 1)
+    )
+    unowned = _conversation(world, channel=linked, updated_at=MORNING)
+    plain = _conversation(world, updated_at=MORNING)
+    on_the_phone = _conversation(world, channel=world.phone, updated_at=MORNING)
+    elsewhere = _conversation(world, tenant=world.other_tenant, channel=world.other_channel, updated_at=NOW_MS)
+    missing = 2**63 - 1
+    held = (missing, owned, moved, unowned, plain, on_the_phone, elsewhere, moved)
+
+    found = desk.changes(_viewer(world, world.jia), since=since, now=NOW, held=held)
+
+    assert found.gone == tuple(sorted({moved, unowned, on_the_phone, elsewhere, missing}))
+    assert _ids(found) == [owned]
+    # A supervisor sees the whole linked channel; the rest is gone for them too.
+    supervisor = desk.changes(_viewer(world, world.ding, "supervisor"), since=since, now=NOW, held=held)
+    assert supervisor.gone == tuple(sorted({on_the_phone, elsewhere, missing}))
+
+
+def test_gone_is_only_ever_of_the_ids_held(world):
+    linked = _linked(world)
+    held = _conversation(world, channel=linked, crm_owner_ref=YI_REF, updated_at=NOW_MS)
+    _conversation(world, channel=linked, crm_owner_ref=YI_REF, updated_at=NOW_MS)
+    _conversation(world, tenant=world.other_tenant, channel=world.other_channel, updated_at=NOW_MS)
+
+    jia = _viewer(world, world.jia)
+    assert desk.changes(jia, since=NOW, now=NOW, held=[held]).gone == (held,)
+    assert desk.changes(jia, since=NOW, now=NOW, held=()).gone == ()
+
+
+def test_more_than_two_hundred_changes_still_give_gone(world):
+    linked = _linked(world)
+    rows = [_row(world, updated_at=NOW_MS - timedelta(seconds=index)) for index in range(desk.CHANGES_LIMIT + 1)]
+    _insert_all(world.url, "customer_conversation", rows)
+    moved = _conversation(world, channel=linked, crm_owner_ref=YI_REF, updated_at=MORNING)
+    kept = _conversation(world, channel=linked, crm_owner_ref=JIA_REF, updated_at=MORNING)
+    held = tuple([moved] * (desk.CHANGES_LIMIT - 1) + [kept])
+
+    found = desk.changes(_viewer(world, world.jia), since=NOW - timedelta(minutes=1), now=NOW, held=held)
+
+    assert found.too_many and found.conversations == ()
+    assert found.gone == (moved,)
+
+
+def test_without_ids_held_nothing_more_is_read(world):
+    linked = _linked(world)
+    moved = _conversation(world, channel=linked, crm_owner_ref=YI_REF, updated_at=MORNING)
+    jia = _viewer(world, world.jia)
+    engine = tenancy_db.runtime_engine()
+    statements: list[str] = []
+
+    def note(conn, cursor, statement, *rest):
+        statements.append(statement)
+
+    sa.event.listen(engine, "before_cursor_execute", note)
+    try:
+        plain = desk.changes(jia, since=NOW, now=NOW)
+        without = len(statements)
+        held = desk.changes(jia, since=NOW, now=NOW, held=(moved,))
+    finally:
+        sa.event.remove(engine, "before_cursor_execute", note)
+
+    assert plain.gone == () and held.gone == (moved,)
+    assert without > 0
+    assert sum(HELD_READ in statement for statement in statements[:without]) == 0
+    assert sum(HELD_READ in statement for statement in statements[without:]) == 1
+
+
+def test_a_database_error_reading_the_held_fails_the_whole_read(world):
+    linked = _linked(world)
+    moved = _conversation(world, channel=linked, crm_owner_ref=YI_REF, updated_at=MORNING)
+    engine = tenancy_db.runtime_engine()
+
+    def refuse_the_held(conn, cursor, statement, *rest):
+        if HELD_READ in statement:
+            raise _database_error()
+
+    sa.event.listen(engine, "before_cursor_execute", refuse_the_held)
+    try:
+        with pytest.raises(desk.DeskUnavailable) as raised:
+            desk.changes(_viewer(world, world.jia), since=NOW, now=NOW, held=(moved,))
+    finally:
+        sa.event.remove(engine, "before_cursor_execute", refuse_the_held)
+    assert str(raised.value).startswith("cannot read the changes")
+
+
 # -- the team ---------------------------------------------------------------------------------
 
 

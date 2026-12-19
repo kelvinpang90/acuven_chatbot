@@ -24,7 +24,14 @@ endpoints to call; what counts as an operation is theirs to decide.
   early that the overlap goes past what a moment can hold is the earliest,
   not an error. The same call marks the page open: `last_seen_at`, when it
   is empty or 10 seconds or more ago (5.1); a failure there is logged in one
-  line, and the changes are given all the same.
+  line, and the changes are given all the same. `held` (DESIGN_CRM_LINK.md
+  6.3, CHAT-TASK-097): the ids of the conversations of linked channels the
+  page has in hand, at most `CHANGES_LIMIT`; `gone` is those of them the
+  viewer does not see now, one not there counted the same, each once,
+  smallest first. They are judged by `views.visible`'s one condition in the
+  same transaction as the changes, whatever the channel, whenever the owner
+  changed and however many the changes are; only ids the page gave are ever
+  given back. None held, nothing more is read and `gone` is empty.
 - `team`: the tenant's accounts enabled and not past their expiry, by
   username: role, whether Acuven staff's, presence, the conversations in
   hand (the rows the account is `assignee_id` of, 5.8's end), and the groups
@@ -129,6 +136,7 @@ class Changes:
 
     `read_at`: the moment to give back next time. `conversations`: empty when
     `too_many`. `marked_seen`: `last_seen_at` was written by this call.
+    `gone`: the ids held that the viewer no longer sees, smallest first.
     """
 
     read_at: datetime
@@ -137,6 +145,7 @@ class Changes:
     colleagues: tuple[Colleague, ...]
     unread_notices: int
     marked_seen: bool
+    gone: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -349,24 +358,39 @@ def _idle_due_at(connection: Connection, tenant_id: int, now: datetime) -> datet
 # -- the changes ------------------------------------------------------------------------------
 
 
-def changes(viewer: views.Viewer, *, since: datetime, now: datetime) -> Changes:
+def _held(held: object) -> frozenset[int]:
+    """The ids held, as a set; refused before anything is read when they are not at most 200 ids."""
+    if isinstance(held, (str, bytes)) or not isinstance(held, (tuple, list, frozenset, set)):
+        raise TypeError("the ids held must be a sequence of ints")
+    if len(held) > CHANGES_LIMIT:
+        raise ValueError(f"at most {CHANGES_LIMIT} ids may be held")
+    return frozenset(_id(id_, "an id held") for id_ in held)
+
+
+def changes(viewer: views.Viewer, *, since: datetime, now: datetime, held=()) -> Changes:
     """What changed for `viewer` since `since`, the `read_at` the page was last given (D-11).
 
     `now` is the moment read at, taken before anything is read. The page is
     marked open on the way, at most every 10 seconds; that failing is logged
-    and the changes given all the same.
+    and the changes given all the same. `held`: the ids the page has in hand,
+    of which `gone` gives those not seen now (DESIGN_CRM_LINK.md 6.3).
     """
     viewer = views.check_viewer(viewer)
     now = _moment(now)
     since = _moment(since, "the moment given back")
+    held = _held(held)
     lower = changed_from(since, now)
-    where, params = views.visible(viewer)
+    visible, visible_params = views.visible(viewer)
+    where, params = visible, dict(visible_params)
     if lower is not None:
         where += " AND c.updated_at >= :changed_from"
         params["changed_from"] = lower
     statement = sa.text(
         f"{views.SUMMARY_SELECT} WHERE {where} ORDER BY c.updated_at, c.id LIMIT {CHANGES_LIMIT + 1}"
     )
+    seen_statement = sa.text(
+        f"SELECT c.id{views.FROM_VISIBLE} WHERE {visible} AND c.id IN :held"
+    ).bindparams(sa.bindparam("held", expanding=True))
 
     def work(connection: Connection) -> tuple:
         rows = connection.execute(statement, params).mappings().all()
@@ -378,9 +402,13 @@ def changes(viewer: views.Viewer, *, since: datetime, now: datetime) -> Changes:
         too_many = len(rows) > CHANGES_LIMIT
         conversations = () if too_many else tuple(views.summary(row, now) for row in rows)
         colleagues = tuple(Colleague(row.id, row.username, row.presence, in_hand.get(row.id, 0)) for row in team)
-        return conversations, too_many, colleagues, unread
+        gone = ()
+        if held:
+            still_seen = set(connection.execute(seen_statement, {**visible_params, "held": sorted(held)}).scalars())
+            gone = tuple(sorted(held - still_seen))
+        return conversations, too_many, colleagues, unread, gone
 
-    conversations, too_many, colleagues, unread = _read("read the changes", work)
+    conversations, too_many, colleagues, unread, gone = _read("read the changes", work)
 
     def seen(connection: Connection) -> bool:
         values = {"now": now, "due": now - SEEN_EVERY, "account_id": viewer.account_id, "tenant_id": viewer.tenant_id}
@@ -394,6 +422,7 @@ def changes(viewer: views.Viewer, *, since: datetime, now: datetime) -> Changes:
         colleagues=colleagues,
         unread_notices=unread,
         marked_seen=bool(marked),
+        gone=gone,
     )
 
 
