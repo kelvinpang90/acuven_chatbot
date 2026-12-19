@@ -2651,7 +2651,7 @@ tasks:
       改是只改给了的项，没给的不动；删除是标记删除，分配记录里还看得到名字；已删除的、别的租户的当作不存在，回 category_not_found。顾客手里还没点的选单按类别的编号记着，已删除的类别再点由 grouping.py 照现有规则处理，这里不动正在进行的对话。
       每次真的改了才写，各写一条 config_change（conversation_category.create、update、delete）；没有改动的算成功，什么都不写。
       明确不碰：组与设置的规则、判断类别与选单、接口、数据库结构与迁移、模型、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-090
     acceptance_criteria:
