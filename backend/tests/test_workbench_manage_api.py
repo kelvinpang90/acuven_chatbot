@@ -479,7 +479,7 @@ def test_deleting_reads_no_body_and_wants_no_media_type(client, fake, name):
     assert fake.names() == [name, "touch"]
 
 
-def _with(name: str, **fields) -> bytes:
+def _with(name: str, /, **fields) -> bytes:
     return json.dumps({**ENDPOINTS[name][2], **fields}).encode()
 
 
