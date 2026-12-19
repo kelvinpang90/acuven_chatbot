@@ -23,8 +23,9 @@ A session made with a temporary password may use only these four endpoints:
 every other workbench endpoint takes its session from `password_changed`,
 which refuses one with 403 password_change_required.
 
-The desk's endpoints (`workbench_desk.py`, CHAT-TASK-078) and the actions'
-(`workbench_actions.py`, CHAT-TASK-083) share the session's dependencies here
+The desk's endpoints (`workbench_desk.py`, CHAT-TASK-078), the actions'
+(`workbench_actions.py`, CHAT-TASK-083) and the supervisor's
+(`workbench_manage.py`, CHAT-TASK-086) share the session's dependencies here
 and these: `local_now`, `refusal`, `unreachable`, `check_media_type`,
 `json_object`, `json_fields` and `iso_moment`.
 """
