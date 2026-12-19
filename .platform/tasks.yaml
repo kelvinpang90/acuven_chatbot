@@ -2685,7 +2685,7 @@ tasks:
       改成功的算一次操作（7.3），没有改动的成功也算；读的不算，没做成的不算。删除组之后要发给主管的 WhatsApp 提醒在应答发出之后用 followup.remind 发。
       每个接口的字段写在模块说明里，供前端（W-20）照用。
       明确不碰：规则、别的接口的行为、开关分配、前端与 nginx、数据库结构与迁移、模型、配置项、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-083
       - CHAT-TASK-085
