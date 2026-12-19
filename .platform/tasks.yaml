@@ -3137,7 +3137,7 @@ tasks:
       测试替身（backend/tests/conftest.py 的 FakeConversationStore）给这个新函数默认答「没有编号」，这样现有的单元测试除了 enqueue 多出的参数都不用改。
       事件原有的字段、签名、队列、重试与死信都不变；crm_events.py 与 resolve.py 说明里留给 L-T4 的那几句随之改。
       明确不碰：workbench_reply、phone_reply 与工作台操作的推送（CHAT-TASK-099）、负责人（CHAT-TASK-100）、messages_purged（CHAT-TASK-101）、CRM 的旧接口怎么选渠道、数据库结构与迁移、模型、配置项、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-093
     acceptance_criteria:
