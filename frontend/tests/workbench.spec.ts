@@ -1057,6 +1057,8 @@ test('signing out with a session swapped in another tab reads it again and says 
   let reading: Reply = SIGNED_IN
   backend.on('GET', SESSION, () => reading)
   await page.goto('/workbench')
+  // The first read answered before the swap, or the page would hold the new token.
+  await expect(page.getByRole('heading', { name: EN.home_h })).toBeVisible()
 
   backend.csrfToken = 'another-tab-token'
   reading = { status: 200, body: { ...WORKBENCH_SESSION, username: 'someone-else', csrf_token: 'another-tab-token' } }
