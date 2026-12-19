@@ -437,10 +437,16 @@ def _tell_crm(profile, at: float, row: Handover) -> None:
     queue read its own clock instead was a second reading that could land in
     the next second -- and a CRM send answers with this moment and the event
     must carry the same one (task 41.3, contract section 5). `row` is the row
-    as committed, so the state told is the state stored.
+    as committed, so the state told is the state stored. The record's `key_id`
+    goes with it: the conversation the event names is the row just changed
+    (CHAT-TASK-098).
     """
     crm_events.enqueue(
-        "handover_changed", crm_events.visitor_for(profile), occurred_at=at, handover=_crm_state(row)
+        "handover_changed",
+        crm_events.visitor_for(profile),
+        occurred_at=at,
+        key_id=profile.key_id,
+        handover=_crm_state(row),
     )
 
 

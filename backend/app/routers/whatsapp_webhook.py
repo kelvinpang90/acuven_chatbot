@@ -754,11 +754,13 @@ def _dispatch_message(message: dict, contact: dict | None) -> list[dict]:
     # The one place a customer's message goes to the CRM (task 40.2): after the
     # duplicate check, so Meta's retry of the same message is not pushed twice,
     # and before the cap, because a customer the cap turns away is still a
-    # visitor the CRM should see.
+    # visitor the CRM should see. Under the key the record is filed by, which
+    # names the conversation's row (CHAT-TASK-098).
     crm_events.enqueue(
         "customer_message",
         crm_events.visitor(sender.phone, sender.user_id, sender.username),
         occurred_at=_meta_time(message),
+        key_id=_filing_key(sender.key),
         message={"wa_message_id": message_id, "body": _customer_message_body(message, spoken)},
     )
 
@@ -1303,6 +1305,14 @@ def _last_message_now(key: str, customer_message: dict | None = None) -> None:
         logger.warning(
             "on channel %s: the last message's moment was not moved on (%s)", channel.id, type(error).__name__
         )
+
+
+def _filing_key(key: str) -> str | None:
+    """The key a record of `key` is filed under; None for one that files under nothing."""
+    try:
+        return identity(key)
+    except ValueError:
+        return None
 
 
 def _remember_identity(profile, sender: Sender) -> None:
