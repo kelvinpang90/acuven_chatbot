@@ -198,3 +198,9 @@ jobs:
       # (docs/product/DESIGN_BROWSER_ACCEPTANCE.md, B-7).
       - name: Page tests
         run: npm run test:pages
+
+      # The acceptance script the Worker runs after a deploy, against a made-up
+      # workbench (the same document, section 4). It uses only Node itself.
+      - name: Acceptance script tests
+        working-directory: .
+        run: node --test scripts/acceptance/workbench.test.mjs
