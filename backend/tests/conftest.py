@@ -276,6 +276,10 @@ class FakeConversationStore:
     -- unless a test sets one, and keeps each call in `pushed` as (channel id,
     customer refs, what `new_ref` gave or None), `new_ref` asked only when
     `pushed_id` is set.
+
+    `set_crm_owner` (CHAT-TASK-100) answers `owner_written`, False unless a
+    test sets it, and keeps each call in `owners` as (identifiers, owner_ref,
+    set_at); `fail_writes` makes it raise too.
     """
 
     def __init__(self):
@@ -284,6 +288,8 @@ class FakeConversationStore:
         self.fail_writes = False
         self.pushed_id = None
         self.pushed: list[tuple[int, list[str], str | None]] = []
+        self.owner_written = False
+        self.owners: list[tuple[list, str | None, object]] = []
 
     def _refuse(self, failing: bool, what: str) -> None:
         if failing:
@@ -349,6 +355,13 @@ class FakeConversationStore:
         self.pushed.append((channel.id, list(customer_refs), made_as))
         return self.pushed_id
 
+    def set_crm_owner(self, identifiers, owner_ref, set_at, now):
+        self._refuse(self.fail_writes, "write the conversation's CRM owner")
+        conversation_store._crm_moment(set_at)
+        conversation_store._moment(now)
+        self.owners.append((list(identifiers), owner_ref, set_at))
+        return self.owner_written
+
 
 @pytest.fixture(autouse=True)
 def conversations(request):
@@ -367,7 +380,8 @@ def conversations(request):
             patch.object(conversation_store, "in_progress", fake.in_progress), \
             patch.object(conversation_store, "end_expired", fake.end_expired), \
             patch.object(conversation_store, "insert_if_absent", fake.insert_if_absent), \
-            patch.object(conversation_store, "mark_pushed", fake.mark_pushed):
+            patch.object(conversation_store, "mark_pushed", fake.mark_pushed), \
+            patch.object(conversation_store, "set_crm_owner", fake.set_crm_owner):
         yield fake
 
 

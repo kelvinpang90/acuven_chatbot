@@ -40,6 +40,12 @@ long before. No turn channel, no row: the key is left out. The row is not read
 for an event the Redis breaker is about to drop; a database that fails is a
 line of log with its error's type alone, and the event is queued without the
 key all the same, since nothing here may stop the push or the answer.
+
+The CRM's 200 may carry the visitor's owner (CHAT-TASK-100, DESIGN_CRM_LINK
+L-3 and 6.1 point 1): `owner_ref` and `owner_set_at` both there, the moment
+not null and both valid, it is written on the visitor's rows by
+`store.set_crm_owner` once the event is off the queue. A write that fails
+neither keeps the event nor sends it again.
 """
 from __future__ import annotations
 
@@ -400,6 +406,45 @@ class _Alarm:
 _alarm = _Alarm()
 
 
+def _owner_in(answer) -> tuple[str | None, datetime] | None:
+    """The owner and its moment in the CRM's answer to an event, checked; None when there is none to write.
+
+    Both keys or nothing (an older CRM, or an event with no contact). A null
+    moment is a contact that never had an owner, and quietly nothing too;
+    anything that does not pass `conversation_store.crm_owner` is a warning
+    that says which, never the value.
+    """
+    if not isinstance(answer, dict) or "owner_ref" not in answer or "owner_set_at" not in answer:
+        return None
+    if answer["owner_set_at"] is None:
+        return None
+    try:
+        return conversation_store.crm_owner(answer["owner_ref"], answer["owner_set_at"])
+    except ValueError as error:
+        logger.warning("crm events: the CRM answered with an owner that is not valid (%s); left as it was", error)
+        return None
+
+
+def _record_owner(raw: str, answer) -> None:
+    """Write the owner the CRM answered an event with on its visitor's rows (CHAT-TASK-100, 6.1 point 1). Never raises.
+
+    On the consumer's own thread, as the delivery is, so the database is never
+    waited on where a customer is. A write that fails is one line of log with
+    its error's type: the event is the CRM's all the same, and the next event
+    or the CRM's notice brings the owner again.
+    """
+    owner = _owner_in(answer)
+    if owner is None:
+        return
+    try:
+        who = json.loads(raw).get("visitor") or {}
+        conversation_store.set_crm_owner(
+            (who.get("phone"), who.get("bsuid")), *owner, datetime.fromtimestamp(_now())
+        )
+    except Exception as error:
+        logger.error("crm events: the owner the CRM answered with was not written (%s)", type(error).__name__)
+
+
 def deliver_one(client, http: httpx.Client) -> str:
     """Send the event at the head of the queue, once. Returns what happened.
 
@@ -433,13 +478,17 @@ def deliver_one(client, http: httpx.Client) -> str:
 
     if response.status_code == 200:
         try:
-            result = response.json().get("result")
+            answer = response.json()
         except Exception:
-            result = None
+            answer = None
+        result = answer.get("result") if isinstance(answer, dict) else None
         if result not in KNOWN_RESULTS:
-            logger.warning("crm events: the CRM took an event but answered %r", response.text[:DEAD_RESPONSE_CHARS])
+            # An answer that is an object is quoted by its result alone: the rest may name an owner.
+            said = repr(result) if isinstance(answer, dict) else repr(response.text[:DEAD_RESPONSE_CHARS])
+            logger.warning("crm events: the CRM took an event but answered %s", said)
         client.lpop(QUEUE_KEY)
         _alarm.cleared()
+        _record_owner(raw, answer)
         return DELIVERED
 
     if response.status_code == 422:
