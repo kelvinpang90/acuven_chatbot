@@ -12,10 +12,14 @@ bots/registry.py's `demo_tenant`. Only the tenant of that slug is touched;
 another tenant, a demo one included, is not.
 
 One transaction, through CHAT-TASK-049's `operations.transaction` (the whole
-of it again on a deadlock), committed. The locks, in CHAT-TASK-049's order:
+of it again on a deadlock), committed. The tenant's id and whether it has a
+settings row are read before it begins, so that the transaction's first
+statement is a lock: its snapshot, which the plain reads below see, is then
+from after the settings row was got, with every round begun and channel
+switched on while this waited for it. The locks, in CHAT-TASK-049's order:
 
-1. The tenant's assignment_settings row, exclusive; a plain read first says
-   whether it is there, as `operations.lock` does, so a tenant without one
+1. The tenant's assignment_settings row, exclusive; the read before says
+   whether it is there, as `operations.lock`'s does, so a tenant without one
    has no gap locked.
 2. The tenant's row, shared.
 3. The tenant's channels that assign, all of them shared, smallest id first,
@@ -141,11 +145,8 @@ def _delete(connection: Connection, table: str, tenant_id: int) -> int:
     return connection.execute(delete, {"ids": ids}).rowcount
 
 
-def _reset(connection: Connection, *, slug: str, now: datetime) -> Reset:
-    tenant_id = connection.execute(_TENANT, {"slug": slug}).scalar()
-    if tenant_id is None:
-        return Reset(found=False)
-    has_settings = bool(connection.execute(_HAS_SETTINGS, {"tenant_id": tenant_id}).scalar_one())
+def _reset(connection: Connection, *, tenant_id: int, has_settings: bool, now: datetime) -> Reset:
+    # No plain read before these locks: it would fix the snapshot from before the wait.
     if has_settings:
         has_settings = connection.execute(_LOCK_SETTINGS, {"tenant_id": tenant_id}).first() is not None
     connection.execute(_SHARE_TENANT, {"id": tenant_id}).first()
@@ -190,4 +191,10 @@ def reset(engine: Engine, *, slug: str, now: datetime) -> Reset:
     """
     if not isinstance(slug, str) or not slug:
         raise ValueError("the demo tenant's slug must be a non-empty string")
-    return operations.transaction(engine, partial(_reset, slug=slug, now=_moment(now)))
+    now = _moment(now)
+    with engine.connect() as connection:
+        tenant_id = connection.execute(_TENANT, {"slug": slug}).scalar()
+        if tenant_id is None:
+            return Reset(found=False)
+        has_settings = bool(connection.execute(_HAS_SETTINGS, {"tenant_id": tenant_id}).scalar_one())
+    return operations.transaction(engine, partial(_reset, tenant_id=tenant_id, has_settings=has_settings, now=now))

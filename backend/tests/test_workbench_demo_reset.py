@@ -530,6 +530,27 @@ def test_a_round_started_while_it_waits_for_the_settings_row_is_ended_too(world,
     assert _conversation_of(world.url, with_ai)["state"] == "ai"
 
 
+def test_a_channel_switched_on_while_it_waits_for_the_settings_row_is_reset_too(world, engine):
+    queued = _queued(world, channel=world.off)
+    results = []
+
+    with engine.connect() as connection:
+        transaction = connection.begin()
+        assert operations.lock(connection, tenant_id=world.tenant) is not None
+        connection.execute(sa.text("UPDATE channel SET assignment_enabled = 1 WHERE id = :id"), {"id": world.off})
+        thread = threading.Thread(target=lambda: results.append(_reset(engine)))
+        thread.start()
+        thread.join(WAIT)
+        assert thread.is_alive() and not results
+        transaction.commit()
+        thread.join(30)
+
+    assert not thread.is_alive()
+    [result] = results
+    assert result.rounds_ended == 1
+    assert _conversation_of(world.url, queued)["state"] == "ai"
+
+
 # -- as the cleanup's last step -----------------------------------------------------------------------
 
 
