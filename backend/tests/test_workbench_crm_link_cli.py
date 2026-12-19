@@ -22,7 +22,7 @@ import pymysql
 import pytest
 
 from app.config import settings
-from app.tenancy import cli, db
+from app.tenancy import cli, db, service
 from app.tenancy.models import HANDOVERS
 from app.workbench import accounts, crm_link, crm_login, sessions
 from tests.test_migrations import (
@@ -554,6 +554,7 @@ def test_disable_with_channels_left_linked_says_how_many_and_to_leave_the_crm(wo
         "invalid_actor",
         "invalid_reason",
         "not_demo",
+        "not_whatsapp",
         "assigning",
         "other_tenant_linked",
         "no_supervisor",
@@ -575,6 +576,9 @@ def test_every_refusal_of_enable_says_what_to_do_and_writes_nothing(world, run, 
     elif case == "not_demo":
         _execute(world.url, "UPDATE chatbot_instance SET env = 'production'")
         monkeypatch.setenv("CHATBOT_ENV", "production")
+    elif case == "not_whatsapp":
+        # Every channel is WhatsApp's (its CHECK) until another kind comes (D-24): the rule saying no stands for one.
+        monkeypatch.setattr(service, "workbench_allowed", lambda kind: False)
     elif case == "assigning":
         _execute(world.url, "UPDATE channel SET assignment_enabled = 1, handover = 'workbench' WHERE id = %s", (world.channel,))
     elif case == "other_tenant_linked":
