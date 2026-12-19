@@ -39,6 +39,9 @@ export async function login(page, { tenant, username, password }) {
 
   await checkSignedIn(page, username)
   // The answer to the login is enough for the page to greet us. Opened again, it has only the cookie.
+  // And a second look, as at the form: this only reads, and submits nothing.
+  await page.open(PAGE)
+  if ((await look(page, username)) === 'signed in') return
   await page.open(PAGE)
   await checkSignedIn(page, username)
 }
@@ -53,9 +56,14 @@ async function openForm(page) {
   return form
 }
 
-async function checkSignedIn(page, username) {
+async function look(page, username) {
   const shown = await page.until(() => page.run(whatIsShown, username.trim()), PAGE_WAIT_MS)
   page.checkNothingThrew()
+  return shown
+}
+
+async function checkSignedIn(page, username) {
+  const shown = await look(page, username)
   // Still on its temporary password: only a person may choose the new one.
   if (shown === 'new password') throw fail('login_failed')
   if (shown !== 'signed in') throw fail('assertion_failed')

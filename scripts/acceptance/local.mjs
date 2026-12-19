@@ -20,7 +20,8 @@ const SCRIPT = fileURLToPath(new URL('./workbench.mjs', import.meta.url))
 const BROWSER_START_MS = 30_000
 
 /**
- * Run the script once. Gives its exit code and everything it printed.
+ * Run the script once. Gives its exit code (null when it was interrupted), what it printed on
+ * stdout and on stderr, and the browser's profile folder, by then deleted.
  * `screenshot` is a file for the page as the script left it; `line` replaces the whole input (tests).
  */
 export async function runOnce({ chrome, host, steps, credentials, browserArgs, screenshot, line }) {
@@ -56,15 +57,17 @@ export async function runOnce({ chrome, host, steps, credentials, browserArgs, s
   process.on('SIGINT', interrupt)
   try {
     const cdp = await debuggingAddress(profile, browser)
-    script = spawn(process.execPath, [SCRIPT], { stdio: ['pipe', 'pipe', 'inherit'] })
+    script = spawn(process.execPath, [SCRIPT], { stdio: ['pipe', 'pipe', 'pipe'] })
     let output = ''
+    let errors = ''
     script.stdout.setEncoding('utf8').on('data', (chunk) => (output += chunk))
+    script.stderr.setEncoding('utf8').on('data', (chunk) => (errors += chunk))
     const ended = new Promise((resolve) => script.once('close', resolve))
     const input = { steps, writes: false, attempt: 1, cdp, hosts: [host], credentials }
     script.stdin.end(`${line ?? JSON.stringify(input)}\n`)
     const code = await ended
     if (screenshot) await savePage(cdp, screenshot).catch(() => console.error('the screenshot could not be saved'))
-    return { code, output }
+    return { code, output, errors, profile }
   } finally {
     browser.kill()
     await gone
@@ -82,7 +85,7 @@ async function removeProfile(profile) {
     await sleep(250)
   }
   // Said, not thrown: the verdict matters more.
-  console.error(`delete this folder by hand, it holds a session: ${profile}`)
+  console.error(`delete this folder by hand, it may hold a session: ${profile}`)
 }
 
 async function debuggingAddress(profile, browser) {
@@ -155,7 +158,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   }
   // The browser reaches the one host and nothing else, as it does under the Worker.
   const browserArgs = [`--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE ${host}`]
-  const { code, output } = await runOnce({ chrome, host, steps: ['login'], credentials, browserArgs, screenshot })
+  const { code, output, errors } = await runOnce({ chrome, host, steps: ['login'], credentials, browserArgs, screenshot })
   process.stdout.write(output)
-  process.exitCode = code
+  process.stderr.write(errors)
+  if (code === null) console.error('interrupted: there is no verdict')
+  process.exitCode = code ?? 1
 }

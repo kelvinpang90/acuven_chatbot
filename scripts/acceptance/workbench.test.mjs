@@ -22,6 +22,7 @@ const CHROME = [
 ].find((path) => path && existsSync(path))
 
 const HOST = 'workbench.test'
+const OTHER_HOST = 'elsewhere.test'
 const ACCOUNT = { tenant: 'made-up-tenant', username: 'made.up', password: 'a "made-up" pässword\\' }
 
 const FORM = `<form>
@@ -69,7 +70,8 @@ after(() => files && rmSync(files, { recursive: true, force: true }))
 
 /**
  * One run against a made-up workbench: what the script printed, and the logins the page sent.
- * `lost`: how many times the page's first question goes unanswered; `cookie`: whether a login gives one.
+ * `lost`: how many times the page's first question goes unanswered, and `lostAfter`, how many times once
+ * signed in; `cookie`: whether a login gives one; `elsewhere`: the page sends the browser on to another host.
  */
 async function run({
   page = HOME,
@@ -78,6 +80,8 @@ async function run({
   steps = ['login'],
   away = false,
   lost = 0,
+  lostAfter = 0,
+  elsewhere = false,
   cookie = true,
   line,
 } = {}) {
@@ -93,9 +97,11 @@ async function run({
       logins.push(JSON.parse(body))
       answer(response, loginStatus, cookie ? { 'Set-Cookie': '__Host-made-up=1; HttpOnly; Path=/; SameSite=Strict; Secure' } : {})
     } else if (request.url === '/api/workbench/session') {
-      if (lost > 0) answer(response, 502)
-      else answer(response, request.headers.cookie === '__Host-made-up=1' ? 200 : 401)
-      lost -= 1
+      const signedIn = request.headers.cookie === '__Host-made-up=1'
+      if (signedIn ? lostAfter-- > 0 : lost-- > 0) answer(response, 502)
+      else answer(response, signedIn ? 200 : 401)
+    } else if (elsewhere && request.headers.host === HOST) {
+      response.writeHead(302, { Location: `https://${OTHER_HOST}/workbench` }).end()
     } else if (request.url === '/workbench') {
       response.writeHead(pageStatus, { 'Content-Type': 'text/html; charset=utf-8' }).end(page)
     } else {
@@ -111,14 +117,21 @@ async function run({
     })
   if (away) await stop()
   try {
-    const { code, output } = await runOnce({
+    const { code, output, errors, profile } = await runOnce({
       chrome: CHROME,
       host: HOST,
       steps,
       credentials: ACCOUNT,
-      browserArgs: [`--host-resolver-rules=MAP ${HOST}:443 127.0.0.1:${port}`, '--ignore-certificate-errors'],
+      browserArgs: [
+        `--host-resolver-rules=${[HOST, OTHER_HOST].map((name) => `MAP ${name}:443 127.0.0.1:${port}`).join(', ')}`,
+        '--ignore-certificate-errors',
+      ],
       line,
     })
+    // Whatever the run was: nothing beside the contract's lines, and no cookie left on the disk.
+    assert.equal(errors, '')
+    const left = existsSync(profile) ? readdirSync(profile, { recursive: true }) : []
+    assert.deepEqual(left.filter((name) => name.includes('Cookies')), [])
     return { code, lines: output.trimEnd().split('\n'), logins }
   } finally {
     if (!away) await stop()
@@ -127,7 +140,7 @@ async function run({
 
 const failed = (step, code) => [`ACCEPTANCE_VERDICT: FAIL ${step} ${code}`]
 
-// Side by side: the first four wait out the script's own 30 or 40 seconds.
+// Side by side: the first few wait out the script's own 30 to 60 seconds.
 describe('the acceptance script', { concurrency: 4 }, () => {
   it('a workbench that is switched off, or a blank page, has no form', async () => {
     const { lines, logins } = await run({ page: '<!doctype html><h1>Nothing to sign in to yet</h1>' })
@@ -160,6 +173,18 @@ describe('the acceptance script', { concurrency: 4 }, () => {
     const { lines, logins } = await run({ lost: 1 })
     assert.deepEqual(lines, ['ACCEPTANCE_STEP: login ok', 'ACCEPTANCE_VERDICT: PASS'])
     assert.equal(logins.length, 1)
+  })
+
+  it('opens the page once more when a question is lost after signing in, and submits nothing again', async () => {
+    const { lines, logins } = await run({ lostAfter: 1 })
+    assert.deepEqual(lines, ['ACCEPTANCE_STEP: login ok', 'ACCEPTANCE_VERDICT: PASS'])
+    assert.equal(logins.length, 1)
+  })
+
+  it('types nothing into a page of another host', async () => {
+    const { lines, logins } = await run({ elsewhere: true })
+    assert.deepEqual(lines, failed('login', 'navigation_failed'))
+    assert.deepEqual(logins, [])
   })
 
   it('a field that does not take the whole text is not submitted', async () => {
@@ -203,7 +228,9 @@ describe('the acceptance script', { concurrency: 4 }, () => {
   })
 
   it('tells a server that is away from one that answers wrongly', async () => {
-    assert.deepEqual((await run({ pageStatus: 503 })).lines, failed('login', 'service_unavailable'))
+    for (const pageStatus of [502, 503, 504]) {
+      assert.deepEqual((await run({ pageStatus })).lines, failed('login', 'service_unavailable'))
+    }
     assert.deepEqual((await run({ pageStatus: 500 })).lines, failed('login', 'navigation_failed'))
     assert.deepEqual((await run({ away: true })).lines, failed('login', 'host_unreachable'))
   })
@@ -235,7 +262,7 @@ describe('the acceptance script', { concurrency: 4 }, () => {
       .filter((name) => name === 'workbench.mjs' || /^(lib|steps)\/.+\.mjs$/.test(name))
     assert.ok(sources.length >= 5)
     const forbidden =
-      /\bFetch\.|captureScreenshot|createTarget|createBrowserContext|[gs]etCookies|\bfetch\(|\bimport\(|\brequire\(|console\.|acuventech/
+      /\bFetch\.|captureScreenshot|createTarget|createBrowserContext|[gs]etCookies|\bfetch\(|\bimport\(|\brequire\(|console\.|stderr|acuventech/
     for (const name of sources) {
       const source = readFileSync(new URL(name, folder), 'utf8')
       for (const [, from] of source.matchAll(/\bfrom '([^']+)'/g)) {
