@@ -2617,7 +2617,7 @@ tasks:
       提交之后：有人被加进组、删除了组的，用 assignment.fill_openings 把队列分一遍，出错只记一行日志，由后台兜底。删除组的结果 queued_moved 大于 0 且 default_queue_was_empty 为真，才在分过队列之后用 followup.notify 的 default_group_id 写提醒（组里没有对话时后者不查库就是真），要发的 WhatsApp 提醒放进结果，由调用方在应答之后用 followup.remind 发。
       不引用 app.tenancy.service；当前时间由调用方给，模块不读时钟。
       明确不碰：设置与类别的规则、接口、bulk.py、选人与计时的规则、数据库结构与迁移、模型、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-053
       - CHAT-TASK-061
