@@ -65,6 +65,23 @@ commands:
     network: false
     writes: cache
 
+  # 部署后的浏览器验收（方案：docs/product/DESIGN_BROWSER_ACCEPTANCE.md）。它和上面的检查不一样：
+  # - 只由 Worker 在合并后部署成功时运行，不是提 PR 前的检查。只能被任务的 acceptance 块引用，
+  #   **不得**写进任何任务的 allowed_commands（别的任务写了，控制面拦不住，只靠评审拦）。
+  # - **不走 MXC、网络不受限**（控制面安全边界 A7）：浏览器只能经 Worker 的代理访问 project.yaml 的 acceptance_hosts，
+  #   脚本进程本身不受这层约束，它能不能越界只看评审，所以脚本按生产代码严审。
+  # - 拿凭据：公司代号、用户名、密码由 Worker 从本机凭据管理器读出，经标准输入的一行 JSON 交给脚本；值不写进本仓库。
+  # - 只用 node 自带模块。脚本自己在 285 秒时收尾，所以任务的 timeout_seconds 写 300，写小了卡住时拿不到它的结论。
+  # 所以它不是低风险检查，不写 risk: low。
+  - id: acceptance.browser
+    description: 部署后浏览器验收（工作台页面，只读），只由 Worker 在部署成功后运行
+    executable: node
+    args: ["scripts/acceptance/workbench.mjs"]
+    working_directory: repository_root
+    timeout_seconds: 300
+    network: true
+    writes: none
+
 # 下面这些**不是命令**，是明确不得混进 allowlist 的动作类别，由人或 CI/CD 做。
 never_low_risk:
   - create_or_update_pull_request

@@ -32,12 +32,11 @@ execution:
   worker_enabled: true
   control_plane: openclaw
 
-# 可选：浏览器验收（ONBOARD-PROJECT.md「浏览器验收契约」）。缺省不做，不需要就保持注释。
-# 要做时列出浏览器唯一能访问的 1–4 个小写 DNS 主机名（只放行 443）；第一个是验收入口。
-# 主机只写在这里一处，验收脚本里不写死主机。另需 commands.yaml 里一条 network: true 的验收命令，
-# 以及任务上的 acceptance 块（见 tasks.yaml 注释）。
-# acceptance_hosts:
-#   - <acceptance_host>
+# 浏览器验收（ONBOARD-PROJECT.md「浏览器验收契约」；本项目的方案：docs/product/DESIGN_BROWSER_ACCEPTANCE.md）。
+# 浏览器唯一能访问的主机（1–4 个小写 DNS 主机名，只放行 443），第一个是验收入口。页面与它调用的接口同源，所以只有一个。
+# 主机只写在这里一处，验收脚本里不写死主机。只有声明了 acceptance 的任务才读它；任务用的命令是 commands.yaml 的 acceptance.browser。
+acceptance_hosts:
+  - chatbot.acuventech.com
 
 # ── 人读记录（Worker 不读，接入复审时核对）──────────────────────────────────────
 # 仓库事实：来自 git remote 与 GitHub 设置，不是实时读取的。GitHub 上改了保护规则要回来同步这里。
