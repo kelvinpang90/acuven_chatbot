@@ -161,6 +161,11 @@ def test_the_loop_runs_on_after_a_round_fails_and_waits_5_seconds_between():
         if calls.count("workbench") == 2:
             raise RuntimeError("a bug in the workbench's part")
 
+    def run_daily(*, now):
+        calls.append("cleanup")
+        if calls.count("cleanup") == 1:
+            raise RuntimeError("a bug in the daily cleanup")
+
     slept = []
 
     def sleep(seconds):
@@ -169,13 +174,16 @@ def test_the_loop_runs_on_after_a_round_fails_and_waits_5_seconds_between():
         if len(slept) == 3:
             raise Stop
 
+    # The daily cleanup a stand-in too: whatever the hour, this test reaches no database.
     with patch.object(store, "end_expired", side_effect=end_expired), \
             patch.object(handover.workbench_loop, "run_round", side_effect=run_round), \
+            patch.object(handover.retention, "run_daily", side_effect=run_daily), \
             pytest.raises(Stop):
         handover.run_expiry_forever(sleep=sleep)
 
-    # The lapsed takeovers first, then the workbench's part, then the sleep: each round, whatever failed.
-    assert calls == ["end_expired", "workbench", "sleep"] * 3
+    # The lapsed takeovers first, the workbench's part, the daily cleanup, then the sleep: each round,
+    # whatever failed.
+    assert calls == ["end_expired", "workbench", "cleanup", "sleep"] * 3
     assert slept == [5.0, 5.0, 5.0]
 
 
@@ -213,6 +221,39 @@ def test_without_a_database_the_workbench_part_does_nothing_and_raises_nothing(c
         handover.workbench_round()
     group_due.assert_not_called()
     assert [record.levelno for record in caplog.records if record.name == "app.workbench.loop"] == [logging.ERROR]
+
+
+# --- the daily cleanup (CHAT-TASK-088) ---------------------------------------------
+
+
+def test_the_daily_cleanup_is_given_now_in_local_time():
+    with patch.object(handover.retention, "run_daily") as run_daily:
+        before = datetime.now()
+        handover.retention_round()
+        after = datetime.now()
+    ((), kwargs) = run_daily.call_args
+    assert set(kwargs) == {"now"}
+    assert kwargs["now"].tzinfo is None
+    assert before - timedelta(milliseconds=1) <= kwargs["now"] <= after + timedelta(milliseconds=1)
+
+
+def test_the_daily_cleanup_failing_is_one_line_without_its_words(caplog):
+    failure = RuntimeError(f"conversation of {LAPSED} broke")
+    with patch.object(handover.retention, "run_daily", side_effect=failure), \
+            caplog.at_level(logging.INFO, logger="app.services.handover"):
+        handover.retention_round()
+    [(level, message)] = _lines(caplog)
+    assert level == logging.ERROR
+    assert "RuntimeError" in message and LAPSED not in message
+
+
+def test_before_four_the_daily_cleanup_asks_for_no_database():
+    # 03:59 on the loop's clock, whatever the hour the test runs at.
+    at = datetime(2026, 12, 19, 3, 59, 59).timestamp()
+    with patch.object(handover, "_now", return_value=at), \
+            patch.object(tenancy_db, "runtime_engine") as runtime_engine:
+        handover.retention_round()
+    runtime_engine.assert_not_called()
 
 
 # --- the thread -----------------------------------------------------------------

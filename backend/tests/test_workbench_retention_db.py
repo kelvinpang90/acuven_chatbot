@@ -1,0 +1,638 @@
+"""The daily cleanup against a database (CHAT-TASK-088).
+
+DESIGN_WORKBENCH.md 0.5 sections 3, 7.3 and 12, D-22 and W-16. Every test
+here is marked `integration` and starts from an empty database migrated to
+head, with three tenants written straight in: the first keeps its records
+12 months (the default) and has assignment settings; the second keeps them
+1 month and has no settings row; the third keeps them 65535 months, a cutoff
+before the year 1, so nothing of its own goes. Each has a WhatsApp channel
+and a colleague; the first a group and a supervisor too.
+
+The cleanup runs on the last day of December at 04:00, so the second
+tenant's cutoff is the last day of November (no November 31st). Records are
+written on both sides of each line: at it, kept; a millisecond before,
+deleted. Numbers are plainly examples.
+
+The integration tests run in CI's integration job (see conftest's `mysql_url`).
+"""
+import json
+import logging
+import threading
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+import pymysql
+import pytest
+
+from app.tenancy import db as tenancy_db
+from app.workbench import operations, retention
+from tests.test_migrations import (
+    account_row,
+    at_head,
+    category_row,
+    channel_row,
+    conversation_row,
+    event_row,
+    group_row,
+    insert,
+    login_attempt_row,
+    member_row,
+    meta_app_row,
+    notice_row,
+    outbound_row,
+    raw,
+    session_row,
+    settings_row,
+    template_row,
+    tenant_row,
+)
+
+pytestmark = pytest.mark.integration
+
+NOW = datetime(2026, 12, 31, 4, 0, 0)
+DAY = timedelta(days=1)
+MS = timedelta(milliseconds=1)
+# 90 days and 30 days before NOW.
+LOGIN_LINE = datetime(2026, 10, 2, 4, 0, 0)
+MONTH_LINE = datetime(2026, 12, 1, 4, 0, 0)
+# The first tenant's cutoff, 12 months back; the second's, 1 month back to November's last day.
+FIRST_CUTOFF = datetime(2025, 12, 31)
+SECOND_CUTOFF = datetime(2026, 11, 30)
+# Between the two: past the second tenant's retention, within the first's.
+MIDYEAR = datetime(2026, 6, 1, 12, 0, 0)
+LONG_AGO = datetime(2000, 1, 1, 12, 0, 0)
+YESTERDAY = NOW - DAY
+AUDIT_ID = "00000000-0000-4000-8000-000000000088"
+
+
+@pytest.fixture
+def database(mysql_url, monkeypatch):
+    """The url of an empty database migrated to head."""
+    at_head(monkeypatch, mysql_url, "demo")
+    return mysql_url
+
+
+@pytest.fixture
+def engine(database):
+    """An engine of the test's own, given to the cleanup."""
+    engine = tenancy_db.engine_from_url(database, feature="the retention tests")
+    yield engine
+    engine.dispose()
+
+
+def _execute(url, sql, params=()) -> None:
+    conn = raw(url)
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(sql, params)
+    finally:
+        conn.close()
+
+
+def _insert(url, table, values) -> int:
+    conn = raw(url)
+    try:
+        return insert(conn, table, values)
+    finally:
+        conn.close()
+
+
+def _rows(url, sql, params=()) -> list[dict]:
+    conn = raw(url)
+    try:
+        with conn.cursor(pymysql.cursors.DictCursor) as cursor:
+            cursor.execute(sql, params)
+            return list(cursor.fetchall())
+    finally:
+        conn.close()
+
+
+def _ids(url, table) -> list[int]:
+    return [row["id"] for row in _rows(url, f"SELECT id FROM {table} ORDER BY id")]
+
+
+def _done_on(url):
+    [row] = _rows(url, "SELECT daily_cleanup_on FROM chatbot_instance")
+    return row["daily_cleanup_on"]
+
+
+@dataclass(frozen=True)
+class World:
+    url: str
+    first: int
+    second: int
+    third: int
+    first_channel: int
+    second_channel: int
+    third_channel: int
+    sales: int
+    jia: int
+    ding: int
+    yi: int
+    bing: int
+
+
+@pytest.fixture
+def world(database) -> World:
+    url = database
+    first = _insert(url, "tenant", tenant_row("first-example", default_handover="workbench"))
+    second = _insert(url, "tenant", tenant_row("second-example", default_handover="workbench", retention_months=1))
+    third = _insert(url, "tenant", tenant_row("third-example", default_handover="workbench", retention_months=65535))
+    app = _insert(url, "meta_app", meta_app_row())
+    first_channel = _insert(url, "channel", channel_row(first, app, "111", assignment_enabled=1))
+    second_channel = _insert(url, "channel", channel_row(second, app, "112"))
+    third_channel = _insert(url, "channel", channel_row(third, app, "113"))
+    sales = _insert(url, "agent_group", group_row(first, "Sales"))
+    _insert(url, "assignment_settings", settings_row(first, default_group_id=sales))
+    jia = _insert(url, "workbench_account", account_row(first, "jia"))
+    ding = _insert(url, "workbench_account", account_row(first, "ding", role="supervisor"))
+    yi = _insert(url, "workbench_account", account_row(second, "yi"))
+    bing = _insert(url, "workbench_account", account_row(third, "bing"))
+    _insert(url, "agent_group_member", member_row(sales, jia))
+    return World(url, first, second, third, first_channel, second_channel, third_channel, sales, jia, ding, yi, bing)
+
+
+_refs = iter(range(60880000001, 60889999999))
+
+
+def _conversation(world: World, tenant: int | None = None, **values) -> int:
+    """A conversation with the AI on the tenant's channel (the first's unless given), written yesterday unless told."""
+    tenant = world.first if tenant is None else tenant
+    channel = {world.first: world.first_channel, world.second: world.second_channel, world.third: world.third_channel}
+    row = conversation_row(tenant, channel[tenant], str(next(_refs)), **{"updated_at": YESTERDAY, **values})
+    return _insert(world.url, "customer_conversation", row)
+
+
+def _account_of(world: World, tenant: int) -> int:
+    return {world.first: world.jia, world.second: world.yi, world.third: world.bing}[tenant]
+
+
+def _event(world: World, conversation: int, tenant: int | None = None, **values) -> int:
+    tenant = world.first if tenant is None else tenant
+    return _insert(world.url, "assignment_event", event_row(tenant, conversation, **values))
+
+
+def _notice(world: World, tenant: int | None = None, **values) -> int:
+    tenant = world.first if tenant is None else tenant
+    return _insert(world.url, "workbench_notice", notice_row(tenant, _account_of(world, tenant), **values))
+
+
+_keys = iter(range(1, 1_000_000))
+
+
+def _outbound(world: World, conversation: int, **values) -> int:
+    row = outbound_row(world.first, conversation, world.jia, f"k-{next(_keys)}", **values)
+    return _insert(world.url, "agent_outbound", row)
+
+
+def _old_logins(world: World, count: int) -> list[int]:
+    return [
+        _insert(world.url, "workbench_login_attempt", login_attempt_row(occurred_at=LONG_AGO))
+        for _ in range(count)
+    ]
+
+
+# -- when it is done -----------------------------------------------------------------------------
+
+
+def test_not_a_minute_before_four_then_at_four_not_again_that_day_and_again_the_next(world, engine):
+    [old] = _old_logins(world, 1)
+
+    assert retention.run_daily(engine, now=NOW - timedelta(minutes=1)) is None
+    assert _ids(world.url, "workbench_login_attempt") == [old] and _done_on(world.url) is None
+
+    done = retention.run_daily(engine, now=NOW)
+    assert done is not None and done.deleted[retention.LOGIN_ATTEMPTS] == 1
+    assert _ids(world.url, "workbench_login_attempt") == [] and _done_on(world.url) == NOW.date()
+
+    [again] = _old_logins(world, 1)
+    assert retention.run_daily(engine, now=NOW + timedelta(hours=1)) is None
+    assert retention.run_daily(engine, now=NOW + timedelta(hours=19, minutes=59)) is None
+    assert _ids(world.url, "workbench_login_attempt") == [again]
+
+    assert retention.run_daily(engine, now=NOW + DAY - timedelta(minutes=1)) is None
+    assert retention.run_daily(engine, now=NOW + DAY) is not None
+    assert _ids(world.url, "workbench_login_attempt") == [] and _done_on(world.url) == (NOW + DAY).date()
+
+
+def test_two_processes_at_four_at_once_and_only_one_cleans(world, database):
+    _old_logins(world, 3)
+    engines = [tenancy_db.engine_from_url(database, feature="the retention tests") for _ in range(2)]
+    barrier = threading.Barrier(2)
+    results, errors = [], []
+
+    def run(engine):
+        try:
+            barrier.wait(timeout=10)
+            results.append(retention.run_daily(engine, now=NOW))
+        except Exception as error:  # reported below
+            errors.append(error)
+
+    threads = [threading.Thread(target=run, args=(engine,)) for engine in engines]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(60)
+    finally:
+        for engine in engines:
+            engine.dispose()
+
+    assert errors == [] and not any(thread.is_alive() for thread in threads)
+    [done] = [result for result in results if result is not None]
+    assert len(results) == 2
+    assert done.deleted[retention.LOGIN_ATTEMPTS] == 3
+    assert _ids(world.url, "workbench_login_attempt") == [] and _done_on(world.url) == NOW.date()
+
+
+def test_stopped_half_way_it_is_not_done_again_that_day_and_the_rest_goes_the_next(world, engine, monkeypatch):
+    [old] = _old_logins(world, 1)
+    real_clean = retention.clean
+
+    def stopped(engine, *, now, monotonic):
+        raise RuntimeError("the process stopped")
+
+    monkeypatch.setattr(retention, "clean", stopped)
+    assert retention.run_daily(engine, now=NOW) is None
+    assert _done_on(world.url) == NOW.date()
+
+    monkeypatch.setattr(retention, "clean", real_clean)
+    assert retention.run_daily(engine, now=NOW + timedelta(hours=2)) is None
+    assert _ids(world.url, "workbench_login_attempt") == [old]
+
+    assert retention.run_daily(engine, now=NOW + DAY) is not None
+    assert _ids(world.url, "workbench_login_attempt") == []
+
+
+# -- what goes: each kind on both sides of its line ------------------------------------------------
+
+
+def test_each_kind_goes_a_millisecond_before_its_line_and_stays_at_it(world, engine):
+    url = world.url
+    kept, gone = {}, {}
+
+    def both(table: str, keep: int, drop: int) -> None:
+        kept.setdefault(table, []).append(keep)
+        gone.setdefault(table, []).append(drop)
+
+    login = "workbench_login_attempt"
+    both(
+        login,
+        _insert(url, login, login_attempt_row(occurred_at=LOGIN_LINE)),
+        _insert(url, login, login_attempt_row(occurred_at=LOGIN_LINE - MS)),
+    )
+
+    session = "workbench_session"
+
+    def _session(token: str, **values) -> int:
+        return _insert(url, session, session_row(world.first, world.jia, token * 64, **values))
+
+    # By the earlier of its expiry and its revocation.
+    both(
+        session,
+        _session("a", created_at=MONTH_LINE - timedelta(hours=12), expires_at=MONTH_LINE),
+        _session("b", created_at=MONTH_LINE - timedelta(hours=12), expires_at=MONTH_LINE - MS),
+    )
+    both(
+        session,
+        _session("c", created_at=MONTH_LINE - timedelta(hours=1), expires_at=MONTH_LINE + timedelta(hours=11),
+                 revoked_at=MONTH_LINE),
+        _session("d", created_at=MONTH_LINE - timedelta(hours=1), expires_at=MONTH_LINE + timedelta(hours=11),
+                 revoked_at=MONTH_LINE - MS),
+    )
+
+    notice = "workbench_notice"
+    # Read: by when, however long ago it was written.
+    both(notice, _notice(world, created_at=LONG_AGO, read_at=MONTH_LINE), _notice(world, created_at=LONG_AGO,
+                                                                                    read_at=MONTH_LINE - MS))
+    # Not read: by the tenant's retention, each its own.
+    both(notice, _notice(world, created_at=FIRST_CUTOFF), _notice(world, created_at=FIRST_CUTOFF - MS))
+    both(
+        notice,
+        _notice(world, world.second, created_at=SECOND_CUTOFF),
+        _notice(world, world.second, created_at=SECOND_CUTOFF - MS),
+    )
+    both(notice, _notice(world, created_at=MIDYEAR), _notice(world, world.second, created_at=MIDYEAR))
+    kept[notice].append(_notice(world, world.third, created_at=LONG_AGO))
+
+    holder = _conversation(world)
+    second_holder = _conversation(world, world.second)
+    third_holder = _conversation(world, world.third)
+
+    outbound = "agent_outbound"
+    # Whatever its status.
+    for status, body in (("pending", "Hi"), ("sent", None), ("failed", "Hi"), ("unknown", "Hi")):
+        both(
+            outbound,
+            _outbound(world, holder, status=status, body=body, created_at=MONTH_LINE),
+            _outbound(world, holder, status=status, body=body, created_at=MONTH_LINE - MS),
+        )
+
+    event = "assignment_event"
+    both(event, _event(world, holder, created_at=FIRST_CUTOFF), _event(world, holder, created_at=FIRST_CUTOFF - MS))
+    both(
+        event,
+        _event(world, second_holder, world.second, created_at=SECOND_CUTOFF),
+        _event(world, second_holder, world.second, created_at=SECOND_CUTOFF - MS),
+    )
+    both(event, _event(world, holder, created_at=MIDYEAR), _event(world, second_holder, world.second,
+                                                                     created_at=MIDYEAR))
+    kept[event].append(_event(world, third_holder, world.third, created_at=LONG_AGO))
+
+    report = retention.clean(engine, now=NOW)
+
+    for table in kept:
+        assert _ids(url, table) == sorted(kept[table]), table
+    assert report.deleted == {
+        retention.LOGIN_ATTEMPTS: 1,
+        retention.SESSIONS: 2,
+        retention.READ_NOTICES: 1,
+        retention.OUTBOUND: 4,
+        retention.EVENTS: 3,
+        retention.UNREAD_NOTICES: 3,
+        retention.CONVERSATIONS: 0,
+    }
+    assert report.unfinished == [] and report.failed == {} and report.attached == 0
+    assert _ids(url, "customer_conversation") == [holder, second_holder, third_holder]
+
+
+def test_the_month_end_and_a_cutoff_before_the_year_1(world, engine):
+    """The second tenant on March 31st: February's last day. The third's 65535 months: nothing of its own."""
+    march = datetime(2027, 3, 31, 4, 0, 0)
+    february = datetime(2027, 2, 28)
+    kept_second = _conversation(world, world.second, updated_at=february)
+    gone_second = _conversation(world, world.second, updated_at=february - MS)
+    kept_third = _conversation(world, world.third, updated_at=LONG_AGO)
+    kept_event = _event(world, kept_third, world.third, created_at=LONG_AGO)
+    kept_notice = _notice(world, world.third, created_at=LONG_AGO)
+
+    report = retention.clean(engine, now=march)
+
+    assert report.deleted[retention.CONVERSATIONS] == 1
+    remaining = _ids(world.url, "customer_conversation")
+    assert kept_second in remaining and kept_third in remaining and gone_second not in remaining
+    assert _ids(world.url, "assignment_event") == [kept_event]
+    assert _ids(world.url, "workbench_notice") == [kept_notice]
+
+
+# -- the conversations' rows ------------------------------------------------------------------------
+
+
+def test_the_conversations_rows_that_go_and_those_that_stay(world, engine):
+    url = world.url
+    # With the AI, no message: by `updated_at` alone.
+    by_updated = _conversation(world, updated_at=FIRST_CUTOFF - MS)
+    updated_at_the_line = _conversation(world, updated_at=FIRST_CUTOFF)
+    # With a message: both before the line.
+    both_before = _conversation(world, updated_at=FIRST_CUTOFF - MS, last_message_at=FIRST_CUTOFF - MS)
+    message_at_the_line = _conversation(world, updated_at=FIRST_CUTOFF - MS, last_message_at=FIRST_CUTOFF)
+    # No message for years, but claimed and handed back yesterday: kept, with yesterday's records.
+    handed_back = _conversation(world, updated_at=YESTERDAY, last_message_at=LONG_AGO)
+    handed_back_events = [
+        _event(world, handed_back, kind="round_started", actor_kind="agent", actor_account_id=world.jia,
+               created_at=YESTERDAY - timedelta(hours=1)),
+        _event(world, handed_back, kind="round_ended", actor_kind="agent", actor_account_id=world.jia,
+               created_at=YESTERDAY),
+    ]
+    # A round lapsed long ago that nobody ended: kept, and so is its round's record; the round before's goes.
+    in_a_round = _conversation(
+        world,
+        state="human",
+        via="workbench",
+        since=LONG_AGO,
+        last_human_at=LONG_AGO,
+        expires_at=LONG_AGO + DAY,
+        round_no=2,
+        updated_at=LONG_AGO,
+        last_message_at=LONG_AGO,
+    )
+    this_round = _event(world, in_a_round, round_no=2, created_at=LONG_AGO)
+    round_before = _event(world, in_a_round, round_no=1, created_at=LONG_AGO - DAY)
+    # The second tenant has no settings row: cleaned all the same.
+    second_gone = _conversation(world, world.second, updated_at=SECOND_CUTOFF - MS)
+    second_kept = _conversation(world, world.second, updated_at=SECOND_CUTOFF)
+    # Gone with what points at it, however new; another conversation's of the same, untouched.
+    with_records = _conversation(world, updated_at=LONG_AGO)
+    other = _conversation(world)
+    for conversation in (with_records, other):
+        _event(world, conversation, created_at=YESTERDAY)
+        _notice(world, customer_conversation_id=conversation, created_at=YESTERDAY)
+        _notice(world, world.first, customer_conversation_id=conversation, created_at=YESTERDAY, read_at=YESTERDAY)
+        _outbound(world, conversation, created_at=YESTERDAY)
+    others_records = {
+        table: _rows(url, f"SELECT * FROM {table} WHERE customer_conversation_id = %s ORDER BY id", (other,))
+        for table in ("assignment_event", "workbench_notice", "agent_outbound")
+    }
+
+    report = retention.clean(engine, now=NOW)
+
+    assert _ids(url, "customer_conversation") == sorted(
+        [updated_at_the_line, message_at_the_line, handed_back, in_a_round, second_kept, other]
+    )
+    assert report.deleted[retention.CONVERSATIONS] == 4
+    # One record, two notices, one reply of `with_records`'s.
+    assert report.attached == 4
+    assert report.deleted[retention.EVENTS] == 1
+    events = _ids(url, "assignment_event")
+    assert this_round in events and round_before not in events
+    assert set(handed_back_events) <= set(events)
+    for table, rows in others_records.items():
+        assert _rows(url, f"SELECT * FROM {table} WHERE customer_conversation_id = %s ORDER BY id", (other,)) == rows
+    for table in ("assignment_event", "workbench_notice", "agent_outbound"):
+        assert _rows(url, f"SELECT id FROM {table} WHERE customer_conversation_id = %s", (with_records,)) == []
+    assert report.failed == {} and report.failed_conversations == []
+    for gone in (by_updated, both_before, second_gone, with_records):
+        assert gone not in _ids(url, "customer_conversation")
+
+
+def test_a_message_or_a_round_between_the_read_and_the_lock_keeps_the_row(world, engine, monkeypatch):
+    message_came = _conversation(world, updated_at=LONG_AGO)
+    round_began = _conversation(world, updated_at=LONG_AGO, last_message_at=LONG_AGO)
+    second_message = _conversation(world, world.second, updated_at=LONG_AGO)
+    moments = (NOW, NOW, NOW + DAY)
+    changes = {
+        message_came: ("UPDATE customer_conversation SET last_message_at = %s, updated_at = %s WHERE id = %s",
+                       (NOW, NOW, message_came)),
+        # Begun with `updated_at` as it was: the state alone keeps it.
+        round_began: ("UPDATE customer_conversation SET state = 'requested', via = 'customer', since = %s,"
+                      " expires_at = %s, round_no = 1 WHERE id = %s", moments[1:] + (round_began,)),
+        second_message: ("UPDATE customer_conversation SET last_message_at = %s, updated_at = %s WHERE id = %s",
+                         (NOW, NOW, second_message)),
+    }
+    real_lock = operations.lock
+    changed = []
+
+    def lock(connection, **kwargs):
+        # After the plain read picked the rows, before anything of this transaction's is locked.
+        for conversation in kwargs["conversation_ids"]:
+            if conversation in changes:
+                _execute(world.url, *changes.pop(conversation))
+                changed.append(conversation)
+        return real_lock(connection, **kwargs)
+
+    monkeypatch.setattr(operations, "lock", lock)
+
+    report = retention.clean(engine, now=NOW)
+
+    assert sorted(changed) == sorted([message_came, round_began, second_message])
+    assert _ids(world.url, "customer_conversation") == sorted([message_came, round_began, second_message])
+    assert report.deleted[retention.CONVERSATIONS] == 0 and report.failed_conversations == []
+
+
+# -- the ceilings ---------------------------------------------------------------------------------------
+
+
+def test_past_a_days_batches_and_rows_the_rest_go_the_next_day(world, engine, monkeypatch, caplog):
+    monkeypatch.setattr(retention, "BATCH", 2)
+    monkeypatch.setattr(retention, "BATCHES", 2)
+    monkeypatch.setattr(retention, "SEGMENTS", 3)
+    logins = _old_logins(world, 5)
+    conversations = [_conversation(world, updated_at=LONG_AGO) for _ in range(4)]
+
+    with caplog.at_level(logging.INFO, logger=retention.__name__):
+        first = retention.run_daily(engine, now=NOW)
+
+    assert first.deleted[retention.LOGIN_ATTEMPTS] == 4 and first.deleted[retention.CONVERSATIONS] == 3
+    assert first.unfinished == [retention.LOGIN_ATTEMPTS, retention.CONVERSATIONS]
+    assert _ids(world.url, "workbench_login_attempt") == logins[4:]
+    assert _ids(world.url, "customer_conversation") == conversations[3:]
+    [line] = [record.getMessage() for record in caplog.records if record.name == retention.__name__]
+    assert "left for tomorrow: login_attempts, conversations;" in line
+
+    second = retention.run_daily(engine, now=NOW + DAY)
+
+    assert second.deleted[retention.LOGIN_ATTEMPTS] == 1 and second.deleted[retention.CONVERSATIONS] == 1
+    assert second.unfinished == []
+    assert _ids(world.url, "workbench_login_attempt") == [] and _ids(world.url, "customer_conversation") == []
+
+
+def test_past_30_seconds_it_stops_and_the_rest_go_the_next_day(world, engine, monkeypatch):
+    monkeypatch.setattr(retention, "BATCH", 2)
+    logins = _old_logins(world, 5)
+    conversation = _conversation(world, updated_at=LONG_AGO)
+    # The deadline, then before the first and the second batch: then 30 seconds have gone.
+    moments = iter([0.0, 0.0, 0.0])
+
+    report = retention.clean(engine, now=NOW, monotonic=lambda: next(moments, retention.SECONDS))
+
+    assert report.out_of_time and report.unfinished == list(retention.KINDS)
+    assert report.deleted[retention.LOGIN_ATTEMPTS] == 4
+    assert _ids(world.url, "workbench_login_attempt") == logins[4:]
+    assert _ids(world.url, "customer_conversation") == [conversation]
+
+    report = retention.clean(engine, now=NOW + DAY)
+
+    assert not report.out_of_time and report.unfinished == []
+    assert _ids(world.url, "workbench_login_attempt") == [] and _ids(world.url, "customer_conversation") == []
+
+
+# -- what fails ---------------------------------------------------------------------------------------
+
+
+def test_a_kind_or_a_row_that_fails_is_one_line_and_the_rest_are_done(world, engine, monkeypatch, caplog):
+    [login] = _old_logins(world, 1)
+    session = _insert(
+        world.url, "workbench_session",
+        session_row(world.first, world.jia, created_at=LONG_AGO, expires_at=LONG_AGO + DAY),
+    )
+    failing = _conversation(world, updated_at=LONG_AGO)
+    gone = _conversation(world, updated_at=LONG_AGO)
+    [failing_ref] = [row["customer_ref"] for row in _rows(
+        world.url, "SELECT customer_ref FROM customer_conversation WHERE id = %s", (failing,)
+    )]
+    real_delete = retention._delete_conversation
+
+    def delete(connection, *, conversation_id, tenant_id, cutoff):
+        if conversation_id == failing:
+            raise RuntimeError(f"conversation of {failing_ref} broke")
+        return real_delete(connection, conversation_id=conversation_id, tenant_id=tenant_id, cutoff=cutoff)
+
+    monkeypatch.setattr(retention, "_delete_conversation", delete)
+    _execute(world.url, "RENAME TABLE workbench_session TO workbench_session_away")
+    try:
+        with caplog.at_level(logging.INFO, logger=retention.__name__):
+            report = retention.run_daily(engine, now=NOW)
+    finally:
+        _execute(world.url, "RENAME TABLE workbench_session_away TO workbench_session")
+
+    assert set(report.failed) == {retention.SESSIONS}
+    assert report.failed_conversations == [failing]
+    assert login not in _ids(world.url, "workbench_login_attempt")
+    assert _ids(world.url, "workbench_session") == [session]
+    assert _ids(world.url, "customer_conversation") == [failing]
+    assert gone not in _ids(world.url, "customer_conversation")
+    lines = [(record.levelno, record.getMessage()) for record in caplog.records if record.name == retention.__name__]
+    assert [level for level, _ in lines] == [logging.ERROR, logging.ERROR, logging.WARNING]
+    assert "sessions" in lines[0][1] and str(failing) in lines[1][1] and "RuntimeError" in lines[1][1]
+    assert all(failing_ref not in message for _, message in lines)
+
+
+# -- what is never deleted, and the log ---------------------------------------------------------------
+
+_NEVER = (
+    ("chat_messages", "id"),
+    ("tool_calls", "id"),
+    ("model_usage", "id"),
+    ("config_change", "id"),
+    ("tenant", "id"),
+    ("channel", "id"),
+    ("workbench_account", "id"),
+    ("agent_group", "id"),
+    ("agent_group_member", "group_id, account_id"),
+    ("conversation_category", "id"),
+    ("assignment_settings", "tenant_id"),
+    ("channel_template", "id"),
+)
+
+
+def _never(url) -> dict:
+    return {table: _rows(url, f"SELECT * FROM {table} ORDER BY {key}") for table, key in _NEVER}
+
+
+def test_the_conversation_records_and_the_settings_are_kept_to_the_row_and_the_log_names_no_customer(
+    world, engine, caplog
+):
+    url = world.url
+    refs = []
+    for tenant in (world.first, world.second):
+        conversation = _conversation(world, tenant, updated_at=LONG_AGO, last_message_at=LONG_AGO)
+        [row] = _rows(url, "SELECT channel_id, customer_ref FROM customer_conversation WHERE id = %s", (conversation,))
+        refs.append(row["customer_ref"])
+        _insert(url, "chat_messages", {
+            "conversation_id": AUDIT_ID,
+            "key_id": row["customer_ref"],
+            "channel": "whatsapp",
+            "bot_id": "retail",
+            "role": "user",
+            "content": "Hello",
+            "source": "text",
+            "created_at": LONG_AGO,
+            "tenant_id": tenant,
+            "channel_id": row["channel_id"],
+            "customer_ref": row["customer_ref"],
+            "agent_account_id": None,
+        })
+        _event(world, conversation, tenant, created_at=LONG_AGO)
+    _insert(url, "config_change", {
+        "tenant_id": world.first,
+        "actor": "kelvin",
+        "action": "tenant.set_retention_months",
+        "target_type": "tenant",
+        "target_id": world.first,
+        "changes": json.dumps({"retention_months": {"from": 24, "to": 12}}),
+        "created_at": LONG_AGO,
+    })
+    _insert(url, "conversation_category", category_row(world.first, world.sales))
+    _insert(url, "channel_template", template_row(world.first_channel))
+    _execute(url, "UPDATE workbench_account SET disabled_at = %s WHERE id = %s", (LONG_AGO, world.ding))
+    _execute(url, "UPDATE agent_group SET deleted_at = %s WHERE id = %s", (LONG_AGO, world.sales))
+    before = _never(url)
+
+    with caplog.at_level(logging.DEBUG, logger=retention.__name__):
+        report = retention.run_daily(engine, now=NOW)
+
+    assert report.deleted[retention.CONVERSATIONS] == 2
+    assert _never(url) == before
+    assert len(before["chat_messages"]) == 2
+    messages = [record.getMessage() for record in caplog.records]
+    assert messages and all(ref not in message for ref in refs for message in messages)
