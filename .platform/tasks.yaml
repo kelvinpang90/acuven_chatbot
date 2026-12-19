@@ -3022,7 +3022,7 @@ tasks:
       关联的渠道不开分配（CHAT-TASK-094 保证），所以认领、交还、回复走的都是没开分配的那一半，规则不另写；后台循环、手机回音、管理指令、导演台、CRM 的旧接口不按人收窄，不碰。
       views.py 与 operations.py 说明里「关联 CRM 只在这里收窄」「工作台渠道不推给 CRM」这类句子，凡因本任务变得不对的随之改；推送的句子留给 CHAT-TASK-099。
       明确不碰：负责人怎么写进来（CHAT-TASK-100）、变化接口的 held 与 gone（CHAT-TASK-097）、Viewer 与各接口的形状、推送、数据库结构与迁移、模型、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-083
       - CHAT-TASK-093
