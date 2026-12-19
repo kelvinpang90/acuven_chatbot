@@ -1,9 +1,10 @@
-"""The deploy's check before it switches containers without migrating.
+"""The deploy's check before it switches containers.
 
 Run by deploy/check.sh as `python -m app.switch_check`, in a one-off container
-of the image about to be started, when the Deploy workflow is run by hand with
-its `migrate` input off. It exits non-zero, and the deploy stops before
-`up -d`, unless this image would start on the database as it is:
+of the image about to be started, on every deploy: after the migrations, or in
+their place when the Deploy workflow is run by hand with its `migrate` input
+off. It exits non-zero, and the deploy stops before `up -d`, unless this image
+would start on the database as it is:
 
 - the app's own startup checks, as the lifespan runs them (`app.main`): the
   instance, the database's instance record, the bots;
