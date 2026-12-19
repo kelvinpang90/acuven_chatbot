@@ -132,7 +132,22 @@ def test_the_condition_is_the_tenant_whatsapp_and_the_workbench_by_the_channel_o
     assert "ch.tenant_id = :visible_tenant_id" in where
     assert "COALESCE(ch.handover, t.default_handover) = :visible_handover" in where
     assert "status" not in where
-    assert params == {"visible_tenant_id": 9, "visible_kind": "whatsapp", "visible_handover": "workbench"}
+    assert params == {
+        "visible_tenant_id": 9,
+        "visible_kind": "whatsapp",
+        "visible_handover": "workbench",
+        "visible_account_id": 4,
+        "visible_supervisor": "supervisor",
+    }
+
+
+def test_on_a_linked_channel_the_account_row_says_who_sees_it():
+    where, params = views.visible(views.Viewer(tenant_id=9, account_id=4, role="agent"))
+    assert "NOT ch.crm_linked" in where
+    assert "va.id = :visible_account_id AND va.tenant_id = :visible_tenant_id" in where
+    assert "va.role = :visible_supervisor OR va.crm_user_ref = c.crm_owner_ref" in where
+    # The viewer's own role is not what it goes by: the account's row as it is now.
+    assert params["visible_supervisor"] == "supervisor" and "agent" not in params.values()
 
 
 # -- a database error ---------------------------------------------------------------------

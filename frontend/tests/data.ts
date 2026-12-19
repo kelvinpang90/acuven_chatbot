@@ -10,6 +10,7 @@ import type {
   SupportTicket,
   Viewing,
 } from '../src/api'
+import type { WorkbenchSession } from '../src/workbenchApi'
 
 export const CUSTOMER = { key: '60120000001', name: 'Test Customer' }
 
@@ -130,4 +131,13 @@ export const TICKET: SupportTicket = {
   priority: 'high',
   status: 'open',
   opened_at: '2026-12-17 10:00:00.000',
+}
+
+/** Someone signed in to the workbench. The anti-forgery token is only text. */
+export const WORKBENCH_SESSION: WorkbenchSession = {
+  username: 'meiling',
+  role: 'agent',
+  must_change_password: false,
+  expires_at: '2026-12-19T22:00:00.000+08:00',
+  csrf_token: 'made-up-csrf-token',
 }

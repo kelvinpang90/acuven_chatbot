@@ -50,6 +50,7 @@ from app.services.language import Localized
 from app.services.user_store import MAX_ENUMERATED, user_store
 from app.tenancy import resolve
 from app.workbench import loop as workbench_loop
+from app.workbench import retention
 
 logger = logging.getLogger(__name__)
 
@@ -436,10 +437,16 @@ def _tell_crm(profile, at: float, row: Handover) -> None:
     queue read its own clock instead was a second reading that could land in
     the next second -- and a CRM send answers with this moment and the event
     must carry the same one (task 41.3, contract section 5). `row` is the row
-    as committed, so the state told is the state stored.
+    as committed, so the state told is the state stored. The record's `key_id`
+    goes with it: the conversation the event names is the row just changed
+    (CHAT-TASK-098).
     """
     crm_events.enqueue(
-        "handover_changed", crm_events.visitor_for(profile), occurred_at=at, handover=_crm_state(row)
+        "handover_changed",
+        crm_events.visitor_for(profile),
+        occurred_at=at,
+        key_id=profile.key_id,
+        handover=_crm_state(row),
     )
 
 
@@ -593,12 +600,28 @@ def workbench_round() -> None:
         logger.error("the workbench's part of the round failed: %s", type(error).__name__)
 
 
+def retention_round() -> None:
+    """The third part of a round: the daily cleanup (CHAT-TASK-088, app.workbench.retention).
+
+    Done once a day from 04:00, by one process; before then it reads nothing.
+    The moment is read from the same clock as the other two parts'. It raises
+    nothing itself; this catches all the same, so the loop lives to run the
+    next round.
+    """
+    try:
+        retention.run_daily(now=_local(_now()))
+    except Exception as error:
+        # The type only: an unexpected error's own words could quote a customer.
+        logger.error("the daily cleanup's part of the round failed: %s", type(error).__name__)
+
+
 def run_expiry_forever(sleep=time.sleep) -> None:
-    """The background loop: a round -- the lapsed takeovers, then the workbench's part -- then
-    `EXPIRY_INTERVAL_SECONDS` asleep, until the process exits."""
+    """The background loop: a round -- the lapsed takeovers, the workbench's part, then the daily
+    cleanup -- then `EXPIRY_INTERVAL_SECONDS` asleep, until the process exits."""
     while True:
         end_expired_round()
         workbench_round()
+        retention_round()
         sleep(EXPIRY_INTERVAL_SECONDS)
 
 

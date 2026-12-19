@@ -22,7 +22,7 @@ from app.config import settings
 from app.tenancy import db as tenancy_db
 from app.workbench import auth, sessions
 from tests.test_audit_tenant_migration import _execute, _select
-from tests.test_migrations import account_row, at_head, insert, raw, tenant_row
+from tests.test_migrations import account_row, at_head, insert, raw, session_row, tenant_row
 
 NOW = datetime(2026, 12, 13, 10, 0, 0, 123456)
 # NOW as DATETIME(3) keeps it.
@@ -163,6 +163,14 @@ def test_without_a_database_the_errors_name_no_secret(unreachable):
             assert secret not in text
             assert auth.session_token_hash(secret) not in text
         assert raised.value.__cause__ is None
+
+
+def test_the_crm_tokens_failures_count_and_an_expired_one_does_not():
+    assert sessions.FAILURES == (
+        "bad_password", "unknown_user", "disabled", "crm_token_invalid", "crm_token_reused", "crm_user_unlinked",
+    )
+    assert sessions.CRM_TOKEN_EXPIRED == "crm_token_expired"
+    assert sessions.CRM_TOKEN_EXPIRED not in sessions.FAILURES and sessions.LOCKED not in sessions.FAILURES
 
 
 def test_the_repr_of_a_login_names_no_token():
@@ -587,6 +595,27 @@ def test_twenty_nine_failures_from_one_source_do_not_lock_out(alice):
 
 
 @pytest.mark.integration
+def test_the_crm_tokens_failures_lock_password_logins_out(alice):
+    url, _, _ = alice
+    # The source's 30, none of them under alice's username.
+    for outcome in ("crm_token_invalid", "crm_token_reused", "crm_user_unlinked"):
+        _failures(url, 10, NOW_MS, outcome=outcome, throttle="e" * 64)
+
+    assert _login().outcome == sessions.LOCKED_OUT
+    assert _login(source=OTHER_SOURCE).outcome == sessions.LOGGED_IN
+    # And 10 of a CRM kind under alice's own key: the throttle counts them too.
+    _failures(url, 10, NOW_MS, source=OTHER_SOURCE, outcome="crm_user_unlinked")
+    assert _login(source=OTHER_SOURCE).outcome == sessions.LOCKED_OUT
+
+
+@pytest.mark.integration
+def test_expired_crm_tokens_lock_nothing_out(alice):
+    url, _, _ = alice
+    _failures(url, 30, NOW_MS, outcome="crm_token_expired")
+    assert _login().outcome == sessions.LOGGED_IN
+
+
+@pytest.mark.integration
 def test_an_unknown_source_is_one_source(alice):
     url, _, _ = alice
     _failures(url, 10, NOW_MS, source="unknown")
@@ -866,6 +895,81 @@ def test_a_temporary_password_run_out_is_no_session_to_change_it_in(database, di
 
     assert changed == sessions.PasswordChange(sessions.NO_SESSION)
     assert _session_row(database, result.session.session_id)[4] == 0
+
+
+# -- an account bound to a CRM user -------------------------------------------------------
+
+CRM_USER = "0b6a3f7e-2c1d-4e5f-8a9b-1c2d3e4f5a6b"
+
+
+def _bound(url, tenant, username="carl") -> int:
+    return _account(url, tenant, None, username=username, crm_user_ref=CRM_USER)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("password", [PASSWORD, "", None])
+def test_a_password_login_to_a_bound_account_is_as_for_no_account(alice, counted_digests, password):
+    url, tenant, _ = alice
+    _bound(url, tenant)
+
+    bound = _login(password, username="carl")
+    nobody = _login(password, username="nobody")
+
+    assert bound == nobody == sessions.LoginResult(sessions.FAILED)
+    assert counted_digests == {"dummy": 2, "real": 0}
+    normalized = sessions.normalize_source(SOURCE)
+    assert _attempts(url) == [
+        (NOW_MS, sessions.throttle_key(normalized, SLUG, name), sessions.source_key(normalized), tenant, None, "unknown_user")
+        for name in ("carl", "nobody")
+    ]
+    assert _select(url, "SELECT COUNT(*) FROM workbench_session") == [(0,)]
+
+
+def _bound_session(url, tenant, account) -> str:
+    """A session of a bound account, as a CRM login makes one; its token."""
+    issued = auth.new_session()
+    conn = raw(url)
+    try:
+        insert(
+            conn,
+            "workbench_session",
+            session_row(tenant, account, issued.token_hash, created_at=NOW_MS, expires_at=NOW_MS + timedelta(hours=12)),
+        )
+    finally:
+        conn.close()
+    return issued.token
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("current", [PASSWORD, "", None])
+def test_a_bound_account_has_no_password_to_change(database, current):
+    tenant = _tenant(database)
+    account = _bound(database, tenant)
+    token = _bound_session(database, tenant, account)
+    other = _bound_session(database, tenant, account)
+    before = _account_password(database, account)
+    sessions_before = _select(database, "SELECT * FROM workbench_session ORDER BY id")
+
+    changed = sessions.change_password(token, current, NEW_PASSWORD, NOW)
+
+    assert changed == sessions.PasswordChange(sessions.NO_PASSWORD)
+    assert _account_password(database, account) == before
+    assert before[0] is None
+    # Not a wrong password: nothing counted, nothing revoked.
+    assert _select(database, "SELECT * FROM workbench_session ORDER BY id") == sessions_before
+    current_session = sessions.current_session(token, NOW)
+    assert current_session.account_id == account and current_session.temporary_password is False
+    assert sessions.current_session(other, NOW) is not None
+
+
+@pytest.mark.integration
+def test_a_bound_account_without_a_session_in_force_is_still_no_session(database):
+    tenant = _tenant(database)
+    account = _bound(database, tenant)
+    token = _bound_session(database, tenant, account)
+    sessions.logout(token, NOW)
+
+    assert sessions.change_password(token, PASSWORD, NEW_PASSWORD, NOW).outcome == sessions.NO_SESSION
 
 
 # -- nothing in clear ---------------------------------------------------------------------

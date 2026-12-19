@@ -29,7 +29,10 @@ tenant's settings row exclusive, the tenant's row shared, then the accounts
 and the groups asked for -- the tenant's row never exclusive. Under the locks
 the operator is read again, shared, and one who is no longer the tenant's
 supervisor, enabled and not past their expiry, is refused as
-`SUPERVISOR_ONLY`. A refusal, that one or the caller's, rolls the whole
+`SUPERVISOR_ONLY`. A change that must come first in its transaction --
+deleting a group, `bulk.delete_group`, which takes the same locks itself --
+is given as `first`: run before the locks, its result handed to the work, and
+the operator judged only after it. A refusal, that one or the caller's, rolls the whole
 transaction back and is answered as a result carrying its fixed reason, never
 raised. A change that changes something writes one config_change row
 (`record`): the actor `workbench:` and the username, the target the table's
@@ -162,13 +165,14 @@ class Supervisor:
 
     `actor`: the config_change actor. `locked`: `operations.lock`'s rows -- the
     settings row as committed, the accounts and groups asked for that are the
-    tenant's.
+    tenant's. `first`: what `change`'s `first` came to; None when there was none.
     """
 
     tenant_id: int
     account_id: int
     username: str
     locked: operations.Locked
+    first: Any = None
 
     @property
     def actor(self) -> str:
@@ -278,16 +282,27 @@ def change(
     work: Callable[[Connection, Supervisor], T | Refused],
     account_ids: Iterable[int] = (),
     group_ids: Iterable[int] = (),
+    first: Callable[[Connection], Any] | None = None,
 ) -> T | Refused:
     """`work` as a supervisor's change, in a transaction of its own; a `Refused` answered with all of it rolled back.
 
     The locks are `operations.lock`'s, the accounts in `account_ids` and the
     groups in `group_ids` shared, then the operator's username read again.
-    `work` is given the supervisor and must start from nothing each time: on a
-    deadlock it is run again whole. Any database error is `ManageUnavailable`.
+    `first`, when given, is run before all of that, first in the transaction;
+    a `Refused` from it is answered as it is, else what it came to is the
+    supervisor's `first`. `work` is given the supervisor; it and `first` must
+    start from nothing each time: on a deadlock they are run again whole. Any
+    database error is `ManageUnavailable`.
     """
+    account_ids = tuple(account_ids)
+    group_ids = tuple(group_ids)
 
     def attempt(connection: Connection) -> T:
+        before = None
+        if first is not None:
+            before = first(connection)
+            if isinstance(before, Refused):
+                raise _RolledBack(before)
         locked = operations.lock(
             connection,
             tenant_id=viewer.tenant_id,
@@ -299,7 +314,7 @@ def change(
         if not supervising(account, now):
             raise _RolledBack(Refused(SUPERVISOR_ONLY))
         username = connection.execute(_SHARE_USERNAME, {"id": viewer.account_id}).scalar_one()
-        done = work(connection, Supervisor(viewer.tenant_id, viewer.account_id, username, locked))
+        done = work(connection, Supervisor(viewer.tenant_id, viewer.account_id, username, locked, before))
         if isinstance(done, Refused):
             raise _RolledBack(done)
         return done
@@ -325,15 +340,23 @@ def _settings(row: Mapping[str, Any]) -> Settings:
     )
 
 
-def read_settings(viewer: views.Viewer) -> Settings | None:
-    """The tenant's settings, for a colleague or a supervisor; None when the tenant has no settings row."""
-    viewer = views.check_viewer(viewer)
+def read(what: str, work: Callable[[Connection], T]) -> T:
+    """`work` in one transaction of plain reads, for a colleague or a supervisor; any database error `ManageUnavailable`."""
     try:
         with tenancy_db.runtime_engine().connect() as connection:
             with connection.begin():
-                row = connection.execute(_SETTINGS, {"tenant_id": viewer.tenant_id}).mappings().first()
+                return work(connection)
     except (tenancy_db.InstanceError, sa.exc.SQLAlchemyError) as error:
-        raise _unavailable("read the settings", error) from None
+        raise _unavailable(what, error) from None
+
+
+def read_settings(viewer: views.Viewer) -> Settings | None:
+    """The tenant's settings, for a colleague or a supervisor; None when the tenant has no settings row."""
+    viewer = views.check_viewer(viewer)
+    row = read(
+        "read the settings",
+        lambda connection: connection.execute(_SETTINGS, {"tenant_id": viewer.tenant_id}).mappings().first(),
+    )
     return None if row is None else _settings(row)
 
 
@@ -405,14 +428,26 @@ def update_settings(
     limit = changes.get("max_auto_assigned")
     if limit is None or limit["to"] <= limit["from"]:
         return result
-    try:
-        openings = tuple(assignment.fill_openings(tenancy_db.runtime_engine(), tenant_id=viewer.tenant_id, now=now))
-    except Exception as error:  # the change is committed; the loop fills the queue too
-        logger.warning(
-            "choosing for the queue of tenant %s after account %s raised the limit failed (%s); left to the loop",
-            viewer.tenant_id,
-            viewer.account_id,
-            type(error).__name__,
-        )
+    openings = fill_openings(viewer, now=now, after="raised the limit")
+    if openings is None:
         return result
     return SettingsChange(changed=True, settings=result.settings, openings=openings)
+
+
+def fill_openings(viewer: views.Viewer, *, now: datetime, after: str) -> tuple[assignment.Selection, ...] | None:
+    """Once a change is committed, the tenant's queue chosen for again (the end of 7.2); None when that failed.
+
+    The failure is logged in one line, `after` saying what the change was,
+    and left to the background loop; the change still succeeded.
+    """
+    try:
+        return tuple(assignment.fill_openings(tenancy_db.runtime_engine(), tenant_id=viewer.tenant_id, now=now))
+    except Exception as error:  # the change is committed; the loop fills the queue too
+        logger.warning(
+            "choosing for the queue of tenant %s after account %s %s failed (%s); left to the loop",
+            viewer.tenant_id,
+            viewer.account_id,
+            after,
+            type(error).__name__,
+        )
+        return None

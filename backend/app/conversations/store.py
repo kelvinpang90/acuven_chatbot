@@ -29,11 +29,34 @@ say -- is kept.
 DESIGN_WORKBENCH.md 0.4 7.4 step 1, 5.8, W-11), on a channel whose effective
 handover is the workbench only, assigning or not: the workbench lists those
 channels' conversations alone (D-9). 7.4's step 1 names no channel; on any
-other this reads and writes nothing, so a stranger who only saw the menu still
-leaves no row there. Given the moment the customer wrote, it moves
-`last_customer_message_at` on to that in the same UPDATE (CHAT-TASK-075,
-0.5 7.4 step 1, D-30, W-23), so the page never sees the message without the
-window it opened; not given, that column is left alone.
+other it reads and writes nothing, so a message alone leaves no row there.
+Given the moment the customer wrote, it moves `last_customer_message_at` on to
+that in the same UPDATE (CHAT-TASK-075, 0.5 7.4 step 1, D-30, W-23), so the
+page never sees the message without the window it opened; not given, that
+column is left alone.
+
+`mark_pushed` is the row of a conversation pushed to the CRM (CHAT-TASK-098,
+DESIGN_CRM_LINK.md 6.4 and section 15 point 3), on whatever channel the push
+is from: the CRM's copy needs the row's id as its `conversation_ref`, and the
+row's `crm_pushed` is how a later deletion knows to tell the CRM (6.5). So a
+conversation the CRM is told of has a row, one with the AI made if there was
+none -- the one way a conversation on a channel the workbench does not list
+gets a row before anybody takes it over. A row already marked is only read; one
+not yet marked has `crm_pushed` set and nothing else, `updated_at` included,
+since the workbench reads that as "something changed".
+
+`set_crm_owner` writes the owner the CRM gives (CHAT-TASK-100, DESIGN_CRM_LINK.md
+0.3 L-3 and 6.1 point 4), from the answer to an event or the CRM's notice: on
+every channel of the instance linked to the CRM, the rows whose customer_ref
+is the customer's number or BSUID, filed as `user_store.identity` files them.
+One conditional UPDATE judges and writes, so whichever of two writes comes
+first, the older moment never overwrites the newer; of two in the same
+millisecond the later one stands. No row is made. `crm_owner_set_at` is the
+CRM's moment in UTC, kept and compared as the CRM gave it -- one later than now
+included, since the CRM promises each moment of a contact is later than the
+last -- and never against `updated_at`, which is local time and moves on only
+when the owner is another one. `crm_owner` is the one check of what the CRM
+may give, for both sources.
 
 Any database error is raised as `ConversationUnavailable`, which names neither
 the customer nor MySQL's own words -- those can quote a number -- and is raised
@@ -43,15 +66,17 @@ is raised as it is, and nothing is written.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Sequence
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timezone
 
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection
 
 from app.conversations import rules
 from app.conversations.rules import Handover
+from app.services.user_store import identity
 from app.tenancy import db as tenancy_db
 from app.tenancy.resolve import ResolvedChannel
 
@@ -65,6 +90,8 @@ ER_DUP_ENTRY = 1062
 ER_LOCK_DEADLOCK = 1213
 # How many more times a transaction that deadlocked is run.
 DEADLOCK_RETRIES = 2
+# How many times `mark_pushed` reads the row again after it went away under it.
+PUSHED_ATTEMPTS = 4
 
 # A rule as `change` applies it: the locked row and the moment, to the row as it should be.
 Rule = Callable[[Handover, datetime], Handover]
@@ -114,6 +141,32 @@ _INSERT = sa.text(
     " VALUES (:tenant_id, :channel_id, :customer_ref, :state, :via, :since, :last_human_at,"
     " :expires_at, :hold, :round_no, :updated_at)"
 )
+_PUSHED_ROWS = sa.text(
+    f"SELECT id, customer_ref, crm_pushed FROM {TABLE}"
+    " WHERE channel_id = :channel_id AND customer_ref IN :customer_refs"
+).bindparams(sa.bindparam("customer_refs", expanding=True))
+# `_ENSURE`'s row, marked as pushed.
+_ENSURE_PUSHED = sa.text(
+    f"INSERT INTO {TABLE} (tenant_id, channel_id, customer_ref, state, hold, round_no, crm_pushed, updated_at)"
+    " VALUES (:tenant_id, :channel_id, :customer_ref, 'ai', 0, 0, 1, :updated_at)"
+    " ON DUPLICATE KEY UPDATE id = id"
+)
+_MARK_PUSHED = sa.text(f"UPDATE {TABLE} SET crm_pushed = 1 WHERE id = :id AND crm_pushed = 0")
+# The CRM's owner, on the rows of the linked channels it is not older than. A
+# single-table UPDATE assigns left to right, so `updated_at` is judged on the
+# owner as it was; compared as bytes, since the column's collation may not be.
+_SET_CRM_OWNER = sa.text(
+    f"UPDATE {TABLE} SET"
+    " updated_at = CASE WHEN CAST(crm_owner_ref AS BINARY) <=> CAST(:owner_ref AS BINARY)"
+    " THEN updated_at ELSE GREATEST(updated_at, :now) END,"
+    " crm_owner_ref = :owner_ref, crm_owner_set_at = :set_at"
+    " WHERE customer_ref IN :customer_refs"
+    " AND channel_id IN (SELECT id FROM channel WHERE crm_linked = 1)"
+    " AND (crm_owner_set_at IS NULL OR crm_owner_set_at <= :set_at)"
+).bindparams(sa.bindparam("customer_refs", expanding=True))
+
+# An owner the CRM may give: 1 to 64 visible ASCII characters, no space.
+_CRM_OWNER_REF = re.compile(r"[\x21-\x7e]{1,64}")
 
 
 class ConversationUnavailable(RuntimeError):
@@ -264,6 +317,155 @@ def message_at(
         _transaction("move the conversation's last message on", work)
     except ConversationUnavailable as error:
         logger.warning("on channel %s: %s; left as it was", channel.id, error)
+
+
+def _pushed_row(channel: ResolvedChannel, customer_refs: list[str]):
+    """Of the rows of `customer_refs` on `channel`, the first in their order; None when none has one."""
+
+    def work(connection: Connection):
+        rows = {
+            row.customer_ref: row
+            for row in connection.execute(_PUSHED_ROWS, {"channel_id": channel.id, "customer_refs": customer_refs})
+        }
+        return next((rows[ref] for ref in customer_refs if ref in rows), next(iter(rows.values()), None))
+
+    return _transaction("read the conversation", work)
+
+
+def _make_pushed(channel: ResolvedChannel, customer_ref: str, now: datetime) -> None:
+    """A row with the AI for the conversation, marked as pushed, unless it has one already."""
+
+    def work(connection: Connection) -> None:
+        connection.execute(
+            _ENSURE_PUSHED,
+            {"tenant_id": channel.tenant_id, "channel_id": channel.id, "customer_ref": customer_ref, "updated_at": now},
+        )
+
+    _transaction("make the conversation's row", work)
+
+
+def _mark_pushed(row_id: int) -> bool:
+    """Set `crm_pushed` on row `row_id` if it is still there unmarked; whether it was."""
+
+    def work(connection: Connection) -> bool:
+        return connection.execute(_MARK_PUSHED, {"id": row_id}).rowcount > 0
+
+    return _transaction("mark the conversation as pushed", work)
+
+
+def mark_pushed(
+    channel: ResolvedChannel,
+    customer_refs: Sequence[str],
+    now: datetime,
+    new_ref: Callable[[], str] | None = None,
+) -> int:
+    """The id of the conversation's row on `channel`, marked as pushed to the CRM (CHAT-TASK-098).
+
+    The row is the first of `customer_refs`, in their order, that has one on
+    `channel`. When none has, one with the AI is made under `new_ref()` --
+    asked only then, and expected not to raise -- or, without it, the first of
+    `customer_refs`, its `updated_at` `now` and the rest as `change` makes a
+    row. A row not marked yet has `crm_pushed` set and no other column,
+    `updated_at` included; one marked already is only read. A row that went
+    away between the read and the mark (the daily cleanup) is looked for
+    again, and made again where there is none: the id given is of a row that
+    is there, and marked. Any database error is raised as
+    ConversationUnavailable; so is a row that keeps going away.
+    """
+    refs = list(dict.fromkeys(ref for ref in customer_refs if ref))
+    if not refs:
+        raise ValueError("a conversation is found by a customer_ref, and none was given")
+    now = _moment(now)
+    made_as = None
+    for _ in range(PUSHED_ATTEMPTS):
+        found = _pushed_row(channel, refs)
+        if found is None:
+            if made_as is None:
+                made_as = refs[0] if new_ref is None else new_ref()
+                if made_as not in refs:
+                    refs.append(made_as)
+            _make_pushed(channel, made_as, now)
+            continue
+        if found.crm_pushed or _mark_pushed(found.id):
+            return found.id
+    raise ConversationUnavailable("cannot mark the conversation as pushed: its row kept going away")
+
+
+def crm_owner(owner_ref, owner_set_at) -> tuple[str | None, datetime]:
+    """The owner and its moment as the CRM gave them, checked: (owner_ref, an aware datetime).
+
+    `owner_ref` is None, no owner, or 1 to 64 visible ASCII characters with
+    no space; `owner_set_at` an ISO string with its timezone. Anything else is
+    a ValueError saying which of the two, never what it was.
+    """
+    if owner_ref is not None and not (isinstance(owner_ref, str) and _CRM_OWNER_REF.fullmatch(owner_ref)):
+        raise ValueError("owner_ref is neither null nor 1 to 64 visible ASCII characters")
+    if not isinstance(owner_set_at, str):
+        raise ValueError("owner_set_at is not an ISO moment")
+    try:
+        at = datetime.fromisoformat(owner_set_at)
+    except ValueError:
+        raise ValueError("owner_set_at is not an ISO moment") from None
+    if at.tzinfo is None:
+        raise ValueError("owner_set_at has no timezone")
+    try:
+        _crm_moment(at)
+    except OverflowError:
+        raise ValueError("owner_set_at is out of range in UTC") from None
+    return owner_ref, at
+
+
+def _crm_moment(at: datetime) -> datetime:
+    """The CRM's moment `at` in UTC, without a timezone, cut to the millisecond, as `crm_owner_set_at` keeps it."""
+    if at.tzinfo is None:
+        raise ValueError("the CRM's moments carry their timezone")
+    utc = at.astimezone(timezone.utc).replace(tzinfo=None)
+    return utc.replace(microsecond=utc.microsecond // 1000 * 1000)
+
+
+def _filed(identifiers: Sequence[str | None]) -> list[str]:
+    """`identifiers` as customer records are filed, in order and once each; one that will not file is left out."""
+    found = []
+    for identifier in identifiers:
+        if not identifier or not isinstance(identifier, str):
+            continue
+        try:
+            found.append(identity(identifier))
+        except ValueError:
+            continue
+    return list(dict.fromkeys(found))
+
+
+def set_crm_owner(
+    identifiers: Sequence[str | None], owner_ref: str | None, set_at: datetime, now: datetime
+) -> bool:
+    """Write the CRM's owner on the customer's rows of every linked channel; whether any row was written.
+
+    `identifiers` are the customer's number and BSUID, either or both; one
+    that will not file is as if not given, and with none left nothing is read.
+    `owner_ref` None is "no owner". `set_at` is the CRM's moment, with its
+    timezone, as `crm_owner` gives it; `now` the container's local time.
+
+    A row is written, both columns at once, when its `crm_owner_set_at` is
+    empty or not later than `set_at`; its `updated_at` moves on to `now`,
+    never back, only when the owner is another one. A row the condition holds
+    for is written even if nothing in it changes. A customer with no row on a
+    linked channel gets none. Any database error is raised as
+    ConversationUnavailable.
+    """
+    refs = _filed(identifiers)
+    if not refs:
+        return False
+    set_at = _crm_moment(set_at)
+    now = _moment(now)
+
+    def work(connection: Connection) -> bool:
+        written = connection.execute(
+            _SET_CRM_OWNER, {"customer_refs": refs, "owner_ref": owner_ref, "set_at": set_at, "now": now}
+        )
+        return written.rowcount > 0
+
+    return _transaction("write the conversation's CRM owner", work)
 
 
 def in_progress(channel: ResolvedChannel, now: datetime, limit: int) -> list[tuple[str, Handover]]:

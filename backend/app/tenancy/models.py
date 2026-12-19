@@ -7,7 +7,9 @@ record and notices, from sections 5.1 to 5.3 and 5.10; 0006 the assignment
 settings, groups, members, categories, record, replies and templates, from
 sections 5.4 to 5.6, 5.9, 5.11 and 5.12; 0007 the columns those sections add to
 tables already there, from sections 5.7, 5.8's bottom half and 5.10; 0008 the
-moment the customer last wrote, from section 5.8 and D-30), and
+moment the customer last wrote, from section 5.8 and D-30; 0009 the day the
+daily cleanup last ran, from section 7.3 and D-22; 0010 the columns linking to
+the CRM, from DESIGN_CRM_LINK.md section 5), and
 tests/test_tenancy_db.py compares them with Alembic's autogenerate so neither
 can drift from the other unnoticed. The
 migration does not import this module: a migration is frozen once it has run,
@@ -23,7 +25,7 @@ them with SQL of its own.
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy import (
@@ -34,6 +36,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Computed,
+    Date,
     ForeignKey,
     Index,
     String,
@@ -63,7 +66,20 @@ ROUND_ORIGINS = ("customer", "staff")
 WORKBENCH_ROLES = ("agent", "supervisor")
 PRESENCES = ("online", "away")
 # An expired temporary password is a `bad_password`; an expired account, `disabled`.
-LOGIN_OUTCOMES = ("success", "bad_password", "unknown_user", "disabled", "locked")
+# The CRM token's four (DESIGN_CRM_LINK.md section 6.2), added by migration 0010:
+# an expired one, signed right, is not counted towards the lock, so it has an
+# outcome of its own (section 15, rule 1).
+LOGIN_OUTCOMES = (
+    "success",
+    "bad_password",
+    "unknown_user",
+    "disabled",
+    "locked",
+    "crm_token_invalid",
+    "crm_token_reused",
+    "crm_token_expired",
+    "crm_user_unlinked",
+)
 NOTICE_KINDS = ("queue_waiting", "reply_timeout", "reclaimed_from_you", "account_changed")
 # The base way of choosing a colleague (R-9.21).
 STRATEGIES = ("round_robin", "least_busy")
@@ -92,6 +108,9 @@ ID = mysql.BIGINT(unsigned=True)
 MOMENT = mysql.DATETIME(fsp=3)
 # Only ever CHAT-008's ciphertext; the plaintext is never stored.
 SECRET = VARBINARY(2048)
+# A CRM user's reference (DESIGN_CRM_LINK.md section 5): the same person only
+# byte for byte, where the tables' own collation ignores case.
+CRM_REF = String(64, collation="utf8mb4_bin")
 # MySQL 8 takes an expression default only in parentheses.
 EMPTY_JSON_ARRAY = text("(JSON_ARRAY())")
 
@@ -124,6 +143,9 @@ class ChatbotInstance(Base):
     singleton: Mapped[int] = mapped_column(mysql.TINYINT, primary_key=True, autoincrement=False)
     env: Mapped[str] = mapped_column(String(16))
     created_at: Mapped[datetime] = mapped_column(MOMENT)
+    # The day the daily cleanup last ran (DESIGN_WORKBENCH.md section 7.3, D-22),
+    # added by migration 0009. Empty: it has not run yet.
+    daily_cleanup_on: Mapped[date | None] = mapped_column(Date)
 
 
 class Tenant(Base):
@@ -213,6 +235,8 @@ class Channel(Base):
     updated_at: Mapped[datetime] = mapped_column(MOMENT)
     # Whether conversations on the channel are assigned (R-9.1).
     assignment_enabled: Mapped[bool] = mapped_column(Boolean, server_default="0")
+    # Linked to the CRM (DESIGN_CRM_LINK.md section 5), added by migration 0010.
+    crm_linked: Mapped[bool] = mapped_column(Boolean, server_default="0")
 
 
 class Bot(Base):
@@ -405,6 +429,14 @@ class CustomerConversation(Base):
     # When the customer last wrote (D-30), added by migration 0008. Empty reads
     # as the 24-hour window closed. No index: read with the row, never to find one.
     last_customer_message_at: Mapped[datetime | None] = mapped_column(MOMENT)
+    # The CRM's owner of the conversation and when the CRM set it
+    # (DESIGN_CRM_LINK.md section 6.1), added by migration 0010. The moment is
+    # the CRM's, in UTC, not the container's local time of the other moments
+    # here: compared only with the CRM's moments, never with this database's.
+    crm_owner_ref: Mapped[str | None] = mapped_column(CRM_REF)
+    crm_owner_set_at: Mapped[datetime | None] = mapped_column(MOMENT)
+    # Anything of it was pushed to the CRM; never cleared (section 6.5).
+    crm_pushed: Mapped[bool] = mapped_column(Boolean, server_default="0")
 
 
 class WorkbenchAccount(Base):
@@ -422,6 +454,17 @@ class WorkbenchAccount(Base):
             " OR (platform_staff = 0 AND expires_at IS NULL)",
             name="ck_workbench_account_platform_staff_expires_at",
         ),
+        # One account for a CRM user in a tenant; any number not bound to one.
+        UniqueConstraint(
+            "tenant_id", "crm_user_ref", name="uq_workbench_account_tenant_id_crm_user_ref"
+        ),
+        # Not bound to a CRM user: a password. Bound: none, and not Acuven staff's
+        # (DESIGN_CRM_LINK.md section 5).
+        CheckConstraint(
+            "(crm_user_ref IS NULL AND password_hash IS NOT NULL)"
+            " OR (crm_user_ref IS NOT NULL AND password_hash IS NULL AND platform_staff = 0)",
+            name="ck_workbench_account_crm_user_ref",
+        ),
         TABLE_OPTIONS,
     )
 
@@ -430,7 +473,8 @@ class WorkbenchAccount(Base):
         ID, ForeignKey("tenant.id", name="fk_workbench_account_tenant_id", ondelete="RESTRICT")
     )
     username: Mapped[str] = mapped_column(String(32))
-    password_hash: Mapped[str] = mapped_column(String(255))
+    # Empty only for an account bound to a CRM user, who signs in from the CRM.
+    password_hash: Mapped[str | None] = mapped_column(String(255))
     # Set: the password is a temporary one, good until then.
     temp_password_expires_at: Mapped[datetime | None] = mapped_column(MOMENT)
     role: Mapped[str] = mapped_column(String(16))
@@ -445,6 +489,8 @@ class WorkbenchAccount(Base):
     created_at: Mapped[datetime] = mapped_column(MOMENT)
     password_updated_at: Mapped[datetime] = mapped_column(MOMENT)
     disabled_at: Mapped[datetime | None] = mapped_column(MOMENT)
+    # The CRM user the account is bound to, added by migration 0010.
+    crm_user_ref: Mapped[str | None] = mapped_column(CRM_REF)
 
 
 class WorkbenchSession(Base):
@@ -507,7 +553,8 @@ class WorkbenchLoginAttempt(Base):
             ondelete="RESTRICT",
         ),
     )
-    outcome: Mapped[str] = mapped_column(String(16))
+    # 32 characters since migration 0010: three of the CRM token's outcomes need more than 16.
+    outcome: Mapped[str] = mapped_column(String(32))
 
 
 class WorkbenchNotice(Base):

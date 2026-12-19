@@ -68,8 +68,24 @@ transaction it is written in: `hold` takes them as a plain read says, the
 settings row's way or (not assigning) the tenant's row shared, the
 channel's shared, the conversation's; a switch that turned out the other
 way under the lock rolls it back and `switching` starts it again, at most
-`SWITCH_TRIES` times, then `SwitchKeptTurning`. The supervisors and the CRM
-are not told: a workbench channel is not pushed to the CRM.
+`SWITCH_TRIES` times, then `SwitchKeptTurning`. The supervisors are not told.
+Whether the channel is linked to the CRM is in a result done, read off the
+channel's row as locked, so that the caller pushes the change to the CRM
+(app.workbench.crm_copy, CHAT-TASK-099) without reading it again.
+
+On a channel linked to the CRM (DESIGN_CRM_LINK.md L-4, 6.3), who may act is
+narrowed as `views.visible` narrows who sees: a supervisor any conversation,
+a colleague one whose `crm_owner_ref` is their `crm_user_ref`. `in_reach`
+judges it on the rows as locked -- the channel's `crm_linked`, the account's
+role and `crm_user_ref`, the conversation's owner -- so it is the owner at
+that moment, not as the page read it. It comes first, after the conversation
+is found and before every other check (`NOT_ASSIGNING` included, so that one
+not seen cannot be told from one not there); an operator who is no account
+of the tenant's skips it and is `ACTOR_NOT_FOUND` as before. Out of reach is
+`CONVERSATION_NOT_FOUND`, as another tenant's: nothing written, and the
+result says nothing of who has it. A tenant with no settings row is
+`NOT_ASSIGNING` for transferring, assigning and transferring to a group
+before anything is locked: it has no accounts, so no one gets that far.
 
 Sending the customer anything, the supervisors' notices and moving the
 operator's idle time on are the callers'. The caller gives the moment; no
@@ -133,9 +149,11 @@ _LOCK_SETTINGS = sa.text(
     " max_auto_assigned FROM assignment_settings WHERE tenant_id = :tenant_id FOR UPDATE"
 )
 _SHARE_TENANT = sa.text("SELECT id, status FROM tenant WHERE id = :id FOR SHARE")
-_SHARE_CHANNEL = sa.text("SELECT id, tenant_id, assignment_enabled FROM channel WHERE id = :id FOR SHARE")
+_SHARE_CHANNEL = sa.text(
+    "SELECT id, tenant_id, assignment_enabled, crm_linked FROM channel WHERE id = :id FOR SHARE"
+)
 _LOCK_CONVERSATION = sa.text("SELECT * FROM customer_conversation WHERE id = :id FOR UPDATE")
-_ACCOUNT_COLUMNS = "id, tenant_id, role, presence, disabled_at, expires_at"
+_ACCOUNT_COLUMNS = "id, tenant_id, role, presence, disabled_at, expires_at, crm_user_ref"
 _SHARE_ACCOUNT = sa.text(f"SELECT {_ACCOUNT_COLUMNS} FROM workbench_account WHERE id = :id FOR SHARE")
 _LOCK_ACCOUNT = sa.text(f"SELECT {_ACCOUNT_COLUMNS} FROM workbench_account WHERE id = :id FOR UPDATE")
 _SHARE_GROUP = sa.text("SELECT id, tenant_id, name, deleted_at FROM agent_group WHERE id = :id FOR SHARE")
@@ -300,12 +318,13 @@ def lock(
 
 @dataclass(frozen=True)
 class Held:
-    """What `hold` locked: whether the channel assigns, and the rows."""
+    """What `hold` locked: whether the channel assigns, the rows, and whether the channel is linked to the CRM."""
 
     assigning: bool
     settings: Mapping[str, Any] | None
     conversation: dict[str, Any] | None
     accounts: dict[int, Mapping[str, Any]]
+    linked: bool
 
 
 def _assigns(connection: Connection, tenant_id: int, channel_id: int) -> bool:
@@ -333,7 +352,8 @@ def hold(
         )
         if locked is None or locked.channel is None or not locked.channel["assignment_enabled"]:
             raise Switched()
-        return Held(True, locked.settings, locked.conversations.get(conversation_id), locked.accounts)
+        linked = bool(locked.channel["crm_linked"])
+        return Held(True, locked.settings, locked.conversations.get(conversation_id), locked.accounts, linked)
     connection.execute(_SHARE_TENANT, {"id": tenant_id}).one()
     channel = connection.execute(_SHARE_CHANNEL, {"id": channel_id}).mappings().one()
     if channel["assignment_enabled"] and connection.execute(_HAS_SETTINGS, {"tenant_id": tenant_id}).scalar_one():
@@ -344,7 +364,21 @@ def hold(
         account = connection.execute(_SHARE_ACCOUNT, {"id": account_id}).mappings().first()
         if account is not None and account["tenant_id"] == tenant_id:
             accounts[account_id] = account
-    return Held(False, None, None if row is None else dict(row), accounts)
+    return Held(False, None, None if row is None else dict(row), accounts, bool(channel["crm_linked"]))
+
+
+def in_reach(linked: bool, account: Mapping[str, Any], row: Mapping[str, Any]) -> bool:
+    """Whether `account` may see and act on the conversation `row` (DESIGN_CRM_LINK.md L-4, 6.3).
+
+    Not linked, anyone may. Linked, a supervisor may; a colleague only when the
+    row's `crm_owner_ref` is their `crm_user_ref`, byte for byte, neither
+    empty. The account's role and reference are its row's as locked.
+    `views.visible` is the same rule in SQL.
+    """
+    if not linked or account["role"] == rounds.SUPERVISOR:
+        return True
+    owner, own = row["crm_owner_ref"], account["crm_user_ref"]
+    return owner is not None and own is not None and owner == own
 
 
 # -- between the rows and the rules ---------------------------------------------------------
@@ -500,6 +534,8 @@ class Result:
     commit. `selection`: what choosing did, when the rule chose.
     `freed_account_id`: the colleague who no longer has it; `openings`: what
     filling the queue then did, None when it was not tried or failed.
+    `linked`: done, whether the channel's row as locked says it is linked to
+    the CRM; False when refused.
     """
 
     conversation_id: int
@@ -512,6 +548,7 @@ class Result:
     selection: assignment.Selection | None = None
     freed_account_id: int | None = None
     openings: tuple[assignment.Selection, ...] | None = None
+    linked: bool = False
 
     @property
     def done(self) -> bool:
@@ -618,6 +655,7 @@ def _operate(
                 return Result(conversation_id, refused=NOT_ASSIGNING)
             before = locked.conversations.get(conversation_id)
             assigning = locked.channel is not None and bool(locked.channel["assignment_enabled"])
+            linked = locked.channel is not None and bool(locked.channel["crm_linked"])
             settings, accounts, groups = locked.settings, locked.accounts, locked.groups
         else:
             held = hold(
@@ -628,9 +666,13 @@ def _operate(
                 account_ids=(actor_id,),
             )
             before = held.conversation
-            assigning = held.assigning
+            assigning, linked = held.assigning, held.linked
             settings, accounts, groups = held.settings, held.accounts, {}
         if before is None:
+            return Result(conversation_id, refused=CONVERSATION_NOT_FOUND)
+        actor = accounts.get(actor_id)
+        # Before anything else: one the operator does not see is not there to them, and says nothing of who has it.
+        if actor is not None and not in_reach(linked, actor, before):
             return Result(conversation_id, refused=CONVERSATION_NOT_FOUND)
 
         def refuse(reason: str) -> Result:
@@ -641,7 +683,6 @@ def _operate(
         # Where it does not assign, a row with an origin should not be: switching off clears it.
         if not assigned and (not_assigned is None or row.round_origin is not None):
             return refuse(NOT_ASSIGNING)
-        actor = accounts.get(actor_id)
         if actor is None:
             return refuse(ACTOR_NOT_FOUND)
         if actor["disabled_at"] is not None:
@@ -649,7 +690,8 @@ def _operate(
         if _expired(actor, now):
             return refuse(ACTOR_EXPIRED)
         if not assigned:
-            return _top_half(connection, not_assigned, conversation_id, before, now)
+            done = _top_half(connection, not_assigned, conversation_id, before, now)
+            return done if not done.done else replace(done, linked=linked)
         target = None
         if target_id is not None:
             if target_id not in accounts:
@@ -680,6 +722,7 @@ def _operate(
             tell=told(outcome.tell, after),
             selection=selection,
             freed_account_id=freed(before, after),
+            linked=linked,
         )
 
     result = transaction(engine, work) if not_assigned is None else switching(engine, work)

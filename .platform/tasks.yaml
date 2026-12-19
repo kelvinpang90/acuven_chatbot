@@ -2617,7 +2617,7 @@ tasks:
       提交之后：有人被加进组、删除了组的，用 assignment.fill_openings 把队列分一遍，出错只记一行日志，由后台兜底。删除组的结果 queued_moved 大于 0 且 default_queue_was_empty 为真，才在分过队列之后用 followup.notify 的 default_group_id 写提醒（组里没有对话时后者不查库就是真），要发的 WhatsApp 提醒放进结果，由调用方在应答之后用 followup.remind 发。
       不引用 app.tenancy.service；当前时间由调用方给，模块不读时钟。
       明确不碰：设置与类别的规则、接口、bulk.py、选人与计时的规则、数据库结构与迁移、模型、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-053
       - CHAT-TASK-061
@@ -2651,7 +2651,7 @@ tasks:
       改是只改给了的项，没给的不动；删除是标记删除，分配记录里还看得到名字；已删除的、别的租户的当作不存在，回 category_not_found。顾客手里还没点的选单按类别的编号记着，已删除的类别再点由 grouping.py 照现有规则处理，这里不动正在进行的对话。
       每次真的改了才写，各写一条 config_change（conversation_category.create、update、delete）；没有改动的算成功，什么都不写。
       明确不碰：组与设置的规则、判断类别与选单、接口、数据库结构与迁移、模型、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-090
     acceptance_criteria:
@@ -2685,7 +2685,7 @@ tasks:
       改成功的算一次操作（7.3），没有改动的成功也算；读的不算，没做成的不算。删除组之后要发给主管的 WhatsApp 提醒在应答发出之后用 followup.remind 发。
       每个接口的字段写在模块说明里，供前端（W-20）照用。
       明确不碰：规则、别的接口的行为、开关分配、前端与 nginx、数据库结构与迁移、模型、配置项、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-083
       - CHAT-TASK-085
@@ -2717,7 +2717,7 @@ tasks:
       照 0008 的做法半途失败可续跑：加列之前先查 information_schema，已在的跳过；失败时报出哪一步、异常类型与错误号，不带别的。降级只删这一列。
       新列可空，升级途中旧容器照旧读这张表，不受影响；现有代码不写它。
       明确不碰：迁移 0001 至 0008、别的列与约束、写入与读取这一列的代码（CHAT-TASK-088）、启动时对实例的核对、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-074
     acceptance_criteria:
@@ -2750,7 +2750,7 @@ tasks:
       做完记一行日志：各样删了几行、哪样没删完、哪样出错；只有数目、编号与错误类型，没有顾客标识。
       绝不删：chat_messages 等对话记录、config_change、账号、组、类别、设置、模板。
       明确不碰：推过 CRM 的对话行先不删这一处例外（D-22，由 CHAT-TASK-101 加，这时还没有那一列）、共存号的同步文件清理、手工执行的 Demo 清理、现有各计时、数据库结构与迁移、模型、配置项、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-050
       - CHAT-TASK-065
@@ -2785,7 +2785,7 @@ tasks:
       清理的报告多一行：结束了几轮、删了几条记录与提醒（按真正删掉的行数，含刚写的）、把几位在线的同事改成离开；出错照现有写法记成一条问题，只写错误类型与错误号，别的步骤照做，退出码不为零。重复执行没有副作用。
       cleanup.py 的模块说明随之改：现在说的是只清 CRM 与 ERP。
       明确不碰：CRM 与 ERP 的四步、每日清理（CHAT-TASK-088）、顾客记录（Redis）、接口、数据库结构与迁移、模型、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-049
       - CHAT-TASK-057
@@ -2859,7 +2859,7 @@ tasks:
       页面测试加在 frontend/tests/workbench.spec.ts。假后端 fixtures.ts 现在对每个接口都要导演台口令，要加上：/api/workbench/ 下的接口不看导演台口令，收到了反而算失败；登录的 Content-Type 不是 application/json 就回 415 unsupported_media_type；能拖住应答，能断网，能回不是 JSON 的正文。现有各测试的行为与严格程度不变。测试可以用 node 的 fs 读仓库里的 docs/design/workbench/。
       明确不碰：后端、nginx、开发服务器配置、依赖与锁文件、index.html、index.css、网站图标、现有各页面的内容与样式、api.ts、docs/、改密码与退出、对话列表等后一半的内容、浏览器验收的脚本与契约、生产实例的前端（W-17 的生产部分）。
       预计改动约 1500 行，到了上限仍不再拆：其中标记与电路线的 SVG、两套颜色、全部文案是照搬视觉稿；把外观单独拆出去，那一条就没有页面可以测。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-045
     acceptance_criteria:
@@ -2901,7 +2901,7 @@ tasks:
       每个提交按钮在请求途中禁用，按回车与连点都只发一次。输入框都有看得见的 label，密码框是 password 类型，autocomplete 为 current-password 与两个 new-password；出错的话放在 role 为 alert 的元素里。切换语言或主题时已显示的提示跟着换，不清掉填好的内容。375 像素宽的手机上不横向滚动。
       页面测试加在 frontend/tests/workbench.spec.ts。假后端 fixtures.ts 再加上：工作台除登录外改数据的请求，防跨站头不等于测试给的值就回 403 csrf_failed；改密码的 Content-Type 不是 application/json 就回 415 unsupported_media_type；能回没有正文的 204。现有各测试的行为与严格程度不变；092 的测试里空壳没有这两个按钮的断言（如果有）照本任务改。
       明确不碰：后端、nginx、开发服务器配置、依赖与锁文件、i18n/workbench.ts 的文案、登录页的行为、现有各页面的内容与样式、api.ts、docs/、对话列表等后一半的内容、浏览器验收的脚本与契约、生产实例的前端（W-17 的生产部分）。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-092
     acceptance_criteria:
@@ -2942,7 +2942,7 @@ tasks:
       回填只管已有的对话行。早先推过 CRM 而没有对话行的顾客，由 CHAT-TASK-098 在下次推送时建行；本任务之后、098 上线之前新建的行标着假，下次推送时会标成真；这两种里一直不再来的，由将来删消息的任务照设计第 15 节第 7 条处理，本任务不为他们建行，也不重复回填。
       升级途中旧容器照旧读写这些表，不受影响：新列都有默认值或可空，旧代码写账号时 password_hash 总有值。现有代码不写这些新列与新取值。
       明确不碰：迁移 0001 至 0009、tenant.default_handover 与 channel.handover 的取值（那是 L-T9）、读写这些列的代码（后面几条任务）、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-087
     acceptance_criteria:
@@ -2981,7 +2981,7 @@ tasks:
       关联期间的拒绝，都在已有的函数里加：service.py 的 set_channel_handover 与 set_tenant_default_handover，渠道已关联而改完之后的实际接手方式不是 workbench 的拒绝，说明先关掉关联；改完仍是 workbench 的不拒绝；switch.py 的 enable，渠道已关联的拒绝，新的种类 crm_linked，命令的提示表（backend/app/tenancy/cli.py）加上它，test_workbench_switch.py 里列全种类的断言随之改；accounts.py 的「最后一位主管」那条判断，现在只看租户有没有渠道开着分配，改成开着分配或有渠道关联，停用与降级两处都生效；种类仍是 last_supervisor，cli.py 里它的提示现在只说关掉分配，改成两种都说：开着分配的先关掉分配，关联着 CRM 的先关掉关联。
       test_tenancy_service.py 里核对谁能引用租户服务的守卫测试加上新模块。
       明确不碰：可见范围（CHAT-TASK-095）、推送（CHAT-TASK-098）、新的命令（CHAT-TASK-102）、bulk.py 关掉分配的做法、数据库结构与迁移、模型、配置项、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-071
       - CHAT-TASK-093
@@ -3022,7 +3022,7 @@ tasks:
       关联的渠道不开分配（CHAT-TASK-094 保证），所以认领、交还、回复走的都是没开分配的那一半，规则不另写；后台循环、手机回音、管理指令、导演台、CRM 的旧接口不按人收窄，不碰。
       views.py 与 operations.py 说明里「关联 CRM 只在这里收窄」「工作台渠道不推给 CRM」这类句子，凡因本任务变得不对的随之改；推送的句子留给 CHAT-TASK-099。
       明确不碰：负责人怎么写进来（CHAT-TASK-100）、变化接口的 held 与 gone（CHAT-TASK-097）、Viewer 与各接口的形状、推送、数据库结构与迁移、模型、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-083
       - CHAT-TASK-093
@@ -3063,7 +3063,7 @@ tasks:
       绑定账号（password_hash 为空）不能用密码，改三处：sessions.login 查到这样的账号，按用户名不存在处理，做一次假的摘要、记 unknown_user、不带账号编号；sessions.change_password 在会话仍有效时回一种新的结果，什么都不改，不计错误次数；accounts.reset_password 以一种新的种类拒绝，什么都不写。它没有临时密码，所以没有「必须改密码」。
       令牌原文、密钥、jti、sub 不进日志、报错与对象的 repr。
       明确不碰：接口与配置（CHAT-TASK-097）、开通绑定账号（CHAT-TASK-102）、会话的其余规则、数据库结构与迁移、模型、依赖、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-093
     acceptance_criteria:
@@ -3097,7 +3097,7 @@ tasks:
       GET /api/workbench/changes 加参数 held：页面手上关联渠道对话的编号，用半角逗号隔开，最多 200 个（按逗号隔开的项数算，重复的也算），每个是不超过 BIGINT 上限的正整数；不给等于空；写错、超过 200 个、给了两次，都是 422 invalid_request，照这个接口现有的写法。应答多一项 gone：held 里这个账号现在看不到的那些编号，去重、从小到大；看不到与不存在一样算。用 views.visible 的同一个条件、在读变化的同一个事务里判断，不看是不是关联的渠道，也不看有没有超过 200 段变化。只回页面自己给的编号。desk.changes 的 held 参数有默认值，不给时不多查一次，gone 是空的。
       workbench.py 与 workbench_desk.py 说明里列出的接口、字段与错误代号随之补上。
       明确不碰：前端（L-T7）、令牌的规则本身、可见范围的规则、nginx 与开发服务器（/api 已经整段转发，来源地址的转发已由 W-17 的 Demo 部分做好）、数据库结构与迁移、模型、部署配置、docker compose。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-078
       - CHAT-TASK-095
@@ -3137,7 +3137,7 @@ tasks:
       测试替身（backend/tests/conftest.py 的 FakeConversationStore）给这个新函数默认答「没有编号」，这样现有的单元测试除了 enqueue 多出的参数都不用改。
       事件原有的字段、签名、队列、重试与死信都不变；crm_events.py 与 resolve.py 说明里留给 L-T4 的那几句随之改。
       明确不碰：workbench_reply、phone_reply 与工作台操作的推送（CHAT-TASK-099）、负责人（CHAT-TASK-100）、messages_purged（CHAT-TASK-101）、CRM 的旧接口怎么选渠道、数据库结构与迁移、模型、配置项、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-093
     acceptance_criteria:
@@ -3176,7 +3176,7 @@ tasks:
       phone_reply：手机 App 的回音记成同事的回复时推一条，backend/app/channels/echo.py 里，写进聊天记录之后。message 里是回音的消息编号与正文，没有 crm_user_ref；发生时刻取回音自带的时刻，读不出就用现在。没有文字的、撤回的、改写的、#bot 指令、重复的、我们自己发出的，都不推，与记不记成回复一致。接手状态照旧由 handover.py 推。
       operations.py、actions.py、sending.py 说明里「不告诉 CRM」「工作台渠道不推给 CRM」的句子随之改。
       明确不碰：导演台、机器人与延时推送的事件、开着分配的渠道上的推送（关联的渠道不开分配）、到时自动结束的一轮（CRM 看 expires_at，现在就不推）、可见范围、负责人、CRM 的旧接口、数据库结构与迁移、模型、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-083
       - CHAT-TASK-095
@@ -3216,7 +3216,7 @@ tasks:
       合规的值：负责人是空，或 1 到 64 个可见的 ASCII 字符（0x21 到 0x7E，不含空格）；时刻是带时区的 ISO 字符串。核对写成一处，CHAT-TASK-103 也用它。
       事件的应答：backend/app/services/crm_events.py 投递成功（200）时，应答是 JSON 对象、owner_ref 与 owner_set_at 两个键都在才读；缺任一个键就什么都不改；owner_set_at 是 null 的（CRM 里从没定过负责人）也什么都不改、不记警告；别的值不合规的记一行警告、当作没有。顾客标识取这个事件自己的 visitor。写库失败只记一行日志，事件照样算投递成功、移出队列：后面的事件与通知会再带，不能让它堵住队列，也不能因此重发。写库不能堵住事件循环，照这个文件现有的做法放到线程里。
       明确不碰：通知接口与旧接口的回绝（CHAT-TASK-103）、可见范围、推送的内容、打开关联时清负责人（CHAT-TASK-094）、数据库结构与迁移、模型、配置项、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-098
     acceptance_criteria:

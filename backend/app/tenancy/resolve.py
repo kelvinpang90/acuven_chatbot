@@ -47,6 +47,13 @@ Whether the channel assigns (CHAT-TASK-062): the channel carries
 `assignment_enabled`, and app.workbench.answering reads it to choose the way an
 inbound message goes; it is as old as the cached channel.
 
+Whether the channel is linked to the CRM (CHAT-TASK-098, DESIGN_CRM_LINK
+section 6.4): the channel carries `crm_linked`, and app.services.crm_events
+pushes a linked channel's conversations as it does a CRM inbox channel's. It
+is as old as the cached channel too; the one command that links a channel sets
+its handover in the same transaction, and either says "push", so the moment of
+switching leaves no gap.
+
 A channel found by its id (CHAT-TASK-064): a sender with no message in hand
 knows the conversation's channel by its row's id. `channel_by_id` reads that
 row's phone_number_id alone and then asks `find_channel`, so the credentials
@@ -135,6 +142,10 @@ class ResolvedChannel:
     # way an inbound message goes, and an assignment checks the channel again
     # under its locks. False on a channel built without it.
     assignment_enabled: bool = False
+    # Whether the channel is linked to the CRM (CHAT-TASK-098, DESIGN_CRM_LINK
+    # 6.4): its conversations are pushed to the CRM. Up to `CACHE_SECONDS`
+    # old, as the rest. False on a channel built without it.
+    crm_linked: bool = False
 
 
 def _opened(data: bytes, table: str, column: str, owner: str) -> str:
@@ -171,6 +182,7 @@ def _channel_query() -> sa.Select:
             Channel.coexistence,
             Channel.admin_numbers,
             Channel.assignment_enabled,
+            Channel.crm_linked,
         )
         .join(Tenant, Channel.tenant_id == Tenant.id)
         .join(MetaApp, Channel.meta_app_id == MetaApp.id)
@@ -197,6 +209,7 @@ def _resolved(row) -> ResolvedChannel:
         coexistence=bool(row.coexistence),
         admin_numbers=tuple(str(number) for number in row.admin_numbers or ()),
         assignment_enabled=bool(row.assignment_enabled),
+        crm_linked=bool(row.crm_linked),
     )
 
 

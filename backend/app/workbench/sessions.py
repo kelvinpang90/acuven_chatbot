@@ -6,8 +6,16 @@ disabling accounts are CHAT-TASK-043's; the endpoints, the cookie, where the
 source address comes from and the limit of two digests at once are
 CHAT-TASK-045's. Every function here is plain and synchronous.
 
+An account bound to a CRM user has no password (DESIGN_CRM_LINK.md L-8, 6.2
+step 6, CHAT-TASK-096): logging in to it with one is as for a username that
+is not there, and changing its password is `NO_PASSWORD`; it logs in from the
+CRM only (app.workbench.crm_login).
+
 Locking out (section 4.1): a failure is a `bad_password`, an `unknown_user`
-or a `disabled`; a `locked` is none, and a `success` clears nothing. Over the
+or a `disabled`, and a CRM token's `crm_token_invalid`, `crm_token_reused` or
+`crm_user_unlinked`, whichever way the login came in; a `crm_token_expired`
+is none (a person clicked too slowly), nor is a `locked`, and a `success`
+clears nothing. Over the
 60 minutes up to and including now, 30 failures from one source, or 10 from
 one source for one tenant slug and username, lock that out: the attempt is
 recorded as `locked` and neither the account is looked up nor any password
@@ -75,7 +83,12 @@ BAD_PASSWORD = "bad_password"
 UNKNOWN_USER = "unknown_user"
 DISABLED = "disabled"
 LOCKED = "locked"
-FAILURES = (BAD_PASSWORD, UNKNOWN_USER, DISABLED)
+# A login with a CRM token (DESIGN_CRM_LINK.md sections 5 and 15, rule 1).
+CRM_TOKEN_INVALID = "crm_token_invalid"
+CRM_TOKEN_REUSED = "crm_token_reused"
+CRM_TOKEN_EXPIRED = "crm_token_expired"
+CRM_USER_UNLINKED = "crm_user_unlinked"
+FAILURES = (BAD_PASSWORD, UNKNOWN_USER, DISABLED, CRM_TOKEN_INVALID, CRM_TOKEN_REUSED, CRM_USER_UNLINKED)
 
 # What the caller of `login` learns: nothing more.
 LOGGED_IN = "success"
@@ -88,6 +101,7 @@ NO_SESSION = "no_session"
 WRONG_PASSWORD = "wrong_password"
 WRONG_PASSWORD_REVOKED = "wrong_password_revoked"
 NEW_PASSWORD_REFUSED = "new_password_refused"
+NO_PASSWORD = "no_password"
 
 # A tenant in this status cannot be logged in to, nor its sessions used.
 CLOSED = "closed"
@@ -194,7 +208,8 @@ class LoginResult:
 @dataclass(frozen=True)
 class PasswordChange:
     """What `change_password` did: one of `CHANGED`, `NO_SESSION`, `WRONG_PASSWORD`,
-    `WRONG_PASSWORD_REVOKED` or `NEW_PASSWORD_REFUSED`; for the last, auth's reason.
+    `WRONG_PASSWORD_REVOKED`, `NEW_PASSWORD_REFUSED` or `NO_PASSWORD`; for
+    `NEW_PASSWORD_REFUSED`, auth's reason.
     """
 
     outcome: str
@@ -263,7 +278,7 @@ def normalize_slug(raw: object) -> str | None:
 # -- moments and transactions ------------------------------------------------------
 
 
-def _moment(at: datetime) -> datetime:
+def moment(at: datetime) -> datetime:
     """`at` cut to the millisecond, as DATETIME(3) keeps it."""
     if not isinstance(at, datetime):
         raise TypeError("the moment must be a datetime")
@@ -277,7 +292,7 @@ def _error_code(error: Exception) -> int | None:
     return args[0] if args and isinstance(args[0], int) else None
 
 
-def _transaction(what: str, work: Callable[[Connection], object]):
+def transaction(what: str, work: Callable[[Connection], object]):
     """`work` in one transaction, run again on a deadlock; any database error as SessionsUnavailable."""
     for attempt in range(1 + DEADLOCK_RETRIES):
         try:
@@ -309,7 +324,7 @@ class _AccountView:
     disabled_at: datetime | None
 
 
-def _account_usable(account, now: datetime) -> bool:
+def account_usable(account, now: datetime) -> bool:
     """Not disabled, and not past its expiry (section 4.2: an expired account is a disabled one)."""
     if account.disabled_at is not None:
         return False
@@ -325,7 +340,7 @@ def _session_in_force(session, account, tenant_status: str, now: datetime) -> bo
     """
     if session.revoked_at is not None or not session.expires_at > now:
         return False
-    if not _account_usable(account, now):
+    if not account_usable(account, now):
         return False
     if auth.temp_password_expired(account.temp_password_expires_at, now):
         return False
@@ -339,18 +354,85 @@ def _failures(connection: Connection, statement, key: str, now: datetime) -> int
     return connection.execute(statement, {"key": key, "since": now - LOCKOUT_WINDOW, "now": now}).scalar_one()
 
 
+def source_locked(connection: Connection, key: str, now: datetime) -> bool:
+    """Whether the source key has `SOURCE_FAILURE_LIMIT` failures in the window up to `now`."""
+    return _failures(connection, _COUNT_BY_SOURCE, key, now) >= SOURCE_FAILURE_LIMIT
+
+
+def throttle_locked(connection: Connection, key: str, now: datetime) -> bool:
+    """Whether the throttle key has `THROTTLE_FAILURE_LIMIT` failures in the window up to `now`."""
+    return _failures(connection, _COUNT_BY_THROTTLE, key, now) >= THROTTLE_FAILURE_LIMIT
+
+
+def record_attempt(
+    connection: Connection,
+    *,
+    now: datetime,
+    throttle_key: str,
+    source_key: str,
+    outcome: str,
+    tenant_id: int | None = None,
+    account_id: int | None = None,
+) -> None:
+    """The one row of workbench_login_attempt a login writes."""
+    connection.execute(
+        _RECORD,
+        {
+            "occurred_at": now,
+            "throttle_key": throttle_key,
+            "source_key": source_key,
+            "tenant_id": tenant_id,
+            "account_id": account_id,
+            "outcome": outcome,
+        },
+    )
+
+
+def open_session(connection: Connection, tenant_id: int, account, now: datetime) -> LoginResult:
+    """A new session for the account, whose row the caller has locked: 12 hours from `now`, never longer.
+
+    `account` has the account's id, username, role and temp_password_expires_at.
+    """
+    issued = auth.new_session()
+    expires_at = now + SESSION_LIFETIME
+    made = connection.execute(
+        _NEW_SESSION,
+        {
+            "tenant_id": tenant_id,
+            "account_id": account.id,
+            "token_hash": issued.token_hash,
+            "created_at": now,
+            "expires_at": expires_at,
+        },
+    )
+    return LoginResult(
+        LOGGED_IN,
+        token=issued.token,
+        session=CurrentSession(
+            session_id=made.lastrowid,
+            account_id=account.id,
+            tenant_id=tenant_id,
+            username=account.username,
+            role=account.role,
+            temporary_password=account.temp_password_expires_at is not None,
+            expires_at=expires_at,
+        ),
+    )
+
+
 def login(*, slug: object, username: object, password: object, source: object, now: datetime) -> LoginResult:
     """Log in to `slug`'s workbench as `username` with `password`, from `source` as given.
 
     In order: locked out, the attempt is recorded and nothing more is done.
-    A slug or username that is no valid one, a tenant unknown or closed, or an
-    account unknown cost one dummy digest and are an `unknown_user`. A found
+    A slug or username that is no valid one, a tenant unknown or closed, an
+    account unknown, or one bound to a CRM user and so without a password,
+    cost one dummy digest and are an `unknown_user` naming no account. A found
     account's row stays locked until the transaction commits; a wrong
     password, or a temporary one run out, is a `bad_password`; then a
     disabled or expired account is a `disabled`. Otherwise a session is made
     and the login is a `success`. One row is recorded, whatever happened.
     """
-    now = _moment(now)
+    now = moment(now)
     normalized_source = normalize_source(source)
     keys = {
         "source_key": source_key(normalized_source),
@@ -359,15 +441,9 @@ def login(*, slug: object, username: object, password: object, source: object, n
 
     def work(connection: Connection) -> LoginResult:
         def record(outcome: str, tenant_id: int | None = None, account_id: int | None = None) -> None:
-            connection.execute(
-                _RECORD,
-                {**keys, "occurred_at": now, "tenant_id": tenant_id, "account_id": account_id, "outcome": outcome},
-            )
+            record_attempt(connection, now=now, outcome=outcome, tenant_id=tenant_id, account_id=account_id, **keys)
 
-        if (
-            _failures(connection, _COUNT_BY_SOURCE, keys["source_key"], now) >= SOURCE_FAILURE_LIMIT
-            or _failures(connection, _COUNT_BY_THROTTLE, keys["throttle_key"], now) >= THROTTLE_FAILURE_LIMIT
-        ):
+        if source_locked(connection, keys["source_key"], now) or throttle_locked(connection, keys["throttle_key"], now):
             record(LOCKED)
             return LoginResult(LOCKED_OUT)
 
@@ -389,45 +465,23 @@ def login(*, slug: object, username: object, password: object, source: object, n
             return LoginResult(FAILED)
 
         account = connection.execute(_LOCK_ACCOUNT, {"tenant_id": tenant.id, "username": name}).first()
-        if account is None:
+        if account is None or account.password_hash is None:
+            # Bound to a CRM user: no password to check, as for no account at all (L-8).
             auth.dummy_verify(password)
             record(UNKNOWN_USER, tenant.id)
             return LoginResult(FAILED)
         if not auth.password_accepted(password, account.password_hash, account.temp_password_expires_at, now):
             record(BAD_PASSWORD, tenant.id, account.id)
             return LoginResult(FAILED)
-        if not _account_usable(account, now):
+        if not account_usable(account, now):
             record(DISABLED, tenant.id, account.id)
             return LoginResult(FAILED)
 
-        issued = auth.new_session()
-        expires_at = now + SESSION_LIFETIME
-        made = connection.execute(
-            _NEW_SESSION,
-            {
-                "tenant_id": tenant.id,
-                "account_id": account.id,
-                "token_hash": issued.token_hash,
-                "created_at": now,
-                "expires_at": expires_at,
-            },
-        )
+        result = open_session(connection, tenant.id, account, now)
         record(SUCCESS, tenant.id, account.id)
-        return LoginResult(
-            LOGGED_IN,
-            token=issued.token,
-            session=CurrentSession(
-                session_id=made.lastrowid,
-                account_id=account.id,
-                tenant_id=tenant.id,
-                username=account.username,
-                role=account.role,
-                temporary_password=account.temp_password_expires_at is not None,
-                expires_at=expires_at,
-            ),
-        )
+        return result
 
-    return _transaction("log in", work)
+    return transaction("log in", work)
 
 
 # -- sessions ----------------------------------------------------------------------
@@ -440,7 +494,7 @@ def current_session(token: object, now: datetime) -> CurrentSession | None:
     out; for an account disabled or expired, or whose temporary password has
     run out; for a closed tenant. Never raises for the token.
     """
-    now = _moment(now)
+    now = moment(now)
     token_hash = _token_hash(token)
     if token_hash is None:
         return None
@@ -462,7 +516,7 @@ def current_session(token: object, now: datetime) -> CurrentSession | None:
             expires_at=row.expires_at,
         )
 
-    return _transaction("read the session", work)
+    return transaction("read the session", work)
 
 
 def logout(token: object, now: datetime) -> bool:
@@ -471,7 +525,7 @@ def logout(token: object, now: datetime) -> bool:
     A session already revoked keeps the moment it was revoked at. A token that
     is not a non-empty string revokes nothing.
     """
-    now = _moment(now)
+    now = moment(now)
     token_hash = _token_hash(token)
     if token_hash is None:
         return False
@@ -479,7 +533,7 @@ def logout(token: object, now: datetime) -> bool:
     def work(connection: Connection) -> bool:
         return connection.execute(_REVOKE, {"now": now, "token_hash": token_hash}).rowcount > 0
 
-    return _transaction("log out", work)
+    return transaction("log out", work)
 
 
 def revoke_account_sessions(
@@ -490,7 +544,7 @@ def revoke_account_sessions(
     On the caller's Connection, in the caller's transaction: neither commits
     nor rolls back. A session already revoked keeps the moment it was revoked at.
     """
-    now = _moment(now)
+    now = moment(now)
     if keep_session_id is None:
         result = connection.execute(_REVOKE_ACCOUNT, {"now": now, "account_id": account_id})
     else:
@@ -507,14 +561,16 @@ def change_password(token: object, current_password: object, new_password: objec
     """Change the password of the account whose session `token` is, giving its current one.
 
     The account's row is locked first, and then the session is checked to be
-    still in force; one that is not is `NO_SESSION`. A wrong current password
+    still in force; one that is not is `NO_SESSION`. An account bound to a
+    CRM user, which has no password, is `NO_PASSWORD`, nothing changed and
+    nothing counted against the session. A wrong current password
     counts against the session, and the fifth revokes it. A right one, then
     a new password auth refuses, is `NEW_PASSWORD_REFUSED` with the reason.
     Otherwise the new digest is written, the password is no longer a
     temporary one, the session's count of wrong passwords is cleared, and
     every other session of the account is revoked; this one is kept.
     """
-    now = _moment(now)
+    now = moment(now)
     token_hash = _token_hash(token)
     if token_hash is None:
         return PasswordChange(NO_SESSION)
@@ -528,6 +584,9 @@ def change_password(token: object, current_password: object, new_password: objec
         tenant_status = connection.execute(_TENANT_STATUS_LOCKED, {"id": session.tenant_id}).scalar_one()
         if not _session_in_force(session, account, tenant_status, now):
             return PasswordChange(NO_SESSION)
+        if account.password_hash is None:
+            # Bound to a CRM user: there is no password to change, and asking is no wrong one (6.2 step 6).
+            return PasswordChange(NO_PASSWORD)
 
         if not auth.verify_password(current_password, account.password_hash):
             count = session.bad_password_count + 1
@@ -548,4 +607,4 @@ def change_password(token: object, current_password: object, new_password: objec
         revoke_account_sessions(connection, account.id, now, keep_session_id=session.id)
         return PasswordChange(CHANGED)
 
-    return _transaction("change the password", work)
+    return transaction("change the password", work)

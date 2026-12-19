@@ -33,9 +33,15 @@ too, or media. Not an edit, which is an old message, nor `#bot`, and nothing
 for an echo raised to be sent again.
 
 Whatever fails is raised, so the webhook answers 500 and Meta sends it again;
-the id's mark is taken back first so that the retry is not skipped. Nothing
-the CRM is told here but what `handover` tells it: the colleague's words are
-the CRM link's `phone_reply` (L-T4), not this task's.
+the id's mark is taken back first so that the retry is not skipped. The
+takeover is told to the CRM by `handover`, as before. The colleague's words,
+once they are in the customer's history and the audit log, are the CRM's
+`phone_reply` (DESIGN_CRM_LINK.md 6.4 and section 14, CHAT-TASK-099), queued
+here with `crm_events.enqueue`, which decides whether the channel is the
+CRM's: the echo's id and its text, at the echo's own moment, now when it has
+none that reads. Exactly the echoes written down as a reply are pushed: not a
+blank one or media, an edit, a revoke, `#bot`, a repeat or one we sent. A push
+that fails changes nothing of the echo.
 
 No line logged here carries a customer's number, an echo id (which encodes a
 number) or what anybody wrote.
@@ -43,10 +49,11 @@ number) or what anybody wrote.
 from __future__ import annotations
 
 import logging
+import math
 from datetime import datetime
 
 from app.conversations import store as conversation_store
-from app.services import audit, handover
+from app.services import audit, crm_events, handover
 from app.services.user_store import identity, user_store
 from app.session_store import session_store
 from app.tenancy import db as tenancy_db
@@ -63,6 +70,8 @@ REVOKE = "revoke"
 EDIT = "edit"
 # assignment_event.reason of a round `#bot` ended.
 BOT_COMMAND = "bot_command"
+# The CRM's event for a colleague's reply from the phone (DESIGN_CRM_LINK.md 6.4).
+PHONE_REPLY = "phone_reply"
 
 
 class EchoNotHandled(RuntimeError):
@@ -153,6 +162,7 @@ def _carry_out(echo: dict, message_id: str, to: str, channel: resolve.ResolvedCh
         audit.record_message("assistant", text, audit.HUMAN)
     finally:
         audit.close()
+    _tell_crm(echo, message_id, text, profile, channel)
     _last_message(channel, profile.key_id, now)
     logger.info("A colleague replied to a conversation on %r from the phone", channel.phone_number_id)
 
@@ -160,6 +170,34 @@ def _carry_out(echo: dict, message_id: str, to: str, channel: resolve.ResolvedCh
 def _now() -> datetime:
     """The moment, as the conversation table keeps one: the container's local time, no timezone."""
     return datetime.now()
+
+
+def _tell_crm(echo: dict, message_id: str, text: str, profile, channel: resolve.ResolvedChannel) -> None:
+    """The colleague's reply as the CRM's `phone_reply`, at the echo's own moment. Never raises."""
+    try:
+        crm_events.enqueue(
+            PHONE_REPLY,
+            crm_events.visitor_for(profile),
+            occurred_at=_echo_moment(echo),
+            key_id=profile.key_id,
+            message={"wa_message_id": message_id, "body": text},
+        )
+    except Exception as error:  # the reply is written down; the CRM's copy is not worth more
+        logger.warning(
+            "The CRM was not told of a colleague's reply on %r (%s)", channel.phone_number_id, type(error).__name__
+        )
+
+
+def _echo_moment(echo: dict) -> float | None:
+    """When the echo says it was sent, in Unix seconds; None, which is now, when that does not read."""
+    stamp = echo.get("timestamp")
+    if isinstance(stamp, bool) or not isinstance(stamp, (str, int, float)):
+        return None
+    try:
+        seconds = float(stamp)
+    except ValueError:
+        return None
+    return seconds if math.isfinite(seconds) and seconds > 0 else None
 
 
 def _assigned_reply(channel: resolve.ResolvedChannel, customer_ref: str, now: datetime) -> bool:

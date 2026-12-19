@@ -570,6 +570,37 @@ def test_the_supervisor_given_to_the_work_is_read_under_the_locks(world):
     assert seen["accounts"] == sorted([world.jia, world.ding])
 
 
+def test_what_comes_first_is_given_to_the_work_and_its_refusal_rolls_it_back(world):
+    before = _everything(world.url)
+
+    def first(connection):
+        connection.execute(sa.text("UPDATE agent_group SET deleted_at = :at WHERE id = :id"), {"at": NOW_MS, "id": world.sales})
+        return "first"
+
+    def refusing(connection):
+        first(connection)
+        return manage.Refused("default_group")
+
+    seen = {}
+
+    def work(connection, supervisor):
+        seen["first"] = supervisor.first
+        return manage.Refused("name_taken")
+
+    assert manage.change("test", _viewer(world, world.ding), now=NOW_MS, work=work, first=first) == manage.Refused(
+        "name_taken"
+    )
+    assert seen == {"first": "first"}
+    assert manage.change("test", _viewer(world, world.ding), now=NOW_MS, work=work, first=refusing) == manage.Refused(
+        "default_group"
+    )
+    # Run first, the operator judged after it: a colleague is refused, all of it rolled back.
+    assert manage.change("test", _viewer(world, world.jia), now=NOW_MS, work=work, first=first) == manage.Refused(
+        manage.SUPERVISOR_ONLY
+    )
+    assert _everything(world.url) == before
+
+
 def test_a_database_error_is_manage_unavailable_without_mysqls_words(world):
     error = sa.exc.OperationalError("SELECT", None, pymysql.err.OperationalError(2013, "Lost connection at '60123'"))
 

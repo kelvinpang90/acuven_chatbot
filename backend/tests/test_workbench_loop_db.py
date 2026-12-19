@@ -11,8 +11,10 @@ group with a number for the reminders. Everyone starts away.
 
 A round is services/handover.py's own (`run_expiry_forever`, stopped at its
 first sleep), at a moment the test sets on its clock: the lapsed takeovers,
-then the workbench's part. Telling the customer and Meta are stand-ins that
-write down what they were given. Numbers are plainly examples.
+the workbench's part, then the daily cleanup (CHAT-TASK-088) -- a stand-in
+that writes down its moment, but in the test that asks for `real_cleanup`.
+Telling the customer and Meta are stand-ins that write down what they were
+given. Numbers are plainly examples.
 
 The integration tests run in CI's integration job (see conftest's `mysql_url`).
 """
@@ -35,6 +37,7 @@ from tests.test_migrations import (
     conversation_row,
     group_row,
     insert,
+    login_attempt_row,
     member_row,
     meta_app_row,
     raw,
@@ -243,8 +246,26 @@ def clock(monkeypatch) -> Clock:
     return clock
 
 
+@pytest.fixture
+def real_cleanup():
+    """Asked for by a test whose rounds run the real daily cleanup; see `cleanups`."""
+
+
+@pytest.fixture(autouse=True)
+def cleanups(request, monkeypatch) -> list[datetime]:
+    """The moment each round's daily cleanup was given, run as a stand-in, so it reads nothing.
+
+    Not in a test that asks for `real_cleanup`: there the real one runs, and
+    this list stays empty.
+    """
+    given: list[datetime] = []
+    if "real_cleanup" not in request.fixturenames:
+        monkeypatch.setattr(handover.retention, "run_daily", lambda *, now: given.append(now))
+    return given
+
+
 def _round(clock: Clock, at: datetime) -> None:
-    """One whole round of the background loop at `at`: the lapsed takeovers, then the workbench's part."""
+    """One whole round of the background loop at `at`: the lapsed takeovers, the workbench's part, the cleanup."""
     clock.at = at
     with pytest.raises(_Stop):
         handover.run_expiry_forever(sleep=_stop)
@@ -578,6 +599,58 @@ def test_rounds_left_by_switching_assignment_off_go_back_to_the_ai_after_24_hour
         assert _kinds(world, conversation)[-1] == ("unassigned", "switch_off")
     assert meta.told == [] and meta.sent == []
     _all_meet_5_8(world)
+
+
+# -- the daily cleanup, the round's third part (CHAT-TASK-088) -----------------------------------------------------
+
+DAWN = datetime(2026, 12, 18, 4, 0, 0)
+
+
+def _logins(world: World) -> list[int]:
+    return [row["id"] for row in _rows(world.url, "SELECT id FROM workbench_login_attempt ORDER BY id")]
+
+
+def _done_on(world: World):
+    [row] = _rows(world.url, "SELECT daily_cleanup_on FROM chatbot_instance")
+    return row["daily_cleanup_on"]
+
+
+def test_the_daily_cleanup_comes_after_the_workbench_part_with_the_rounds_moment(world, meta, clock, monkeypatch):
+    _online(world, world.jia)
+    conversation, _ = _conversation(world, **_customer_round(T0 - 2 * MINUTE, grouping_due_at=T0))
+    seen = []
+
+    def run_daily(*, now):
+        seen.append((now, _row(world, conversation)["assignee_id"]))
+
+    monkeypatch.setattr(handover.retention, "run_daily", run_daily)
+    _round(clock, T0)
+
+    # Given the round's moment, once the workbench's part had set the group and chosen 甲.
+    assert seen == [(T0, world.jia)]
+
+
+def test_the_round_cleans_once_a_day_from_four(world, meta, clock, cleanups, real_cleanup):
+    old = _insert(world.url, "workbench_login_attempt", login_attempt_row(occurred_at=DAWN - timedelta(days=91)))
+
+    _round(clock, DAWN - MINUTE)
+    assert _logins(world) == [old] and _done_on(world) is None
+
+    _round(clock, DAWN)
+    assert _logins(world) == [] and _done_on(world) == DAWN.date()
+
+    # Later the same day: not again.
+    again = _insert(world.url, "workbench_login_attempt", login_attempt_row(occurred_at=DAWN - timedelta(days=91)))
+    _round(clock, DAWN + timedelta(hours=1))
+    assert _logins(world) == [again]
+
+    # The next day from four: again.
+    _round(clock, DAWN + DAY - MINUTE)
+    assert _logins(world) == [again]
+    _round(clock, DAWN + DAY)
+    assert _logins(world) == [] and _done_on(world) == (DAWN + DAY).date()
+    assert cleanups == []
+    assert meta.told == [] and meta.sent == []
 
 
 # -- two loops at once -------------------------------------------------------------------------------------------

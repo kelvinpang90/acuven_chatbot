@@ -21,6 +21,15 @@ In one synchronous call:
    refused, for the endpoint to say who has it now. One that cannot be read is
    None and a line in the log; what was done stays done.
 
+On a channel linked to the CRM (DESIGN_CRM_LINK.md L-10, 6.4, CHAT-TASK-099),
+as the channel's row was locked by the operation (`operations.Result.linked`),
+a done operation that changed the row's top half -- claiming, handing back --
+is pushed to the CRM as `handover_changed` (app.workbench.crm_copy) after the
+commit and before the answer, at the request's moment: it is only queued, and
+nothing is sent. Refused, or the top half as it was, nothing is pushed; on a
+channel not linked nothing is pushed and nothing is read for it. A push that
+fails is a line in the log and changes nothing of the answer.
+
 Nothing is sent before the answer. What is slow is carried in the result for
 `finish`, which the caller calls after answering: first the customer is told
 the line the operation gave (`telling.tell`; `operations.TELL_ASSIGNED` or
@@ -50,7 +59,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
 from app.tenancy import db as tenancy_db
-from app.workbench import followup, operations, telling, views
+from app.workbench import crm_copy, followup, operations, telling, views
 from app.workbench.notices_whatsapp import Claim
 
 logger = logging.getLogger(__name__)
@@ -221,6 +230,11 @@ def _act(
 
     if not result.done:
         return Action(conversation_id, refused=result.refused, summary=_summary(viewer, conversation_id, now, what))
+
+    if result.linked:
+        # Committed, and before the answer: it is only queued, nothing is sent.
+        channel_id = (result.after or {}).get("channel_id")
+        crm_copy.handover_changed(channel_id, result.before, result.after, at=now)
 
     queued = put_in_queue(result.before, result.after)
     claims = followup.notify(engine, tenant_id=viewer.tenant_id, now=now, queued_ids=(conversation_id,)) if queued else ()

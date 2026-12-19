@@ -79,6 +79,15 @@ the channel assigns); one going on is left. A reply sent renews it with
 conversation's row as locked, as `record` does. A round over on a channel that assigns is
 claimed, not this.
 
+On a channel linked to the CRM (DESIGN_CRM_LINK.md L-4, 6.3), `record` checks
+`operations.in_reach` on the rows as locked, before the key is looked up and
+before anything else: a colleague who is not the conversation's owner now is
+`CONVERSATION_NOT_FOUND`, as for another tenant's, nothing inserted and
+nothing said of who has it -- with a new key or one used before. A replier
+who is no account of the tenant's skips it, as before. `report` does not
+check it: a reply kept is sent and its outcome written whoever owns the
+conversation by then.
+
 The locks are CHAT-TASK-049's (`operations.lock`, taken by `operations.hold`,
 which claiming and handing back share), and a deadlock runs the whole
 transaction again (`operations.transaction`). A plain read first says
@@ -98,7 +107,10 @@ tells by it whether a supervisor's reply found the conversation given to
 someone else on the way. A claim by a reply tells the customer nothing
 (D-26). One that first ended a lapsed round someone else had frees their
 room: after the commit, `operations.fill_openings`. Both steps answer with
-the conversation's row before and after, for the caller to push the change.
+the conversation's row before and after, for the caller to push the change,
+and with whether the channel's row as locked says it is linked to the CRM, so
+that the caller pushes to the CRM (app.workbench.crm_copy, CHAT-TASK-099)
+without reading it again.
 
 Neither the message's text nor the customer's number is in an error, a log
 line or a result's repr; a database error is raised as `ReplyUnavailable`,
@@ -341,7 +353,8 @@ class Recorded:
     customer's number). `freed_account_id`: whose lapsed round the claim
     ended; `openings`: what filling the queue then did, None when it was not
     tried or failed. `send`: `Prepared.send` as `prepare` gave it, when this
-    reply is to be sent now; left out of the repr.
+    reply is to be sent now; left out of the repr. `linked`: to be sent now,
+    whether the channel's row as locked says it is linked to the CRM.
     """
 
     conversation_id: int
@@ -358,6 +371,7 @@ class Recorded:
     freed_account_id: int | None = None
     openings: tuple | None = None
     send: Any = field(default=None, repr=False)
+    linked: bool = False
 
     @property
     def done(self) -> bool:
@@ -454,6 +468,9 @@ def record(
         if before is None:
             return Recorded(conversation_id, refused=CONVERSATION_NOT_FOUND)
         actor = held.accounts.get(account_id)
+        # Before the key: one the replier does not see now is not there, whatever key it is tried with.
+        if actor is not None and not operations.in_reach(held.linked, actor, before):
+            return Recorded(conversation_id, refused=CONVERSATION_NOT_FOUND)
         if actor is None:
             # Not the tenant's account: nothing inserted (its foreign key would fail), the key looked up all the
             # same, since another colleague's key is refused before anything else.
@@ -600,6 +617,7 @@ def record(
             after=after,
             freed_account_id=operations.freed(before, after),
             send=send,
+            linked=held.linked,
         )
 
     result = _run(engine, "record the reply", work)
@@ -622,7 +640,8 @@ class Reported:
     ignored. `message_id`: the `chat_messages` row written when it was sent.
     `renewed`: whether its round was still going on and was renewed (sent
     only). `before` and `after`: the conversation's row as locked and as
-    committed, left out of the repr.
+    committed, left out of the repr. `linked`: whether the channel's row as
+    locked says it is linked to the CRM; False when refused.
     """
 
     outbound_id: int
@@ -635,6 +654,7 @@ class Reported:
     renewed: bool = False
     before: dict[str, Any] | None = field(default=None, repr=False)
     after: dict[str, Any] | None = field(default=None, repr=False)
+    linked: bool = False
 
     @property
     def done(self) -> bool:
@@ -684,7 +704,12 @@ def report(
         before = held.conversation
         reply = connection.execute(_LOCK_REPLY, {"id": outbound_id}).mappings().one()
         as_it_is = Reported(
-            outbound_id, conversation_id=conversation_id, status=reply["status"], before=before, after=before
+            outbound_id,
+            conversation_id=conversation_id,
+            status=reply["status"],
+            before=before,
+            after=before,
+            linked=held.linked,
         )
         if reply["created_at"] != created_at:
             logger.info(

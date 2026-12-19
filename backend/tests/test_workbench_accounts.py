@@ -208,6 +208,23 @@ def test_the_last_supervisor_is_the_only_enabled_one_not_acuven_staffs_while_a_c
     assert accounts._last_supervisor(account, others, assigning=assigning) is last
 
 
+@pytest.mark.parametrize(
+    "account, others, assigning, linked, last",
+    [
+        pytest.param(_someone(1), [_someone(1)], False, True, True, id="linked-alone"),
+        pytest.param(_someone(1), [_someone(1)], True, True, True, id="assigning-and-linked"),
+        pytest.param(_someone(1), [_someone(1), _someone(2)], False, True, False, id="linked-another-supervisor"),
+        pytest.param(_someone(1), [_someone(1), _someone(2, staff=True)], False, True, True, id="linked-staff-do-not-count"),
+        pytest.param(_someone(1, staff=True), [_someone(1, staff=True)], False, True, False, id="linked-staff-not-held"),
+        pytest.param(_someone(1), [_someone(1)], False, False, False, id="neither"),
+    ],
+)
+def test_a_channel_linked_to_the_crm_keeps_the_last_supervisor_as_one_that_assigns(
+    account, others, assigning, linked, last
+):
+    assert accounts._last_supervisor(account, others, assigning=assigning, linked=linked) is last
+
+
 def test_the_module_reads_no_clock():
     tree = ast.parse(Path(accounts.__file__).read_text(encoding="utf-8"))
     called = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
@@ -412,6 +429,8 @@ def test_a_new_account_is_away_with_a_temporary_password_and_recorded(database, 
         "created_at": NOW_MS,
         "password_updated_at": NOW_MS,
         "disabled_at": None,
+        # Migration 0010's: not bound to a CRM user.
+        "crm_user_ref": None,
     }
     assert auth.verify_password(PASSWORD, row["password_hash"])
     [record] = _records(database)
@@ -610,6 +629,33 @@ def test_a_temporary_password_the_username_refuses_is_refused(database, engine):
     )
 
     assert _everything(database) == before
+
+
+CRM_USER = "0b6a3f7e-2c1d-4e5f-8a9b-1c2d3e4f5a6b"
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("with_settings", [True, False], ids=["settings-there", "no-settings-yet"])
+def test_an_account_bound_to_a_crm_user_has_no_password_to_reset(database, engine, with_settings):
+    tenant = _tenant(database)
+    if with_settings:
+        _settings(database, tenant)
+    carl = _account(database, tenant, "carl", None, crm_user_ref=CRM_USER)
+    _session(database, tenant, carl)
+    before = _everything(database)
+
+    refused = _refused(engine, accounts.reset_password, accounts.CRM_BOUND, **_arguments(username="carl", password=NEW_PASSWORD))
+
+    # Nothing written: no digest, no record, no notice, no session revoked, not even the settings row.
+    assert _everything(database) == before
+    assert _account_of(database, carl)["password_hash"] is None
+    assert "CRM" in str(refused)
+    for secret in (NEW_PASSWORD, CRM_USER):
+        assert secret not in str(refused) and secret not in repr(refused)
+
+
+def test_a_bound_account_is_a_kind_of_refusal_of_its_own():
+    assert accounts.CRM_BOUND == "crm_bound" and accounts.CRM_BOUND in accounts.KINDS
 
 
 # -- disabling and enabling ----------------------------------------------------------
