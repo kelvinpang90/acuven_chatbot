@@ -32,7 +32,7 @@ AUDIT_TABLES = ("chat_messages", "tool_calls", "model_usage")
 OWNER_COLUMNS = ("tenant_id", "channel_id", "customer_ref")
 # What migration 0007 adds to an audit table (`chat_messages`).
 SENDER_COLUMNS = ("agent_account_id",)
-HEAD = "0008"
+HEAD = "0009"
 TENANCY_TABLES = ("chatbot_instance", "tenant", "meta_app", "bot", "channel", "config_change")
 # Migration 0004's.
 CONVERSATION_TABLE = "customer_conversation"
@@ -546,8 +546,8 @@ def test_example_2_an_empty_database_gets_every_table(database, monkeypatch):
         *AUDIT_TABLES, *TENANCY_TABLES, CONVERSATION_TABLE, *WORKBENCH_TABLES, *ASSIGNMENT_TABLES,
         VERSION_TABLE,
     }
-    [(singleton, env, created_at)] = _rows(database, "chatbot_instance")
-    assert (singleton, env) == (1, "production")
+    [(singleton, env, created_at, daily_cleanup_on)] = _rows(database, "chatbot_instance")
+    assert (singleton, env, daily_cleanup_on) == (1, "production", None)
     # The migrating process's local time, to the millisecond, as the audit rows are.
     assert started <= created_at <= finished
     assert created_at.microsecond % 1000 == 0
