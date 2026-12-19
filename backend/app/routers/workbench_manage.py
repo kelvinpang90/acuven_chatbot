@@ -28,7 +28,8 @@ surrogate is written badly. The DELETEs read no body and want no media type.
 
 - `GET /settings`: `strategy`, `default_group` (`id`, `name`; null when there
   is none), `menu_wait_seconds`, `idle_away_seconds`,
-  `reply_timeout_seconds`, `max_auto_assigned`, `updated_at`.
+  `reply_timeout_seconds`, `max_auto_assigned`, `updated_at`; 404 not_found
+  when the tenant has no settings.
 - `PUT /settings` with all six of `strategy`, `default_group_id` (an id or
   null), `menu_wait_seconds`, `idle_away_seconds`, `reply_timeout_seconds`
   and `max_auto_assigned`: the settings as `GET` gives them, 200.
@@ -50,7 +51,7 @@ surrogate is written badly. The DELETEs read no body and want no media type.
 - `DELETE /categories/{id}`: 204, no body.
 
 Not done, `{"detail": <code>}` by `STATUSES`: the group or category in the
-path not there 404 not_found; the default group or the category's group not
+path not there, or any category not there, 404 not_found; the default group or the category's group not
 there 404 group_not_found; a member not there or not enabled 404
 member_not_found; the numbers out of their bounds, a name or a description
 written badly, a position out of its bounds or more than 200 members 422
@@ -131,8 +132,11 @@ def _not_found() -> Exception:
 
 
 def _refused(reason: str, *, in_path: str | None = None) -> Exception:
-    """Not done: the reason's status and detail; `in_path`, the reason that the one in the path is not there."""
-    if reason == in_path:
+    """Not done: the reason's status and detail; `in_path`, the reason that the one in the path is not there.
+
+    A category not there is always 404 not_found, the only category a change names being the one in its path.
+    """
+    if reason in (in_path, categories.CATEGORY_NOT_FOUND):
         return _not_found()
     detail = workbench.INVALID_REQUEST if reason in WRITTEN_BADLY else reason
     return workbench.refusal(STATUSES.get(reason, CONFLICT), detail)
