@@ -106,8 +106,8 @@ def _enable(phone_number_id=NUMBER_ID, *, actor=ACTOR, reason=REASON) -> list[st
     return [cli.CRM_LINK, "enable", "--actor", actor, "--reason", reason, "--phone-number-id", phone_number_id]
 
 
-def _disable(phone_number_id=NUMBER_ID, handover="crm_inbox") -> list[str]:
-    argv = [cli.CRM_LINK, "disable", "--actor", ACTOR, "--reason", REASON, "--phone-number-id", phone_number_id]
+def _disable(phone_number_id=NUMBER_ID, handover="crm_inbox", *, actor=ACTOR, reason=REASON) -> list[str]:
+    argv = [cli.CRM_LINK, "disable", "--actor", actor, "--reason", reason, "--phone-number-id", phone_number_id]
     return argv if handover is None else [*argv, "--handover", handover]
 
 
@@ -587,14 +587,27 @@ def test_every_refusal_of_enable_says_what_to_do_and_writes_nothing(world, run, 
     assert _snapshot(world.url) == before
 
 
+# Every kind unlink raises; INVALID_HANDOVER is kept out by the command's choices.
 @pytest.mark.integration
-def test_every_refusal_of_disable_says_what_to_do_and_writes_nothing(world, run):
+@pytest.mark.parametrize(
+    "kind, argv",
+    [
+        (crm_link.CHANNEL_NOT_FOUND, _disable("999")),
+        (crm_link.INVALID_CHANNEL, _disable("not-digits")),
+        (crm_link.INVALID_ACTOR, _disable(actor=" ")),
+        (crm_link.INVALID_REASON, _disable(reason=" ")),
+    ],
+)
+def test_every_refusal_of_disable_says_what_to_do_and_writes_nothing(world, run, kind, argv):
+    _supervisor(run)
+    _done(run(*_enable()))
     before = _snapshot(world.url)
 
-    _refused(run(*_disable("999")), cli.CRM_LINK_HINTS[crm_link.CHANNEL_NOT_FOUND])
-    _refused(run(*_disable("not-digits")), cli.CRM_LINK_HINTS[crm_link.INVALID_CHANNEL])
+    ran = run(*argv)
 
+    _refused(ran, cli.CRM_LINK_HINTS[kind])
     assert _snapshot(world.url) == before
+    assert _channel(world.url, world.channel)["crm_linked"] == 1
 
 
 @pytest.mark.integration
