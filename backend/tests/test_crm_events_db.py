@@ -270,6 +270,16 @@ def _on_file(channel, key: str):
         return profile
 
 
+def _crm_replies_not_moved():
+    """The CRM's replies sent as before the switch (CHAT-TASK-103).
+
+    `linked` makes this instance one with a channel linked to the CRM, which
+    refuses the CRM's replies; these tests are about the events of one sent on
+    the CRM inbox channel, as before the switch.
+    """
+    return patch.object(resolve, "read_crm_linked", return_value=False)
+
+
 def _crm_reply(phone=PHONE, bsuid=None):
     return crm_send.send(
         request_id=str(uuid.uuid4()), phone=phone, bsuid=bsuid, text="Hi, Mei from sales here.",
@@ -325,7 +335,8 @@ def test_every_event_of_a_conversation_names_its_row_and_the_receipt_reads_nothi
             patch.object(session_store, "check_and_increment_daily_count", return_value=False), \
             patch("app.routers.console.settings.console_token", CONSOLE_TOKEN), \
             patch.object(resolve, "read_demo_channel", return_value=world.inbox), \
-            patch.object(resolve, "read_inbox_channel", return_value=world.inbox):
+            patch.object(resolve, "read_inbox_channel", return_value=world.inbox), \
+            _crm_replies_not_moved():
         # The customer writes and the bot answers (the day's cap: no model asked).
         whatsapp_webhook._handle_incoming_message(_text("hi", 1), {"wa_id": PHONE}, world.inbox)
         _on_file(world.inbox, PHONE)
@@ -374,7 +385,7 @@ def test_a_visitor_with_only_a_bsuid_row_is_named_by_it_and_no_row_is_made(world
 def test_a_crm_reply_to_a_visitor_filed_by_their_bsuid_and_the_takeover_after_it_name_one_row(world, queue):
     _on_file(world.inbox, BSUID)
 
-    with _meta(), patch.object(resolve, "read_inbox_channel", return_value=world.inbox):
+    with _meta(), patch.object(resolve, "read_inbox_channel", return_value=world.inbox), _crm_replies_not_moved():
         assert _crm_reply(PHONE, BSUID)[0] == 200
 
     reply, = [event for event in queue() if event["type"] == "agent_reply"]

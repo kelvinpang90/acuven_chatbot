@@ -371,6 +371,45 @@ def test_clearing_the_cache_forgets_the_industry_demo_channel(clock):
     assert read.call_count == 2
 
 
+@pytest.mark.parametrize("answer", [True, False])
+def test_whether_a_channel_is_linked_is_read_again_after_five_seconds(clock, answer):
+    """CHAT-TASK-103: "not linked" is remembered as long as "linked" is."""
+    with patch.object(resolve, "read_crm_linked", Mock(return_value=answer)) as read:
+        assert resolve.crm_linked() is answer
+        clock.now += resolve.CACHE_SECONDS - 0.1
+        assert resolve.crm_linked() is answer
+        assert read.call_count == 1
+        clock.now += 0.1
+        resolve.crm_linked()
+        assert read.call_count == 2
+
+
+def test_whether_a_channel_is_linked_that_cannot_be_read_is_raised_and_not_remembered(clock):
+    failing = Mock(side_effect=resolve.ChannelUnavailable("cannot read"))
+    with patch.object(resolve, "read_crm_linked", failing):
+        for _ in range(2):
+            with pytest.raises(resolve.ChannelUnavailable):
+                resolve.crm_linked()
+    assert failing.call_count == 2
+
+    with patch.object(resolve, "read_crm_linked", Mock(return_value=True)):
+        assert resolve.crm_linked() is True
+
+
+def test_clearing_the_cache_forgets_whether_a_channel_is_linked(clock):
+    with patch.object(resolve, "read_crm_linked", Mock(return_value=True)) as read:
+        resolve.crm_linked()
+        resolve.clear_cache()
+        resolve.crm_linked()
+
+    assert read.call_count == 2
+
+
+def test_unit_tests_have_no_channel_linked_unless_they_say_so():
+    """conftest's stand-in: the old CRM requests work in every unit test, as before CHAT-TASK-103."""
+    assert resolve.crm_linked() is False
+
+
 # --- a database that cannot be read (the real read, in the unit job)
 
 
@@ -395,6 +434,22 @@ def test_a_database_that_cannot_be_reached_is_unavailable_and_its_url_is_not_sho
     assert url not in str(refused.value)
     assert "pw-not-real" not in str(refused.value)
     assert resolve._cache == {}
+
+
+@pytest.mark.database_check
+def test_whether_a_channel_is_linked_without_a_database_is_unavailable_and_not_remembered():
+    url = "mysql://app:pw-not-real@127.0.0.1:1/chatbot"
+    db.drop_runtime_engine()
+    try:
+        for mysql_url in ("", url):
+            with patch.object(settings, "mysql_url", mysql_url):
+                with pytest.raises(resolve.ChannelUnavailable) as refused:
+                    resolve.crm_linked()
+            db.drop_runtime_engine()
+            assert "pw-not-real" not in str(refused.value)
+            assert resolve._crm_linked_cache is None
+    finally:
+        db.drop_runtime_engine()
 
 
 # --- against the migrated database
@@ -725,3 +780,38 @@ def test_two_industry_demo_channels_are_refused_naming_both(seeded):
 
     _execute(seeded, "UPDATE channel SET status = 'disabled' WHERE phone_number_id = %s", (OTHER_PNID,))
     assert resolve.demo_channel().phone_number_id == PNID
+
+
+# --- whether any channel is linked to the CRM (CHAT-TASK-103)
+
+
+@pytest.mark.integration
+def test_the_seeded_instance_has_no_channel_linked(seeded):
+    assert resolve.crm_linked() is False
+
+
+@pytest.mark.integration
+def test_a_channel_linked_is_seen_once_the_cache_has_expired_and_unlinked_again_too(seeded, clock):
+    assert resolve.crm_linked() is False
+    _execute(seeded, "UPDATE channel SET handover = 'workbench', crm_linked = 1 WHERE phone_number_id = %s", (PNID,))
+
+    assert resolve.crm_linked() is False
+    clock.now += resolve.CACHE_SECONDS
+    assert resolve.crm_linked() is True
+
+    _execute(seeded, "UPDATE channel SET handover = NULL, crm_linked = 0 WHERE phone_number_id = %s", (PNID,))
+    assert resolve.crm_linked() is True
+    clock.now += resolve.CACHE_SECONDS
+    assert resolve.crm_linked() is False
+
+
+@pytest.mark.integration
+def test_a_disabled_linked_channel_of_a_suspended_tenant_still_counts(seeded):
+    _execute(
+        seeded,
+        "UPDATE channel SET handover = 'workbench', crm_linked = 1, status = 'disabled' WHERE phone_number_id = %s",
+        (PNID,),
+    )
+    _execute(seeded, "UPDATE tenant SET status = 'suspended' WHERE slug = %s", (seed_demo.SLUG,))
+
+    assert resolve.crm_linked() is True

@@ -182,6 +182,11 @@ def _verify_token_from_the_settings():
     return (settings.whatsapp_verify_token,)
 
 
+def _no_channel_linked_to_the_crm():
+    """`resolve.read_crm_linked` as if the demo seed's channel, not linked, were the only one."""
+    return False
+
+
 @pytest.fixture(autouse=True)
 def _channels_from_the_settings(request):
     """The demo number's channel from the settings in a unit test; the database's elsewhere.
@@ -191,7 +196,9 @@ def _channels_from_the_settings(request):
     (CHAT-TASK-012, CHAT-TASK-013), and a unit test has none; so does the CRM
     inbox channel the CRM's requests send on (CHAT-TASK-029), and so does the
     industry demo channel the web chat, the console, the automatic demo and the
-    demo data run in (CHAT-TASK-014, CHAT-TASK-015). The same markers as `_no_instance_database`
+    demo data run in (CHAT-TASK-014, CHAT-TASK-015); so does whether any channel
+    is linked to the CRM, which refuses the CRM's old requests (CHAT-TASK-103),
+    answered "none". The same markers as `_no_instance_database`
     keep the real reads. The caches -- the industry demo channel's included --
     are emptied on the way in and out for every test, or a channel read under
     one test's settings would be answered to the next for up to five seconds.
@@ -205,6 +212,7 @@ def _channels_from_the_settings(request):
         with patch.object(settings, "whatsapp_phone_number_id", number), \
                 patch.object(tenancy_resolve, "read_channel", _demo_channel_from_the_settings), \
                 patch.object(tenancy_resolve, "read_inbox_channel", _inbox_channel_from_the_settings), \
+                patch.object(tenancy_resolve, "read_crm_linked", _no_channel_linked_to_the_crm), \
                 patch.object(tenancy_resolve, "read_demo_channel", _demo_channel_of_the_industry_demo), \
                 patch.object(tenancy_resolve, "read_verify_tokens", _verify_token_from_the_settings):
             yield

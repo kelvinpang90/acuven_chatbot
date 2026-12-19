@@ -10,7 +10,7 @@ import hashlib
 import hmac
 import json
 import time
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
@@ -18,6 +18,7 @@ import pytest
 from app.config import CrmTemplate, settings
 from app.services import crm_events, handover
 from app.services.user_store import user_store
+from app.tenancy import resolve
 # The key's fake Redis, the event queue and the audit store, shared on purpose:
 # one key space for both routes is the point. `configured` is autouse there and
 # has to be named here to stay so.
@@ -368,3 +369,87 @@ def test_the_console_shows_who_sent_which_template(redis, queue):
     assert start.input == {"to": PHONE, "agent": "Mei Lin", "template": "crm_followup", "language": "en"}
     taken = next(event for event in events.since(0) if event.tool == "handover" and event.type == events.TOOL_START)
     assert taken.input["reason"] == "sent a template from the CRM by Mei Lin"
+
+
+# --- moved to the workbench (CHAT-TASK-103, DESIGN_CRM_LINK section 7) --------------
+
+MOVED = {"result": "rejected", "error_code": "moved_to_workbench"}
+
+
+def _linked(answer=True):
+    if isinstance(answer, Exception):
+        return patch.object(resolve, "read_crm_linked", MagicMock(side_effect=answer))
+    return patch.object(resolve, "read_crm_linked", MagicMock(return_value=answer))
+
+
+def test_with_a_linked_channel_a_template_is_422_and_nothing_is_sent_queued_or_taken_over(redis, queue, conversations):
+    with _linked(), _meta(ACCEPTED) as meta:
+        response = _post()
+
+    assert response.status_code == 422
+    assert response.json() == MOVED
+    meta.assert_not_called()
+    assert [call[0] for call in redis.calls] == ["set", "delete"]
+    assert KEY not in redis.values
+    assert queue() == []
+    assert conversations.rows == {}
+    assert user_store.get(PHONE) is None
+
+
+def test_with_a_linked_channel_the_whitelist_still_refuses_first_with_its_own_422(redis):
+    with _linked() as read, _meta(ACCEPTED) as meta:
+        response = _post(_request(name="not_listed"))
+
+    assert response.status_code == 422
+    assert response.json() != MOVED
+    assert response.json()["detail"][0]["loc"] == ["body", "template"]
+    assert redis.calls == []
+    read.assert_not_called()
+    meta.assert_not_called()
+
+
+def test_with_a_linked_channel_a_template_sent_before_is_still_a_duplicate(redis, queue):
+    _sent()
+    resolve.clear_cache()
+
+    with _linked(), _meta(ACCEPTED) as meta:
+        again = _post()
+
+    meta.assert_not_called()
+    assert (again.status_code, again.json()) == (200, {"result": "duplicate", "wa_message_id": "wamid.SENT1", "handover": None})
+
+
+def test_with_a_linked_channel_a_template_being_sent_is_still_409(redis):
+    redis.values[KEY] = json.dumps({"state": "sending"})
+    with _linked(), _meta(ACCEPTED) as meta:
+        response = _post()
+    meta.assert_not_called()
+    assert (response.status_code, response.json()) == (409, {"result": "in_progress"})
+    assert _stored(redis) == {"state": "sending"}
+
+
+def test_not_knowing_whether_a_channel_is_linked_a_template_is_503_and_frees_the_key(redis):
+    with _linked(resolve.ChannelUnavailable("cannot read")), _meta(ACCEPTED) as meta:
+        response = _post()
+    assert (response.status_code, response.json()) == (503, {"result": "unavailable"})
+    assert KEY not in redis.values
+    meta.assert_not_called()
+
+
+def _signed(url: str, body: bytes):
+    signature = "sha256=" + hmac.new(SECRET.encode(), f"{NOW}.".encode() + body, hashlib.sha256).hexdigest()
+    return client.post(url, content=body, headers={
+        "Content-Type": "application/json", "X-Acuven-Timestamp": str(NOW), "X-Acuven-Signature": signature,
+    })
+
+
+def test_the_template_listing_is_the_same_with_a_linked_channel():
+    unlinked = _signed("/internal/crm/templates", b"{}")
+    resolve.clear_cache()
+    with _linked() as read:
+        linked = _signed("/internal/crm/templates", b"{}")
+
+    assert (unlinked.status_code, linked.status_code) == (200, 200)
+    assert linked.json() == unlinked.json()
+    assert [entry["name"] for entry in linked.json()["templates"]] == ["crm_followup", "crm_followup"]
+    read.assert_not_called()

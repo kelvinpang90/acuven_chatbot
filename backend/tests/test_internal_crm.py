@@ -19,6 +19,8 @@ from fastapi.testclient import TestClient
 from app.config import settings
 from app.main import app
 from app.routers import internal_crm
+from app.services import crm_send
+from app.tenancy import resolve
 
 client = TestClient(app)
 
@@ -269,3 +271,41 @@ def test_the_inside_gets_the_normalised_request(inside):
         "agent_id": "user-7",
         "agent_name": "Mei",
     }
+
+
+# --- with a channel linked to the CRM (CHAT-TASK-103) ------------------------------
+
+
+# Taken at import, before `inside` stubs it.
+_REAL_SEND = crm_send.send
+
+
+@pytest.fixture
+def linked():
+    """The real inside, on an instance with a channel linked to the CRM."""
+    with patch.object(crm_send, "send", _REAL_SEND), \
+            patch.object(resolve, "read_crm_linked", MagicMock(return_value=True)) as read:
+        yield read
+
+
+def test_with_a_linked_channel_the_door_still_turns_away_first(linked):
+    """Unconfigured, unsigned and malformed are answered as ever, before anybody asks whether a channel is linked."""
+    with patch.object(settings, "crm_send_secret", ""):
+        assert _post(_body()).status_code == 503
+    assert _post(_body(), secret="wrong").status_code == 401
+    malformed = _post(_body(_request(request_id="not-a-uuid")))
+    assert malformed.status_code == 422
+    assert "detail" in malformed.json()
+    linked.assert_not_called()
+
+
+def test_with_a_linked_channel_a_valid_request_is_the_insides_422(linked):
+    with patch.object(crm_send, "_client_factory", lambda url: MagicMock(set=MagicMock(return_value=True))), \
+            patch.object(settings, "redis_url", "redis://stand-in:6379/16"):
+        crm_send.reset()
+        response = _post(_body())
+    crm_send.reset()
+
+    assert response.status_code == 422
+    assert response.json() == {"result": "rejected", "error_code": "moved_to_workbench"}
+    linked.assert_called_once()
