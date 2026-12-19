@@ -18,13 +18,17 @@ of it again on a deadlock), committed. The locks, in CHAT-TASK-049's order:
    whether it is there, as `operations.lock` does, so a tenant without one
    has no gap locked.
 2. The tenant's row, shared.
-3. The tenant's channels that assign, shared, smallest id first: picked by a
-   plain read and the switch judged again on the row as locked.
-4. On each, the conversations whose `state` is not `ai`, exclusive, in one
-   locking read through the channel's index, as bulk.py's `_LOCK_ON_CHANNEL`
-   says why: on a small table the optimiser would scan the primary key,
-   locking every row, and deadlock with the other operations. Handled by id,
-   smallest first.
+3. The tenant's channels that assign, all of them shared, smallest id first,
+   before any conversation: picked by a plain read and the switch judged
+   again on the row as locked.
+4. On those channels, the conversations whose `state` is not `ai`,
+   exclusive, smallest id first across the channels. Their ids come from a
+   plain read through the channel's index, as bulk.py's `_LOCK_ON_CHANNEL`
+   goes; each is then locked by its primary key, one row and nothing else,
+   and judged again as locked. A locking read by channel would lock in the
+   index's order, not the ids', and on a small table the optimiser would scan
+   the primary key, locking every row (bulk.py's reason). No conversation
+   leaves `ai` meanwhile: that takes the settings row, held since 1.
 5. The tenant's accounts, exclusive, smallest id first, picked by a plain
    read: an account made since is away already.
 
@@ -78,11 +82,14 @@ _ASSIGNING_CHANNELS = sa.text(
 )
 _ACCOUNTS = sa.text("SELECT id FROM workbench_account WHERE tenant_id = :tenant_id ORDER BY id")
 _SHARE_CHANNEL = sa.text("SELECT id, tenant_id, assignment_enabled FROM channel WHERE id = :id FOR SHARE")
-# By the (channel, customer) index, so only the channel's rows are locked.
-_LOCK_ON_CHANNEL = sa.text(
-    "SELECT * FROM customer_conversation FORCE INDEX (uq_customer_conversation_channel_id_customer_ref)"
-    " WHERE channel_id = :channel_id AND state <> 'ai' ORDER BY id FOR UPDATE"
-)
+# A plain read by the (channel, customer) index, as bulk.py's `_LOCK_ON_CHANNEL`
+# goes, of the ids to lock; then each locked by its primary key, smallest first
+# across the channels, so only those rows are locked and in the agreed order.
+_ON_CHANNELS = sa.text(
+    "SELECT id FROM customer_conversation FORCE INDEX (uq_customer_conversation_channel_id_customer_ref)"
+    " WHERE channel_id IN :channel_ids AND state <> 'ai' ORDER BY id"
+).bindparams(sa.bindparam("channel_ids", expanding=True))
+_LOCK_CONVERSATION = sa.text("SELECT * FROM customer_conversation WHERE id = :id FOR UPDATE")
 _LOCK_ACCOUNT = sa.text("SELECT id, tenant_id, presence FROM workbench_account WHERE id = :id FOR UPDATE")
 # The tenant's records, each by the tenant's index, so only its own rows are locked.
 _RECORDS = {
@@ -143,13 +150,18 @@ def _reset(connection: Connection, *, slug: str, now: datetime) -> Reset:
         has_settings = connection.execute(_LOCK_SETTINGS, {"tenant_id": tenant_id}).first() is not None
     connection.execute(_SHARE_TENANT, {"id": tenant_id}).first()
 
-    rows = []
+    channels = []
     if has_settings:
         for channel_id in connection.execute(_ASSIGNING_CHANNELS, {"tenant_id": tenant_id}).scalars().all():
             channel = connection.execute(_SHARE_CHANNEL, {"id": channel_id}).mappings().first()
-            if channel is None or channel["tenant_id"] != tenant_id or not channel["assignment_enabled"]:
-                continue
-            rows.extend(dict(row) for row in connection.execute(_LOCK_ON_CHANNEL, {"channel_id": channel_id}).mappings())
+            if channel is not None and channel["tenant_id"] == tenant_id and channel["assignment_enabled"]:
+                channels.append(channel_id)
+    rows = []
+    if channels:
+        for conversation_id in connection.execute(_ON_CHANNELS, {"channel_ids": channels}).scalars().all():
+            row = connection.execute(_LOCK_CONVERSATION, {"id": conversation_id}).mappings().first()
+            if row is not None and row["channel_id"] in channels and row["state"] != rounds.AI:
+                rows.append(dict(row))
     online = []
     for account_id in connection.execute(_ACCOUNTS, {"tenant_id": tenant_id}).scalars().all():
         account = connection.execute(_LOCK_ACCOUNT, {"id": account_id}).mappings().first()
@@ -157,7 +169,7 @@ def _reset(connection: Connection, *, slug: str, now: datetime) -> Reset:
             online.append(account_id)
 
     ended = 0
-    for row in sorted(rows, key=lambda row: row["id"]):
+    for row in rows:
         outcome = rounds.end_round(operations.rules_row(row), now, actor_kind=rounds.SYSTEM, reason=DEMO_RESET)
         if outcome.refused is not None:  # pragma: no cover - only rows with a round are locked
             continue
