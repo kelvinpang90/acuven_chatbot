@@ -26,7 +26,9 @@ in its result.
 5. The default group's row, shared; when there is none, or it is deleted,
    the tenant's groups not deleted named `DEFAULT_GROUP_NAME`, shared.
 
-Then judged, each refusal a fixed kind with nothing written: the channel's
+Then judged, each refusal a fixed kind with nothing written: the channel must
+not be linked to the CRM, whose channels are assigned in the CRM
+(`CRM_LINKED`, DESIGN_CRM_LINK.md L-5, CHAT-TASK-094); the channel's
 handover as it takes effect, its tenant's default included, must be the
 workbench (`NOT_WORKBENCH`); the tenant must have a supervisor enabled, not
 past their expiry and not Acuven staff's (`NO_SUPERVISOR`, R-9.5 as section 9
@@ -90,9 +92,10 @@ INVALID_ACTOR = "invalid_actor"
 INVALID_REASON = "invalid_reason"
 INVALID_CHANNEL = "invalid_channel"
 CHANNEL_NOT_FOUND = "channel_not_found"
+CRM_LINKED = "crm_linked"
 NOT_WORKBENCH = "not_workbench"
 NO_SUPERVISOR = "no_supervisor"
-KINDS = (INVALID_ACTOR, INVALID_REASON, INVALID_CHANNEL, CHANNEL_NOT_FOUND, NOT_WORKBENCH, NO_SUPERVISOR)
+KINDS = (INVALID_ACTOR, INVALID_REASON, INVALID_CHANNEL, CHANNEL_NOT_FOUND, CRM_LINKED, NOT_WORKBENCH, NO_SUPERVISOR)
 
 _CHANNEL_TENANT = sa.text("SELECT id, tenant_id FROM channel WHERE phone_number_id = :phone_number_id")
 _HAS_SETTINGS = sa.text("SELECT COUNT(*) FROM assignment_settings WHERE tenant_id = :tenant_id")
@@ -101,7 +104,8 @@ _LOCK_SETTINGS = sa.text(
 )
 _SHARE_TENANT = sa.text("SELECT id, slug, default_handover FROM tenant WHERE id = :id FOR SHARE")
 _LOCK_CHANNEL = sa.text(
-    "SELECT id, tenant_id, kind, handover, assignment_enabled, coexistence FROM channel WHERE id = :id FOR UPDATE"
+    "SELECT id, tenant_id, kind, handover, assignment_enabled, coexistence, crm_linked FROM channel"
+    " WHERE id = :id FOR UPDATE"
 )
 _SHARE_ACCOUNTS = sa.text(
     "SELECT id, role, platform_staff, expires_at, disabled_at FROM workbench_account"
@@ -258,8 +262,8 @@ def _default_group(connection: Connection, tenant_id: int, current: int | None, 
 def enable(engine: Engine, *, actor: str, reason: str, phone_number_id: str, now: datetime) -> Enabled:
     """Switch the channel's assignment on (section 9, D-17).
 
-    Refused, as `CHANNEL_NOT_FOUND`, `NOT_WORKBENCH` or `NO_SUPERVISOR`, with
-    nothing written. One switched on already is not changed.
+    Refused, as `CHANNEL_NOT_FOUND`, `CRM_LINKED`, `NOT_WORKBENCH` or
+    `NO_SUPERVISOR`, with nothing written. One switched on already is not changed.
     """
     actor, reason, phone_number_id, now = _common(actor, reason, phone_number_id, now)
 
@@ -279,6 +283,12 @@ def enable(engine: Engine, *, actor: str, reason: str, phone_number_id: str, now
             current = None if settings is None else settings.default_group_id
             return Enabled(channel.id, tenant_id, False, coexistence, current)
 
+        if channel.crm_linked:
+            raise SwitchRefused(
+                CRM_LINKED,
+                f"the channel with the phone_number_id {phone_number_id!r} is linked to the CRM, which assigns "
+                "its conversations: only a channel not linked assigns on the workbench",
+            )
         handover = service.effective_handover(channel.handover, tenant.default_handover)
         if handover != service.WORKBENCH:
             source = "its own" if channel.handover is not None else f"the default of the tenant {tenant.slug!r}"

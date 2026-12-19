@@ -9,7 +9,9 @@ re-encryption of the credentials; CHAT-027 added the bots and the channels on
 the same common part. CHAT-TASK-071 added two checks on a handover change,
 judged under the same locks (DESIGN_WORKBENCH.md section 9): a channel that
 assigns must stay with the workbench (R-9.32), and only a WhatsApp channel can
-go to it (D-24).
+go to it (D-24). CHAT-TASK-094 added a third: a channel linked to the CRM
+stays with the workbench too (DESIGN_CRM_LINK.md section 5); linking and
+unlinking are app.workbench.crm_link's.
 
 A bot's or a channel's write locks its tenant's row first and only then its own
 row, so two operations on one tenant's bots and channels run one after the
@@ -663,12 +665,18 @@ def set_tenant_status(connection: Connection, *, actor: str, slug: str, status: 
 
 
 def _refuse_handover(
-    whose: str, kind: str, assignment_enabled: bool, before: str, after: str
+    whose: str, kind: str, assignment_enabled: bool, crm_linked: bool, before: str, after: str
 ) -> None:
-    """Refused when a channel's handover, as it takes effect, goes from `before` to `after` against R-9.32 or D-24.
+    """Refused when a channel's handover, as it takes effect, goes from `before` to `after` against R-9.32 or D-24,
+    or ends up other than the workbench while the channel is linked to the CRM (DESIGN_CRM_LINK.md section 5, L-1).
 
-    Staying what it is never is: only a change is judged.
+    Otherwise staying what it is never is: only a change is judged.
     """
+    if crm_linked and after != WORKBENCH:
+        raise Refused(
+            f"{whose} is linked to the CRM: switch its CRM link off first, which sets the handover it is to "
+            f"have, before its handover becomes {after}"
+        )
     if after == before:
         return
     if assignment_enabled and after != WORKBENCH:
@@ -683,7 +691,8 @@ def _refuse_handover(
 def set_tenant_default_handover(
     connection: Connection, *, actor: str, slug: str, default_handover: str
 ) -> Outcome:
-    """Refused when a channel following the default would end up against R-9.32 or D-24, naming the channel.
+    """Refused when a channel following the default would end up against R-9.32 or D-24, or off the workbench
+    while linked to the CRM, naming the channel.
 
     Only the channels without a handover of their own follow it; they are read
     under a shared lock, after the tenant's.
@@ -693,7 +702,7 @@ def set_tenant_default_handover(
 
     def judge(connection: Connection, tenant: sa.Row) -> None:
         following = connection.execute(
-            sa.select(CHANNEL.c.phone_number_id, CHANNEL.c.kind, CHANNEL.c.assignment_enabled)
+            sa.select(CHANNEL.c.phone_number_id, CHANNEL.c.kind, CHANNEL.c.assignment_enabled, CHANNEL.c.crm_linked)
             .where(CHANNEL.c.tenant_id == tenant.id, CHANNEL.c.handover.is_(None))
             .order_by(CHANNEL.c.id)
             .with_for_update(read=True)
@@ -704,6 +713,7 @@ def set_tenant_default_handover(
                 f"the tenant {tenant.slug!r},",
                 channel.kind,
                 bool(channel.assignment_enabled),
+                bool(channel.crm_linked),
                 tenant.default_handover,
                 values["default_handover"],
             )
@@ -1139,7 +1149,9 @@ def set_channel_handover(
 
     Refused when the handover it ends up with is no longer the workbench while
     it assigns (R-9.32), or becomes the workbench on a channel not WhatsApp's
-    (D-24); one that takes effect the same as before is not.
+    (D-24); one that takes effect the same as before is not. While it is
+    linked to the CRM, any that takes effect other than the workbench is
+    refused (DESIGN_CRM_LINK.md section 5); one that is still the workbench is not.
     """
     actor = check_actor(actor)
     phone_number_id = check_meta_id(phone_number_id, "phone_number_id")
@@ -1150,6 +1162,7 @@ def set_channel_handover(
             f"the channel with the phone_number_id {phone_number_id!r}",
             row.kind,
             bool(row.assignment_enabled),
+            bool(row.crm_linked),
             effective_handover(row.handover, tenant.default_handover),
             effective_handover(values["handover"], tenant.default_handover),
         )

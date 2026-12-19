@@ -450,6 +450,8 @@ def test_the_last_supervisors_refusal_says_why_and_no_other_does():
 
     assert cli._refusal(last) == f"{last}: {cli.LAST_SUPERVISOR_HINT}"
     assert "Acuven staff" in cli.LAST_SUPERVISOR_HINT and cli.NOTHING_WRITTEN in cli.LAST_SUPERVISOR_HINT
+    # Both ways out: assignment switched off where it assigns, the CRM link off where it is linked.
+    assert "switch assignment off" in cli.LAST_SUPERVISOR_HINT and "the CRM link off" in cli.LAST_SUPERVISOR_HINT
     assert cli._refusal(other) == str(other)
     assert cli._refusal(cli.Failure("no")) == "no"
 

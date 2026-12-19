@@ -27,7 +27,8 @@ The order the seven take their locks in, the same as assignment's (D-8):
 2. The tenant's row, under a shared lock, never an exclusive one: a login
    writing its session and its login record takes a shared lock on it for
    the foreign key checks, and an exclusive one here would deadlock with it.
-3. The tenant's channel rows, shared: whether any of them assigns.
+3. The tenant's channel rows, shared: whether any of them assigns, or is
+   linked to the CRM.
 4. Disabling only: the conversations in the account's hands, locked, smallest
    id first. A locking read after the settings row's lock finds them as
    committed: everything that gives a conversation to someone holds that
@@ -63,9 +64,10 @@ the supervisors that a queue is no longer empty is W-10's; enabling an
 account or going online chooses nothing here, the loop does.
 
 The last supervisor (R-9.5, section 4.3): while a channel of the tenant
-assigns, disabling an enabled supervisor who is not Acuven staff's, or making
-one an agent, is refused as `LAST_SUPERVISOR` unless another such supervisor
-remains. Acuven staff's supervisors do not count, nor are they held by it;
+assigns, or is linked to the CRM (DESIGN_CRM_LINK.md section 5, CHAT-TASK-094:
+there only a supervisor sees a conversation with no owner), disabling an
+enabled supervisor who is not Acuven staff's, or making one an agent, is
+refused as `LAST_SUPERVISOR` unless another such supervisor remains. Acuven staff's supervisors do not count, nor are they held by it;
 disabling an agent is not either. Two supervisors disabled at once run one
 after the other on the settings row's lock: the second is refused.
 
@@ -176,7 +178,7 @@ _LOCK_SETTINGS = sa.text(
 )
 _SHARE_TENANT = sa.text("SELECT id, status FROM tenant WHERE id = :id FOR SHARE")
 _SHARE_CHANNELS = sa.text(
-    "SELECT id, assignment_enabled FROM channel WHERE tenant_id = :tenant_id ORDER BY id FOR SHARE"
+    "SELECT id, assignment_enabled, crm_linked FROM channel WHERE tenant_id = :tenant_id ORDER BY id FOR SHARE"
 )
 # By the (tenant, assignee) index, so only those rows are locked; in its order, smallest id first.
 _LOCK_HELD = sa.text(
@@ -340,14 +342,15 @@ def _counted_supervisor(row: Any) -> bool:
     return row.role == SUPERVISOR and row.disabled_at is None and not row.platform_staff
 
 
-def _last_supervisor(account: Any, others: list[Any], *, assigning: bool) -> bool:
+def _last_supervisor(account: Any, others: list[Any], *, assigning: bool, linked: bool = False) -> bool:
     """Whether disabling `account`, or making it an agent, leaves the tenant no supervisor R-9.5 counts.
 
-    Only while a channel of the tenant assigns, and only for an account that
-    is such a supervisor itself. `others` are the tenant's accounts; the
-    account itself among them is skipped.
+    Only while a channel of the tenant assigns (`assigning`) or is linked to
+    the CRM (`linked`), and only for an account that is such a supervisor
+    itself. `others` are the tenant's accounts; the account itself among them
+    is skipped.
     """
-    if not assigning or not _counted_supervisor(account):
+    if not (assigning or linked) or not _counted_supervisor(account):
         return False
     return not any(row.id != account.id and _counted_supervisor(row) for row in others)
 
@@ -368,13 +371,14 @@ def _change(before: Any, after: Any) -> dict[str, Any]:
 
 @dataclass(frozen=True)
 class _Locked:
-    """What steps 1 to 5 locked: the settings row, whether a channel assigns, the conversations, the account."""
+    """What steps 1 to 5 locked: the settings row, whether a channel assigns or is linked, the conversations, the account."""
 
     tenant_id: int
     settings: sa.Row
     assigning: bool
     held: list[dict[str, Any]]
     account: sa.Row | None
+    linked: bool = False
 
 
 def _lock_tenant(
@@ -402,6 +406,7 @@ def _lock_tenant(
         raise AccountRefused(TENANT_CLOSED, f"the tenant {refuse_closed!r} is {CLOSED}: no account is opened in it")
     channels = connection.execute(_SHARE_CHANNELS, {"tenant_id": tenant_id}).all()
     assigning = any(channel.assignment_enabled for channel in channels)
+    linked = any(channel.crm_linked for channel in channels)
     held = _lock_held(connection, tenant_id, holder_id) if reclaiming else []
     account = connection.execute(lock_account, account_key).first()
     if account is not None and account.tenant_id != tenant_id:
@@ -409,7 +414,7 @@ def _lock_tenant(
     if reclaiming and account is not None and account.id != holder_id:
         # Opened after the plain read, which found none: whatever it has is locked now.
         held = _lock_held(connection, tenant_id, account.id)
-    return _Locked(tenant_id, settings, assigning, held, account)
+    return _Locked(tenant_id, settings, assigning, held, account, linked)
 
 
 def _lock_held(connection: Connection, tenant_id: int, account_id: int | None) -> list[dict[str, Any]]:
@@ -576,11 +581,19 @@ def _changed(
     """
     tenant_id, account = locked.tenant_id, locked.account
     accounts = _share_accounts(connection, tenant_id)
-    if keep_a_supervisor and _last_supervisor(account, accounts, assigning=locked.assigning):
+    if keep_a_supervisor and _last_supervisor(account, accounts, assigning=locked.assigning, linked=locked.linked):
+        why = [
+            what
+            for what, holds in (
+                ("a channel of the tenant assigns conversations", locked.assigning),
+                ("a channel of the tenant is linked to the CRM", locked.linked),
+            )
+            if holds
+        ]
         raise AccountRefused(
             LAST_SUPERVISOR,
             f"the account {account.username!r} is the last enabled supervisor of its tenant who is not Acuven "
-            "staff's, and a channel of the tenant assigns conversations",
+            f"staff's, and {' and '.join(why)}",
         )
     reclaimed: tuple[int, ...] = ()
     if disable:

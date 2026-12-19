@@ -208,6 +208,23 @@ def test_the_last_supervisor_is_the_only_enabled_one_not_acuven_staffs_while_a_c
     assert accounts._last_supervisor(account, others, assigning=assigning) is last
 
 
+@pytest.mark.parametrize(
+    "account, others, assigning, linked, last",
+    [
+        pytest.param(_someone(1), [_someone(1)], False, True, True, id="linked-alone"),
+        pytest.param(_someone(1), [_someone(1)], True, True, True, id="assigning-and-linked"),
+        pytest.param(_someone(1), [_someone(1), _someone(2)], False, True, False, id="linked-another-supervisor"),
+        pytest.param(_someone(1), [_someone(1), _someone(2, staff=True)], False, True, True, id="linked-staff-do-not-count"),
+        pytest.param(_someone(1, staff=True), [_someone(1, staff=True)], False, True, False, id="linked-staff-not-held"),
+        pytest.param(_someone(1), [_someone(1)], False, False, False, id="neither"),
+    ],
+)
+def test_a_channel_linked_to_the_crm_keeps_the_last_supervisor_as_one_that_assigns(
+    account, others, assigning, linked, last
+):
+    assert accounts._last_supervisor(account, others, assigning=assigning, linked=linked) is last
+
+
 def test_the_module_reads_no_clock():
     tree = ast.parse(Path(accounts.__file__).read_text(encoding="utf-8"))
     called = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
