@@ -1,0 +1,86 @@
+import type { ReactNode } from 'react'
+import { WORKBENCH_LANGS, type WorkbenchLang, type WorkbenchText } from '../i18n/workbench'
+import { AcuvenMark, ChatbotMark, ThemeIcons, Wires } from './WorkbenchArt'
+
+// What every workbench screen shares (CHAT-TASK-092): the language and theme
+// buttons in the top right, the two names, and the frame of the three
+// whole-page states -- reading, switched off, can't connect -- which are a card
+// in the middle at any width.
+
+export type WorkbenchTheme = 'light' | 'dark'
+
+/** The language and theme picked, the words in that language, and how to change either. */
+export interface Look {
+  lang: WorkbenchLang
+  theme: WorkbenchTheme
+  t: WorkbenchText
+  onLang: (lang: WorkbenchLang) => void
+  onTheme: () => void
+}
+
+export function Controls({ look }: { look: Look }) {
+  const { t } = look
+  // The button names the theme it switches to, and shows it: a moon on white.
+  const name = look.theme === 'light' ? t.to_dark : t.to_light
+  return (
+    <div className="wb-controls">
+      <div className="wb-langs" role="group" aria-label={t.lang_label}>
+        {WORKBENCH_LANGS.map(({ code, label, htmlLang }) => (
+          <button
+            key={code}
+            type="button"
+            lang={htmlLang}
+            aria-pressed={code === look.lang}
+            onClick={() => look.onLang(code)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <button type="button" className="wb-theme" aria-label={name} title={name} onClick={look.onTheme}>
+        <ThemeIcons />
+      </button>
+    </div>
+  )
+}
+
+/** The mark and the product's name. */
+export function Brand({ size = 34 }: { size?: number }) {
+  return (
+    <div className="wb-brand">
+      <ChatbotMark size={size} />
+      <span className="wb-brand-name">AI Chatbot</span>
+    </div>
+  )
+}
+
+/** The company's mark and name, at the foot of a page. */
+export function Company({ large = false }: { large?: boolean }) {
+  return (
+    <div className="wb-company">
+      {large ? <AcuvenMark width={38} height={26} /> : <AcuvenMark width={33} height={22} />}
+      <span className="wb-company-name">
+        Acuven <span className="wb-company-tech">Technology</span>
+      </span>
+    </div>
+  )
+}
+
+/** One of the whole-page states: the header, a card in the middle, the company at the foot. */
+export function StatePage({ look, children }: { look: Look; children: ReactNode }) {
+  return (
+    <div className="wb-page wb-grid wb-state">
+      <Wires name="state" />
+      <header className="wb-bar">
+        <Brand />
+        <Controls look={look} />
+      </header>
+      <div className="wb-center">
+        <main className="wb-card">{children}</main>
+      </div>
+      <footer className="wb-foot">
+        <Company />
+      </footer>
+    </div>
+  )
+}
