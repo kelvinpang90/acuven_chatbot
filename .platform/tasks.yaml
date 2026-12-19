@@ -3216,7 +3216,7 @@ tasks:
       合规的值：负责人是空，或 1 到 64 个可见的 ASCII 字符（0x21 到 0x7E，不含空格）；时刻是带时区的 ISO 字符串。核对写成一处，CHAT-TASK-103 也用它。
       事件的应答：backend/app/services/crm_events.py 投递成功（200）时，应答是 JSON 对象、owner_ref 与 owner_set_at 两个键都在才读；缺任一个键就什么都不改；owner_set_at 是 null 的（CRM 里从没定过负责人）也什么都不改、不记警告；别的值不合规的记一行警告、当作没有。顾客标识取这个事件自己的 visitor。写库失败只记一行日志，事件照样算投递成功、移出队列：后面的事件与通知会再带，不能让它堵住队列，也不能因此重发。写库不能堵住事件循环，照这个文件现有的做法放到线程里。
       明确不碰：通知接口与旧接口的回绝（CHAT-TASK-103）、可见范围、推送的内容、打开关联时清负责人（CHAT-TASK-094）、数据库结构与迁移、模型、配置项、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-098
     acceptance_criteria:
