@@ -5,10 +5,11 @@ import App from './App.tsx'
 import Console from './pages/Console.tsx'
 import Admin from './pages/Admin.tsx'
 import Privacy from './pages/Privacy.tsx'
+import Workbench from './pages/Workbench.tsx'
 
-// Four screens, one bundle, and still no router: three of them are screens in
-// the room rather than the customer's flow -- the console, the demos' back
-// office, and the notice we publish. One path check remains cheaper
+// Five screens, one bundle, and still no router: four of them are not the
+// customer's flow -- the console, the demos' back office, the notice we
+// publish, and the agents' workbench. One path check remains cheaper
 // than a dependency that would exist to express exactly this.
 const path = window.location.pathname.replace(/\/$/, '')
 
@@ -27,6 +28,9 @@ const SCREENS: Record<string, React.ReactElement> = {
   // precisely because `App` asks for the console token first, and the Meta
   // reviewer who follows the app's privacy link has no token to type.
   '/privacy': <Privacy />,
+  // Where agents sign in (CHAT-TASK-092). Outside `App` too: it has its own
+  // login and must never see the console token.
+  '/workbench': <Workbench />,
 }
 
 createRoot(document.getElementById('root')!).render(

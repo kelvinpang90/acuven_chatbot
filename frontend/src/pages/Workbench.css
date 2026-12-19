@@ -1,0 +1,845 @@
+/* The workbench (CHAT-TASK-092), after docs/design/workbench/. Every page shares
+ * one stylesheet, so all of this is behind a wb- class or the data-wb-theme
+ * attribute the workbench puts on <html>: nothing here reaches another page,
+ * and index.css's dark-device colours do not reach the workbench.
+ *
+ * The two themes are colors.css's, name for name and value for value; a page
+ * test compares them. The Acuven mark's four gradient stops are not here: they
+ * are the same in both themes and stay in the mark's SVG. */
+
+:root[data-wb-theme='light'] {
+  color-scheme: light;
+  --wb-bg: #f6f9fe; /* 页面底色 */
+  --wb-panel: #ffffff; /* 卡片、登录之后的页头 */
+  --wb-line: #d8e2f1; /* 卡片与分隔线 */
+  --wb-text: #0f1b33; /* 正文与标题 */
+  --wb-dim: #4d5d7a; /* 次要文字 */
+  --wb-accent: #1e6bff; /* 主按钮、项目标记渐变的末端、圆点的光晕 */
+  --wb-reply: #1557e0; /* AI 那句话的气泡 */
+  --wb-on-accent: #ffffff; /* 主按钮与 AI 气泡上的字、项目标记的眼睛 */
+  --wb-busy: #4f74ba; /* 等待时的主按钮 */
+  --wb-glow: rgba(30,107,255,0.28); /* 主按钮的光 */
+  --wb-field: #ffffff; /* 输入框底色 */
+  --wb-field-line: #7686a5; /* 输入框与次要按钮的边 */
+  --wb-error: #b42318; /* 输入框出错时的边与文字 */
+  --wb-control: #ffffff; /* 语言与主题按钮、示例对话小标签的底色 */
+  --wb-control-line: #b9c7de; /* 语言与主题按钮的边 */
+  --wb-control-on: #dbe8ff; /* 选中的语言 */
+  --wb-chip: #dfeaff; /* 角色标签底色 */
+  --wb-chip-text: #1450c0; /* 角色标签文字 */
+  --wb-hero: #e4eefe; /* 有示例对话的那一块的底色 */
+  --wb-ask: #ffffff; /* 顾客那句话的气泡 */
+  --wb-ask-line: #c9d8ef; /* 顾客气泡的边 */
+  --wb-tool: #0a5fb8; /* AI 正在查的小标签 */
+  --wb-passed: #0f7042; /* 已转给同事的小标签 */
+  --wb-grid: rgba(40,90,190,0.07); /* 网格底纹 */
+  --wb-wire: #b7cdf0; /* 电路线 */
+  --wb-flow: #1e6bfe; /* 电路线上流动的光、圆点、键盘焦点框 */
+  --wb-err-bg: #fdecea; /* 出错提示的底色 */
+  --wb-err-text: #8f1d12; /* 出错提示的字 */
+  --wb-err-line: #efb3aa; /* 出错提示的边 */
+  --wb-warn-bg: #fff4d6; /* 提醒的底色 */
+  --wb-warn-text: #6b4700; /* 提醒的字 */
+  --wb-warn-line: #e2c26c; /* 提醒的边 */
+  --wb-ok-bg: #e3f6ec; /* 成功提示的底色 */
+  --wb-ok-text: #0b5c37; /* 成功提示的字 */
+  --wb-ok-line: #a0d9bc; /* 成功提示的边 */
+  --wb-mark: #12b5e5; /* 项目标记渐变的起点与天线 */
+  --wb-brand: #1c5bd8; /* 公司标记里 Technology 这个词 */
+  --wb-brand-edge: #5f93ff; /* 公司标记 A 的亮边 */
+  --wb-brand-stroke: #8ba2c4; /* 公司标记右边那一笔 */
+}
+:root[data-wb-theme='dark'] {
+  color-scheme: dark;
+  --wb-bg: #080d18;
+  --wb-panel: #0f1729;
+  --wb-line: #25324f;
+  --wb-text: #eef3ff;
+  --wb-dim: #a3b3d1;
+  --wb-accent: #1e6bff;
+  --wb-reply: #1557e0;
+  --wb-on-accent: #ffffff;
+  --wb-busy: #2b4a86;
+  --wb-glow: rgba(30,107,255,0.45);
+  --wb-field: #0a1120;
+  --wb-field-line: #5f739c;
+  --wb-error: #ffab9b;
+  --wb-control: #0b1424;
+  --wb-control-line: #3a4b70;
+  --wb-control-on: #1b3566;
+  --wb-chip: #12305f;
+  --wb-chip-text: #9cc3ff;
+  --wb-hero: #0a1a3d;
+  --wb-ask: #1a2742;
+  --wb-ask-line: #2e4066;
+  --wb-tool: #3ee1ff;
+  --wb-passed: #7ef0b4;
+  --wb-grid: rgba(96,140,220,0.09);
+  --wb-wire: #23406f;
+  --wb-flow: #3ee2ff;
+  --wb-err-bg: #3a1a1a;
+  --wb-err-text: #ffb9ac;
+  --wb-err-line: #8a3f38;
+  --wb-warn-bg: #33280f;
+  --wb-warn-text: #ffdc93;
+  --wb-warn-line: #7a6027;
+  --wb-ok-bg: #0e3024;
+  --wb-ok-text: #95f0bf;
+  --wb-ok-line: #23694c;
+  --wb-mark: #3ee0ff;
+  --wb-brand: #7fb0ff;
+  --wb-brand-edge: #a9c6ff;
+  --wb-brand-stroke: #c9daf5;
+}
+
+/* The canvas itself, so a page pulled past its end shows the theme too. */
+:root[data-wb-theme] {
+  background: var(--wb-bg);
+  color: var(--wb-text);
+}
+
+/* The theme button shows the theme it switches to. */
+:root[data-wb-theme='light'] .wb-to-light,
+:root[data-wb-theme='dark'] .wb-to-dark {
+  display: none;
+}
+
+/* -- what moves ----------------------------------------------------------- */
+
+@keyframes wb-flow {
+  to {
+    stroke-dashoffset: -626;
+  }
+}
+
+@keyframes wb-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.wb-flow {
+  stroke: var(--wb-flow);
+  animation: wb-flow 9s linear infinite;
+}
+
+.wb-pulse {
+  animation: wb-pulse 1.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wb-flow,
+  .wb-pulse {
+    animation: none;
+  }
+}
+
+/* -- the page ------------------------------------------------------------- */
+
+.wb-page {
+  position: relative;
+  box-sizing: border-box;
+  flex: 1;
+  min-height: 100svh;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--wb-bg);
+  color: var(--wb-text);
+  font-family: system-ui, 'Segoe UI', Roboto, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.wb-page :focus-visible {
+  outline: 3px solid var(--wb-flow);
+  outline-offset: 2px;
+}
+
+.wb-grid {
+  background-image:
+    linear-gradient(var(--wb-grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--wb-grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+/* -- the drawings --------------------------------------------------------- */
+
+.wb-mark {
+  flex: none;
+}
+
+.wb-stop-mark {
+  stop-color: var(--wb-mark);
+}
+
+.wb-stop-accent {
+  stop-color: var(--wb-accent);
+}
+
+.wb-mark-tip {
+  stroke: var(--wb-mark);
+}
+
+.wb-mark-dot {
+  fill: var(--wb-mark);
+}
+
+.wb-mark-eye {
+  fill: var(--wb-on-accent);
+}
+
+.wb-brand-edge {
+  stroke: var(--wb-brand-edge);
+}
+
+.wb-brand-stroke {
+  fill: var(--wb-brand-stroke);
+}
+
+/* The decoration is cut off at its own box, never the page. */
+.wb-wires {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.wb-wires svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.wb-wires-hero {
+  opacity: 1;
+}
+
+.wb-wires-strip {
+  opacity: 0.8;
+}
+
+.wb-wires-home-desk {
+  display: none;
+  opacity: 0.5;
+}
+
+.wb-wires-home-phone {
+  opacity: 0.5;
+}
+
+.wb-wires-state {
+  opacity: 0.55;
+}
+
+.wb-wire {
+  stroke: var(--wb-wire);
+}
+
+.wb-node-glow {
+  fill: var(--wb-accent);
+}
+
+.wb-node {
+  fill: var(--wb-flow);
+}
+
+.wb-ring {
+  stroke: var(--wb-wire);
+}
+
+.wb-ring-mark {
+  fill: var(--wb-mark);
+}
+
+.wb-ring-accent {
+  fill: var(--wb-accent);
+}
+
+.wb-ring-passed {
+  fill: var(--wb-passed);
+}
+
+/* -- the names ------------------------------------------------------------ */
+
+.wb-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.wb-brand-name {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.2px;
+  white-space: nowrap;
+  color: var(--wb-text);
+}
+
+.wb-company {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.wb-company-name {
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: -0.2px;
+  color: var(--wb-text);
+}
+
+.wb-company-tech {
+  color: var(--wb-brand);
+}
+
+/* -- the language and theme buttons --------------------------------------- */
+
+.wb-controls {
+  display: flex;
+  flex: none;
+  gap: 8px;
+}
+
+.wb-langs {
+  display: inline-flex;
+  flex: none;
+  border: 1px solid var(--wb-control-line);
+  border-radius: 10px;
+  background: var(--wb-control);
+  overflow: hidden;
+}
+
+.wb-langs button {
+  min-height: 44px;
+  padding: 0 13px;
+  border: 0;
+  background: transparent;
+  color: var(--wb-dim);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 400;
+}
+
+.wb-langs button[aria-pressed='true'] {
+  background: var(--wb-control-on);
+  color: var(--wb-text);
+  font-weight: 600;
+}
+
+/* Inside, since the group's rounded corners cut off anything outside. */
+.wb-page .wb-langs button:focus-visible {
+  outline-offset: -3px;
+}
+
+.wb-theme {
+  box-sizing: border-box;
+  flex: none;
+  width: 46px;
+  min-height: 46px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--wb-control-line);
+  border-radius: 10px;
+  background: var(--wb-control);
+  color: var(--wb-text);
+}
+
+/* -- the frame of a page -------------------------------------------------- */
+
+.wb-bar {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.wb-center {
+  position: relative;
+  flex: 1;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+}
+
+.wb-foot {
+  position: relative;
+  display: flex;
+  justify-content: center;
+}
+
+/* Reading, switched off, can't connect: a card in the middle at any width. */
+.wb-state {
+  gap: 22px;
+  padding: 18px 20px 22px;
+}
+
+.wb-state .wb-center {
+  align-items: center;
+}
+
+.wb-card {
+  position: relative;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 420px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 30px;
+  background: var(--wb-panel);
+  border: 1px solid var(--wb-line);
+  border-radius: 16px;
+}
+
+.wb-heads {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* A class beats index.css's h1, whatever the device's colour scheme. */
+.wb-title {
+  margin: 0;
+  font-family: inherit;
+  font-size: 24px;
+  line-height: 1.3;
+  font-weight: 600;
+  color: var(--wb-text);
+}
+
+.wb-sub {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.6;
+  color: var(--wb-dim);
+}
+
+.wb-primary {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 10px;
+  white-space: nowrap;
+  font-family: inherit;
+  font-size: 16px;
+  font-weight: 600;
+  background: var(--wb-accent);
+  color: var(--wb-on-accent);
+  box-shadow: 0 6px 24px var(--wb-glow);
+}
+
+.wb-primary:disabled {
+  background: var(--wb-busy);
+  box-shadow: none;
+  cursor: default;
+}
+
+/* -- the sign-in: one column on a phone ------------------------------------ */
+
+.wb-hero {
+  display: none;
+}
+
+.wb-side {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  padding: 18px 20px 22px;
+}
+
+.wb-strip {
+  position: relative;
+  flex: none;
+  overflow: hidden;
+  margin: 0 -20px;
+  padding: 22px 20px;
+  background-color: var(--wb-hero);
+  border-top: 1px solid var(--wb-line);
+  border-bottom: 1px solid var(--wb-line);
+}
+
+.wb-login-card {
+  position: relative;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 420px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.wb-form {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.wb-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wb-label {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--wb-text);
+}
+
+.wb-input {
+  box-sizing: border-box;
+  width: 100%;
+  height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--wb-field-line);
+  border-radius: 10px;
+  background: var(--wb-field);
+  color: var(--wb-text);
+  font: inherit;
+  font-size: 16px;
+}
+
+.wb-input[aria-invalid='true'] {
+  border-color: var(--wb-error);
+}
+
+.wb-field-error {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--wb-error);
+}
+
+.wb-notice {
+  padding: 12px 14px;
+  border: 1px solid;
+  border-radius: 10px;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.wb-notice-err {
+  border-color: var(--wb-err-line);
+  background: var(--wb-err-bg);
+  color: var(--wb-err-text);
+}
+
+.wb-notice-warn {
+  border-color: var(--wb-warn-line);
+  background: var(--wb-warn-bg);
+  color: var(--wb-warn-text);
+}
+
+/* The sample chat. */
+.wb-chat {
+  position: relative;
+  width: 100%;
+  max-width: 480px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.wb-strip .wb-chat {
+  gap: 12px;
+}
+
+.wb-ask {
+  align-self: flex-start;
+  max-width: 78%;
+  padding: 11px 15px;
+  border: 1px solid var(--wb-ask-line);
+  border-radius: 4px 16px 16px 16px;
+  background: var(--wb-ask);
+  color: var(--wb-text);
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+.wb-answer {
+  align-self: flex-end;
+  max-width: 88%;
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.wb-reply {
+  padding: 11px 15px;
+  border-radius: 16px 16px 4px 16px;
+  background: var(--wb-reply);
+  color: var(--wb-on-accent);
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+.wb-strip .wb-ask,
+.wb-strip .wb-reply {
+  font-size: 14px;
+}
+
+.wb-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  background: var(--wb-control);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.wb-tag-tool {
+  align-self: flex-end;
+  color: var(--wb-tool);
+}
+
+.wb-tag-passed {
+  align-self: center;
+  color: var(--wb-passed);
+}
+
+.wb-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* -- signed in ------------------------------------------------------------ */
+
+/* On a phone: the names and the buttons, then who is signed in on a line of its own. */
+.wb-home-bar {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 20px;
+  background: var(--wb-panel);
+  border-bottom: 1px solid var(--wb-line);
+}
+
+.wb-page-name {
+  display: none;
+  padding-left: 14px;
+  border-left: 1px solid var(--wb-control-line);
+  font-size: 16px;
+  color: var(--wb-dim);
+}
+
+.wb-home-bar .wb-controls {
+  order: 1;
+  margin-left: auto;
+}
+
+.wb-who {
+  order: 2;
+  flex: 1 1 100%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.wb-user {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--wb-text);
+}
+
+.wb-role {
+  flex: none;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--wb-chip);
+  color: var(--wb-chip-text);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.wb-home-body {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.wb-home-main {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 24px;
+  text-align: center;
+}
+
+.wb-orbit {
+  position: relative;
+  width: 180px;
+  height: 180px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.wb-rings {
+  position: absolute;
+  inset: 0;
+}
+
+.wb-home-title {
+  margin: 0;
+  font-family: inherit;
+  font-size: 22px;
+  line-height: 1.3;
+  font-weight: 600;
+  color: var(--wb-text);
+}
+
+.wb-home-sub {
+  margin: 0;
+  max-width: 360px;
+  font-size: 15px;
+  line-height: 1.6;
+  color: var(--wb-dim);
+}
+
+.wb-home-foot {
+  padding: 0 20px 22px;
+}
+
+/* -- from 1000 pixels: the desktop boards ---------------------------------- */
+
+@media (min-width: 1000px) {
+  .wb-login {
+    flex-direction: row;
+  }
+
+  .wb-hero {
+    position: relative;
+    overflow: hidden;
+    box-sizing: border-box;
+    flex: 1.25 1 520px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 36px;
+    padding: 36px 48px;
+    background-color: var(--wb-hero);
+  }
+
+  .wb-hero-top,
+  .wb-hero-foot {
+    position: relative;
+  }
+
+  .wb-hero .wb-brand-name {
+    font-size: 22px;
+  }
+
+  .wb-hero .wb-company-name {
+    font-size: 16px;
+  }
+
+  .wb-hero-body {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 32px;
+  }
+
+  .wb-hero-title {
+    margin: 0;
+    max-width: 520px;
+    font-size: 36px;
+    line-height: 1.25;
+    font-weight: 700;
+    color: var(--wb-text);
+  }
+
+  .wb-login .wb-side {
+    flex: 1 1 400px;
+    gap: 0;
+    padding: 24px 32px;
+    background-image: none;
+  }
+
+  .wb-login .wb-bar {
+    justify-content: flex-end;
+  }
+
+  .wb-login .wb-bar .wb-brand,
+  .wb-login .wb-strip,
+  .wb-login .wb-side > .wb-foot {
+    display: none;
+  }
+
+  .wb-login .wb-center {
+    align-items: center;
+    padding: 20px 0;
+  }
+
+  .wb-login-card {
+    padding: 30px;
+    background: var(--wb-panel);
+    border: 1px solid var(--wb-line);
+    border-radius: 16px;
+  }
+
+  /* Signed in: one line, which wraps only when it has to. */
+  .wb-home-bar {
+    gap: 14px;
+  }
+
+  .wb-home-bar .wb-mark {
+    width: 36px;
+    height: 36px;
+  }
+
+  .wb-home-bar .wb-brand-name {
+    font-size: 19px;
+  }
+
+  .wb-page-name {
+    display: inline;
+  }
+
+  .wb-who {
+    order: 0;
+    flex: 0 1 auto;
+    margin-left: auto;
+  }
+
+  .wb-home-bar .wb-controls {
+    order: 0;
+    margin-left: 0;
+  }
+
+  .wb-wires-home-desk {
+    display: block;
+  }
+
+  .wb-wires-home-phone {
+    display: none;
+  }
+}
