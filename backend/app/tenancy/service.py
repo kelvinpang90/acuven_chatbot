@@ -227,7 +227,8 @@ class BotView:
 class ChannelView:
     """A channel without its business token: only whether one is there.
 
-    `app_id` is the Meta App's, `bot_key` the bot's it answers with (None for a menu).
+    `app_id` is the Meta App's, `bot_key` the bot's it answers with (None for a menu),
+    `crm_linked` whether it is linked to the CRM (DESIGN_CRM_LINK.md section 5).
     """
 
     id: int
@@ -249,6 +250,7 @@ class ChannelView:
     status: str
     created_at: datetime
     updated_at: datetime
+    crm_linked: bool = False
 
 
 @dataclass(frozen=True)
@@ -1511,6 +1513,7 @@ def list_channels(connection: Connection, slug: str) -> list[ChannelView]:
             CHANNEL.c.status,
             CHANNEL.c.created_at,
             CHANNEL.c.updated_at,
+            CHANNEL.c.crm_linked,
         )
         .select_from(
             CHANNEL.join(META_APP, CHANNEL.c.meta_app_id == META_APP.c.id).outerjoin(
@@ -1524,6 +1527,7 @@ def list_channels(connection: Connection, slug: str) -> list[ChannelView]:
     for row in rows:
         found = dict(row._mapping)
         found["has_business_token"] = bool(found["has_business_token"])
+        found["crm_linked"] = bool(found["crm_linked"])
         views.append(ChannelView(**found))
     return views
 

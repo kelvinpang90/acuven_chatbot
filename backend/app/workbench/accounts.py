@@ -8,13 +8,26 @@ operations change an account, and `find_account` only reads, for a command to
 ask before it prompts for a password. The operator commands are
 CHAT-TASK-044's; the loop that calls `expire_account` is W-09's.
 
+An eighth, `create_crm_account` (CHAT-TASK-102, DESIGN_CRM_LINK.md L-8, L-9
+and section 5), opens an account bound to a CRM user: no password and no
+temporary one, not Acuven staff's, no expiry; its user signs in from the CRM
+only. It is opened as `create_account` opens one -- the same locks, refusals,
+notices and record -- and further refused when the tenant has an account
+bound to that CRM user already, enabled or disabled: a binding is never moved
+(L-8), so that person coming back has the old account enabled again. Who
+holds it is judged on step 6's rows, after the settings row's lock, so two
+openings for one CRM user run one after the other and the second is refused
+by name; a duplicate key the insert still meets is answered the same way,
+never with the database's words. Whether the CRM has such a user is not
+asked: the id is opaque here, and recorded as it is.
+
 Every operation opens its own transaction on the Engine it is given, through
 CHAT-TASK-049's `operations.transaction`, and commits it: the change, its
 config_change record, the sessions revoked, the conversations taken back and
 the notices are kept or dropped together, and on a deadlock the whole of it
 is run again. A refusal rolls back everything, the settings row too.
 
-The order the seven take their locks in, the same as assignment's (D-8):
+The order the eight take their locks in, the same as assignment's (D-8):
 
 1. The tenant's assignment_settings row: inserted with every default when it
    is not there, and when it is, the duplicate key turned into an update that
@@ -147,6 +160,9 @@ NOT_SUPERVISOR = "not_supervisor"
 LAST_SUPERVISOR = "last_supervisor"
 # Bound to a CRM user: no password to reset (DESIGN_CRM_LINK.md L-8, 6.2 step 6).
 CRM_BOUND = "crm_bound"
+# A CRM user's id not as section 5 keeps one, or one an account of the tenant is bound to already (L-8).
+INVALID_CRM_USER_REF = "invalid_crm_user_ref"
+CRM_USER_TAKEN = "crm_user_taken"
 KINDS = (
     INVALID_ACTOR,
     INVALID_REASON,
@@ -166,9 +182,14 @@ KINDS = (
     NOT_SUPERVISOR,
     LAST_SUPERVISOR,
     CRM_BOUND,
+    INVALID_CRM_USER_REF,
+    CRM_USER_TAKEN,
 )
 
 ER_DUP_ENTRY = 1062
+# A CRM user's id: what workbench_account.crm_user_ref holds, each character visible ASCII, no space.
+MAX_CRM_USER_REF = ACCOUNT.c.crm_user_ref.type.length
+FIRST_VISIBLE, LAST_VISIBLE = "\x21", "\x7e"
 
 _TENANT = sa.text("SELECT id, status FROM tenant WHERE slug = :slug")
 # Every column but the tenant and the moment left to its default (section 5.4); a row there is only locked.
@@ -199,10 +220,14 @@ _LOCK_ACCOUNT = sa.text(
 )
 _LOCK_ACCOUNT_BY_ID = sa.text(f"SELECT {_ACCOUNT_COLUMNS} FROM workbench_account WHERE id = :id FOR UPDATE")
 _SHARE_ACCOUNTS = sa.text(
-    "SELECT id, role, platform_staff, expires_at, disabled_at FROM workbench_account"
+    "SELECT id, username, role, platform_staff, expires_at, disabled_at, crm_user_ref FROM workbench_account"
     " WHERE tenant_id = :tenant_id FOR SHARE"
 )
-_FIND_ACCOUNT = sa.text("SELECT id FROM workbench_account WHERE tenant_id = :tenant_id AND username = :username")
+# The id first: `_lock` takes it alone, as a scalar.
+_FIND_ACCOUNT = sa.text(
+    "SELECT id, password_hash IS NULL AS passwordless FROM workbench_account"
+    " WHERE tenant_id = :tenant_id AND username = :username"
+)
 _ACCOUNT_TENANT = sa.text("SELECT tenant_id FROM workbench_account WHERE id = :id")
 _NOTICE = sa.text(
     "INSERT INTO workbench_notice (tenant_id, account_id, kind, subject_account_id, created_at)"
@@ -235,11 +260,15 @@ class AccountChange:
 
 @dataclass(frozen=True)
 class AccountLookup:
-    """Whether the tenant is there, whether it is closed, and whether it has the account."""
+    """Whether the tenant is there, whether it is closed, and whether it has the account.
+
+    `passwordless`: the account is there and has no password, being bound to a CRM user.
+    """
 
     tenant_found: bool
     tenant_closed: bool
     account_found: bool
+    passwordless: bool = False
 
 
 # -- checks, without a database ------------------------------------------------------
@@ -314,6 +343,20 @@ def check_expiry_days(days: object) -> int:
             f"the expiry must be a whole number of days from now, {MIN_EXPIRY_DAYS} to {MAX_EXPIRY_DAYS}",
         )
     return days
+
+
+def check_crm_user_ref(crm_user_ref: object) -> str:
+    """A CRM user's id exactly as given: 1 to 64 visible ASCII characters, no space. Opaque, so never changed."""
+    if (
+        not isinstance(crm_user_ref, str)
+        or not 1 <= len(crm_user_ref) <= MAX_CRM_USER_REF
+        or any(not FIRST_VISIBLE <= char <= LAST_VISIBLE for char in crm_user_ref)
+    ):
+        raise AccountRefused(
+            INVALID_CRM_USER_REF,
+            f"a CRM user id is 1 to {MAX_CRM_USER_REF} visible ASCII characters, without spaces",
+        )
+    return crm_user_ref
 
 
 def check_number(number: object) -> str:
@@ -626,7 +669,7 @@ def _changed(
     return AccountChange(account.id, True, revoked, notices, reclaimed)
 
 
-# -- the seven operations ----------------------------------------------------------------
+# -- the eight operations ----------------------------------------------------------------
 
 
 def create_account(
@@ -706,6 +749,93 @@ def create_account(
             tenant_id=tenant_id,
             account_id=account_id,
             changes=changes,
+            now=now,
+        )
+        return AccountChange(account_id, True, 0, notices)
+
+    return operations.transaction(engine, work)
+
+
+def _username_taken(slug: str, username: str) -> AccountRefused:
+    return AccountRefused(USERNAME_TAKEN, f"the tenant {slug!r} already has an account {username!r}")
+
+
+def _refuse_bound(accounts: list[sa.Row], slug: str, crm_user_ref: str) -> None:
+    """CRM_USER_TAKEN, naming the account, when one of `accounts` is bound to the CRM user, disabled or not."""
+    for row in accounts:
+        if row.crm_user_ref == crm_user_ref:
+            state = "enabled" if row.disabled_at is None else "disabled"
+            raise AccountRefused(
+                CRM_USER_TAKEN,
+                f"the CRM user {crm_user_ref!r} is bound already to the account {row.username!r} of the tenant "
+                f"{slug!r}, {state}: a CRM user is bound to one account, and never bound anew",
+            )
+
+
+def create_crm_account(
+    engine: Engine,
+    *,
+    actor: str,
+    reason: str,
+    slug: str,
+    username: str,
+    role: str,
+    crm_user_ref: str,
+    now: datetime,
+) -> AccountChange:
+    """A new account, away, bound to the CRM user `crm_user_ref`: no password, not Acuven staff's, no expiry.
+
+    As `create_account`, the tenant must be there and not closed and the
+    username not taken in it; and no account of the tenant, enabled or
+    disabled, may be bound to the CRM user already (L-8).
+    """
+    actor, reason, slug, username = _common(actor, reason, slug, username)
+    role = check_role(role)
+    crm_user_ref = check_crm_user_ref(crm_user_ref)
+    now = _moment(now)
+
+    def work(connection: Connection) -> AccountChange:
+        locked = _lock(connection, slug, username, now, creating=True)
+        if locked.account is not None:
+            raise _username_taken(slug, username)
+        tenant_id = locked.tenant_id
+        accounts = _share_accounts(connection, tenant_id)
+        _refuse_bound(accounts, slug, crm_user_ref)
+
+        values = {
+            "tenant_id": tenant_id,
+            "username": username,
+            "password_hash": None,
+            "temp_password_expires_at": None,
+            "role": role,
+            "platform_staff": False,
+            "expires_at": None,
+            "presence": AWAY,
+            "crm_user_ref": crm_user_ref,
+        }
+        account_id = None
+        try:
+            account_id = connection.execute(
+                ACCOUNT.insert().values(**values, created_at=now, password_updated_at=now)
+            ).inserted_primary_key[0]
+        except sa.exc.IntegrityError as error:
+            # MySQL's message quotes the duplicate: never passed on.
+            if error.orig.args[:1] != (ER_DUP_ENTRY,):
+                raise
+        if account_id is None:
+            # Outside the except block, so no refusal carries the database's error along.
+            _refuse_bound(_share_accounts(connection, tenant_id), slug, crm_user_ref)
+            raise _username_taken(slug, username)
+        notices = _notify(connection, tenant_id, accounts, (account_id, role, None, None), now)
+        _record(
+            connection,
+            actor=actor,
+            reason=reason,
+            operation="create",
+            tenant_id=tenant_id,
+            account_id=account_id,
+            # Every column as it is, the digest's included: there is none, and the CRM user's id is opaque.
+            changes={column: _change(None, value) for column, value in values.items()},
             now=now,
         )
         return AccountChange(account_id, True, 0, notices)
@@ -978,11 +1108,16 @@ def expire_account(engine: Engine, *, account_id: int, now: datetime) -> Account
 
 
 def find_account(connection: Connection, *, slug: str, username: str) -> AccountLookup:
-    """Whether the tenant `slug` is there and closed, and has the account `username`. Plain reads, no lock."""
+    """Whether the tenant `slug` is there and closed, and has the account `username`, and it no password.
+
+    Plain reads, no lock.
+    """
     slug = _translated(INVALID_SLUG, service.check_slug, slug)
     username = check_username(username)
     tenant = connection.execute(_TENANT, {"slug": slug}).first()
     if tenant is None:
         return AccountLookup(False, False, False)
     found = connection.execute(_FIND_ACCOUNT, {"tenant_id": tenant.id, "username": username}).first()
-    return AccountLookup(True, tenant.status == CLOSED, found is not None)
+    if found is None:
+        return AccountLookup(True, tenant.status == CLOSED, False)
+    return AccountLookup(True, tenant.status == CLOSED, True, bool(found.passwordless))
