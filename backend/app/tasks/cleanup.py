@@ -1,21 +1,22 @@
-"""Put the two back offices back the way the next demo wants to find them.
+"""Put the two back offices, and the workbench, back the way the next demo wants to find them.
 
 Run between demos, on the VPS where the credentials are:
 
     docker exec ai_chatbot_backend python -m app.tasks.cleanup
 
-It talks to both back offices over HTTPS like everything else here, so it runs
-anywhere a `.env` with the two accounts does.
+It talks to both back offices over HTTPS like everything else here, so the
+four steps of theirs run anywhere a `.env` with the two accounts does. The
+last step is in this service's own database, and only on the Demo instance.
 
-Four kinds of leftovers, and only three of them need doing here.
+Five kinds of leftovers, and only four of them need doing here.
 
 Redis is the one that does not: a customer profile carries a seven-day rolling
 TTL, so a number that stops writing forgets itself. That is deliberate rather
 than lazy -- the profile is the thing that lets a customer come back tomorrow
 and be recognised, and a cleanup that cleared it would delete the feature.
 
-The other three are cleared here, each by a rule narrow enough that it cannot
-reach the seed data the demo is shown against:
+The back offices' three are cleared here, each by a rule narrow enough that it
+cannot reach the seed data the demo is shown against:
 
   * CRM cards this bot filed onto a customer who was already on the books --
     deleted one at a time, because the customer must stay.
@@ -33,6 +34,16 @@ documents. Orders here reach FULLY_SHIPPED and INVOICED, and erp_os has no
 route that deletes or cancels either, so `POST /api/admin/demo-reset` is the
 only way -- see `_reset_documents` for why its answer is not evidence.
 
+The fifth is the workbench's assignment (DESIGN_WORKBENCH.md D-20), reset by
+app/workbench/demo_reset.py on the industry demo tenant alone (its slug from
+bots/registry.py's `demo_tenant`): the rounds going on on its channels that
+assign ended, its assignment records and notices deleted, its colleagues
+away; its accounts, groups, categories and settings kept, so the next demo
+opens on an empty queue. Only with CHATBOT_ENV `demo`, and only once the
+database's instance record says the same, as cleanup_coexistence.py checks
+it; otherwise the database is not touched and that is a problem reported. A
+database error is reported by its type and number alone.
+
 A stage that fails does not stop the ones after it, and the exit status is
 non-zero if anything at all went wrong. Half a cleanup reported as a success is
 how a demo starts against data nobody expected.
@@ -44,11 +55,23 @@ import logging
 import sys
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
 
+from sqlalchemy.engine import Engine
+
+from app.bots import registry
+from app.config import settings
 from app.services import crm_client, erp_client
 from app.services.api_client import ApiClientError
+from app.tenancy import db
+from app.workbench import demo_reset
 
 logger = logging.getLogger(__name__)
+
+# The instance the workbench's reset runs on, and nowhere else.
+DEMO = "demo"
+# The reset waits on the workbench's locks, so longer than the app's own reads.
+WORKBENCH_READ_TIMEOUT_SECONDS = 60.0
 
 # The reset truncates fifteen-odd tables and reseeds stock behind a Celery
 # worker, so it is neither instant nor slow enough to walk away from.
@@ -68,6 +91,7 @@ class Report:
     contacts_deleted: int = 0
     accounts_deleted: int = 0
     documents: str = "not attempted"
+    workbench: str = "not attempted"
     problems: list[str] = field(default_factory=list)
 
     @property
@@ -80,6 +104,7 @@ class Report:
             f"CRM contacts deleted:  {self.contacts_deleted}",
             f"ERP accounts deleted:  {self.accounts_deleted}",
             f"ERP documents:         {self.documents}",
+            f"Workbench reset:       {self.workbench}",
         ]
         if self.problems:
             summary.append("")
@@ -182,8 +207,80 @@ def _reset_documents(client: erp_client.ErpClient, report: Report) -> None:
         )
 
 
+def _error_number(error: Exception) -> int | None:
+    """MySQL's number for the error, when it has one."""
+    args = getattr(getattr(error, "orig", None), "args", ())
+    return args[0] if args and isinstance(args[0], int) else None
+
+
+def _workbench_engine() -> Engine:
+    """An engine for the instance's database, once its instance record says it is the Demo's.
+
+    InstanceError when it does not, or has no record; a database error as it is.
+    """
+    engine = db.engine_from_url(
+        settings.mysql_url, feature="the workbench's demo reset", read_timeout=WORKBENCH_READ_TIMEOUT_SECONDS
+    )
+    try:
+        with engine.connect() as connection:
+            if not db.has_instance_table(connection):
+                raise db.InstanceError(
+                    f"this database has no {db.INSTANCE_TABLE} table: the migrations have not run "
+                    "against it; refusing to use it"
+                )
+            db.check_instance(db.recorded_env(connection), DEMO)
+    except BaseException:
+        engine.dispose()
+        raise
+    return engine
+
+
+def _reset_workbench(report: Report) -> None:
+    """Reset the workbench's assignment on the industry demo tenant (D-20), on the Demo instance only.
+
+    Anywhere else the database is not even connected to. Whatever goes wrong
+    is one problem: an error by its type and number, never its words, which
+    could quote a customer's number.
+    """
+    report.workbench = "not reset"
+    if settings.chatbot_env != DEMO:
+        report.problems.append(
+            f"the workbench was not reset: CHATBOT_ENV is {settings.chatbot_env!r}, "
+            f"and only the {DEMO} instance has demo data to reset"
+        )
+        return
+    try:
+        engine = _workbench_engine()
+    except db.InstanceError as error:
+        report.problems.append(f"the workbench was not reset: {error}")
+        return
+    except Exception as error:
+        report.problems.append(f"the workbench was not reset: the database could not be checked ({_described(error)})")
+        return
+    slug = registry.demo_tenant()
+    try:
+        result = demo_reset.reset(engine, slug=slug, now=datetime.now())
+    except Exception as error:
+        report.problems.append(f"the workbench was not reset ({_described(error)}); nothing of it was changed")
+        return
+    finally:
+        engine.dispose()
+    if not result.found:
+        report.problems.append(f"the workbench was not reset: this database has no tenant {slug!r}")
+        return
+    report.workbench = (
+        f"{result.rounds_ended} round(s) ended, {result.events_deleted} record(s) and "
+        f"{result.notices_deleted} notice(s) deleted, {result.went_away} online colleague(s) set away"
+    )
+
+
+def _described(error: Exception) -> str:
+    number = _error_number(error)
+    return type(error).__name__ if number is None else f"{type(error).__name__}, error {number}"
+
+
 def run() -> Report:
-    """Clear both back offices, and say what happened."""
+    """Clear both back offices and the workbench, and say what happened."""
     report = Report()
 
     crm = crm_client.client()
@@ -209,6 +306,7 @@ def run() -> Report:
         report.problems.append(f"ERP documents could not be reset: {exc}")
         report.documents = "not reset"
 
+    _reset_workbench(report)
     return report
 
 

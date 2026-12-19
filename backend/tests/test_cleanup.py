@@ -3,14 +3,29 @@
 The tests patch the authenticated `get` / `post` / `delete`, so the paths a
 route change would break are asserted rather than assumed -- the same boundary
 the other back-office suites work at.
+
+The workbench's reset, the last step, has a database of its own to talk to: a
+stand-in takes its place in every test here but those about it, which put the
+real step back and stand in for its engine and `demo_reset.reset` instead.
+Against a database it is tested in test_workbench_demo_reset.py.
 """
-from unittest.mock import patch
+from datetime import datetime
+from unittest.mock import MagicMock, patch
 
+import pymysql
 import pytest
+import sqlalchemy as sa
 
+from app.bots import registry
+from app.config import settings
 from app.services import crm_client, erp_client
 from app.services.api_client import ApiClientError
 from app.tasks import cleanup
+from app.tenancy import db
+from app.workbench import demo_reset
+
+# The step itself, before the stand-in below replaces it.
+RESET_WORKBENCH = cleanup._reset_workbench
 
 # What this bot wrote: a contact of its own, and a card it filed onto somebody
 # who was already on the books.
@@ -112,6 +127,13 @@ def _succeeded(log_id=8):
 def _no_waiting():
     """Nothing here should sleep: every reset in this file resolves immediately."""
     with patch.object(cleanup, "RESET_POLL_SECONDS", 0):
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _no_workbench():
+    """The workbench's reset stood in for: it would connect to a database."""
+    with patch.object(cleanup, "_reset_workbench", lambda report: None):
         yield
 
 
@@ -283,3 +305,123 @@ def test_the_exit_status_says_whether_anything_went_wrong():
         assert cleanup.main() == 0
     with patch.object(cleanup, "run", return_value=cleanup.Report(problems=["nope"])):
         assert cleanup.main() == 1
+
+
+# -- the workbench's reset, the last step ----------------------------------------------------------
+
+# A customer's number, as a database error's own words could quote it.
+NUMBER = "60123456789"
+
+
+def _with_workbench(*, env="demo", engine=None, reset=None, engine_error=None):
+    """The whole cleanup, the real last step with its engine and `demo_reset.reset` stood in for.
+
+    Returns the report, the stand-in engine, the reset stand-in, and the
+    stand-in that would have built an engine.
+    """
+    engine = MagicMock() if engine is None else engine
+    builder = MagicMock(return_value=engine, side_effect=engine_error)
+    reset = MagicMock(return_value=demo_reset.Reset()) if reset is None else reset
+    crm, erp = _crm(), _erp()
+    with patch.object(cleanup, "_reset_workbench", RESET_WORKBENCH), patch.object(
+        settings, "chatbot_env", env
+    ), patch.object(cleanup, "_workbench_engine", builder), patch.object(demo_reset, "reset", reset):
+        report = _run(crm, erp)
+    # The four steps before it were done all the same.
+    assert crm.deleted == ["/api/deals/d-bot", "/api/contacts/c-bot"]
+    assert erp.deleted == ["/api/customers/41"]
+    assert report.documents == "reset success"
+    return report, engine, reset, builder
+
+
+def test_the_workbench_reset_is_done_on_the_demo_tenant_and_reported_in_one_line():
+    reset = MagicMock(
+        return_value=demo_reset.Reset(rounds_ended=3, events_deleted=7, notices_deleted=2, went_away=1)
+    )
+
+    report, engine, reset, _ = _with_workbench(reset=reset)
+
+    assert report.ok
+    [call] = reset.call_args_list
+    assert call.args == (engine,)
+    assert call.kwargs["slug"] == registry.demo_tenant()
+    assert isinstance(call.kwargs["now"], datetime) and call.kwargs["now"].tzinfo is None
+    engine.dispose.assert_called_once()
+    assert (
+        "Workbench reset:       3 round(s) ended, 7 record(s) and 2 notice(s) deleted, 1 online colleague(s) set away"
+        in report.lines()
+    )
+
+
+def test_on_production_the_database_is_not_even_connected_to():
+    report, _, reset, builder = _with_workbench(env="production")
+
+    builder.assert_not_called()
+    reset.assert_not_called()
+    assert not report.ok
+    [problem] = report.problems
+    assert "workbench" in problem and "production" in problem
+    assert report.workbench == "not reset"
+    with patch.object(cleanup, "run", return_value=report):
+        assert cleanup.main() == 1
+
+
+def test_with_no_instance_named_nothing_is_connected_to_either():
+    report, _, reset, builder = _with_workbench(env="")
+
+    builder.assert_not_called()
+    reset.assert_not_called()
+    assert len(report.problems) == 1 and "workbench" in report.problems[0]
+
+
+def test_a_database_recorded_as_another_instance_is_not_reset():
+    error = db.InstanceError("this database belongs to the production instance but CHATBOT_ENV=demo; refusing to use it")
+
+    report, _, reset, _ = _with_workbench(engine_error=error)
+
+    reset.assert_not_called()
+    [problem] = report.problems
+    assert "workbench" in problem and "belongs to the production instance" in problem
+    assert report.workbench == "not reset"
+
+
+def test_a_database_that_cannot_be_checked_is_reported_by_type_and_number():
+    error = sa.exc.OperationalError("SELECT", {}, pymysql.err.OperationalError(2003, f"cannot connect for {NUMBER}"))
+
+    report, _, reset, _ = _with_workbench(engine_error=error)
+
+    reset.assert_not_called()
+    [problem] = report.problems
+    assert "OperationalError, error 2003" in problem and NUMBER not in problem
+
+
+def test_no_demo_tenant_is_a_problem():
+    report, engine, _, _ = _with_workbench(reset=MagicMock(return_value=demo_reset.Reset(found=False)))
+
+    [problem] = report.problems
+    assert registry.demo_tenant() in problem
+    assert report.workbench == "not reset"
+    engine.dispose.assert_called_once()
+
+
+def test_a_database_error_is_reported_by_type_and_number_and_never_its_words():
+    error = sa.exc.OperationalError(
+        "UPDATE customer_conversation", {}, pymysql.err.OperationalError(1205, f"Lock wait timeout for {NUMBER}")
+    )
+
+    report, engine, _, _ = _with_workbench(reset=MagicMock(side_effect=error))
+
+    [problem] = report.problems
+    assert "OperationalError, error 1205" in problem
+    assert NUMBER not in "\n".join(report.lines())
+    assert report.workbench == "not reset"
+    engine.dispose.assert_called_once()
+    with patch.object(cleanup, "run", return_value=report):
+        assert cleanup.main() == 1
+
+
+def test_an_error_with_no_number_is_reported_by_its_type():
+    report, _, _, _ = _with_workbench(reset=MagicMock(side_effect=RuntimeError(f"no words of {NUMBER}")))
+
+    [problem] = report.problems
+    assert "RuntimeError" in problem and NUMBER not in problem
