@@ -136,10 +136,10 @@ jobs:
         id: changes
         run: bash .github/only-documents.sh
 
-      # The deploy's migrate-then-switch step (CHAT-007), run for real on this
-      # machine's Docker: the committed docker-compose.prod.yml and
-      # deploy/migrate.sh, the backend image built from this commit, and a MySQL
-      # of the rehearsal's own. The integration check waits for it, so a PR that
+      # The deploy's migrate-check-switch step (CHAT-007), run for real on this
+      # machine's Docker: the committed docker-compose.prod.yml,
+      # deploy/migrate.sh and deploy/check.sh, the backend image built from this
+      # commit, and a MySQL of the rehearsal's own. The integration check waits for it, so a PR that
       # adds a migration, or changes the image, is held to it.
       - name: Deploy rehearsal
         if: steps.changes.outputs.docs_only != 'true'

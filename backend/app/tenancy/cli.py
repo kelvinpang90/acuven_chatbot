@@ -6,6 +6,9 @@ and a few read-only ones look at what is configured. The onboarding script
 (024) and the workbench's operator commands add their subcommands to this one.
 `demo seed` (CHAT-011) is not one operation but several: it writes the Demo
 instance's own tenant through `app.tenancy.seed_demo`, and takes --actor itself.
+So does `demo seed-acceptance` (CHAT-TASK-091), which writes the Demo's
+workbench acceptance tenant and its fake conversations through
+`app.tenancy.seed_acceptance`.
 
 This module keeps no rules of its own and runs no SQL: it parses the arguments,
 reads the credentials and files, calls the service layer in one transaction,
@@ -70,7 +73,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
-from app.tenancy import db, seed_demo, service, vault, whatsapp_onboard
+from app.tenancy import db, seed_acceptance, seed_demo, service, vault, whatsapp_onboard
 from app.workbench import accounts, followup, switch, templates
 
 logger = logging.getLogger(__name__)
@@ -95,7 +98,7 @@ GROUPS = {
     "bot": "a tenant's bots",
     "channel": "a tenant's WhatsApp channels",
     "credentials": "the encrypted credentials: re-encrypting and checking them",
-    "demo": "the Demo instance's own industry demo tenant",
+    "demo": "the Demo instance's own tenants: the industry demo, and the workbench acceptance tenant",
     "workbench-account": "a tenant's workbench accounts",
     "assignment": "whether a channel assigns its conversations to the workbench's colleagues",
     "channel-template": "the message templates Meta approved for a channel, for the workbench",
@@ -493,6 +496,63 @@ def _demo_seed(connection: Connection, args: argparse.Namespace, inputs: dict[st
         display_number=args.display_number,
     )
     return Result([_seeded_line(done) for done in (seeded.tenant, seeded.meta_app, seeded.channel, *seeded.bots)])
+
+
+# --- the workbench acceptance tenant (CHAT-TASK-091)
+
+ACCEPTANCE_DESCRIPTION = (
+    f"Makes the tenant {seed_acceptance.SLUG!r} ({seed_acceptance.NAME}), a {service.DEMO} tenant whose default "
+    f"handover is the {service.WORKBENCH}; one channel on the Meta App --app-id names, which has to be in the "
+    f"database already, with bot selection {service.MENU}, answering {service.NOBODY}, handed over to the "
+    f"{service.WORKBENCH} of its own and not assigning, its numbers and business token plainly fake, so a "
+    "reply sent on it by mistake is refused by Meta; and one conversation with the AI for each of two fake "
+    "customers, whose last message was three days ago, so their 24-hour window is closed. No bot, account, "
+    "group or template is made. Run again, the tenant and the channel are left as they are, and each "
+    "conversation only has its latest message time moved forward to now, so the daily cleanup keeps it; that "
+    "is newer than the last message shown, as accepted. Each customer's messages are written once: a "
+    "conversation whose row went is made again without them, and only one whose messages went gets them "
+    "again. Accepted too: until a newer message comes, the console's summary asked for without a number "
+    "points at one of these conversations, and the console's customer list shows the two customers. "
+    "Refused, writing nothing: a database that is not the demo instance's, a Meta App not there, a tenant "
+    "with the slug that is not a demo tenant or does not hand over to the workbench by default, the fake "
+    "phone_number_id on another tenant or Meta App, and a channel someone has handed over elsewhere, set to "
+    "assign or to answer someone: it is not set back. A tenant or channel not active is left so, and said. "
+    f"Next: open a colleague's account in it with {PROG} {WORKBENCH_ACCOUNT} create --tenant "
+    f"{seed_acceptance.SLUG}; never set that account online (B-4)."
+)
+
+
+def _seed_acceptance_arguments(parser: argparse.ArgumentParser) -> None:
+    # Not a service operation, so build_parser adds no --actor: it is added here.
+    parser.add_argument("--actor", required=True, help="who is making this change, as config_change records it")
+    parser.add_argument(
+        "--app-id", required=True, help="the app_id of the Demo's Meta App, already in the database"
+    )
+
+
+def _accepted_line(done: seed_acceptance.Done) -> str:
+    recorded = "recorded in config_change" if done.recorded else "nothing recorded"
+    line = {
+        seed_acceptance.CREATED: f"created {done.what} (id {done.id}); {recorded}",
+        seed_acceptance.KEPT: f"already there, left as it was: {done.what} (id {done.id}); {recorded}",
+        seed_acceptance.REFRESHED: (
+            f"already there, only its latest message time moved to now: {done.what} (id {done.id}); {recorded}"
+        ),
+        seed_acceptance.REFILLED: (
+            f"already there without its messages, which are written again: {done.what} (id {done.id}); "
+            f"its latest message time moved to now and its customer's last message time set anew; {recorded}"
+        ),
+        seed_acceptance.RECREATED: (
+            f"created again, its messages already there and not written again: {done.what} (id {done.id}); "
+            f"{recorded}"
+        ),
+    }[done.state]
+    return f"{line}; {done.note}" if done.note else line
+
+
+def _seed_acceptance(connection: Connection, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
+    seeded = seed_acceptance.seed(connection, actor=args.actor, app_id=args.app_id, now=_now())
+    return Result([_accepted_line(done) for done in (seeded.tenant, seeded.channel, *seeded.conversations)])
 
 
 # --- onboarding a WhatsApp number (CHAT-030)
@@ -1311,6 +1371,13 @@ COMMANDS: list[Command] = [
             f"{seed_demo.VERIFY_TOKEN_VAR}, {seed_demo.ACCESS_TOKEN_VAR} and {seed_demo.PHONE_NUMBER_ID_VAR}; "
             "a tenant, Meta App or channel already there is left as it is."
         ),
+    ),
+    Command(
+        "demo", "seed-acceptance",
+        f"create the {seed_acceptance.SLUG!r} tenant the workbench's browser acceptance logs in to, with a fake "
+        "channel and two fake conversations, or refresh the conversations of the one already there",
+        _seed_acceptance_arguments, _seed_acceptance,
+        description=ACCEPTANCE_DESCRIPTION,
     ),
     # workbench-account
     Command(

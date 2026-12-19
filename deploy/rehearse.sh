@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# A rehearsal of the deploy's migrate-then-switch step (CHAT-007), on this
+# A rehearsal of the deploy's migrate-check-switch step (CHAT-007), on this
 # machine's Docker. CI's rehearsal job runs it; nothing on the host does.
 #
-# What is real: docker-compose.prod.yml and deploy/migrate.sh exactly as
-# committed, and the backend image built from this checkout. What stands in: a
-# throwaway MySQL on a network called data_net, and a stock nginx as the
-# frontend, which is not what is being rehearsed.
+# What is real: docker-compose.prod.yml, deploy/migrate.sh and deploy/check.sh
+# exactly as committed, and the backend image built from this checkout. What
+# stands in: a throwaway MySQL on a network called data_net, and a stock nginx
+# as the frontend, which is not what is being rehearsed.
 #
 # What it shows, starting from the database as Demo had it before CHAT-007 (the
 # audit tables the app made for itself, with rows, and no alembic_version):
@@ -13,24 +13,25 @@
 # 2. a first deploy migrates that database, keeps its rows, and comes up -- with
 #    the industry demo tenant written by `demo seed` (CHAT-011) in a one-off
 #    container in between, as the operator did on Demo: from CHAT-028 on, the
-#    Demo app refuses to start without it;
+#    Demo app refuses to start without it; every switch here follows the
+#    deploy's order: migrate.sh, then check.sh, then `up -d`;
 # 3. when the migrations are refused, migrate.sh exits non-zero and the backend
 #    that was serving is the same container, still running, still the old version;
 # 4. once they pass, the switch brings up the new version;
-# 5. with migrate off (deploy/check.sh in migrate.sh's place), a database the
-#    image's migrations have not reached is refused and nothing is switched;
-# 6. and one newer than the image -- the rollback migrate off is for -- passes,
+# 5. when the migrations pass but the app would refuse to start (the industry
+#    demo tenant has no active bot), check.sh exits non-zero and nothing is
+#    switched;
+# 6. with migrate off (check.sh alone), a database the image's migrations have
+#    not reached is refused and nothing is switched;
+# 7. and one newer than the image -- the rollback migrate off is for -- passes,
 #    and the switch brings the old version back.
 #
 # Not shown here: a migration that fails halfway through its statements (both
 # images carry the same migrations, so step 3's failure is the instance check
-# refusing before any of them runs); a database with no industry demo tenant
-# (this always seeds one, so the deploy cannot see that the host's database
-# lacks it: from CHAT-028 on, a Demo database rebuilt without `demo seed` passes
-# CI, and the switch then replaces the running backend with one that refuses to
-# start); a migration filing old rows under the industry demo tenant (this
-# migrates before it seeds, so CHAT-017's 0003 finds no such tenant and its
-# backfill branch is never reached: only the integration tests cover it); and
+# refusing before any of them runs); a migration filing old rows under the
+# industry demo tenant (this migrates before it seeds, so CHAT-017's 0003 finds
+# no such tenant and its backfill branch is never reached: only the integration
+# tests cover it); and
 # what only the real deploy has -- the SSH action ending the remote script at
 # the failed line, the host's own compose version, and the real database
 # account's privileges.
@@ -181,6 +182,7 @@ docker run --rm --network data_net --env-file backend/.env "$OLD_IMAGE" \
 bots="$(ls "$REPO"/backend/app/bots/data/*.json | wc -l)"
 [ "$(sql "SELECT COUNT(*) FROM bot b JOIN tenant t ON t.id = b.tenant_id WHERE t.slug = 'industry-demo' AND b.status = 'active'")" -eq "$bots" ] \
   || fail "the industry demo tenant does not have the $bots bots of backend/app/bots/data"
+bash deploy/check.sh
 compose up -d
 wait_until_serving old
 echo "serving commit old"
@@ -205,12 +207,30 @@ echo "migrate.sh exited non-zero; the same container still serves commit old"
 step "4. the migrations pass: the switch brings up the new version"
 sql "UPDATE chatbot_instance SET env = 'demo'"
 bash deploy/migrate.sh
+bash deploy/check.sh
 compose up -d
 wait_until_serving new
 [ "$(backend_id)" != "$serving" ] || fail "the backend container was not replaced by the switch"
 echo "serving commit new"
 
-step "5. migrate off on a database the migrations have not reached: nothing is switched"
+step "5. the migrations pass, but the app would refuse to start: nothing is switched"
+serving="$(backend_id)"
+# Nothing the migrations look at: a Demo whose industry demo tenant has no
+# active bot, which only the app's own startup checks refuse.
+sql "UPDATE bot b JOIN tenant t ON t.id = b.tenant_id SET b.status = 'disabled' WHERE t.slug = 'industry-demo'"
+bash deploy/migrate.sh || fail "migrate.sh refused a database it had already migrated"
+if output="$(bash deploy/check.sh 2>&1)"; then
+  fail "check.sh exited 0 on a database the app would refuse to start on"
+fi
+grep -m1 "is missing or has no active bot" <<<"$output" | sed 's/^/  check| /' || fail "check.sh failed, but not for the reason staged: $(tail -8 <<<"$output")"
+[ "$(backend_id)" = "$serving" ] || fail "the backend container was replaced although the check refused"
+serves new || fail "the backend no longer reports commit new (answer: $(health))"
+leftover="$(docker ps -aq --filter label=com.docker.compose.project="$COMPOSE_PROJECT_NAME" --filter label=com.docker.compose.oneoff=True)"
+[ -z "$leftover" ] || fail "the check's one-off container was left behind"
+sql "UPDATE bot b JOIN tenant t ON t.id = b.tenant_id SET b.status = 'active' WHERE t.slug = 'industry-demo'"
+echo "check.sh exited non-zero after migrations that passed; the same container still serves commit new"
+
+step "6. migrate off on a database the migrations have not reached: nothing is switched"
 serving="$(backend_id)"
 # Both images carry the same migrations, so the database is made to say it is
 # behind them: what a deploy run with migrate off by mistake would find.
@@ -226,7 +246,7 @@ leftover="$(docker ps -aq --filter label=com.docker.compose.project="$COMPOSE_PR
 [ -z "$leftover" ] || fail "the check's one-off container was left behind"
 echo "check.sh exited non-zero; the same container still serves commit new"
 
-step "6. migrate off for a rollback past the image's migrations: the check passes, the old version is back"
+step "7. migrate off for a rollback past the image's migrations: the check passes, the old version is back"
 # A revision the image has never heard of: the database a later commit migrated.
 sql "UPDATE alembic_version SET version_num = '9999_later'"
 bash deploy/check.sh || fail "check.sh refused a database newer than the image"
