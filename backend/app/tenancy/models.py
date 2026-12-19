@@ -7,7 +7,8 @@ record and notices, from sections 5.1 to 5.3 and 5.10; 0006 the assignment
 settings, groups, members, categories, record, replies and templates, from
 sections 5.4 to 5.6, 5.9, 5.11 and 5.12; 0007 the columns those sections add to
 tables already there, from sections 5.7, 5.8's bottom half and 5.10; 0008 the
-moment the customer last wrote, from section 5.8 and D-30), and
+moment the customer last wrote, from section 5.8 and D-30; 0009 the day the
+daily cleanup last ran, from section 7.3 and D-22), and
 tests/test_tenancy_db.py compares them with Alembic's autogenerate so neither
 can drift from the other unnoticed. The
 migration does not import this module: a migration is frozen once it has run,
@@ -23,7 +24,7 @@ them with SQL of its own.
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy import (
@@ -34,6 +35,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Computed,
+    Date,
     ForeignKey,
     Index,
     String,
@@ -124,6 +126,9 @@ class ChatbotInstance(Base):
     singleton: Mapped[int] = mapped_column(mysql.TINYINT, primary_key=True, autoincrement=False)
     env: Mapped[str] = mapped_column(String(16))
     created_at: Mapped[datetime] = mapped_column(MOMENT)
+    # The day the daily cleanup last ran (DESIGN_WORKBENCH.md section 7.3, D-22),
+    # added by migration 0009. Empty: it has not run yet.
+    daily_cleanup_on: Mapped[date | None] = mapped_column(Date)
 
 
 class Tenant(Base):
