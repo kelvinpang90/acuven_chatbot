@@ -1,0 +1,482 @@
+"""The daily cleanup: what is past its retention, deleted once a day (CHAT-TASK-088).
+
+DESIGN_WORKBENCH.md 0.5 sections 3, 7.3 (每天一次的清理) and 12 (保留期清理),
+D-22 and W-16. services/handover.py's background loop calls `run_daily` as
+the third part of every round, after the workbench's; no thread of its own.
+
+When: from 04:00 in the container's local time, on a day the instance record's
+`daily_cleanup_on` is empty or before. A conditional UPDATE then writes today
+there and commits, and only the process whose UPDATE changed the row goes on:
+two processes at once clean once. Before 04:00 nothing is read; after, a day
+already done costs one plain read. A cleanup stopped half-way is not started
+again the same day: what it left is deleted the next, on purpose.
+
+What, each "now less how long it is kept", only what is earlier than that:
+
+1. `LOGIN_ATTEMPTS`: `workbench_login_attempt` by `occurred_at`, 90 days.
+2. `SESSIONS`: `workbench_session` by the earlier of `expires_at` and
+   `revoked_at`, 30 days.
+3. `READ_NOTICES`: `workbench_notice` read, by `read_at`, 30 days.
+4. `OUTBOUND`: `agent_outbound` by `created_at`, 30 days, whatever its status.
+5. `EVENTS`: `assignment_event` by `created_at` and the tenant's
+   `retention_months` -- but not those of the round a conversation is in
+   now, when its `state` is not `ai` (a lapsed round nobody ended included):
+   choosing a colleague reads them.
+6. `UNREAD_NOTICES`: `workbench_notice` not read, by `created_at` and the
+   tenant's `retention_months`.
+7. `CONVERSATIONS`: `customer_conversation` rows with the AI whose
+   `updated_at`, and `last_message_at` when it is set, are both before the
+   tenant's retention. Not by the message alone: a conversation nobody wrote
+   to for a year, claimed and handed back yesterday, would go today with the
+   records just written. On a channel whose handover is not the workbench a
+   message does not move the row, so its rows go as well when their time
+   comes, on purpose: the retention holds for them too (D-22), and a customer
+   who writes again gets a new row, without the colleague before.
+
+A tenant's retention is cleanup_coexistence.py's `cutoff`: today,
+`retention_months` calendar months back, the month's last day when it is
+shorter, from that day's midnight. A tenant whose cutoff falls before the
+year 1 has nothing of 5 to 7 deleted.
+
+How: 1 to 6 each read the ids with a plain read, smallest first, at most
+`BATCH`, and delete them by id in a short transaction of their own
+(`operations.transaction`, the whole of it again on a deadlock), the same
+condition in the DELETE once more; at most `BATCHES` a day each, the rest
+left to the next day and said in the log. 7 is read the same way, and each
+row deleted in a transaction of its own, at most `SEGMENTS` a day: the locks
+in CHAT-TASK-049's order (`operations.lock`: the tenant's settings row, the
+tenant's row shared, the conversation's exclusive; a tenant without settings
+row has nothing locked by it, and then the tenant's row and the
+conversation's alone), the condition checked again on the row as locked,
+then the `assignment_event`, `workbench_notice` and `agent_outbound` rows
+that point at it, then the row. Those three go by the conversation's index,
+as bulk.py's `_LOCK_ON_CHANNEL` says why: on a small table the optimiser
+would scan the primary key for a DELETE by conversation, locking every row,
+and a single-table DELETE takes no FORCE INDEX -- so a locking read through
+the index picks the ids, and the DELETE goes by them.
+
+The whole of it takes at most `SECONDS` by the monotonic clock, looked at
+before each batch and each row of 7; then it stops, and the rest is the next
+day's. The loop's timers wait meanwhile: every due moment is on its row, and
+none is missed. A kind that fails, or a row of 7, is one line in the log, and
+the rest goes on. At the end, one line: how many of each were deleted, which
+were not finished, which failed -- counts, ids and the errors' types, never
+a customer's number.
+
+Never deleted here: `chat_messages` and the other audit tables,
+`config_change`, accounts, groups, categories, settings, templates. Not here
+either: the coexistence sync files (tasks/cleanup_coexistence.py) and the
+demo's reset. The caller gives the moment; the monotonic clock is the only
+one read here. Moments are naive datetimes in the container's local time, cut
+to the millisecond as DATETIME(3) keeps them.
+"""
+from __future__ import annotations
+
+import calendar
+import logging
+import time
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+from functools import partial
+from typing import Any
+
+import sqlalchemy as sa
+from sqlalchemy.engine import Connection, Engine
+
+from app.tenancy import db as tenancy_db
+from app.workbench import operations
+
+logger = logging.getLogger(__name__)
+
+# The hour of the day from which it is done (7.3).
+HOUR = 4
+
+# How long each is kept (section 3, D-22).
+LOGIN_KEPT = timedelta(days=90)
+SESSION_KEPT = timedelta(days=30)
+READ_NOTICE_KEPT = timedelta(days=30)
+OUTBOUND_KEPT = timedelta(days=30)
+
+# The ceilings of one day's cleanup.
+BATCH = 500
+BATCHES = 20
+SEGMENTS = 2000
+SECONDS = 30.0
+
+# The kinds, in the order they are done, as the result and the log line name them.
+LOGIN_ATTEMPTS = "login_attempts"
+SESSIONS = "sessions"
+READ_NOTICES = "read_notices"
+OUTBOUND = "outbound"
+EVENTS = "events"
+UNREAD_NOTICES = "unread_notices"
+CONVERSATIONS = "conversations"
+KINDS = (LOGIN_ATTEMPTS, SESSIONS, READ_NOTICES, OUTBOUND, EVENTS, UNREAD_NOTICES, CONVERSATIONS)
+# Those kept by the tenant's retention_months.
+BY_TENANT = (EVENTS, UNREAD_NOTICES, CONVERSATIONS)
+
+AI = "ai"
+
+_DONE_ON = sa.text("SELECT daily_cleanup_on FROM chatbot_instance WHERE singleton = 1")
+_CLAIM = sa.text(
+    "UPDATE chatbot_instance SET daily_cleanup_on = :today"
+    " WHERE singleton = 1 AND (daily_cleanup_on IS NULL OR daily_cleanup_on < :today)"
+)
+_RETENTION = sa.text("SELECT id, retention_months FROM tenant ORDER BY id")
+
+# The conversations' rows that may be due, after `:after`, smallest first: a plain read.
+_CANDIDATES = (
+    "SELECT id, tenant_id FROM customer_conversation WHERE state = 'ai' AND updated_at < {cutoff}"
+    " AND (last_message_at IS NULL OR last_message_at < {cutoff}) AND id > :after ORDER BY id LIMIT :limit"
+)
+_SHARE_TENANT = sa.text("SELECT id FROM tenant WHERE id = :id FOR SHARE")
+_LOCK_CONVERSATION = sa.text("SELECT * FROM customer_conversation WHERE id = :id FOR UPDATE")
+# What points at a conversation's row, each by the conversation's index, so only its own rows are locked.
+_ATTACHED = tuple(
+    (
+        sa.text(
+            f"SELECT id FROM {table} FORCE INDEX ({index}) WHERE customer_conversation_id = :id ORDER BY id FOR UPDATE"
+        ),
+        sa.text(f"DELETE FROM {table} WHERE id IN :ids").bindparams(sa.bindparam("ids", expanding=True)),
+    )
+    for table, index in (
+        ("assignment_event", "idx_assignment_event_customer_conversation_id_round_no"),
+        ("workbench_notice", "idx_workbench_notice_customer_conversation_id"),
+        ("agent_outbound", "uq_agent_outbound_customer_conversation_id_idempotency_key"),
+    )
+)
+_DELETE_CONVERSATION = sa.text("DELETE FROM customer_conversation WHERE id = :id")
+
+
+def _moment(at: object) -> datetime:
+    """`at` cut to the millisecond, as DATETIME(3) keeps it."""
+    if not isinstance(at, datetime):
+        raise TypeError("the moment must be a datetime")
+    if at.tzinfo is not None:
+        raise ValueError("moments are the container's local time, without a timezone")
+    return at.replace(microsecond=at.microsecond // 1000 * 1000)
+
+
+# -- the rules, without a database ----------------------------------------------------------
+
+
+def due(now: datetime, done_on: date | None) -> bool:
+    """Whether the cleanup is to be done at `now`: from 04:00, on a day it was not done yet."""
+    return now.hour >= HOUR and (done_on is None or done_on < now.date())
+
+
+def tenant_cutoff(today: date, months: int) -> datetime | None:
+    """The midnight before which a tenant's records go: `months` calendar months before `today`.
+
+    tasks/cleanup_coexistence.py's `cutoff`, copied rather than imported
+    because the service imports nothing of app.tasks (the tests keep the two
+    equal): the same day of the month, or the month's last day when it is
+    shorter; None when that is before the year 1, and then nothing of the
+    tenant's goes.
+    """
+    index = today.year * 12 + today.month - 1 - months
+    year, month = divmod(index, 12)
+    if year < 1:
+        return None
+    month += 1
+    return datetime(year, month, min(today.day, calendar.monthrange(year, month)[1]))
+
+
+def tenant_cutoffs(today: date, retention: Iterable[tuple[int, int]]) -> dict[int, datetime]:
+    """Each tenant's cutoff by its id, from (id, retention_months); those with none left out."""
+    cutoffs = {}
+    for tenant_id, months in retention:
+        cutoff = tenant_cutoff(today, months)
+        if cutoff is not None:
+            cutoffs[tenant_id] = cutoff
+    return cutoffs
+
+
+def conversation_expired(row: Mapping[str, Any], cutoff: datetime) -> bool:
+    """A conversation's row to delete: with the AI, and `updated_at`, and `last_message_at` when set, before `cutoff`."""
+    if row["state"] != AI or row["updated_at"] >= cutoff:
+        return False
+    return row["last_message_at"] is None or row["last_message_at"] < cutoff
+
+
+# -- the result -------------------------------------------------------------------------------
+
+
+@dataclass
+class Cleanup:
+    """What one day's cleanup came to.
+
+    `deleted`: the rows of each kind, by its name; `attached`: the
+    `assignment_event`, `workbench_notice` and `agent_outbound` rows deleted
+    with the conversations', counted there and not in their own kinds.
+    `unfinished`: the kinds with rows left for the next day, in order;
+    `failed`: the kinds that raised, with the error's type; `failed_conversations`:
+    the ids of the rows of `CONVERSATIONS` that did. `out_of_time`: stopped at
+    `SECONDS`.
+    """
+
+    deleted: dict[str, int] = field(default_factory=lambda: dict.fromkeys(KINDS, 0))
+    attached: int = 0
+    unfinished: list[str] = field(default_factory=list)
+    failed: dict[str, str] = field(default_factory=dict)
+    failed_conversations: list[int] = field(default_factory=list)
+    out_of_time: bool = False
+
+    def line(self) -> str:
+        """The log line: counts, kinds, ids and the errors' types only."""
+        deleted = ", ".join(f"{kind} {self.deleted[kind]}" for kind in KINDS)
+        unfinished = ", ".join(self.unfinished) or "none"
+        if self.out_of_time:
+            unfinished += f" (stopped at {SECONDS:g} seconds)"
+        failed = ", ".join(f"{kind} ({error})" for kind, error in self.failed.items()) or "none"
+        if self.failed_conversations:
+            ids = ", ".join(str(conversation_id) for conversation_id in self.failed_conversations)
+            failed += f"; conversations {ids}"
+        return (
+            f"the daily cleanup deleted {deleted}, and {self.attached} records with the conversations;"
+            f" left for tomorrow: {unfinished}; failed: {failed}"
+        )
+
+
+# -- the kinds kept a fixed time, and by the tenant's records ---------------------------------
+
+
+@dataclass(frozen=True)
+class _Kind:
+    """One kind of 1 to 6: its table and the condition its rows go by, with the condition's values."""
+
+    name: str
+    table: str
+    where: str
+    params: dict[str, Any]
+
+
+def _by_tenant(column: str, cutoffs: Mapping[int, datetime]) -> tuple[str, dict[str, Any]]:
+    """The SQL of `column`'s row's tenant's cutoff and its values: NULL, so nothing, for a tenant without one."""
+    if not cutoffs:
+        return "NULL", {}
+    whens = []
+    params: dict[str, Any] = {}
+    for index, (tenant_id, cutoff) in enumerate(sorted(cutoffs.items())):
+        whens.append(f"WHEN :tenant_{index} THEN CAST(:cutoff_{index} AS DATETIME(3))")
+        params[f"tenant_{index}"] = tenant_id
+        params[f"cutoff_{index}"] = cutoff
+    return f"CASE {column} {' '.join(whens)} END", params
+
+
+def _kinds(now: datetime, cutoffs: Mapping[int, datetime] | None) -> list[_Kind]:
+    """1 to 6 at `now`; without 5 and 6 when the tenants' retention could not be read (`cutoffs` None)."""
+    kinds = [
+        _Kind(LOGIN_ATTEMPTS, "workbench_login_attempt", "occurred_at < :cutoff", {"cutoff": now - LOGIN_KEPT}),
+        _Kind(
+            SESSIONS,
+            "workbench_session",
+            "(expires_at < :cutoff OR revoked_at < :cutoff)",
+            {"cutoff": now - SESSION_KEPT},
+        ),
+        _Kind(READ_NOTICES, "workbench_notice", "read_at < :cutoff", {"cutoff": now - READ_NOTICE_KEPT}),
+        _Kind(OUTBOUND, "agent_outbound", "created_at < :cutoff", {"cutoff": now - OUTBOUND_KEPT}),
+    ]
+    if cutoffs is None:
+        return kinds
+    cutoff, params = _by_tenant("tenant_id", cutoffs)
+    kinds.append(
+        _Kind(
+            EVENTS,
+            "assignment_event",
+            f"created_at < {cutoff} AND NOT EXISTS (SELECT 1 FROM customer_conversation c"
+            " WHERE c.id = assignment_event.customer_conversation_id AND c.state <> 'ai'"
+            " AND c.round_no = assignment_event.round_no)",
+            params,
+        )
+    )
+    kinds.append(_Kind(UNREAD_NOTICES, "workbench_notice", f"read_at IS NULL AND created_at < {cutoff}", params))
+    return kinds
+
+
+def _delete_batch(connection: Connection, statement: sa.TextClause, params: dict[str, Any]) -> int:
+    return connection.execute(statement, params).rowcount
+
+
+def _sweep(engine: Engine, kind: _Kind, report: Cleanup, out_of_time: Callable[[], bool]) -> None:
+    """One kind of 1 to 6, batch by batch, as far as its ceilings let it."""
+    read = sa.text(f"SELECT id FROM {kind.table} WHERE {kind.where} ORDER BY id LIMIT :limit")
+    delete = sa.text(f"DELETE FROM {kind.table} WHERE id IN :ids AND ({kind.where})").bindparams(
+        sa.bindparam("ids", expanding=True)
+    )
+    # One read more than the batches: whether anything is left once they are spent.
+    for batch in range(BATCHES + 1):
+        if out_of_time():
+            report.unfinished.append(kind.name)
+            return
+        with engine.connect() as connection:
+            ids = list(connection.execute(read, {**kind.params, "limit": BATCH}).scalars())
+        if not ids:
+            return
+        if batch == BATCHES:
+            report.unfinished.append(kind.name)
+            return
+        deleted = operations.transaction(engine, partial(_delete_batch, statement=delete, params={**kind.params, "ids": ids}))
+        report.deleted[kind.name] += deleted
+
+
+# -- the conversations' rows ------------------------------------------------------------------
+
+
+def _delete_conversation(connection: Connection, *, conversation_id: int, tenant_id: int, cutoff: datetime) -> int | None:
+    """The row and what points at it, when it is still due under the locks; how many of the rest. None: kept."""
+    locked = operations.lock(connection, tenant_id=tenant_id, conversation_ids=(conversation_id,))
+    if locked is None:
+        connection.execute(_SHARE_TENANT, {"id": tenant_id}).first()
+        row = connection.execute(_LOCK_CONVERSATION, {"id": conversation_id}).mappings().first()
+        if row is not None and row["tenant_id"] != tenant_id:
+            row = None
+    else:
+        row = locked.conversations.get(conversation_id)
+    if row is None or not conversation_expired(row, cutoff):
+        return None
+    attached = 0
+    for select, delete in _ATTACHED:
+        ids = list(connection.execute(select, {"id": conversation_id}).scalars())
+        if ids:
+            attached += connection.execute(delete, {"ids": ids}).rowcount
+    connection.execute(_DELETE_CONVERSATION, {"id": conversation_id})
+    return attached
+
+
+def _conversations(
+    engine: Engine, cutoffs: Mapping[int, datetime], report: Cleanup, out_of_time: Callable[[], bool]
+) -> None:
+    """7: the rows that may be due read in batches, each then deleted in its own transaction; at most `SEGMENTS`."""
+    if not cutoffs:
+        return
+    cutoff_sql, params = _by_tenant("tenant_id", cutoffs)
+    read = sa.text(_CANDIDATES.format(cutoff=cutoff_sql))
+    after = 0
+    segments = 0
+    while True:
+        if out_of_time():
+            report.unfinished.append(CONVERSATIONS)
+            return
+        with engine.connect() as connection:
+            rows = connection.execute(read, {**params, "after": after, "limit": BATCH}).all()
+        if not rows:
+            return
+        for conversation_id, tenant_id in rows:
+            if segments == SEGMENTS or out_of_time():
+                report.unfinished.append(CONVERSATIONS)
+                return
+            segments += 1
+            try:
+                attached = operations.transaction(
+                    engine,
+                    partial(
+                        _delete_conversation,
+                        conversation_id=conversation_id,
+                        tenant_id=tenant_id,
+                        cutoff=cutoffs[tenant_id],
+                    ),
+                )
+            except Exception as error:  # the next row all the same; this one is tried again tomorrow
+                logger.error(
+                    "the daily cleanup could not delete conversation %s (%s); the rest go on",
+                    conversation_id,
+                    type(error).__name__,
+                )
+                report.failed_conversations.append(conversation_id)
+                continue
+            if attached is not None:
+                report.deleted[CONVERSATIONS] += 1
+                report.attached += attached
+        after = rows[-1][0]
+
+
+# -- the day's cleanup ------------------------------------------------------------------------
+
+
+def _retention(engine: Engine, today: date) -> dict[int, datetime]:
+    with engine.connect() as connection:
+        return tenant_cutoffs(today, connection.execute(_RETENTION).all())
+
+
+def clean(engine: Engine, *, now: datetime, monotonic: Callable[[], float] = time.monotonic) -> Cleanup:
+    """The seven kinds at `now`, in order, within `SECONDS`; nothing is raised. Not claimed: `run_daily` claims."""
+    now = _moment(now)
+    report = Cleanup()
+    deadline = monotonic() + SECONDS
+
+    def out_of_time() -> bool:
+        if monotonic() >= deadline:
+            report.out_of_time = True
+        return report.out_of_time
+
+    try:
+        cutoffs = _retention(engine, now.date())
+    except Exception as error:  # the kinds kept a fixed time all the same
+        logger.error(
+            "the daily cleanup could not read the tenants' retention (%s); %s are left for tomorrow",
+            type(error).__name__,
+            ", ".join(BY_TENANT),
+        )
+        cutoffs = None
+        for kind in BY_TENANT:
+            report.failed[kind] = type(error).__name__
+
+    def run(name: str, work: Callable[[], None]) -> None:
+        if report.out_of_time:
+            report.unfinished.append(name)
+            return
+        try:
+            work()
+        except Exception as error:  # one kind never holds up the others; tomorrow tries it again
+            logger.error("the daily cleanup's %s failed (%s); the rest go on", name, type(error).__name__)
+            report.failed[name] = type(error).__name__
+
+    for kind in _kinds(now, cutoffs):
+        run(kind.name, partial(_sweep, engine, kind, report, out_of_time))
+    if cutoffs is not None:
+        run(CONVERSATIONS, partial(_conversations, engine, cutoffs, report, out_of_time))
+    return report
+
+
+def _claim(connection: Connection, today: date) -> bool:
+    return connection.execute(_CLAIM, {"today": today}).rowcount == 1
+
+
+def claim(engine: Engine, today: date) -> bool:
+    """Write `today` on the instance record unless it is there already, committed; whether this call wrote it."""
+    return operations.transaction(engine, partial(_claim, today=today))
+
+
+def run_daily(
+    engine: Engine | None = None, *, now: datetime, monotonic: Callable[[], float] = time.monotonic
+) -> Cleanup | None:
+    """The daily cleanup when it is due at `now` and this process claims it; None when it is not done.
+
+    `engine` None is the runtime engine of app.tenancy.db. Before 04:00
+    nothing is read. Done, its one line is logged. Nothing is raised: what
+    fails is a line in the log.
+    """
+    try:
+        now = _moment(now)
+        if not due(now, None):
+            return None
+        engine = tenancy_db.runtime_engine() if engine is None else engine
+        with engine.connect() as connection:
+            done_on = connection.execute(_DONE_ON).scalar()
+        if not due(now, done_on) or not claim(engine, now.date()):
+            return None
+    except Exception as error:
+        logger.error("the daily cleanup did not start (%s)", type(error).__name__)
+        return None
+    try:
+        report = clean(engine, now=now, monotonic=monotonic)
+    except Exception as error:  # pragma: no cover - clean raises nothing; the day is claimed regardless
+        logger.error("the daily cleanup stopped (%s); the rest is left for tomorrow", type(error).__name__)
+        return None
+    if report.failed or report.failed_conversations:
+        logger.warning(report.line())
+    else:
+        logger.info(report.line())
+    return report
