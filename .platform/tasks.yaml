@@ -2901,7 +2901,7 @@ tasks:
       每个提交按钮在请求途中禁用，按回车与连点都只发一次。输入框都有看得见的 label，密码框是 password 类型，autocomplete 为 current-password 与两个 new-password；出错的话放在 role 为 alert 的元素里。切换语言或主题时已显示的提示跟着换，不清掉填好的内容。375 像素宽的手机上不横向滚动。
       页面测试加在 frontend/tests/workbench.spec.ts。假后端 fixtures.ts 再加上：工作台除登录外改数据的请求，防跨站头不等于测试给的值就回 403 csrf_failed；改密码的 Content-Type 不是 application/json 就回 415 unsupported_media_type；能回没有正文的 204。现有各测试的行为与严格程度不变；092 的测试里空壳没有这两个按钮的断言（如果有）照本任务改。
       明确不碰：后端、nginx、开发服务器配置、依赖与锁文件、i18n/workbench.ts 的文案、登录页的行为、现有各页面的内容与样式、api.ts、docs/、对话列表等后一半的内容、浏览器验收的脚本与契约、生产实例的前端（W-17 的生产部分）。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-092
     acceptance_criteria:
