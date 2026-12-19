@@ -986,6 +986,10 @@ SWITCH_HINTS = {
     switch.INVALID_REASON: NOTHING_WRITTEN,
     switch.INVALID_CHANNEL: f"{_NOT_FOUND_HINT}; {NOTHING_WRITTEN}",
     switch.CHANNEL_NOT_FOUND: f"{_NOT_FOUND_HINT}; {NOTHING_WRITTEN}",
+    switch.CRM_LINKED: (
+        "a channel linked to the CRM has its conversations assigned in the CRM: switch its CRM link off first "
+        f"if it is to assign on the workbench; {NOTHING_WRITTEN}"
+    ),
     switch.NOT_WORKBENCH: (
         f"hand the channel over to the {service.WORKBENCH} first, with {PROG} channel set-handover "
         f"--handover {service.WORKBENCH}, or set its tenant's default with tenant set-default-handover; "
@@ -1533,11 +1537,13 @@ def _fail(message: str) -> int:
     return FAILED
 
 
-# Why a workbench account's last supervisor is kept (R-9.5, DESIGN_WORKBENCH.md section 4.3).
+# Why a workbench account's last supervisor is kept (R-9.5, DESIGN_WORKBENCH.md section 4.3,
+# DESIGN_CRM_LINK.md section 5).
 LAST_SUPERVISOR_HINT = (
-    "a tenant with a channel that assigns conversations keeps at least one enabled supervisor who is not "
-    "Acuven staff's, to answer its queues and reclaims; make another account a supervisor first, or switch "
-    f"assignment off on its channels; {NOTHING_WRITTEN}"
+    "a tenant with a channel that assigns conversations, or one linked to the CRM, keeps at least one enabled "
+    "supervisor who is not Acuven staff's, to answer its queues and reclaims and to see the conversations with "
+    "no CRM owner; make another account a supervisor first, or switch assignment off on the channels that "
+    f"assign and the CRM link off on those linked; {NOTHING_WRITTEN}"
 )
 
 

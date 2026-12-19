@@ -88,6 +88,7 @@ def test_what_the_records_and_the_default_group_are_called():
         "invalid_reason",
         "invalid_channel",
         "channel_not_found",
+        "crm_linked",
         "not_workbench",
         "no_supervisor",
     }
