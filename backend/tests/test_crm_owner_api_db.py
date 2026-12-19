@@ -332,7 +332,8 @@ def test_unlinked_the_old_requests_are_as_before(world, redis):
         response = _handback()
     assert (response.status_code, response.json()) == (200, {"result": "not_active", "handover": None})
 
-    # No inbox channel is "not sent", the answer of before.
+    # No inbox channel is "not sent", the answer of before. The hand-back's is still cached.
+    resolve.clear_cache()
     with patch.object(resolve, "read_inbox_channel", return_value=None):
         response = _send()
     assert (response.status_code, response.json()) == (503, {"result": "unavailable"})
