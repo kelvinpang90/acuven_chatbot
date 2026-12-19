@@ -2750,7 +2750,7 @@ tasks:
       做完记一行日志：各样删了几行、哪样没删完、哪样出错；只有数目、编号与错误类型，没有顾客标识。
       绝不删：chat_messages 等对话记录、config_change、账号、组、类别、设置、模板。
       明确不碰：推过 CRM 的对话行先不删这一处例外（D-22，由 CHAT-TASK-101 加，这时还没有那一列）、共存号的同步文件清理、手工执行的 Demo 清理、现有各计时、数据库结构与迁移、模型、配置项、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-050
       - CHAT-TASK-065
