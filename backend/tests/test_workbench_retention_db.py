@@ -479,6 +479,93 @@ def test_a_message_or_a_round_between_the_read_and_the_lock_keeps_the_row(world,
     assert report.deleted[retention.CONVERSATIONS] == 0 and report.failed_conversations == []
 
 
+# -- the rows pushed to the CRM (CHAT-TASK-101, DESIGN_CRM_LINK section 15 rule 5) ------------------------
+
+
+def test_a_row_pushed_to_the_crm_is_kept_past_its_retention_and_one_not_pushed_goes(world, engine):
+    pushed = _conversation(world, updated_at=LONG_AGO, last_message_at=LONG_AGO, crm_pushed=1)
+    second_pushed = _conversation(world, world.second, updated_at=LONG_AGO, crm_pushed=1)
+    not_pushed = _conversation(world, updated_at=LONG_AGO, last_message_at=LONG_AGO)
+    second_not_pushed = _conversation(world, world.second, updated_at=LONG_AGO)
+
+    report = retention.clean(engine, now=NOW)
+
+    remaining = _ids(world.url, "customer_conversation")
+    assert remaining == sorted([pushed, second_pushed])
+    assert not_pushed not in remaining and second_not_pushed not in remaining
+    assert report.deleted[retention.CONVERSATIONS] == 2
+    assert report.failed_conversations == [] and report.unfinished == []
+    [row] = _rows(world.url, "SELECT crm_pushed FROM customer_conversation WHERE id = %s", (pushed,))
+    assert row["crm_pushed"] == 1
+
+
+def test_a_row_marked_pushed_between_the_read_and_the_lock_is_kept(world, engine, monkeypatch):
+    marked = _conversation(world, updated_at=LONG_AGO)
+    second_marked = _conversation(world, world.second, updated_at=LONG_AGO)
+    gone = _conversation(world, updated_at=LONG_AGO)
+    real_lock = operations.lock
+    changed = []
+
+    def lock(connection, **kwargs):
+        # After the plain read picked the rows, before anything of this transaction's is locked.
+        for conversation in kwargs["conversation_ids"]:
+            if conversation in (marked, second_marked) and conversation not in changed:
+                # As `mark_pushed` writes it: the mark alone, `updated_at` as it was.
+                _execute(world.url, "UPDATE customer_conversation SET crm_pushed = 1 WHERE id = %s", (conversation,))
+                changed.append(conversation)
+        return real_lock(connection, **kwargs)
+
+    monkeypatch.setattr(operations, "lock", lock)
+
+    report = retention.clean(engine, now=NOW)
+
+    # The second tenant has no settings row: it is locked the other way, and checked again all the same.
+    assert sorted(changed) == sorted([marked, second_marked])
+    assert _ids(world.url, "customer_conversation") == sorted([marked, second_marked])
+    assert report.deleted[retention.CONVERSATIONS] == 1 and report.failed_conversations == []
+    assert gone not in _ids(world.url, "customer_conversation")
+
+
+def test_the_due_records_of_a_pushed_conversation_go_and_the_row_stays(world, engine):
+    url = world.url
+    pushed = _conversation(world, updated_at=LONG_AGO, last_message_at=LONG_AGO, crm_pushed=1)
+    # Each a millisecond before its line, and one at it.
+    _event(world, pushed, created_at=FIRST_CUTOFF - MS)
+    new_event = _event(world, pushed, created_at=FIRST_CUTOFF)
+    _notice(world, customer_conversation_id=pushed, created_at=FIRST_CUTOFF - MS)
+    new_notice = _notice(world, customer_conversation_id=pushed, created_at=FIRST_CUTOFF)
+    _notice(world, customer_conversation_id=pushed, created_at=LONG_AGO, read_at=MONTH_LINE - MS)
+    _outbound(world, pushed, created_at=MONTH_LINE - MS)
+    new_outbound = _outbound(world, pushed, created_at=MONTH_LINE)
+
+    report = retention.clean(engine, now=NOW)
+
+    assert _ids(url, "customer_conversation") == [pushed]
+    assert _ids(url, "assignment_event") == [new_event]
+    assert _ids(url, "workbench_notice") == [new_notice]
+    assert _ids(url, "agent_outbound") == [new_outbound]
+    assert report.deleted[retention.EVENTS] == 1
+    assert report.deleted[retention.UNREAD_NOTICES] == 1
+    assert report.deleted[retention.READ_NOTICES] == 1
+    assert report.deleted[retention.OUTBOUND] == 1
+    assert report.deleted[retention.CONVERSATIONS] == 0 and report.attached == 0
+
+
+def test_pushed_rows_past_a_days_rows_do_not_hold_up_those_not_pushed(world, engine, monkeypatch):
+    monkeypatch.setattr(retention, "BATCH", 2)
+    monkeypatch.setattr(retention, "SEGMENTS", 3)
+    # The smallest ids, more of them than a batch and than a day's rows: pushed.
+    pushed = [_conversation(world, updated_at=LONG_AGO, crm_pushed=1) for _ in range(7)]
+    not_pushed = [_conversation(world, updated_at=LONG_AGO) for _ in range(3)]
+
+    report = retention.clean(engine, now=NOW)
+
+    assert report.deleted[retention.CONVERSATIONS] == 3
+    assert report.unfinished == [] and report.failed_conversations == []
+    assert _ids(world.url, "customer_conversation") == pushed
+    assert not set(not_pushed) & set(_ids(world.url, "customer_conversation"))
+
+
 # -- the ceilings ---------------------------------------------------------------------------------------
 
 

@@ -19,7 +19,7 @@ import pymysql
 import pytest
 
 from app.tenancy import cli, db, service
-from app.workbench import accounts, auth, switch, templates
+from app.workbench import accounts, auth, crm_link, switch, templates
 from tests.test_migrations import (
     _snapshot,
     account_row,
@@ -50,6 +50,7 @@ ACCOUNT_COMMANDS = [command for command in cli.COMMANDS if command.group == cli.
 # What each command needs beside --tenant, --actor, --reason and --username.
 SPECIFIC = {
     "create": ("--role", "agent"),
+    "create-crm": ("--role", "agent", "--crm-user-ref", "crm-user-1"),
     "reset-password": (),
     "disable": (),
     "enable": (),
@@ -101,17 +102,14 @@ def test_every_operation_of_the_account_services_is_exactly_one_command():
     }
     commands = [command.operation for command in ACCOUNT_COMMANDS]
 
-    assert len(commands) == len(set(commands)) == 7
+    assert len(commands) == len(set(commands)) == 8
     assert set(commands) == operations
     assert not NOT_COMMANDS & set(commands)
     assert {command.name for command in ACCOUNT_COMMANDS} == set(SPECIFIC)
     # Every command that changes something is an operation of the tenant services, of these, of the switch,
-    # or of the channel templates.
-    assert all(
-        command.operation.__module__ in (service.__name__, accounts.__name__, switch.__name__, templates.__name__)
-        for command in cli.COMMANDS
-        if command.operation is not None
-    )
+    # of the channel templates, or of the CRM link.
+    modules = (service.__name__, accounts.__name__, switch.__name__, templates.__name__, crm_link.__name__)
+    assert all(command.operation.__module__ in modules for command in cli.COMMANDS if command.operation is not None)
 
 
 def test_no_arguments_lists_the_group(capsys, monkeypatch):

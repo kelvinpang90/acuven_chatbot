@@ -24,18 +24,33 @@ Before any command, CHATBOT_ENV has to name an instance and the database's
 instance record has to say the same one (`app.tenancy.db`), or nothing is done.
 
 The `workbench-account` commands (CHAT-TASK-044, DESIGN_WORKBENCH.md section
-4.3) are the seven operations of `app.workbench.accounts`, each with --tenant,
+4.3) are the eight operations of `app.workbench.accounts`, each with --tenant,
 --actor and --reason, the reason passed on as given. Each operation opens and
 commits its own transaction, run again on a deadlock (CHAT-TASK-052), so they
 are given the engine. Once `disable` is committed, the supervisors are told of
 the queues the account's conversations went into (CHAT-TASK-061's
 `followup.notify` and `remind`); that failing is a line in the log, and the
 command's output and exit code are as they would be without it.
+`create-crm` (CHAT-TASK-102, DESIGN_CRM_LINK.md L-8 and L-9) opens an account
+bound to a CRM user, given by --crm-user-ref: it has no password, so nothing is
+asked for and standard input is not read. The CRM is not asked whether it has
+that user. `reset-password` refuses an account bound to a CRM user before the
+password is asked for; the other commands take one as any other.
 
 The `assignment` commands (CHAT-TASK-072, DESIGN_WORKBENCH.md section 9 and
 W-15) switch a channel's assignment on and off: CHAT-TASK-071's
 `app.workbench.switch.enable` and `disable`, each opening its own transaction,
 with --phone-number-id, --actor and --reason. A refusal says why and what to do.
+
+The `crm-link` commands (CHAT-TASK-102, DESIGN_CRM_LINK.md section 5 and L-14)
+link a channel to the CRM and unlink it: CHAT-TASK-094's
+`app.workbench.crm_link.link` and `unlink`, each opening its own transaction,
+with --phone-number-id, --actor and --reason; `disable` also needs --handover,
+which has no default. What they print -- whether anything changed, the
+handover before and after, how many channels stay linked -- is the operation's
+result, and what the CRM's side has to do next follows a change, never no
+change. A refusal says why and what to do. `tenant show` says whether each
+channel is linked.
 
 The `channel-template` commands (CHAT-TASK-073, DESIGN_WORKBENCH.md sections 5.12,
 9 and W-15) register and disable a channel's templates Meta approved:
@@ -74,7 +89,8 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
 from app.tenancy import db, seed_acceptance, seed_demo, service, vault, whatsapp_onboard
-from app.workbench import accounts, followup, switch, templates
+from app.tenancy.models import HANDOVERS
+from app.workbench import accounts, crm_link, followup, switch, templates
 
 logger = logging.getLogger(__name__)
 
@@ -102,10 +118,12 @@ GROUPS = {
     "workbench-account": "a tenant's workbench accounts",
     "assignment": "whether a channel assigns its conversations to the workbench's colleagues",
     "channel-template": "the message templates Meta approved for a channel, for the workbench",
+    "crm-link": "whether a channel is linked to the CRM, its handover changed with it",
 }
 WORKBENCH_ACCOUNT = "workbench-account"
 ASSIGNMENT = "assignment"
 CHANNEL_TEMPLATE = "channel-template"
+CRM_LINK = "crm-link"
 
 
 class Failure(Exception):
@@ -392,7 +410,7 @@ def _show_tenant(connection: Connection, args: argparse.Namespace, inputs: dict[
             f"business token {_present(channel.has_business_token)}",
             f"    bot_selection={channel.bot_selection}  bot={channel.bot_key}  handover={handover}  "
             f"verification={channel.verification}  coexistence={str(channel.coexistence).lower()}  "
-            f"daily_limit={channel.daily_limit}",
+            f"daily_limit={channel.daily_limit}  crm_linked={'true' if channel.crm_linked else 'false'}",
             f"    reply_scope={channel.reply_scope}  reply_numbers={', '.join(channel.reply_numbers) or '(none)'}",
             f"    admin_numbers={', '.join(channel.admin_numbers) or '(none)'}",
         ]
@@ -796,6 +814,32 @@ PASSWORD_DESCRIPTION = (
     "spaces included; it is never an argument or an environment variable, and standard input that is not a "
     "terminal is refused. Everything that can be checked is checked before it is asked for."
 )
+RESET_PASSWORD_DESCRIPTION = (
+    f"{PASSWORD_DESCRIPTION} An account bound to a CRM user has no password and is refused before it is asked for."
+)
+CRM_ACCOUNT_DESCRIPTION = (
+    "The account is bound to the CRM user for good and has no password, nor a temporary one: its user signs in "
+    "from the CRM only (DESIGN_CRM_LINK.md L-8). So nothing is asked for and standard input is not read. It is "
+    "never Acuven staff's and does not expire. --crm-user-ref is the user's id exactly as the CRM has it, "
+    f"1 to {accounts.MAX_CRM_USER_REF} visible ASCII characters without spaces; this command does not ask the "
+    "CRM whether it has that user, so copy the id from the CRM. A CRM user is bound to one account of a tenant, "
+    "enabled or disabled: when that person comes back, enable their old account again. The role is set here "
+    "and is not kept in step with the user's role in the CRM; disabling the user in the CRM does not disable "
+    "this account, so disable it here too (L-9)."
+)
+CRM_BOUND_HINT = (
+    f"there is no password to reset; to stop it signing in, disable it with {PROG} {WORKBENCH_ACCOUNT} disable; "
+    f"{NOTHING_WRITTEN}"
+)
+# What to do about the refusals of app.workbench.accounts that need more than they say, by their kind.
+ACCOUNT_HINTS = {
+    accounts.CRM_BOUND: CRM_BOUND_HINT,
+    accounts.INVALID_CRM_USER_REF: f"give the CRM user's id exactly as the CRM shows it; {NOTHING_WRITTEN}",
+    accounts.CRM_USER_TAKEN: (
+        f"if it is that person coming back, enable that account again with {PROG} {WORKBENCH_ACCOUNT} enable; "
+        f"if not, check the CRM user's id; {NOTHING_WRITTEN}"
+    ),
+}
 
 
 def read_new_password() -> str:
@@ -875,6 +919,11 @@ def _before_the_password(engine: Engine, args: argparse.Namespace, *, creating: 
         raise Failure(f"the tenant {args.tenant!r} already has an account {username!r}; {NOTHING_WRITTEN}")
     if not creating and not found.account_found:
         raise Failure(f"the tenant {args.tenant!r} has no account {username!r}; {NOTHING_WRITTEN}")
+    if not creating and found.passwordless:
+        raise Failure(
+            f"the account {username!r} of the tenant {args.tenant!r} is bound to a CRM user and has no password: "
+            f"it signs in from the CRM only; {CRM_BOUND_HINT}"
+        )
 
 
 def _account_create(engine: Engine, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
@@ -891,6 +940,45 @@ def _account_create(engine: Engine, args: argparse.Namespace, inputs: dict[str, 
         expires_in_days=args.expires_in_days,
     )
     return _account_reported(change, args, "created")
+
+
+def _account_create_crm_arguments(parser: argparse.ArgumentParser) -> None:
+    _account_arguments(parser)
+    parser.add_argument("--role", required=True, help="agent or supervisor; set here, not taken from the CRM")
+    parser.add_argument(
+        "--crm-user-ref", required=True, help="the CRM user's id, exactly as the CRM has it; bound for good"
+    )
+
+
+_CORRECT_AND_AGAIN = f"correct it and run the command again; {NOTHING_WRITTEN}"
+# What to do about the other refusals create-crm meets, by their kind; ACCOUNT_HINTS has the CRM user's own.
+CREATE_CRM_HINTS = {
+    accounts.INVALID_ACTOR: _CORRECT_AND_AGAIN,
+    accounts.INVALID_REASON: f"say why in --reason and run the command again; {NOTHING_WRITTEN}",
+    accounts.INVALID_SLUG: f"{PROG} tenant list lists the tenants' slugs; {NOTHING_WRITTEN}",
+    accounts.INVALID_USERNAME: _CORRECT_AND_AGAIN,
+    accounts.INVALID_ROLE: _CORRECT_AND_AGAIN,
+    accounts.TENANT_NOT_FOUND: f"{PROG} tenant list lists the tenants' slugs; {NOTHING_WRITTEN}",
+    accounts.TENANT_CLOSED: f"open accounts only in a tenant that is not {accounts.CLOSED}; {NOTHING_WRITTEN}",
+    accounts.USERNAME_TAKEN: f"choose another username; {NOTHING_WRITTEN}",
+}
+
+
+def _account_create_crm(engine: Engine, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
+    # No password, so nothing to check before one: every check is the operation's, in its one transaction.
+    try:
+        change = accounts.create_crm_account(
+            engine, **_account_common(args), role=args.role, crm_user_ref=args.crm_user_ref, now=_now()
+        )
+    except accounts.AccountRefused as error:
+        if error.kind not in CREATE_CRM_HINTS:
+            raise
+        refused = f"{error}; {CREATE_CRM_HINTS[error.kind]}"
+    else:
+        return _account_reported(
+            change, args, f"created, bound to the CRM user {args.crm_user_ref!r}, without a password"
+        )
+    raise Failure(refused)
 
 
 def _account_reset_password(engine: Engine, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
@@ -1040,6 +1128,116 @@ def _assignment_disable(engine: Engine, args: argparse.Namespace, inputs: dict[s
         f"{len(disabled.unassigned)} left with the colleagues, no longer assigned, and "
         f"{len(disabled.ended)} whose round was ended; recorded in config_change"
     ])
+
+
+# --- a channel's CRM link (CHAT-TASK-102)
+
+CRM_INBOX = "crm_inbox"
+CRM_LINK_ENABLE_DESCRIPTION = (
+    f"In one transaction the channel's own handover becomes the {service.WORKBENCH} and it is linked "
+    "(DESIGN_CRM_LINK.md section 5, L-14). Only in the demo instance's database; the channel must be a WhatsApp "
+    "one that does not assign its conversations, no channel of another tenant may be linked, and its tenant "
+    "must have an enabled supervisor who is not Acuven staff's. The CRM owners the conversations on it had are "
+    "cleared, so until the CRM gives each one again only the supervisors see it (section 15 rule 8)."
+)
+CRM_LINK_DISABLE_DESCRIPTION = (
+    "In one transaction the channel is unlinked and its own handover set to --handover, which has no default: "
+    f"{CRM_INBOX} goes back to the CRM inbox (section 9 step 4). A channel not linked is left as it is, its "
+    "handover included."
+)
+_CRM_LINKED_HINT = f"{PROG} tenant show --slug SLUG says which of a tenant's channels are linked (crm_linked)"
+# What to do about each refusal of app.workbench.crm_link, by its kind.
+CRM_LINK_HINTS = {
+    crm_link.INVALID_ACTOR: f"correct --actor and run the command again; {NOTHING_WRITTEN}",
+    crm_link.INVALID_REASON: f"say why in --reason and run the command again; {NOTHING_WRITTEN}",
+    crm_link.INVALID_CHANNEL: f"{_NOT_FOUND_HINT}; {NOTHING_WRITTEN}",
+    crm_link.CHANNEL_NOT_FOUND: f"{_NOT_FOUND_HINT}; {NOTHING_WRITTEN}",
+    crm_link.INVALID_HANDOVER: f"give --handover as one of {', '.join(HANDOVERS)}; {NOTHING_WRITTEN}",
+    crm_link.NOT_DEMO: (
+        f"until phase 3 a channel is linked only in the {service.DEMO} instance: run this there, with "
+        f"CHATBOT_ENV and MYSQL_URL naming it, or leave this channel unlinked; {NOTHING_WRITTEN}"
+    ),
+    crm_link.NOT_WHATSAPP: f"link the tenant's WhatsApp channel instead; {_NOT_FOUND_HINT}; {NOTHING_WRITTEN}",
+    crm_link.ASSIGNING: (
+        f"switch its assignment off with {PROG} {ASSIGNMENT} disable --phone-number-id ID, then run this "
+        f"command again; {NOTHING_WRITTEN}"
+    ),
+    crm_link.OTHER_TENANT_LINKED: (
+        f"unlink the other tenant's channels first with {PROG} {CRM_LINK} disable, or leave this one unlinked; "
+        f"{_CRM_LINKED_HINT}; {NOTHING_WRITTEN}"
+    ),
+    crm_link.NO_SUPERVISOR: (
+        f"open one with {PROG} {WORKBENCH_ACCOUNT} create-crm --role supervisor, or make an account one with "
+        f"{WORKBENCH_ACCOUNT} set-role, or enable one again; {NOTHING_WRITTEN}"
+    ),
+}
+
+
+def _crm_link_arguments(parser: argparse.ArgumentParser) -> None:
+    # --actor is build_parser's, as for every command that changes something.
+    _phone_number_id(parser)
+    parser.add_argument("--reason", required=True, help="why this change is made, as config_change records it")
+
+
+def _crm_unlink_arguments(parser: argparse.ArgumentParser) -> None:
+    _crm_link_arguments(parser)
+    parser.add_argument(
+        "--handover", required=True, choices=HANDOVERS,
+        help=f"the channel's own handover once unlinked; no default ({CRM_INBOX} to go back to the CRM inbox)",
+    )
+
+
+def _crm_link_common(args: argparse.Namespace) -> dict[str, Any]:
+    return {"actor": args.actor, "reason": args.reason, "phone_number_id": args.phone_number_id, "now": _now()}
+
+
+def _handover_named(handover: str | None) -> str:
+    """A channel's own handover, as the operation gives it: None when it follows its tenant's default."""
+    return handover or "the tenant's default"
+
+
+def _crm_link_enable(engine: Engine, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
+    linked = crm_link.link(engine, **_crm_link_common(args))
+    channel = f"channel {args.phone_number_id!r} (id {linked.channel_id})"
+    if not linked.changed:
+        return Result([f"nothing changed: {channel} is linked to the CRM already; nothing recorded"])
+    return Result([
+        f"linked to the CRM: {channel}; its handover {_handover_named(linked.handover_before)} -> "
+        f"{_handover_named(linked.handover_after)}; recorded in config_change",
+        "next: in the CRM, fill in the workbench's address (WORKBENCH_URL), so its users can go to the workbench",
+        "the conversations already on the channel have no CRM owner until the CRM's next event about each brings "
+        "it back: until then only the tenant's supervisors see them, as with every channel linked again",
+    ])
+
+
+def _crm_link_disable(engine: Engine, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
+    unlinked = crm_link.unlink(engine, **_crm_link_common(args), handover=args.handover)
+    channel = f"channel {args.phone_number_id!r} (id {unlinked.channel_id})"
+    if not unlinked.changed:
+        return Result([
+            f"nothing changed: {channel} is not linked to the CRM; its handover, "
+            f"{_handover_named(unlinked.handover_before)}, is left as it is; nothing recorded"
+        ])
+    lines = [
+        f"unlinked from the CRM: {channel}; its handover {_handover_named(unlinked.handover_before)} -> "
+        f"{_handover_named(unlinked.handover_after)}; recorded in config_change"
+    ]
+    if unlinked.linked_channels:
+        lines.append(
+            f"{unlinked.linked_channels} other channels of this instance are still linked to the CRM: leave the "
+            "CRM as it is for now; its old reply endpoints still refuse every request while any channel is linked"
+        )
+        return Result(lines)
+    lines.append(
+        "no channel of this instance is linked to the CRM any more: next, in the CRM, empty WORKBENCH_URL and "
+        "restart it"
+    )
+    if unlinked.handover_after == CRM_INBOX:
+        lines.append(
+            f"handed over to the CRM inbox ({CRM_INBOX}), the channel is answered from the CRM again: the CRM's old "
+            "reply endpoints work again"
+        )
+    return Result(lines)
 
 
 # --- a channel's templates (CHAT-TASK-073)
@@ -1390,10 +1588,16 @@ COMMANDS: list[Command] = [
         operation=accounts.create_account, own_transactions=True, description=PASSWORD_DESCRIPTION,
     ),
     Command(
+        WORKBENCH_ACCOUNT, "create-crm",
+        "open a workbench account bound to a CRM user, away, without a password: it signs in from the CRM only",
+        _account_create_crm_arguments, _account_create_crm,
+        operation=accounts.create_crm_account, own_transactions=True, description=CRM_ACCOUNT_DESCRIPTION,
+    ),
+    Command(
         WORKBENCH_ACCOUNT, "reset-password",
         "give a workbench account a new temporary password, and revoke all its sessions",
         _account_arguments, _account_reset_password,
-        operation=accounts.reset_password, own_transactions=True, description=PASSWORD_DESCRIPTION,
+        operation=accounts.reset_password, own_transactions=True, description=RESET_PASSWORD_DESCRIPTION,
     ),
     Command(
         WORKBENCH_ACCOUNT, "disable", "disable a workbench account, and revoke all its sessions",
@@ -1443,6 +1647,17 @@ COMMANDS: list[Command] = [
         ASSIGNMENT, "disable", "switch a channel's assignment off",
         _assignment_arguments, _assignment_disable,
         operation=switch.disable, own_transactions=True, description=DISABLE_DESCRIPTION,
+    ),
+    # crm-link
+    Command(
+        CRM_LINK, "enable", "link a channel to the CRM, its handover the workbench",
+        _crm_link_arguments, _crm_link_enable,
+        operation=crm_link.link, own_transactions=True, description=CRM_LINK_ENABLE_DESCRIPTION,
+    ),
+    Command(
+        CRM_LINK, "disable", "unlink a channel from the CRM, its handover set to --handover",
+        _crm_unlink_arguments, _crm_link_disable,
+        operation=crm_link.unlink, own_transactions=True, description=CRM_LINK_DISABLE_DESCRIPTION,
     ),
     # channel-template
     Command(
@@ -1551,8 +1766,12 @@ def _refusal(error: Exception) -> str:
     """What a refusal says; for a workbench account's last supervisor why, and for the switch what to do."""
     if isinstance(error, accounts.AccountRefused) and error.kind == accounts.LAST_SUPERVISOR:
         return f"{error}: {LAST_SUPERVISOR_HINT}"
+    if isinstance(error, accounts.AccountRefused) and error.kind in ACCOUNT_HINTS:
+        return f"{error}; {ACCOUNT_HINTS[error.kind]}"
     if isinstance(error, switch.SwitchRefused):
         return f"{error}; {SWITCH_HINTS[error.kind]}"
+    if isinstance(error, crm_link.CrmLinkRefused):
+        return f"{error}; {CRM_LINK_HINTS[error.kind]}"
     if isinstance(error, templates.TemplateRefused):
         return f"{error}; {TEMPLATE_HINTS[error.kind]}"
     return str(error)

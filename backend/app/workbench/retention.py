@@ -32,6 +32,13 @@ What, each "now less how long it is kept", only what is earlier than that:
    message does not move the row, so its rows go as well when their time
    comes, on purpose: the retention holds for them too (D-22), and a customer
    who writes again gets a new row, without the colleague before.
+   Never a row whose `crm_pushed` is set (CHAT-TASK-101, DESIGN_CRM_LINK
+   section 15 rule 5, a change to D-22): the mark and the conversation's id
+   are on it, and a later deletion of its `chat_messages` tells the CRM by
+   them (6.5), so it is left to that task, past its retention or not. It is
+   left out of the read, so it never counts towards `SEGMENTS` nor holds up
+   the rows that do go, and checked again under the locks, for one marked in
+   between. Its records of 4 to 6 go by their own conditions as any other's.
 
 A tenant's retention is cleanup_coexistence.py's `cutoff`: today,
 `retention_months` calendar months back, the month's last day when it is
@@ -125,9 +132,9 @@ _CLAIM = sa.text(
 )
 _RETENTION = sa.text("SELECT id, retention_months FROM tenant ORDER BY id")
 
-# The conversations' rows that may be due, after `:after`, smallest first: a plain read.
+# The conversations' rows that may be due, after `:after`, smallest first: a plain read. Never one pushed to the CRM.
 _CANDIDATES = (
-    "SELECT id, tenant_id FROM customer_conversation WHERE state = 'ai' AND updated_at < {cutoff}"
+    "SELECT id, tenant_id FROM customer_conversation WHERE state = 'ai' AND crm_pushed = 0 AND updated_at < {cutoff}"
     " AND (last_message_at IS NULL OR last_message_at < {cutoff}) AND id > :after ORDER BY id LIMIT :limit"
 )
 _SHARE_TENANT = sa.text("SELECT id FROM tenant WHERE id = :id FOR SHARE")
@@ -194,8 +201,8 @@ def tenant_cutoffs(today: date, retention: Iterable[tuple[int, int]]) -> dict[in
 
 
 def conversation_expired(row: Mapping[str, Any], cutoff: datetime) -> bool:
-    """A conversation's row to delete: with the AI, and `updated_at`, and `last_message_at` when set, before `cutoff`."""
-    if row["state"] != AI or row["updated_at"] >= cutoff:
+    """A conversation's row to delete: with the AI, not pushed, `updated_at` and a set `last_message_at` before `cutoff`."""
+    if row["state"] != AI or row["crm_pushed"] or row["updated_at"] >= cutoff:
         return False
     return row["last_message_at"] is None or row["last_message_at"] < cutoff
 

@@ -1025,7 +1025,219 @@ def test_a_deadlock_runs_the_whole_operation_again(team, engine, monkeypatch, op
     assert len(_notices(team.url)) == result.notices
 
 
+# -- opening an account bound to a CRM user (CHAT-TASK-102) ---------------------------------
+
+CRM_USER = "0b6a3f7e-2c1d-4e5f-8a9b-1c2d3e4f5a6b"
+
+
+def _crm(username="carl", crm_user_ref=CRM_USER, role="agent", **more) -> dict:
+    return _arguments(username=username, role=role, crm_user_ref=crm_user_ref, **more)
+
+
+@pytest.mark.parametrize("crm_user_ref", ["!", "~" * 64, CRM_USER, "CRM:User/42?x=1"])
+def test_a_crm_user_id_is_1_to_64_visible_ascii_characters_taken_as_given(crm_user_ref):
+    assert accounts.check_crm_user_ref(crm_user_ref) == crm_user_ref
+
+
+@pytest.mark.parametrize(
+    "crm_user_ref",
+    ["", " ", "a b", " abc", "abc ", "x" * 65, "tab\there", "line\n", "\x7f", "é", "用户", None, 42],
+)
+def test_any_other_crm_user_id_is_refused(crm_user_ref):
+    with pytest.raises(accounts.AccountRefused) as refused:
+        accounts.create_crm_account(None, **_crm(crm_user_ref=crm_user_ref))
+    assert refused.value.kind == accounts.INVALID_CRM_USER_REF
+
+
+@pytest.mark.parametrize(
+    "common, kind",
+    [
+        ({"actor": ""}, accounts.INVALID_ACTOR),
+        ({"reason": "  "}, accounts.INVALID_REASON),
+        ({"slug": "First-Example"}, accounts.INVALID_SLUG),
+        ({"username": "a b"}, accounts.INVALID_USERNAME),
+        ({"role": "admin"}, accounts.INVALID_ROLE),
+    ],
+)
+def test_opening_a_bound_account_checks_its_arguments_first(common, kind):
+    with pytest.raises(accounts.AccountRefused) as refused:
+        accounts.create_crm_account(None, **{**_crm(), **common})
+    assert refused.value.kind == kind
+
+
+def test_a_bound_account_takes_no_password_staff_or_expiry():
+    for more in ({"password": PASSWORD}, {"platform_staff": True}, {"expires_in_days": 7}):
+        with pytest.raises(TypeError):
+            accounts.create_crm_account(None, **_crm(**more))
+
+
+@pytest.mark.integration
+def test_a_bound_account_is_away_without_a_password_and_recorded(database, engine):
+    tenant = _tenant(database)
+
+    result = _run(engine, accounts.create_crm_account, **_crm(username="Carl"))
+
+    row = _account_of(database, result.account_id)
+    assert result == accounts.AccountChange(row["id"], True, 0, 0)
+    assert {key: row[key] for key in row if key != "id"} == {
+        "tenant_id": tenant,
+        "username": "carl",
+        "password_hash": None,
+        "temp_password_expires_at": None,
+        "role": "agent",
+        "platform_staff": 0,
+        "expires_at": None,
+        "notify_number": None,
+        "presence": "away",
+        "idle_due_at": None,
+        "last_seen_at": None,
+        "last_auto_assigned_at": None,
+        "created_at": NOW_MS,
+        "password_updated_at": NOW_MS,
+        "disabled_at": None,
+        "crm_user_ref": CRM_USER,
+    }
+    [record] = _records(database)
+    assert record == {
+        "id": record["id"],
+        "tenant_id": tenant,
+        "actor": ACTOR,
+        "action": "workbench_account.create",
+        "target_type": "workbench_account",
+        "target_id": row["id"],
+        "changes": {
+            "tenant_id": {"from": None, "to": tenant},
+            "username": {"from": None, "to": "carl"},
+            "password_hash": {"from": None, "to": None},
+            "temp_password_expires_at": {"from": None, "to": None},
+            "role": {"from": None, "to": "agent"},
+            "platform_staff": {"from": None, "to": False},
+            "expires_at": {"from": None, "to": None},
+            "presence": {"from": None, "to": "away"},
+            "crm_user_ref": {"from": None, "to": CRM_USER},
+            "reason": REASON,
+        },
+        "created_at": NOW_MS,
+    }
+    # The settings row is made as for any first account.
+    assert [row["tenant_id"] for row in _rows(database, "SELECT * FROM assignment_settings")] == [tenant]
+    # No password logs in to it.
+    for password in (PASSWORD, CRM_USER):
+        assert _login(password, username="carl").outcome != sessions.LOGGED_IN
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("role, notices", [("agent", 3), ("supervisor", 4)])
+def test_a_bound_account_notifies_the_supervisors_as_any_new_account(team, engine, role, notices):
+    result = _run(engine, accounts.create_crm_account, **_crm(role=role))
+
+    assert result.notices == notices
+    expected = sorted([*team.notified, *([result.account_id] if role == "supervisor" else [])])
+    assert _notices(team.url) == [
+        (team.tenant, recipient, "account_changed", result.account_id, NOW_MS, None) for recipient in expected
+    ]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "arguments, kind, says",
+    [
+        (_crm("ann", "crm-on"), accounts.CRM_USER_TAKEN, "bound already to the account 'bea'"),
+        (_crm("ann", "crm-off"), accounts.CRM_USER_TAKEN, "bound already to the account 'dee'"),
+        (_crm("BEA", "crm-new"), accounts.USERNAME_TAKEN, "already has an account 'bea'"),
+        (_crm(slug="nobody"), accounts.TENANT_NOT_FOUND, "no tenant"),
+        (_crm(slug="closed-example"), accounts.TENANT_CLOSED, "closed"),
+    ],
+)
+def test_what_cannot_be_bound_is_refused_and_writes_nothing(database, engine, arguments, kind, says):
+    tenant = _tenant(database)
+    _tenant(database, "closed-example", status="closed")
+    _settings(database, tenant)
+    _account(database, tenant, "bea", None, crm_user_ref="crm-on")
+    _account(database, tenant, "dee", None, crm_user_ref="crm-off", disabled_at=SEEDED)
+    before = _everything(database)
+
+    refused = _refused(engine, accounts.create_crm_account, kind, **arguments)
+
+    assert says in str(refused)
+    assert _everything(database) == before
+
+
+@pytest.mark.integration
+def test_the_same_crm_user_is_bound_in_another_tenant(database, engine):
+    _tenant(database)
+    other = _tenant(database, OTHER_SLUG)
+    _account(database, other, "carl", None, crm_user_ref=CRM_USER)
+
+    result = _run(engine, accounts.create_crm_account, **_crm())
+
+    assert _account_of(database, result.account_id)["crm_user_ref"] == CRM_USER
+
+
+@pytest.mark.integration
+def test_two_openings_for_one_crm_user_at_once_open_one(database, engine, paused_operation):
+    _tenant(database)
+    held, go = paused_operation
+    first = _Background(lambda: _run(engine, accounts.create_crm_account, **_crm("carl")))
+    first.start()
+    assert held.wait(30)
+
+    second = _Background(lambda: _run(engine, accounts.create_crm_account, **_crm("carl2")))
+    second.start()
+    second.join(WAIT)
+    assert second.is_alive(), "the second should wait for the first's lock on the settings row"
+    go.set()
+    first.join(30)
+    second.join(30)
+
+    assert first.error is None and first.result.changed
+    assert isinstance(second.error, accounts.AccountRefused)
+    assert second.error.kind == accounts.CRM_USER_TAKEN
+    assert f"bound already to the account 'carl' of the tenant {SLUG!r}, enabled" in str(second.error)
+    assert [row["username"] for row in _rows(database, "SELECT username FROM workbench_account")] == ["carl"]
+
+
+@pytest.mark.integration
+def test_a_duplicate_the_insert_meets_is_refused_by_name_not_by_the_databases_words(database, engine, monkeypatch):
+    tenant = _tenant(database)
+    _settings(database, tenant)
+    _account(database, tenant, "bea", None, crm_user_ref=CRM_USER)
+    before = _everything(database)
+    real = accounts._share_accounts
+    calls = []
+
+    def blind_once(connection, tenant_id):
+        # The first look misses bea, as if she were bound after it: the unique key catches her.
+        calls.append(tenant_id)
+        return [] if len(calls) == 1 else real(connection, tenant_id)
+
+    monkeypatch.setattr(accounts, "_share_accounts", blind_once)
+
+    refused = _refused(engine, accounts.create_crm_account, accounts.CRM_USER_TAKEN, **_crm())
+
+    assert "bound already to the account 'bea'" in str(refused)
+    # Raised after the database's error was handled, so it does not carry that error along.
+    assert not isinstance(refused.__context__, sa.exc.DBAPIError)
+    for words in ("Duplicate", "1062", "uq_workbench_account"):
+        assert words not in str(refused)
+    assert _everything(database) == before
+
+
 # -- reading ---------------------------------------------------------------------------
+
+
+@pytest.mark.integration
+def test_find_account_says_an_account_has_no_password(database, engine):
+    tenant = _tenant(database)
+    _account(database, tenant, "alice")
+    _account(database, tenant, "carl", None, crm_user_ref=CRM_USER)
+
+    with engine.connect() as connection:
+        bound = accounts.find_account(connection, slug=SLUG, username="carl")
+        not_bound = accounts.find_account(connection, slug=SLUG, username="alice")
+
+    assert bound == accounts.AccountLookup(True, False, True, passwordless=True)
+    assert not_bound == accounts.AccountLookup(True, False, True, passwordless=False)
 
 
 @pytest.mark.integration
