@@ -2981,7 +2981,7 @@ tasks:
       关联期间的拒绝，都在已有的函数里加：service.py 的 set_channel_handover 与 set_tenant_default_handover，渠道已关联而改完之后的实际接手方式不是 workbench 的拒绝，说明先关掉关联；改完仍是 workbench 的不拒绝；switch.py 的 enable，渠道已关联的拒绝，新的种类 crm_linked，命令的提示表（backend/app/tenancy/cli.py）加上它，test_workbench_switch.py 里列全种类的断言随之改；accounts.py 的「最后一位主管」那条判断，现在只看租户有没有渠道开着分配，改成开着分配或有渠道关联，停用与降级两处都生效；种类仍是 last_supervisor，cli.py 里它的提示现在只说关掉分配，改成两种都说：开着分配的先关掉分配，关联着 CRM 的先关掉关联。
       test_tenancy_service.py 里核对谁能引用租户服务的守卫测试加上新模块。
       明确不碰：可见范围（CHAT-TASK-095）、推送（CHAT-TASK-098）、新的命令（CHAT-TASK-102）、bulk.py 关掉分配的做法、数据库结构与迁移、模型、配置项、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-071
       - CHAT-TASK-093
