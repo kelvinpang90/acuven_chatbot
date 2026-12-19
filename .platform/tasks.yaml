@@ -3097,7 +3097,7 @@ tasks:
       GET /api/workbench/changes 加参数 held：页面手上关联渠道对话的编号，用半角逗号隔开，最多 200 个（按逗号隔开的项数算，重复的也算），每个是不超过 BIGINT 上限的正整数；不给等于空；写错、超过 200 个、给了两次，都是 422 invalid_request，照这个接口现有的写法。应答多一项 gone：held 里这个账号现在看不到的那些编号，去重、从小到大；看不到与不存在一样算。用 views.visible 的同一个条件、在读变化的同一个事务里判断，不看是不是关联的渠道，也不看有没有超过 200 段变化。只回页面自己给的编号。desk.changes 的 held 参数有默认值，不给时不多查一次，gone 是空的。
       workbench.py 与 workbench_desk.py 说明里列出的接口、字段与错误代号随之补上。
       明确不碰：前端（L-T7）、令牌的规则本身、可见范围的规则、nginx 与开发服务器（/api 已经整段转发，来源地址的转发已由 W-17 的 Demo 部分做好）、数据库结构与迁移、模型、部署配置、docker compose。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-078
       - CHAT-TASK-095
