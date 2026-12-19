@@ -3,6 +3,7 @@
 # 默认 deny：这里没有的命令一律不可执行。任务只能按 id 引用这里的命令，
 # 不能追加参数、不能改工作目录、不能注入环境变量。
 # 只列仓库里真实存在、CI 里也在跑的检查；不要往这里加仓库里没有的脚本。
+# 最后一条 acceptance.browser 是例外：它不是检查，不在沙箱里跑，也不在 CI 跑（CI 跑的是它的测试），见那一条的注释。
 #
 # Worker 在 MXC 沙箱里跑这些命令，环境与普通终端不同：
 # - 环境变量清空，只按名放行最小集（PATH / SYSTEMROOT / TEMP / TMP 一类），凭据类变量一律拿不到；
@@ -64,6 +65,24 @@ commands:
     timeout_seconds: 300
     network: false
     writes: cache
+
+  # 部署后的浏览器验收（方案：docs/product/DESIGN_BROWSER_ACCEPTANCE.md）。它和上面的检查不一样：
+  # - 只由 Worker 在合并后部署成功时运行，不是提 PR 前的检查。只能被任务的 acceptance 块引用，
+  #   **不得**写进任何任务的 allowed_commands：同一个任务两处都写，契约作废；只写进 allowed_commands，「开启」会以
+  #   executable_missing 被拒（沙箱里不许跑 node，不是没装）。
+  # - **不走 MXC、网络不受限**（控制面安全边界 A7）：浏览器只能经 Worker 的代理访问 project.yaml 的 acceptance_hosts，
+  #   脚本进程本身不受这层约束，它能不能越界只看评审，所以脚本按生产代码严审。
+  # - 拿凭据：公司代号、用户名、密码（字段名 tenant、username、password，脚本只认这三个）由 Worker 从本机凭据管理器读出，经标准输入的一行 JSON 交给脚本；值不写进本仓库。
+  # - 只用 node 自带模块。脚本自己在 285 秒时收尾，所以任务的 timeout_seconds 写 300，写小了卡住时拿不到它的结论。
+  # 所以它不是低风险检查，不写 risk: low。
+  - id: acceptance.browser
+    description: 部署后浏览器验收（工作台页面，只读），只由 Worker 在部署成功后运行
+    executable: node
+    args: ["scripts/acceptance/workbench.mjs"]
+    working_directory: repository_root
+    timeout_seconds: 300
+    network: true
+    writes: none
 
 # 下面这些**不是命令**，是明确不得混进 allowlist 的动作类别，由人或 CI/CD 做。
 never_low_risk:

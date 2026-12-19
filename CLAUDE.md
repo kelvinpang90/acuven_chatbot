@@ -80,7 +80,7 @@
 
 - **本仓库是公开仓库。** 绝不提交凭据、密钥、token、`.env`、证书私钥、客户数据。配置用 `.env.example` 写**变量名与明显的示例值**。
 - 不写真实主机名、IP、服务器上的绝对路径、本机路径。部署连接信息放 GitHub secrets，健康检查地址放 repository variables。
-  例外：部署脚本里的主机部署锁路径（约定见 `vps_infra` README「部署串行化」）；已有的 Demo 域名、配置默认值与 VPS 目录（历史文档、`config.py`、`docker-compose.prod.yml` 里那些）照旧，不新增。
+  例外：部署脚本里的主机部署锁路径（约定见 `vps_infra` README「部署串行化」）；`.platform/project.yaml` 的 `acceptance_hosts`（验收入口，只写在那一处）；已有的 Demo 域名、配置默认值与 VPS 目录（历史文档、`config.py`、`docker-compose.prod.yml` 里那些）照旧，不新增。
 - 发现已经提交的密钥：立即告诉 Kelvin 去轮换，不要只删文件——历史里还在。
 
 ## 登记任务（.platform/tasks.yaml 与 planning-v1）
@@ -116,15 +116,17 @@
 
 ```text
 登记任务时的浏览器验收约定（OpenClaw 浏览器验收契约）：
-- 有用户可见页面的前端任务，登记时默认带 acceptance 块：沿用项目已有的验收命令，writes: false，按页面写 2–4 个只读步骤
-  （小写下划线步骤名），timeout_seconds 不超过 300；验收命令不写进 allowed_commands；allowed_change_paths 加上验收脚本。
+- 有用户可见页面的前端任务，登记时默认带 acceptance 块：沿用项目已有的验收命令，writes: false，第一步是登录
+  （普通同事 login；主管页面用主管账号的步骤，方案里叫 login_supervisor，还没写），
+  再按页面新加 2–4 个只读步骤（小写下划线步骤名，合计不超过 8 个），timeout_seconds 写 300；验收命令不写进 allowed_commands；
+  allowed_change_paths 加上 scripts/acceptance/ 下要动的文件：入口 workbench.mjs（步骤名登记在里面）、steps/ 下对应的文件、workbench.test.mjs。
 - 验收标准里写清每个新步骤验什么，通用约束一句「沿用验收脚本已有的约束」带过；脚本只执行 stdin 里 steps 列出的步骤。
 - 纯后端、数据库、文档任务不带；运营者说「这个不验」时不带。
 - 任务的标题、目的与验收标准会原样进 PR 正文并过泄漏规则：不写任何 xxx:// 形式的地址、主机名、邮箱地址。
 ```
 
-（上面这段只在项目启用了浏览器验收——`.platform/project.yaml` 有 `acceptance_hosts`、`commands.yaml` 有验收命令——之后才生效；
-目前没有启用，任务不带 `acceptance` 块，最后一条照样适用。）
+（方案见 [docs/product/DESIGN_BROWSER_ACCEPTANCE.md](docs/product/DESIGN_BROWSER_ACCEPTANCE.md)，命令是 `acceptance.browser`，目前只覆盖工作台页面。
+它还要 Worker 本机录好凭据、配置加上验收：没配好之前，带 `acceptance` 块的任务会在「开启」时被拒绝。）
 
 ## 核心
 **多想少动 · 知错即改 · 往正确的方向走**
