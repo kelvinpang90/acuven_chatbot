@@ -442,6 +442,27 @@
   cursor: default;
 }
 
+/* Cancel, sign out, change password: outlined, as wide as their words in a header. */
+.wb-secondary {
+  box-sizing: border-box;
+  flex: none;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid var(--wb-field-line);
+  border-radius: 10px;
+  white-space: nowrap;
+  font-family: inherit;
+  font-size: 16px;
+  font-weight: 400;
+  background: transparent;
+  color: var(--wb-text);
+}
+
+.wb-secondary:disabled {
+  color: var(--wb-dim);
+  cursor: default;
+}
+
 /* -- the sign-in: one column on a phone ------------------------------------ */
 
 .wb-hero {
@@ -520,6 +541,25 @@
   color: var(--wb-error);
 }
 
+/* The rules for a new password, under its field. */
+.wb-hint {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--wb-dim);
+}
+
+/* Save, then Cancel or Sign out, each the form's width. */
+.wb-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wb-actions .wb-secondary {
+  width: 100%;
+}
+
 .wb-notice {
   padding: 12px 14px;
   border: 1px solid;
@@ -538,6 +578,12 @@
   border-color: var(--wb-warn-line);
   background: var(--wb-warn-bg);
   color: var(--wb-warn-text);
+}
+
+.wb-notice-ok {
+  border-color: var(--wb-ok-line);
+  background: var(--wb-ok-bg);
+  color: var(--wb-ok-text);
 }
 
 /* The sample chat. */
@@ -619,16 +665,47 @@
 
 /* -- signed in ------------------------------------------------------------ */
 
-/* On a phone: the names and the buttons, then who is signed in on a line of its own. */
+/* On a phone: the names and the language and theme buttons; below them, who is
+ * signed in, and the password and sign-out buttons beside or, when there is no
+ * room, under it. The break is what starts that second line. */
 .wb-home-bar {
   position: relative;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 0 12px;
   padding: 14px 20px;
   background: var(--wb-panel);
   border-bottom: 1px solid var(--wb-line);
+}
+
+.wb-home-break {
+  order: 2;
+  flex: 0 0 100%;
+  height: 0;
+}
+
+.wb-home-actions {
+  order: 4;
+  flex: none;
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+  margin-left: auto;
+}
+
+.wb-on-desk {
+  display: none;
+}
+
+/* Above the content: a password changed, a sign-out not confirmed. */
+.wb-home-notice {
+  position: relative;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 520px;
+  align-self: center;
+  padding: 16px 20px 0;
 }
 
 .wb-page-name {
@@ -645,12 +722,13 @@
 }
 
 .wb-who {
-  order: 2;
-  flex: 1 1 100%;
+  order: 3;
+  flex: 0 1 auto;
   min-width: 0;
   display: flex;
   align-items: center;
   gap: 10px;
+  margin-top: 12px;
 }
 
 .wb-user {
@@ -806,9 +884,28 @@
     border-radius: 16px;
   }
 
-  /* Signed in: one line, which wraps only when it has to. */
+  /* Signed in: one line, which wraps only when it has to, the buttons first. */
   .wb-home-bar {
     gap: 14px;
+    justify-content: flex-end;
+  }
+
+  .wb-home-break {
+    display: none;
+  }
+
+  .wb-home-actions {
+    order: 0;
+    margin-top: 0;
+    margin-left: 0;
+  }
+
+  .wb-on-desk {
+    display: inline;
+  }
+
+  .wb-on-phone {
+    display: none;
   }
 
   .wb-home-bar .wb-mark {
@@ -827,6 +924,7 @@
   .wb-who {
     order: 0;
     flex: 0 1 auto;
+    margin-top: 0;
     margin-left: auto;
   }
 

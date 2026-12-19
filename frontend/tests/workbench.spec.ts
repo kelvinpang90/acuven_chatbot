@@ -2,12 +2,14 @@ import { readFileSync } from 'node:fs'
 import type { Page } from '@playwright/test'
 import { WORKBENCH_TEXT, type WorkbenchKey } from '../src/i18n/workbench'
 import { WORKBENCH_SESSION } from './data'
-import { expect, test, type Reply } from './fixtures'
+import { expect, test, type FakeBackend, type Reply } from './fixtures'
 
-// The workbench's sign-in and the shell behind it (CHAT-TASK-092), held to the
-// boards, colours and words in docs/design/workbench/.
+// The workbench's sign-in and the shell behind it (CHAT-TASK-092), the change of
+// password and signing out (CHAT-TASK-104), held to the boards, colours and
+// words in docs/design/workbench/.
 
 const SESSION = '/api/workbench/session'
+const PASSWORD = '/api/workbench/password'
 const EN = WORKBENCH_TEXT.en
 const ZH = WORKBENCH_TEXT.zh
 
@@ -133,12 +135,15 @@ test('signed in already: the shell says who, in either language', async ({ page,
   await expect(page.getByText(WORKBENCH_SESSION.username, { exact: true })).toBeVisible()
   await expect(page.getByText(EN.agent, { exact: true })).toBeVisible()
   await expect(page.locator('input')).toHaveCount(0)
-  // Changing the password and signing out come with CHAT-TASK-104.
-  await expect(page.getByRole('button', { name: EN.out })).toHaveCount(0)
+  // Changing the password and signing out, since CHAT-TASK-104.
+  await expect(page.getByRole('button', { name: EN.ch_h, exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: EN.out, exact: true })).toBeVisible()
 
   await page.getByRole('button', { name: '中文' }).click()
   await expect(page.getByRole('heading', { name: ZH.home_h })).toBeVisible()
   await expect(page.getByText(ZH.agent, { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: ZH.ch_h, exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: ZH.out, exact: true })).toBeVisible()
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN')
 
   expect(await missingPaths(page, 'home-desktop')).toEqual([])
@@ -569,5 +574,704 @@ test.describe('on a 375-pixel phone', () => {
     const role = page.getByText(EN.lead, { exact: true })
     await expect(role).toBeVisible()
     expect(await role.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
+  })
+})
+
+// -- changing the password (CHAT-TASK-104) -------------------------------------
+
+const TEMPORARY: Reply = { status: 200, body: { ...WORKBENCH_SESSION, must_change_password: true } }
+const DONE: Reply = { status: 204, empty: true }
+const CSRF = WORKBENCH_SESSION.csrf_token
+
+const OLD = 'old-pass-word'
+const NEW = 'new-pass-word-2026'
+
+/** The field's own alerts, under it. */
+function under(page: Page, label: string) {
+  return page.locator('.wb-field').filter({ has: field(page, label) }).getByRole('alert')
+}
+
+async function fillPassword(page: Page, current: string, next: string, again: string, first: string = EN.cur) {
+  await field(page, first).fill(current)
+  await field(page, EN.new).fill(next)
+  await field(page, EN.again).fill(again)
+}
+
+function save(page: Page) {
+  return page.getByRole('button', { name: EN.save, exact: true }).click()
+}
+
+/** The shell, then its change-password button. */
+async function openChange(page: Page, name: string = EN.ch_h) {
+  await page.goto('/workbench')
+  await page.getByRole('button', { name, exact: true }).click()
+  await expect(page.getByRole('heading', { name: EN.ch_h })).toBeVisible()
+}
+
+function paths(backend: FakeBackend): string[] {
+  return backend.calls.map((call) => `${call.method} ${call.path}`)
+}
+
+test('a temporary password goes to the forced change, on login and on opening, and to the shell once changed', async ({
+  page,
+  backend,
+}) => {
+  let reading: Reply = SIGNED_OUT
+  backend.on('GET', SESSION, () => reading)
+  backend.on('POST', SESSION, () => TEMPORARY)
+  backend.on('POST', PASSWORD, () => {
+    reading = SIGNED_IN
+    return DONE
+  })
+  await page.goto('/workbench')
+
+  await fill(page, 'demo-shop', 'meiling', OLD)
+  await signIn(page)
+  await expect(page.getByRole('heading', { name: EN.first_h })).toBeVisible()
+  await expect(page.getByText(EN.first_sub)).toBeVisible()
+  await expect(page.getByRole('heading', { name: EN.home_h })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: EN.cancel })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: EN.ch_h })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: EN.out, exact: true })).toBeVisible()
+  await expect(field(page, EN.temp)).toHaveAttribute('autocomplete', 'current-password')
+  await expect(field(page, EN.new)).toHaveAttribute('autocomplete', 'new-password')
+  await expect(field(page, EN.again)).toHaveAttribute('autocomplete', 'new-password')
+  for (const label of [EN.temp, EN.new, EN.again]) await expect(field(page, label)).toHaveAttribute('type', 'password')
+  await expect(page.getByText(EN.rule)).toBeVisible()
+  expect(await missingPaths(page, 'first-password-desktop')).toEqual([])
+  expect(await missingPaths(page, 'first-password-phone')).toEqual([])
+
+  // Opened again, the session read says the same.
+  reading = TEMPORARY
+  await page.reload()
+  await expect(page.getByRole('heading', { name: EN.first_h })).toBeVisible()
+  await expect(page.getByRole('heading', { name: EN.home_h })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: EN.cancel })).toHaveCount(0)
+
+  await fillPassword(page, OLD, NEW, NEW, EN.temp)
+  await save(page)
+  await expect(page.getByRole('heading', { name: EN.home_h })).toBeVisible()
+  const alert = page.getByRole('alert')
+  await expect(alert).toHaveText(EN.changed)
+  await expect(alert).toHaveCSS('background-color', rgb(LIGHT['--wb-ok-bg']))
+  expect(await missingPaths(page, 'state-password-changed')).toEqual([])
+
+  expect(backend.sent('POST', PASSWORD)).toEqual([{ current_password: OLD, new_password: NEW }])
+  expect(paths(backend)).toEqual([
+    `GET ${SESSION}`,
+    `POST ${SESSION}`,
+    `GET ${SESSION}`,
+    `POST ${PASSWORD}`,
+    `GET ${SESSION}`,
+  ])
+})
+
+test('changing it from the shell: Cancel goes back; saved, the session is read again and the shell says so', async ({
+  page,
+  backend,
+}) => {
+  backend.on('GET', SESSION, () => SIGNED_IN)
+  backend.on('POST', PASSWORD, () => DONE)
+  await openChange(page)
+
+  await expect(page.getByText(EN.ch_sub)).toBeVisible()
+  await expect(field(page, EN.cur)).toHaveAttribute('autocomplete', 'current-password')
+  await expect(field(page, EN.new)).toHaveAttribute('autocomplete', 'new-password')
+  await expect(field(page, EN.again)).toHaveAttribute('autocomplete', 'new-password')
+  expect(await missingPaths(page, 'password-desktop')).toEqual([])
+  expect(await missingPaths(page, 'password-phone')).toEqual([])
+
+  await fillPassword(page, OLD, NEW, NEW)
+  await page.getByRole('button', { name: EN.cancel, exact: true }).click()
+  await expect(page.getByRole('heading', { name: EN.home_h })).toBeVisible()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+
+  // Back again, nothing typed before is kept.
+  await page.getByRole('button', { name: EN.ch_h, exact: true }).click()
+  await expect(field(page, EN.cur)).toHaveValue('')
+  await fillPassword(page, OLD, NEW, NEW)
+  await save(page)
+  await expect(page.getByRole('heading', { name: EN.home_h })).toBeVisible()
+  await expect(page.getByRole('alert')).toHaveText(EN.changed)
+  await expect(page.getByRole('alert')).toHaveCSS('background-color', rgb(LIGHT['--wb-ok-bg']))
+
+  const changes = backend.calls.filter((call) => call.path === PASSWORD)
+  expect(changes).toHaveLength(1)
+  expect(changes[0].method).toBe('POST')
+  expect(changes[0].headers['content-type']).toBe('application/json')
+  expect(changes[0].headers['x-csrf-token']).toBe(CSRF)
+  expect(changes[0].body).toEqual({ current_password: OLD, new_password: NEW })
+  expect(backend.sent('GET', SESSION)).toHaveLength(2)
+})
+
+const USERNAME = 'Meiling-Agent-1'
+
+const CHECKS: { name: string; values: [string, string, string]; says: Partial<Record<'cur' | 'new' | 'again', WorkbenchKey>> }[] = [
+  { name: 'all three empty', values: ['', '', ''], says: { cur: 'empty', new: 'empty', again: 'empty' } },
+  { name: 'a current password over 256 characters', values: ['p'.repeat(257), NEW, NEW], says: { cur: 'bad' } },
+  { name: 'a new password of 11', values: [OLD, 'n'.repeat(11), 'n'.repeat(11)], says: { new: 'short' } },
+  { name: '11 emoji, 22 UTF-16 units', values: [OLD, '😀'.repeat(11), '😀'.repeat(11)], says: { new: 'short' } },
+  { name: 'a new password of 129', values: [OLD, 'n'.repeat(129), 'n'.repeat(129)], says: { new: 'long' } },
+  { name: '129 emoji', values: [OLD, '😀'.repeat(129), '😀'.repeat(129)], says: { new: 'long' } },
+  { name: 'the username in other case', values: [OLD, 'mEILING-agent-1', 'mEILING-agent-1'], says: { new: 'same_user' } },
+  { name: 'the current password again', values: [NEW, NEW, NEW], says: { new: 'same_old' } },
+  { name: 'a confirmation that differs', values: [OLD, NEW, `${NEW} `], says: { again: 'differ' } },
+  { name: 'only the first rule broken is said', values: ['', 'short', 'shorter'], says: { cur: 'empty', new: 'short', again: 'differ' } },
+  { name: 'empty before anything else', values: [OLD, '', 'x'], says: { new: 'empty', again: 'differ' } },
+]
+
+test('each rule the page checks is said under its field, and nothing is sent', async ({ page, backend }) => {
+  backend.on('GET', SESSION, () => ({ status: 200, body: { ...WORKBENCH_SESSION, username: USERNAME } }))
+  await openChange(page)
+
+  const labels = { cur: EN.cur, new: EN.new, again: EN.again }
+  for (const { name, values, says } of CHECKS) {
+    await fillPassword(page, ...values)
+    await field(page, EN.again).press('Enter')
+    for (const [key, label] of Object.entries(labels) as [keyof typeof labels, string][]) {
+      const said = says[key]
+      if (said === undefined) {
+        await expect(under(page, label), `${name}: ${key}`).toHaveCount(0)
+        await expect(field(page, label)).not.toHaveAttribute('aria-invalid', 'true')
+      } else {
+        await expect(under(page, label), `${name}: ${key}`).toHaveText(EN[said])
+        await expect(field(page, label)).toHaveAttribute('aria-invalid', 'true')
+        await expect(under(page, label)).toHaveCSS('color', rgb(LIGHT['--wb-error']))
+      }
+    }
+    // What was typed is kept as typed.
+    await expect(field(page, EN.cur)).toHaveValue(values[0])
+    await expect(field(page, EN.new)).toHaveValue(values[1])
+    await expect(field(page, EN.again)).toHaveValue(values[2])
+  }
+  expect(backend.sent('POST', PASSWORD)).toEqual([])
+})
+
+test('lengths are counted in characters: 12 and 128 emoji are sent, and so are a 256-emoji current one and spaces as typed', async ({
+  page,
+  backend,
+}) => {
+  backend.on('GET', SESSION, () => SIGNED_IN)
+  // Refused, so the page stays: 422 invalid_request is "not changed".
+  backend.on('POST', PASSWORD, () => ({ status: 422, body: { detail: 'invalid_request' } }))
+  await openChange(page)
+
+  const sent: { current_password: string; new_password: string }[] = []
+  for (const [current, next] of [
+    [OLD, '😀'.repeat(12)],
+    [OLD, '😀'.repeat(128)],
+    ['😀'.repeat(256), NEW],
+    // Not trimmed: ten letters and two spaces are twelve characters.
+    [` ${OLD} `, ` ${'n'.repeat(10)} `],
+  ]) {
+    await fillPassword(page, current, next, next)
+    await save(page)
+    sent.push({ current_password: current, new_password: next })
+    await expect.poll(() => backend.sent('POST', PASSWORD)).toEqual(sent)
+    await expect(page.getByRole('alert')).toHaveText(EN.not_saved)
+    await expect(page.getByRole('alert')).toHaveCSS('background-color', rgb(LIGHT['--wb-err-bg']))
+    await expect(field(page, EN.cur)).toHaveValue(current)
+    await expect(field(page, EN.new)).toHaveValue(next)
+    await expect(field(page, EN.again)).toHaveValue(next)
+  }
+})
+
+test('a wrong current password is said under it and empties only that field', async ({ page, backend }) => {
+  backend.on('GET', SESSION, () => SIGNED_IN)
+  backend.on('POST', PASSWORD, () => ({ status: 403, body: { detail: 'bad_current_password' } }))
+  await openChange(page)
+
+  await fillPassword(page, OLD, NEW, NEW)
+  await save(page)
+  await expect(under(page, EN.cur)).toHaveText(EN.bad)
+  await expect(field(page, EN.cur)).toHaveValue('')
+  await expect(field(page, EN.new)).toHaveValue(NEW)
+  await expect(field(page, EN.again)).toHaveValue(NEW)
+  await expect(page.getByRole('heading', { name: EN.ch_h })).toBeVisible()
+  expect(backend.sent('POST', PASSWORD)).toHaveLength(1)
+})
+
+test('a new password the backend refuses says the rule again under it, and keeps everything', async ({
+  page,
+  backend,
+}) => {
+  backend.on('GET', SESSION, () => SIGNED_IN)
+  backend.on('POST', PASSWORD, () => ({ status: 422, body: { detail: 'weak_password' } }))
+  await openChange(page)
+
+  await fillPassword(page, OLD, NEW, NEW)
+  await save(page)
+  await expect(under(page, EN.new)).toHaveText(EN.rule)
+  await expect(field(page, EN.cur)).toHaveValue(OLD)
+  await expect(field(page, EN.new)).toHaveValue(NEW)
+  await expect(field(page, EN.again)).toHaveValue(NEW)
+  expect(backend.sent('POST', PASSWORD)).toHaveLength(1)
+})
+
+test('a session ended meanwhile goes to the sign-in, told so, with nothing kept', async ({ page, backend }) => {
+  backend.on('GET', SESSION, () => SIGNED_IN)
+  backend.on('POST', PASSWORD, () => ({ status: 401, body: { detail: 'not_authenticated' } }))
+  await openChange(page)
+
+  await fillPassword(page, OLD, NEW, NEW)
+  await save(page)
+  await expect(page.getByRole('heading', { name: EN.in_h })).toBeVisible()
+  const alert = page.getByRole('alert')
+  await expect(alert).toHaveText(EN.expired)
+  await expect(alert).toHaveCSS('background-color', rgb(LIGHT['--wb-warn-bg']))
+  await expect(field(page, EN.pw)).toHaveValue('')
+  // Not read again: the 401 said it all.
+  expect(paths(backend)).toEqual([`GET ${SESSION}`, `POST ${PASSWORD}`])
+})
+
+test('a session swapped in another tab: all three emptied, the session read again, and not sent again', async ({
+  page,
+  backend,
+}) => {
+  const other = { ...WORKBENCH_SESSION, username: 'someone-else', csrf_token: 'another-tab-token' }
+  let reading: Reply = SIGNED_IN
+  backend.on('GET', SESSION, () => reading)
+  backend.on('POST', PASSWORD, () => DONE)
+  backend.on('DELETE', SESSION, () => DONE)
+  await openChange(page)
+
+  // The other tab signed someone else in: the session's token is not this page's any more.
+  backend.csrfToken = other.csrf_token
+  reading = { status: 200, body: other }
+  await fillPassword(page, OLD, NEW, NEW)
+  await save(page)
+
+  await expect(page.getByRole('heading', { name: EN.home_h })).toBeVisible()
+  await expect(page.getByText(other.username, { exact: true })).toBeVisible()
+  const alert = page.getByRole('alert')
+  await expect(alert).toHaveText(EN.other_tab)
+  await expect(alert).toHaveCSS('background-color', rgb(LIGHT['--wb-warn-bg']))
+  expect(backend.sent('POST', PASSWORD)).toHaveLength(1)
+  expect(backend.calls.find((call) => call.path === PASSWORD)!.headers['x-csrf-token']).toBe(CSRF)
+
+  // Nothing typed survives, and the next request carries the token just read.
+  await page.getByRole('button', { name: EN.ch_h, exact: true }).click()
+  await expect(field(page, EN.cur)).toHaveValue('')
+  await expect(field(page, EN.new)).toHaveValue('')
+  await expect(field(page, EN.again)).toHaveValue('')
+  await page.getByRole('button', { name: EN.cancel, exact: true }).click()
+  await page.getByRole('button', { name: EN.out, exact: true }).click()
+  await expect(page.getByRole('heading', { name: EN.in_h })).toBeVisible()
+  expect(backend.calls.find((call) => call.method === 'DELETE')!.headers['x-csrf-token']).toBe(other.csrf_token)
+  expect(backend.sent('POST', PASSWORD)).toHaveLength(1)
+})
+
+test('on the forced change, a session swapped elsewhere lands where the session read says, told so', async ({
+  page,
+  backend,
+}) => {
+  let reading: Reply = TEMPORARY
+  backend.on('GET', SESSION, () => reading)
+  await page.goto('/workbench')
+  await expect(page.getByRole('heading', { name: EN.first_h })).toBeVisible()
+
+  backend.csrfToken = 'another-tab-token'
+  reading = { status: 200, body: { ...WORKBENCH_SESSION, must_change_password: true, csrf_token: 'another-tab-token' } }
+  await fillPassword(page, OLD, NEW, NEW, EN.temp)
+  await save(page)
+  await expect(page.getByRole('heading', { name: EN.first_h })).toBeVisible()
+  await expect(page.getByRole('alert')).toHaveText(EN.other_tab)
+  await expect(field(page, EN.temp)).toHaveValue('')
+  await expect(field(page, EN.new)).toHaveValue('')
+  await expect(field(page, EN.again)).toHaveValue('')
+  expect(backend.sent('POST', PASSWORD)).toHaveLength(1)
+})
+
+const UNSURE: { name: string; reply: Reply }[] = [
+  { name: 'no network', reply: { offline: true } },
+  { name: 'a 503', reply: { status: 503, body: { detail: 'database_unreachable' } } },
+  { name: 'a 502 that is not JSON', reply: { status: 502, text: '<html>Bad Gateway</html>' } },
+  { name: 'a 200 instead of a 204', reply: { status: 200, body: {} } },
+]
+
+for (const { name, reply } of UNSURE) {
+  test(`a change answered with ${name} is unsure, never "not changed", and keeps everything`, async ({
+    page,
+    backend,
+  }) => {
+    backend.on('GET', SESSION, () => SIGNED_IN)
+    backend.on('POST', PASSWORD, () => reply)
+    await openChange(page)
+
+    await fillPassword(page, OLD, NEW, NEW)
+    await save(page)
+    const alert = page.getByRole('alert')
+    await expect(alert).toHaveText(EN.unsure)
+    await expect(alert).toHaveCSS('background-color', rgb(LIGHT['--wb-warn-bg']))
+    await expect(page.getByText(EN.not_saved)).toHaveCount(0)
+    await expect(field(page, EN.cur)).toHaveValue(OLD)
+    await expect(field(page, EN.new)).toHaveValue(NEW)
+    await expect(field(page, EN.again)).toHaveValue(NEW)
+    await expect(page.getByRole('button', { name: EN.save, exact: true })).toBeEnabled()
+    // Not sent again behind the person's back, and the session not read again.
+    expect(paths(backend)).toEqual([`GET ${SESSION}`, `POST ${PASSWORD}`])
+  })
+}
+
+test('a change answered 415 was not changed, and keeps everything', async ({ page, backend }) => {
+  backend.on('GET', SESSION, () => SIGNED_IN)
+  backend.on('POST', PASSWORD, () => ({ status: 415, body: { detail: 'unsupported_media_type' } }))
+  await openChange(page)
+
+  await fillPassword(page, OLD, NEW, NEW)
+  await save(page)
+  const alert = page.getByRole('alert')
+  await expect(alert).toHaveText(EN.not_saved)
+  await expect(alert).toHaveCSS('background-color', rgb(LIGHT['--wb-err-bg']))
+  await expect(field(page, EN.cur)).toHaveValue(OLD)
+  await expect(field(page, EN.new)).toHaveValue(NEW)
+  await expect(field(page, EN.again)).toHaveValue(NEW)
+  expect(backend.sent('POST', PASSWORD)).toHaveLength(1)
+})
+
+test('Enter sends the change once; Enter and clicks while it is out send nothing more', async ({ page, backend }) => {
+  const gate = held()
+  backend.on('GET', SESSION, () => SIGNED_IN)
+  backend.on('POST', PASSWORD, () => gate.reply)
+  await openChange(page)
+
+  await fillPassword(page, OLD, NEW, NEW)
+  await field(page, EN.again).press('Enter')
+  const button = page.getByRole('button', { name: EN.save, exact: true })
+  await expect(button).toBeDisabled()
+  await expect(button).toHaveCSS('background-color', rgb(LIGHT['--wb-busy']))
+  await expect(page.getByRole('button', { name: EN.cancel, exact: true })).toBeDisabled()
+  await expect.poll(() => backend.sent('POST', PASSWORD).length).toBe(1)
+
+  await field(page, EN.again).press('Enter')
+  await field(page, EN.cur).press('Enter')
+  await button.click({ force: true })
+  await button.dblclick({ force: true })
+
+  gate.release(DONE)
+  await expect(page.getByRole('alert')).toHaveText(EN.changed)
+  expect(backend.sent('POST', PASSWORD)).toHaveLength(1)
+})
+
+test('the notice carried after a change waits through "can\'t connect" and shows once a retry gets in', async ({
+  page,
+  backend,
+}) => {
+  let reading: Reply = SIGNED_IN
+  backend.on('GET', SESSION, () => reading)
+  backend.on('POST', PASSWORD, () => {
+    reading = { status: 503, body: { detail: 'database_unreachable' } }
+    return DONE
+  })
+  await openChange(page)
+
+  await fillPassword(page, OLD, NEW, NEW)
+  await save(page)
+  await expect(page.getByRole('heading', { name: EN.down_h })).toBeVisible()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+
+  reading = SIGNED_IN
+  await page.getByRole('button', { name: EN.retry }).click()
+  await expect(page.getByRole('heading', { name: EN.home_h })).toBeVisible()
+  await expect(page.getByRole('alert')).toHaveText(EN.changed)
+  expect(backend.sent('POST', PASSWORD)).toHaveLength(1)
+})
+
+test('the notice carried after a change shows on the sign-in, and not on "switched off"', async ({
+  page,
+  backend,
+}) => {
+  let reading: Reply = SIGNED_IN
+  let after: Reply = SIGNED_OUT
+  backend.on('GET', SESSION, () => reading)
+  backend.on('POST', PASSWORD, () => {
+    reading = after
+    return DONE
+  })
+  await openChange(page)
+  await fillPassword(page, OLD, NEW, NEW)
+  await save(page)
+  await expect(page.getByRole('heading', { name: EN.in_h })).toBeVisible()
+  await expect(page.getByRole('alert')).toHaveText(EN.changed)
+  // It goes with the next try.
+  await fill(page, 'demo-shop', '', NEW)
+  await signIn(page)
+  await expect(page.getByText(EN.changed)).toHaveCount(0)
+
+  reading = SIGNED_IN
+  after = { status: 404, body: { detail: 'Not Found' } }
+  await openChange(page)
+  await fillPassword(page, OLD, NEW, NEW)
+  await save(page)
+  await expect(page.getByRole('heading', { name: EN.off_h })).toBeVisible()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+})
+
+// -- signing out (CHAT-TASK-104) ----------------------------------------------
+
+for (const { name, reply } of [
+  { name: '204', reply: DONE },
+  { name: '401', reply: { status: 401, body: { detail: 'not_authenticated' } } as Reply },
+]) {
+  test(`signing out answered ${name} goes to the sign-in`, async ({ page, backend }) => {
+    backend.on('GET', SESSION, () => SIGNED_IN)
+    backend.on('DELETE', SESSION, () => reply)
+    await page.goto('/workbench')
+
+    await page.getByRole('button', { name: EN.out, exact: true }).click()
+    await expect(page.getByRole('heading', { name: EN.in_h })).toBeVisible()
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    const out = backend.calls.filter((call) => call.method === 'DELETE')
+    expect(out).toHaveLength(1)
+    expect(out[0].path).toBe(SESSION)
+    expect(out[0].headers['x-csrf-token']).toBe(CSRF)
+    expect(backend.sent('GET', SESSION)).toHaveLength(1)
+  })
+}
+
+for (const { name, reply } of [
+  { name: 'a 503', reply: { status: 503, body: { detail: 'database_unreachable' } } as Reply },
+  { name: 'no network', reply: { offline: true } as Reply },
+]) {
+  test(`signing out answered with ${name} stays, and says it may not have`, async ({ page, backend }) => {
+    backend.on('GET', SESSION, () => SIGNED_IN)
+    backend.on('DELETE', SESSION, () => reply)
+    await page.goto('/workbench')
+
+    const button = page.getByRole('button', { name: EN.out, exact: true })
+    await button.click()
+    const alert = page.getByRole('alert')
+    await expect(alert).toHaveText(EN.not_out)
+    await expect(alert).toHaveCSS('background-color', rgb(LIGHT['--wb-err-bg']))
+    await expect(page.getByRole('heading', { name: EN.home_h })).toBeVisible()
+    await expect(button).toBeEnabled()
+    expect(await missingPaths(page, 'state-sign-out-failed')).toEqual([])
+    expect(paths(backend)).toEqual([`GET ${SESSION}`, `DELETE ${SESSION}`])
+  })
+}
+
+test('signing out with a session swapped in another tab reads it again and says it did not', async ({
+  page,
+  backend,
+}) => {
+  let reading: Reply = SIGNED_IN
+  backend.on('GET', SESSION, () => reading)
+  await page.goto('/workbench')
+  // The first read answered before the swap, or the page would hold the new token.
+  await expect(page.getByRole('heading', { name: EN.home_h })).toBeVisible()
+
+  backend.csrfToken = 'another-tab-token'
+  reading = { status: 200, body: { ...WORKBENCH_SESSION, username: 'someone-else', csrf_token: 'another-tab-token' } }
+  await page.getByRole('button', { name: EN.out, exact: true }).click()
+  await expect(page.getByText('someone-else', { exact: true })).toBeVisible()
+  const alert = page.getByRole('alert')
+  await expect(alert).toHaveText(EN.out_tab)
+  await expect(alert).toHaveCSS('background-color', rgb(LIGHT['--wb-warn-bg']))
+  expect(paths(backend)).toEqual([`GET ${SESSION}`, `DELETE ${SESSION}`, `GET ${SESSION}`])
+})
+
+test('signing out from the forced change: a failure stays there, a 204 goes to the sign-in', async ({
+  page,
+  backend,
+}) => {
+  let out: Reply = { status: 503, body: { detail: 'database_unreachable' } }
+  backend.on('GET', SESSION, () => TEMPORARY)
+  backend.on('DELETE', SESSION, () => out)
+  await page.goto('/workbench')
+  await fillPassword(page, OLD, NEW, NEW, EN.temp)
+
+  await page.getByRole('button', { name: EN.out, exact: true }).click()
+  await expect(page.getByRole('alert')).toHaveText(EN.not_out)
+  await expect(page.getByRole('heading', { name: EN.first_h })).toBeVisible()
+  await expect(field(page, EN.temp)).toHaveValue(OLD)
+
+  out = DONE
+  await page.getByRole('button', { name: EN.out, exact: true }).click()
+  await expect(page.getByRole('heading', { name: EN.in_h })).toBeVisible()
+  await expect(field(page, EN.pw)).toHaveValue('')
+  const sent = backend.calls.filter((call) => call.method === 'DELETE')
+  expect(sent).toHaveLength(2)
+  for (const call of sent) expect(call.headers['x-csrf-token']).toBe(CSRF)
+  expect(backend.sent('POST', PASSWORD)).toEqual([])
+})
+
+test('a double click signs out once', async ({ page, backend }) => {
+  const gate = held()
+  backend.on('GET', SESSION, () => SIGNED_IN)
+  backend.on('DELETE', SESSION, () => gate.reply)
+  await page.goto('/workbench')
+
+  const button = page.getByRole('button', { name: EN.out, exact: true })
+  await button.dblclick()
+  await expect(button).toBeDisabled()
+  await button.click({ force: true })
+  await expect.poll(() => backend.calls.filter((call) => call.method === 'DELETE').length).toBe(1)
+
+  gate.release(DONE)
+  await expect(page.getByRole('heading', { name: EN.in_h })).toBeVisible()
+  expect(backend.calls.filter((call) => call.method === 'DELETE')).toHaveLength(1)
+})
+
+// -- what the whole round leaves behind ---------------------------------------
+
+test('signed in, password changed and signed out: no secret kept, and only the four endpoints asked', async ({
+  page,
+  backend,
+}) => {
+  const logged: string[] = []
+  page.on('console', (message) => logged.push(message.text()))
+  const temporary = 'temp-pass-4821'
+  let reading: Reply = SIGNED_OUT
+  backend.on('GET', SESSION, () => reading)
+  backend.on('POST', SESSION, () => TEMPORARY)
+  backend.on('POST', PASSWORD, () => {
+    reading = SIGNED_IN
+    return DONE
+  })
+  backend.on('DELETE', SESSION, () => DONE)
+  await page.goto('/workbench')
+
+  await fill(page, 'demo-shop', 'meiling', temporary)
+  await signIn(page)
+  await fillPassword(page, temporary, NEW, NEW, EN.temp)
+  await save(page)
+  await expect(page.getByRole('alert')).toHaveText(EN.changed)
+  await page.getByRole('button', { name: EN.out, exact: true }).click()
+  await expect(page.getByRole('heading', { name: EN.in_h })).toBeVisible()
+  await expect(field(page, EN.pw)).toHaveValue('')
+
+  const kept = await page.evaluate(() =>
+    JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage), window.location.href]),
+  )
+  for (const secret of [temporary, NEW, CSRF]) {
+    expect(kept).not.toContain(secret)
+    expect(page.url()).not.toContain(secret)
+    expect(logged.join('\n')).not.toContain(secret)
+  }
+
+  const allowed = [`GET ${SESSION}`, `POST ${SESSION}`, `POST ${PASSWORD}`, `DELETE ${SESSION}`]
+  expect(paths(backend)).toEqual([
+    `GET ${SESSION}`,
+    `POST ${SESSION}`,
+    `POST ${PASSWORD}`,
+    `GET ${SESSION}`,
+    `DELETE ${SESSION}`,
+  ])
+  for (const call of backend.calls) {
+    expect(allowed).toContain(`${call.method} ${call.path}`)
+    expect(call.headers).not.toHaveProperty('x-console-token')
+  }
+})
+
+test('switching language and theme on the change of password: the notices follow, what was typed stays', async ({
+  page,
+  backend,
+}) => {
+  backend.on('GET', SESSION, () => TEMPORARY)
+  backend.on('POST', PASSWORD, () => ({ status: 415, body: { detail: 'unsupported_media_type' } }))
+  await page.goto('/workbench')
+
+  await fillPassword(page, '', 'short', 'shorter', EN.temp)
+  await save(page)
+  await expect(under(page, EN.temp)).toHaveText(EN.empty)
+  await expect(under(page, EN.new)).toHaveText(EN.short)
+  await expect(under(page, EN.again)).toHaveText(EN.differ)
+
+  await page.getByRole('button', { name: '中文' }).click()
+  await expect(page.getByRole('heading', { name: ZH.first_h })).toBeVisible()
+  await expect(under(page, ZH.temp)).toHaveText(ZH.empty)
+  await expect(under(page, ZH.new)).toHaveText(ZH.short)
+  await expect(under(page, ZH.again)).toHaveText(ZH.differ)
+  await expect(field(page, ZH.new)).toHaveValue('short')
+  await expect(field(page, ZH.again)).toHaveValue('shorter')
+
+  await field(page, ZH.temp).fill(OLD)
+  await field(page, ZH.new).fill(NEW)
+  await field(page, ZH.again).fill(NEW)
+  await page.getByRole('button', { name: ZH.save, exact: true }).click()
+  await expect(page.getByRole('alert')).toHaveText(ZH.not_saved)
+
+  await page.getByRole('button', { name: 'English' }).click()
+  await expect(page.getByRole('alert')).toHaveText(EN.not_saved)
+  await page.getByRole('button', { name: EN.to_dark }).click()
+  await expect(page.getByRole('alert')).toHaveText(EN.not_saved)
+  await expect(page.getByRole('alert')).toHaveCSS('background-color', rgb(DARK['--wb-err-bg']))
+  await expect(field(page, EN.temp)).toHaveValue(OLD)
+  await expect(field(page, EN.new)).toHaveValue(NEW)
+  await expect(field(page, EN.again)).toHaveValue(NEW)
+  expect(backend.sent('POST', PASSWORD)).toHaveLength(1)
+})
+
+test('switching language and theme on the shell: its notice follows', async ({ page, backend }) => {
+  backend.on('GET', SESSION, () => SIGNED_IN)
+  backend.on('DELETE', SESSION, () => ({ offline: true }))
+  await page.goto('/workbench')
+
+  await page.getByRole('button', { name: EN.out, exact: true }).click()
+  await expect(page.getByRole('alert')).toHaveText(EN.not_out)
+  await page.getByRole('button', { name: '中文' }).click()
+  await expect(page.getByRole('alert')).toHaveText(ZH.not_out)
+  await page.getByRole('button', { name: ZH.to_dark }).click()
+  await expect(page.getByRole('alert')).toHaveText(ZH.not_out)
+  await expect(page.getByRole('alert')).toHaveCSS('background-color', rgb(DARK['--wb-err-bg']))
+})
+
+test('from 1000 pixels the shell says "Change password", and a long name moves the buttons, never wraps them', async ({
+  page,
+  backend,
+}) => {
+  const username = 'w'.repeat(32)
+  backend.on('GET', SESSION, () => ({ status: 200, body: { ...WORKBENCH_SESSION, username, role: 'supervisor' } }))
+  await page.setViewportSize({ width: 1000, height: 800 })
+  await page.goto('/workbench')
+
+  await expect(page.getByRole('button', { name: EN.ch_h, exact: true })).toBeVisible()
+  await fitsAcross(page)
+  for (const name of [EN.ch_h, EN.out]) {
+    const button = page.getByRole('button', { name, exact: true })
+    await expect(button).toHaveCSS('white-space', 'nowrap')
+    expect(await button.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
+  }
+})
+
+test.describe('the change of password on a 375-pixel phone', () => {
+  test.use({ viewport: { width: 375, height: 812 } })
+
+  test('the forced change fits across, with its notices', async ({ page, backend }) => {
+    backend.on('GET', SESSION, () => TEMPORARY)
+    backend.on('POST', PASSWORD, () => ({ offline: true }))
+    await page.goto('/workbench')
+    await expect(page.getByRole('heading', { name: EN.first_h })).toBeVisible()
+    await expect(page.locator('.wb-strip')).toHaveCount(0)
+    await fitsAcross(page)
+
+    await fillPassword(page, OLD, NEW, NEW, EN.temp)
+    await save(page)
+    await expect(page.getByRole('alert')).toHaveText(EN.unsure)
+    await fitsAcross(page)
+  })
+
+  test('the shell of a 32-character supervisor and its change of password fit across', async ({ page, backend }) => {
+    const username = 'w'.repeat(32)
+    backend.on('GET', SESSION, () => ({ status: 200, body: { ...WORKBENCH_SESSION, username, role: 'supervisor' } }))
+    await page.goto('/workbench')
+    await expect(page.getByRole('heading', { name: EN.home_h })).toBeVisible()
+    await expect(page.getByRole('button', { name: EN.ch_h, exact: true })).toHaveCount(0)
+    for (const name of [EN.ch_short, EN.out]) {
+      const button = page.getByRole('button', { name, exact: true })
+      await expect(button).toBeVisible()
+      await expect(button).toHaveCSS('white-space', 'nowrap')
+      expect(await button.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
+    }
+    await expect(page.getByText(EN.lead, { exact: true })).toBeVisible()
+    await fitsAcross(page)
+
+    await page.getByRole('button', { name: EN.ch_short, exact: true }).click()
+    await expect(page.getByRole('heading', { name: EN.ch_h })).toBeVisible()
+    await fitsAcross(page)
+    await fillPassword(page, OLD, 'short', 'shorter')
+    await save(page)
+    await expect(under(page, EN.new)).toHaveText(EN.short)
+    await fitsAcross(page)
   })
 })

@@ -2,8 +2,7 @@ import { useId, useRef, useState, type FormEvent } from 'react'
 import { ApiError } from '../api'
 import type { WorkbenchKey } from '../i18n/workbench'
 import { LOGIN_LIMITS, logIn, type LoginFields, type WorkbenchSession } from '../workbenchApi'
-import { SampleChat, Wires } from './WorkbenchArt'
-import { Brand, Company, Controls, type Look } from './WorkbenchFrame'
+import { NoticeBox, SidePage, type Look, type Notice } from './WorkbenchFrame'
 
 // The workbench's sign-in (CHAT-TASK-092), after the boards login-desktop,
 // login-phone and the state-* ones for its notices. From 1000 pixels wide the
@@ -12,7 +11,8 @@ import { Brand, Company, Controls, type Look } from './WorkbenchFrame'
 // What the person typed stays put whatever happens -- a language or theme
 // switched, a failure -- except the password after a 401, which is the field
 // most likely to be the wrong one. A notice is kept as its key, so it follows
-// the language.
+// the language. A page that sends the person here may bring one along
+// (CHAT-TASK-104): it shows where `expired` does, until the next try.
 
 type Field = keyof LoginFields
 
@@ -24,16 +24,6 @@ const AUTOCOMPLETE: Record<Field, string> = {
   tenant: 'organization',
   username: 'username',
   password: 'current-password',
-}
-
-type Notice = 'wrong' | 'locked' | 'crowded' | 'in_fail'
-
-// Red for what went wrong, yellow for a wait (docs/design/workbench/README.md).
-const TONE: Record<Notice, string> = {
-  wrong: 'wb-notice wb-notice-err',
-  locked: 'wb-notice wb-notice-err',
-  in_fail: 'wb-notice wb-notice-err',
-  crowded: 'wb-notice wb-notice-warn',
 }
 
 // The company ID that last signed in on this browser, to fill in next time.
@@ -72,16 +62,18 @@ function failureNotice(failure: unknown): Notice {
 
 export default function WorkbenchLogin({
   look,
+  brought = null,
   onSignedIn,
 }: {
   look: Look
+  brought?: Notice | null
   onSignedIn: (session: WorkbenchSession) => void
 }) {
   const { t } = look
   const id = useId()
   const [values, setValues] = useState<LoginFields>(() => ({ tenant: storedTenant(), username: '', password: '' }))
   const [empty, setEmpty] = useState<Field[]>([])
-  const [notice, setNotice] = useState<Notice | null>(null)
+  const [notice, setNotice] = useState<Notice | null>(brought)
   const [busy, setBusy] = useState(false)
   // The button is disabled while a login is out, but a second Enter or click can
   // land before the page has drawn that; this one is set at once.
@@ -133,80 +125,45 @@ export default function WorkbenchLogin({
   }
 
   return (
-    <div className="wb-page wb-login">
-      <section className="wb-hero wb-grid">
-        <Wires name="hero" />
-        <div className="wb-hero-top">
-          <Brand size={44} />
-        </div>
-        <div className="wb-hero-body">
-          <p className="wb-hero-title">{t.hero}</p>
-          <SampleChat t={t} />
-        </div>
-        <div className="wb-hero-foot">
-          <Company large />
-        </div>
-      </section>
-
-      <div className="wb-side wb-grid">
-        <header className="wb-bar">
-          <Brand />
-          <Controls look={look} />
-        </header>
-        <div className="wb-strip wb-grid">
-          <Wires name="strip" />
-          <SampleChat t={t} short />
-        </div>
-        <div className="wb-center">
-          <main className="wb-login-card">
-            <div className="wb-heads">
-              <h1 className="wb-title">{t.in_h}</h1>
-              <p className="wb-sub">{t.in_sub}</p>
-            </div>
-            <form className="wb-form" noValidate onSubmit={submit}>
-              {notice && (
-                <div className={TONE[notice]} role="alert">
-                  {t[notice]}
-                </div>
-              )}
-              {FIELDS.map((field) => {
-                const input = `${id}-${field}`
-                const missing = empty.includes(field)
-                return (
-                  <div className="wb-field" key={field}>
-                    <label className="wb-label" htmlFor={input}>
-                      {t[LABELS[field]]}
-                    </label>
-                    <input
-                      id={input}
-                      className="wb-input"
-                      type={field === 'password' ? 'password' : 'text'}
-                      autoComplete={AUTOCOMPLETE[field]}
-                      autoCapitalize={field === 'password' ? undefined : 'none'}
-                      spellCheck={false}
-                      value={values[field]}
-                      aria-invalid={missing || undefined}
-                      aria-describedby={missing ? `${input}-error` : undefined}
-                      onChange={(event) => change(field, event.target.value)}
-                    />
-                    {missing && (
-                      <p className="wb-field-error" id={`${input}-error`} role="alert">
-                        {t.empty}
-                      </p>
-                    )}
-                  </div>
-                )
-              })}
-              <button type="submit" className="wb-primary" disabled={busy}>
-                {busy ? t.in_w : t.in_b}
-              </button>
-            </form>
-          </main>
-        </div>
-        <footer className="wb-foot">
-          <Company />
-        </footer>
+    <SidePage look={look} strip>
+      <div className="wb-heads">
+        <h1 className="wb-title">{t.in_h}</h1>
+        <p className="wb-sub">{t.in_sub}</p>
       </div>
-    </div>
+      <form className="wb-form" noValidate onSubmit={submit}>
+        {notice && <NoticeBox t={t} notice={notice} />}
+        {FIELDS.map((field) => {
+          const input = `${id}-${field}`
+          const missing = empty.includes(field)
+          return (
+            <div className="wb-field" key={field}>
+              <label className="wb-label" htmlFor={input}>
+                {t[LABELS[field]]}
+              </label>
+              <input
+                id={input}
+                className="wb-input"
+                type={field === 'password' ? 'password' : 'text'}
+                autoComplete={AUTOCOMPLETE[field]}
+                autoCapitalize={field === 'password' ? undefined : 'none'}
+                spellCheck={false}
+                value={values[field]}
+                aria-invalid={missing || undefined}
+                aria-describedby={missing ? `${input}-error` : undefined}
+                onChange={(event) => change(field, event.target.value)}
+              />
+              {missing && (
+                <p className="wb-field-error" id={`${input}-error`} role="alert">
+                  {t.empty}
+                </p>
+              )}
+            </div>
+          )
+        })}
+        <button type="submit" className="wb-primary" disabled={busy}>
+          {busy ? t.in_w : t.in_b}
+        </button>
+      </form>
+    </SidePage>
   )
 }
