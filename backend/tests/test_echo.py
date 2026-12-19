@@ -385,6 +385,101 @@ def test_a_mark_that_cannot_be_taken_back_is_logged_and_the_first_error_raised(c
     assert conversations.rows == {}
 
 
+# --- the CRM's phone_reply (CHAT-TASK-099)
+
+# The coexistence number linked to the CRM. Whether a channel is the CRM's is `crm_events.enqueue`'s to judge.
+LINKED = resolve.ResolvedChannel(**{**CHANNEL.__dict__, "crm_linked": True})
+
+
+def _phone_replies(told) -> list:
+    return [call for call in told.crm.call_args_list if call.args[0] == "phone_reply"]
+
+
+def test_a_text_on_a_linked_coexistence_number_is_pushed_as_a_phone_reply(conversations, told):
+    histories = []
+    told.crm.side_effect = lambda event_type, *args, **kwargs: histories.append(
+        (event_type, [m.content for m in (user_store.get(PHONE).history if user_store.get(PHONE) else [])])
+    )
+
+    echo.handle(_text("  Tomorrow at 3pm works.\n", message_id="wamid.echo.pushed"), LINKED)
+
+    [pushed] = _phone_replies(told)
+    who, kwargs = pushed.args[1], pushed.kwargs
+    assert who == {"phone": PHONE, "bsuid": None, "profile_name": None}
+    assert kwargs == {
+        "occurred_at": 1760000200.0,
+        "key_id": PHONE,
+        "message": {"wa_message_id": "wamid.echo.pushed", "body": "Tomorrow at 3pm works."},
+    }
+    assert "crm_user_ref" not in kwargs
+    # The takeover first, as `handover` tells it; the reply once it is in the history.
+    assert histories == [("handover_changed", []), ("phone_reply", ["Tomorrow at 3pm works."])]
+
+
+@pytest.mark.parametrize("stamp", [None, "", "soon", True, "nan", "-5"])
+def test_an_echo_whose_moment_does_not_read_is_pushed_as_of_now(conversations, told, stamp):
+    shaped = _text("one moment")
+    if stamp is None:
+        del shaped["timestamp"]
+    else:
+        shaped["timestamp"] = stamp
+
+    echo.handle(shaped, LINKED)
+
+    [pushed] = _phone_replies(told)
+    assert pushed.kwargs["occurred_at"] is None
+
+
+@pytest.mark.parametrize(
+    "first, then",
+    [
+        (None, _image()),
+        (None, _text("   ")),
+        (None, _echo("text", text={"body": 12})),
+        (_text("one moment"), _edit("two moments")),
+        (_text("one moment"), _echo("revoke", revoke={"original_message_id": "wamid.echo.0"})),
+        (_text("one moment"), _text("#bot")),
+    ],
+    ids=["media", "blank", "no-text", "edit", "revoke", "bot"],
+)
+def test_an_echo_not_written_down_as_a_reply_is_not_pushed(conversations, told, first, then):
+    if first is not None:
+        echo.handle(first, LINKED)
+    pushed_before = len(_phone_replies(told))
+
+    echo.handle(then, LINKED)
+
+    assert len(_phone_replies(told)) == pushed_before
+
+
+def test_a_repeat_and_one_we_sent_are_not_pushed(conversations, told):
+    repeated = _text("one moment", message_id="wamid.echo.again")
+    session_store.mark_sent(LINKED, "wamid.echo.ours")
+
+    echo.handle(repeated, LINKED)
+    echo.handle(repeated, LINKED)
+    echo.handle(_text("Your order is on its way.", message_id="wamid.echo.ours"), LINKED)
+
+    assert [call.kwargs["message"]["wa_message_id"] for call in _phone_replies(told)] == ["wamid.echo.again"]
+
+
+def test_a_queue_that_raises_changes_nothing_of_the_echo(conversations, told, caplog):
+    def enqueue(event_type, *args, **kwargs):
+        if event_type == "phone_reply":
+            raise RuntimeError(f"cannot queue {PHONE}: one moment")
+
+    told.crm.side_effect = enqueue
+
+    echo.handle(_text("one moment", message_id="wamid.echo.unqueued"), LINKED)
+
+    assert _row(conversations).state == handover.MODE_HUMAN
+    assert [m.content for m in _record().history] == ["one moment"]
+    assert "RuntimeError" in caplog.text
+    shown = caplog.text + " ".join(repr(record.args) for record in caplog.records)
+    for secret in (PHONE, "one moment", "wamid.echo.unqueued"):
+        assert secret not in shown
+
+
 # --- the log
 
 

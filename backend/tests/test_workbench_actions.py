@@ -5,6 +5,7 @@
 nothing is sent and Meta is never reached. Numbers are plainly examples.
 """
 import logging
+from dataclasses import replace
 from datetime import datetime, timedelta
 from unittest.mock import Mock, call, patch
 
@@ -12,7 +13,9 @@ import pymysql
 import pytest
 import sqlalchemy as sa
 
+from app.services import crm_events
 from app.tenancy import db as tenancy_db
+from app.tenancy import resolve
 from app.workbench import actions, followup, operations, telling, views
 from app.workbench.notices_whatsapp import Claim
 
@@ -434,3 +437,97 @@ def test_put_in_queue_needs_both_rows():
     assert actions.put_in_queue(None, after) is False
     assert actions.put_in_queue(_row(), None) is False
     assert actions.put_in_queue(_row(), after) is True
+
+
+# -- the CRM the channel is linked to (CHAT-TASK-099) ------------------------------------------------
+
+# The top half of the conversation's row: with the AI, and in a round claimed on the workbench.
+WITH_THE_AI = {"state": "ai", "via": None, "since": None, "last_human_at": None, "expires_at": None, "hold": 0,
+               "round_no": 0}
+CLAIMED = {"state": "human", "via": "workbench", "since": NOW_MS, "last_human_at": NOW_MS,
+           "expires_at": NOW_MS + timedelta(hours=2), "hold": 0, "round_no": 1}
+HANDED_BACK = {**CLAIMED, "state": "ai", "expires_at": NOW_MS}
+
+
+def _linked_channel() -> resolve.ResolvedChannel:
+    return resolve.ResolvedChannel(
+        id=CHANNEL_ID, phone_number_id="111", status="active", tenant_id=TENANT, tenant_slug="acme",
+        tenant_status="active", app_id="1000000001", business_token="token-for-tests", app_secret="secret-for-tests",
+        handover="workbench", crm_linked=True,
+    )
+
+
+def _linked(before: dict, after: dict, *, linked=True) -> operations.Result:
+    return replace(_done(_row(**before), _row(**after)), linked=linked)
+
+
+def _pushed(stand: Stand, name: str, *, enqueue=None):
+    """Run `name`, the CRM's queue stood in for; the action, what was queued, and the channel looked up."""
+    queued = []
+
+    def recording(event_type, who, **kwargs):
+        queued.append({"type": event_type, "who": who, "turn": resolve.turn_channel(), **kwargs})
+
+    channel = _linked_channel()
+    with patch.object(crm_events, "enqueue", enqueue or Mock(side_effect=recording)), \
+            patch.object(resolve, "channel_by_id", Mock(return_value=channel)) as found:
+        action = _run(stand, name, OPERATIONS[name][0])
+    return action, queued, found
+
+
+def test_a_claim_on_a_linked_channel_is_pushed_as_the_row_committed_before_the_answer():
+    stand = Stand(_linked(WITH_THE_AI, CLAIMED))
+
+    action, queued, found = _pushed(stand, "claim")
+
+    assert action.done
+    found.assert_called_once_with(CHANNEL_ID)
+    [event] = queued
+    assert event == {
+        "type": "handover_changed",
+        "who": {"phone": CUSTOMER, "bsuid": None, "profile_name": None},
+        "turn": _linked_channel(),
+        "occurred_at": NOW_MS.timestamp(),
+        "key_id": CUSTOMER,
+        "handover": {"active": True, "expires_at": crm_events.utc((NOW_MS + timedelta(hours=2)).timestamp())},
+    }
+
+
+def test_a_hand_back_on_a_linked_channel_is_pushed_not_active():
+    stand = Stand(_linked(CLAIMED, HANDED_BACK))
+
+    _, queued, _ = _pushed(stand, "handback")
+
+    [event] = queued
+    assert event["handover"] == {"active": False, "expires_at": None}
+
+
+def test_a_refusal_or_a_top_half_as_it_was_is_not_pushed():
+    refused = operations.Result(CONVERSATION, refused="no_round", before=_row(**WITH_THE_AI), after=_row(**WITH_THE_AI))
+    for result, name in ((refused, "handback"), (_linked(CLAIMED, CLAIMED), "claim")):
+        _, queued, found = _pushed(Stand(result), name)
+
+        assert queued == []
+        found.assert_not_called()
+
+
+def test_a_channel_not_linked_is_not_pushed_and_nothing_is_read_for_it():
+    stand = Stand(_linked(WITH_THE_AI, CLAIMED, linked=False))
+
+    action, queued, found = _pushed(stand, "claim")
+
+    assert action.done
+    assert queued == []
+    found.assert_not_called()
+
+
+def test_a_queue_that_raises_changes_nothing_of_the_answer_and_logs_no_customer(caplog):
+    stand = Stand(_linked(WITH_THE_AI, CLAIMED))
+    failing = Mock(side_effect=RuntimeError(f"cannot queue {CUSTOMER}"))
+
+    action, _, _ = _pushed(stand, "claim", enqueue=failing)
+
+    assert failing.call_count == 1
+    assert (action.done, action.summary) == (True, _summary())
+    assert "RuntimeError" in caplog.text
+    assert CUSTOMER not in caplog.text + " ".join(repr(record.args) for record in caplog.records)

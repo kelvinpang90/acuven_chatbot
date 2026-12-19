@@ -68,8 +68,10 @@ transaction it is written in: `hold` takes them as a plain read says, the
 settings row's way or (not assigning) the tenant's row shared, the
 channel's shared, the conversation's; a switch that turned out the other
 way under the lock rolls it back and `switching` starts it again, at most
-`SWITCH_TRIES` times, then `SwitchKeptTurning`. The supervisors and the CRM
-are not told: a workbench channel is not pushed to the CRM.
+`SWITCH_TRIES` times, then `SwitchKeptTurning`. The supervisors are not told.
+Whether the channel is linked to the CRM is in a result done, read off the
+channel's row as locked, so that the caller pushes the change to the CRM
+(app.workbench.crm_copy, CHAT-TASK-099) without reading it again.
 
 On a channel linked to the CRM (DESIGN_CRM_LINK.md L-4, 6.3), who may act is
 narrowed as `views.visible` narrows who sees: a supervisor any conversation,
@@ -532,6 +534,8 @@ class Result:
     commit. `selection`: what choosing did, when the rule chose.
     `freed_account_id`: the colleague who no longer has it; `openings`: what
     filling the queue then did, None when it was not tried or failed.
+    `linked`: done, whether the channel's row as locked says it is linked to
+    the CRM; False when refused.
     """
 
     conversation_id: int
@@ -544,6 +548,7 @@ class Result:
     selection: assignment.Selection | None = None
     freed_account_id: int | None = None
     openings: tuple[assignment.Selection, ...] | None = None
+    linked: bool = False
 
     @property
     def done(self) -> bool:
@@ -685,7 +690,8 @@ def _operate(
         if _expired(actor, now):
             return refuse(ACTOR_EXPIRED)
         if not assigned:
-            return _top_half(connection, not_assigned, conversation_id, before, now)
+            done = _top_half(connection, not_assigned, conversation_id, before, now)
+            return done if not done.done else replace(done, linked=linked)
         target = None
         if target_id is not None:
             if target_id not in accounts:
@@ -716,6 +722,7 @@ def _operate(
             tell=told(outcome.tell, after),
             selection=selection,
             freed_account_id=freed(before, after),
+            linked=linked,
         )
 
     result = transaction(engine, work) if not_assigned is None else switching(engine, work)
