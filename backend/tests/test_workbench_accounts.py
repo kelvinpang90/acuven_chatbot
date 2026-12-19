@@ -631,6 +631,33 @@ def test_a_temporary_password_the_username_refuses_is_refused(database, engine):
     assert _everything(database) == before
 
 
+CRM_USER = "0b6a3f7e-2c1d-4e5f-8a9b-1c2d3e4f5a6b"
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("with_settings", [True, False], ids=["settings-there", "no-settings-yet"])
+def test_an_account_bound_to_a_crm_user_has_no_password_to_reset(database, engine, with_settings):
+    tenant = _tenant(database)
+    if with_settings:
+        _settings(database, tenant)
+    carl = _account(database, tenant, "carl", None, crm_user_ref=CRM_USER)
+    _session(database, tenant, carl)
+    before = _everything(database)
+
+    refused = _refused(engine, accounts.reset_password, accounts.CRM_BOUND, **_arguments(username="carl", password=NEW_PASSWORD))
+
+    # Nothing written: no digest, no record, no notice, no session revoked, not even the settings row.
+    assert _everything(database) == before
+    assert _account_of(database, carl)["password_hash"] is None
+    assert "CRM" in str(refused)
+    for secret in (NEW_PASSWORD, CRM_USER):
+        assert secret not in str(refused) and secret not in repr(refused)
+
+
+def test_a_bound_account_is_a_kind_of_refusal_of_its_own():
+    assert accounts.CRM_BOUND == "crm_bound" and accounts.CRM_BOUND in accounts.KINDS
+
+
 # -- disabling and enabling ----------------------------------------------------------
 
 

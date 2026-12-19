@@ -145,6 +145,8 @@ NOT_PLATFORM_STAFF = "not_platform_staff"
 ACCOUNT_EXPIRED = "account_expired"
 NOT_SUPERVISOR = "not_supervisor"
 LAST_SUPERVISOR = "last_supervisor"
+# Bound to a CRM user: no password to reset (DESIGN_CRM_LINK.md L-8, 6.2 step 6).
+CRM_BOUND = "crm_bound"
 KINDS = (
     INVALID_ACTOR,
     INVALID_REASON,
@@ -163,6 +165,7 @@ KINDS = (
     ACCOUNT_EXPIRED,
     NOT_SUPERVISOR,
     LAST_SUPERVISOR,
+    CRM_BOUND,
 )
 
 ER_DUP_ENTRY = 1062
@@ -185,10 +188,10 @@ _LOCK_HELD = sa.text(
     "SELECT * FROM customer_conversation FORCE INDEX (idx_customer_conversation_tenant_id_assignee_id)"
     " WHERE tenant_id = :tenant_id AND assignee_id = :account_id ORDER BY id FOR UPDATE"
 )
-# Never the digest: nothing here needs to read it.
+# Never the digest: nothing here needs to read it, only whether there is one.
 _ACCOUNT_COLUMNS = (
     "id, tenant_id, username, temp_password_expires_at, role, platform_staff, expires_at, notify_number,"
-    " password_updated_at, disabled_at"
+    " password_updated_at, disabled_at, password_hash IS NULL AS passwordless"
 )
 _LOCK_ACCOUNT = sa.text(
     f"SELECT {_ACCOUNT_COLUMNS} FROM workbench_account WHERE tenant_id = :tenant_id AND username = :username"
@@ -713,7 +716,11 @@ def create_account(
 def reset_password(
     engine: Engine, *, actor: str, reason: str, slug: str, username: str, password: str, now: datetime
 ) -> AccountChange:
-    """A new temporary password, good for 72 hours, and every session of the account revoked. Always a change."""
+    """A new temporary password, good for 72 hours, and every session of the account revoked. Always a change.
+
+    Refused as `CRM_BOUND` for an account bound to a CRM user, which has no
+    password and signs in from the CRM only.
+    """
     actor, reason, slug, username = _common(actor, reason, slug, username)
     check_password(password, username)
     now = _moment(now)
@@ -722,6 +729,12 @@ def reset_password(
     def work(connection: Connection) -> AccountChange:
         locked = _lock_account(connection, slug, username, now)
         account = locked.account
+        if account.passwordless:
+            raise AccountRefused(
+                CRM_BOUND,
+                f"the account {username!r} of the tenant {slug!r} is bound to a CRM user and has no password: "
+                "it signs in from the CRM only",
+            )
         temp_expires_at = auth.temp_password_expires_at(now)
         return _changed(
             connection,
