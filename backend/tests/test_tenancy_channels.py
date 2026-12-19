@@ -768,11 +768,13 @@ def test_every_column_but_verification_is_written_not_left_to_its_default(engine
 
     [statement] = [s for s in sent if s.lstrip().upper().startswith("INSERT INTO CHANNEL")]
     for column in service.CHANNEL.c:
-        if column.name not in ("id", "verification", "assignment_enabled"):
+        if column.name not in ("id", "verification", "assignment_enabled", "crm_linked"):
             assert f"{column.name}" in statement, column.name
     assert "verification" not in statement
     # Left to migration 0007's default: a new channel does not assign.
     assert "assignment_enabled" not in statement
+    # Left to migration 0010's default: a new channel is not linked to the CRM.
+    assert "crm_linked" not in statement
 
 
 @pytest.mark.integration
