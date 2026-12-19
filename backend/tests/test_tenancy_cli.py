@@ -401,6 +401,8 @@ def test_configuring_a_tenant_from_nothing(migrated, run, tmp_path):
     assert "business token present" in out
     assert f"reply_numbers={DIGITS}, {OTHER_DIGITS}" in out
     assert f"admin_numbers={DIGITS}" in out
+    # Not linked to the CRM (CHAT-TASK-102): a new channel never is.
+    assert "daily_limit=100  crm_linked=false" in out
     assert "_enc" not in out
 
     code, out, err = run("tenant", "list")
