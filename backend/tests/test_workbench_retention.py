@@ -109,7 +109,7 @@ MS = timedelta(milliseconds=1)
 
 
 def _conversation(**values):
-    row = {"state": "ai", "updated_at": CUTOFF - MS, "last_message_at": None}
+    row = {"state": "ai", "crm_pushed": 0, "updated_at": CUTOFF - MS, "last_message_at": None}
     return {**row, **values}
 
 
@@ -125,6 +125,9 @@ def _conversation(**values):
         # A round going on, or lapsed and not ended: kept, however old.
         (_conversation(state="human"), False),
         (_conversation(state="requested", last_message_at=CUTOFF - timedelta(days=400)), False),
+        # Pushed to the CRM: kept, however old, for the task that deletes its messages (CHAT-TASK-101).
+        (_conversation(crm_pushed=1), False),
+        (_conversation(crm_pushed=True, last_message_at=CUTOFF - timedelta(days=400)), False),
     ],
 )
 def test_a_conversations_row_goes_with_the_ai_and_both_moments_before_the_cutoff(row, expected):

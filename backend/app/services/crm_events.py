@@ -46,6 +46,21 @@ L-3 and 6.1 point 1): `owner_ref` and `owner_set_at` both there, the moment
 not null and both valid, it is written on the visitor's rows by
 `store.set_crm_owner` once the event is off the queue. A write that fails
 neither keeps the event nor sends it again.
+
+`messages_purged` (CHAT-TASK-101, DESIGN_CRM_LINK L-11, 6.5 and section 14)
+breaks the first promise on purpose, and has a function of its own,
+`enqueue_purge`, for the tasks that will delete `chat_messages` -- none does
+yet. It goes by the row's `crm_pushed` alone, not by what the channel is now:
+a row not pushed is "no need", one pushed is queued or raised, never dropped,
+so the caller deletes only once it is queued. No breaker: Redis is tried every
+time, and its 30 seconds are neither read nor set. The visitor is the
+customer's record on the row's channel, read in a turn on it, with what the
+row's `customer_ref` adds -- unless the records are being kept from Redis,
+when what is read may be nothing and the CRM's old copies, which carry no
+conversation, would not be found. A 422 to it is not a dead letter: it stays
+at the head and is retried and alarmed like a CRM that is down, and every
+event behind it waits; the CRM answers 422 to it only when it is malformed,
+and a deletion is not to be lost quietly.
 """
 from __future__ import annotations
 
@@ -367,6 +382,133 @@ def outbound(kind: str, payload: dict, response, text: str | None = None) -> Non
         logger.exception("crm events: could not queue a %s", kind)
 
 
+# -- a conversation's messages deleted (CHAT-TASK-101) ------------------------
+
+MESSAGES_PURGED = "messages_purged"
+# Why they were deleted (6.5): the tenant's retention, the customer's request, the tenant closed.
+PURGE_REASONS = ("retention", "erasure", "tenant_closed")
+
+# What `enqueue_purge` did.
+PURGE_QUEUED = "queued"
+PURGE_NOT_NEEDED = "not_needed"
+
+
+class PurgeNotQueued(RuntimeError):
+    """A `messages_purged` event that was not queued: the messages are not to be deleted this time.
+
+    The message names no customer. The cause is not kept, since its own words
+    may; its type is in the message.
+    """
+
+
+def _is_id(value) -> bool:
+    return type(value) is int and value > 0
+
+
+def _purge_before(before) -> str | None:
+    """`before`, the container's local time, as the event spells it: UTC, down to the second, with a Z; None is None."""
+    if before is None:
+        return None
+    if not isinstance(before, datetime) or before.tzinfo is not None:
+        raise PurgeNotQueued("a messages_purged event's moment must be a datetime in the container's local time, or None")
+    try:
+        return utc(before.replace(microsecond=0).timestamp())
+    except (OverflowError, OSError, ValueError):
+        raise PurgeNotQueued("a messages_purged event's moment is out of range") from None
+
+
+def _purge_visitor(channel: resolve.ResolvedChannel, customer_ref: str) -> dict:
+    """The number and the BSUID the CRM may have the conversation's old copies under: the record's, and the row's."""
+    from_row = visitor(customer_ref, None, None)
+    # Before and after: a read that fails says nothing, and answers what memory has.
+    if user_store.offline():
+        raise PurgeNotQueued("the customers' records are being kept from Redis; a messages_purged event was not queued")
+    try:
+        with resolve.serving(channel):
+            profile = user_store.get(customer_ref)
+    except Exception as error:
+        raise PurgeNotQueued(
+            f"the customer's record could not be read ({type(error).__name__}); a messages_purged event was not queued"
+        ) from None
+    if user_store.offline():
+        raise PurgeNotQueued("the customers' records are being kept from Redis; a messages_purged event was not queued")
+    if profile is None:
+        return from_row
+    found = visitor_for(profile)
+    for key in ("phone", "bsuid"):
+        found[key] = found[key] or from_row[key]
+    return found
+
+
+def enqueue_purge(
+    conversation_id: int,
+    channel_id: int,
+    customer_ref: str,
+    crm_pushed: bool,
+    before: datetime | None,
+    reason: str,
+) -> str:
+    """Queue the `messages_purged` event of one conversation's row, before its messages are deleted.
+
+    `PURGE_NOT_NEEDED` when `crm_pushed` is false, and nothing is done;
+    `PURGE_QUEUED` once the event is in the queue. Anything else raises
+    PurgeNotQueued and nothing is queued: the switch off or missing what it
+    needs, the channel not read or not there, the records kept from Redis,
+    Redis failing, an argument that is not valid. `before` is the container's
+    local time, naive, the messages before it deleted; None is all of them.
+    `reason` is one of `PURGE_REASONS`. Whether the channel is linked now,
+    how it hands over, and the turn the caller is in -- if any -- change
+    nothing (see the module's note).
+    """
+    if not (_is_id(conversation_id) and _is_id(channel_id)):
+        raise PurgeNotQueued("a messages_purged event needs the conversation's and the channel's ids")
+    if not isinstance(customer_ref, str) or not customer_ref.strip():
+        raise PurgeNotQueued("a messages_purged event needs the conversation's customer")
+    try:
+        identity(customer_ref)
+    except ValueError:
+        raise PurgeNotQueued("a messages_purged event's customer files under nothing") from None
+    if type(crm_pushed) not in (bool, int) or crm_pushed not in (0, 1):
+        raise PurgeNotQueued("a messages_purged event needs whether the conversation was pushed, true or false")
+    if reason not in PURGE_REASONS:
+        raise PurgeNotQueued(f"a messages_purged event's reason is one of {', '.join(PURGE_REASONS)}")
+    purged_before = _purge_before(before)
+    if not crm_pushed:
+        return PURGE_NOT_NEEDED
+
+    if not settings.crm_events_enabled:
+        raise PurgeNotQueued("CRM_EVENTS_ENABLED is off; a messages_purged event was not queued")
+    missing = _missing_configuration()
+    if missing:
+        raise PurgeNotQueued(f"{missing}; a messages_purged event was not queued")
+    try:
+        channel = resolve.channel_by_id(channel_id)
+    except Exception as error:
+        raise PurgeNotQueued(
+            f"the channel {channel_id} could not be read ({type(error).__name__}); a messages_purged event was not queued"
+        ) from None
+    if channel is None:
+        raise PurgeNotQueued(f"there is no channel {channel_id}; a messages_purged event was not queued")
+    who = _purge_visitor(channel, customer_ref)
+    event = {
+        "event_id": str(uuid.uuid4()),
+        "type": MESSAGES_PURGED,
+        "occurred_at": utc(_now()),
+        "visitor": who,
+        "conversation_ref": str(conversation_id),
+        "before": purged_before,
+        "reason": reason,
+    }
+    try:
+        _redis().rpush(QUEUE_KEY, json.dumps(event, ensure_ascii=False))
+    except Exception as error:
+        raise PurgeNotQueued(
+            f"Redis did not take a messages_purged event ({type(error).__name__}); it was not queued"
+        ) from None
+    logger.info("crm events: queued a messages_purged event for conversation %d (%s)", conversation_id, reason)
+    return PURGE_QUEUED
+
+
 def _sign(timestamp: int, body: bytes) -> str:
     digest = hmac.new(
         settings.crm_events_secret.encode("utf-8"),
@@ -445,6 +587,16 @@ def _record_owner(raw: str, answer) -> None:
         logger.error("crm events: the owner the CRM answered with was not written (%s)", type(error).__name__)
 
 
+def _type_of(raw: str) -> str | None:
+    """The type of a queued event, or None when it cannot be read. Never raises."""
+    try:
+        event = json.loads(raw)
+    except Exception:
+        return None
+    kind = event.get("type") if isinstance(event, dict) else None
+    return kind if isinstance(kind, str) else None
+
+
 def deliver_one(client, http: httpx.Client) -> str:
     """Send the event at the head of the queue, once. Returns what happened.
 
@@ -452,7 +604,10 @@ def deliver_one(client, http: httpx.Client) -> str:
     (200) or has said it never will (422, into the dead letters). Every other
     answer -- 401, 503, a 404 from a mistyped URL, no answer at all -- leaves it
     where it is to be tried again, because each of those is fixed by fixing
-    configuration and the event should still be there when it is.
+    configuration and the event should still be there when it is. So does a
+    422 to a `messages_purged` (L-11): a deletion is never a dead letter, and
+    everything behind it waits. A head whose type cannot be read is any other
+    event.
     """
     raw = client.lindex(QUEUE_KEY, 0)
     if raw is None:
@@ -490,6 +645,14 @@ def deliver_one(client, http: httpx.Client) -> str:
         _alarm.cleared()
         _record_owner(raw, answer)
         return DELIVERED
+
+    if response.status_code == 422 and _type_of(raw) == MESSAGES_PURGED:
+        # The CRM's words left out: they are about an event that names a customer.
+        _alarm.failed(
+            "the CRM rejected a messages_purged event as malformed (422); it stays at the head, "
+            "and every event behind it waits until the CRM takes it"
+        )
+        return RETRY
 
     if response.status_code == 422:
         dead = {
