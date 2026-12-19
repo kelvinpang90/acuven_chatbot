@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# A rehearsal of the deploy's migrate-then-switch step (CHAT-007), on this
+# A rehearsal of the deploy's migrate-check-switch step (CHAT-007), on this
 # machine's Docker. CI's rehearsal job runs it; nothing on the host does.
 #
 # What is real: docker-compose.prod.yml, deploy/migrate.sh and deploy/check.sh
-# exactly as committed, and the backend image built from this checkout. What stands in: a
-# throwaway MySQL on a network called data_net, and a stock nginx as the
-# frontend, which is not what is being rehearsed.
+# exactly as committed, and the backend image built from this checkout. What
+# stands in: a throwaway MySQL on a network called data_net, and a stock nginx
+# as the frontend, which is not what is being rehearsed.
 #
 # What it shows, starting from the database as Demo had it before CHAT-007 (the
 # audit tables the app made for itself, with rows, and no alembic_version):

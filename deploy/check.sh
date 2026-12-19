@@ -16,6 +16,7 @@ set -euo pipefail
 
 if ! docker compose -f docker-compose.prod.yml run --rm -T --no-deps backend python -m app.switch_check; then
   echo "the check before switching failed: the new image would not start on this database; no container has been switched, and what was serving still is"
+  echo "(if this run migrated, what is serving now runs on the migrated database, as it would after any later step failing)"
   echo "if it says the migrations have not reached the database, run this deploy again with migrate on; otherwise fix what it names, then run this deploy again"
   exit 1
 fi
