@@ -10,8 +10,14 @@ Who sees a conversation is one condition, `visible`, which every read here
 and CHAT-TASK-077's go through: the conversation is the viewer's tenant's, on
 a WhatsApp channel of that tenant whose handover -- the channel's own, else the
 tenant's default -- is the workbench (D-9). A disabled channel is still seen.
-A conversation not seen and one not there are answered alike, as None. Linking
-a CRM (DESIGN_CRM_LINK.md 6.3) narrows it there and nowhere else.
+A conversation not seen and one not there are answered alike, as None. On a
+channel linked to the CRM (DESIGN_CRM_LINK.md L-4, 6.3) it is narrowed, in
+`visible` alone: a supervisor sees all of it, a colleague only those whose
+`crm_owner_ref` is the `crm_user_ref` of their account, byte for byte, an
+empty one on either side matching nothing. The role and the reference are
+read from the account's row as it is now, not the viewer's, so a change of
+role shows at once. The channels and groups the list is filtered by are not
+narrowed.
 
 A conversation's summary, the same in the list, the detail and the changes:
 no message's text, but whether it is handled as assigned now -- the channel
@@ -142,15 +148,28 @@ def _visible_channel(viewer: Viewer) -> tuple[str, dict[str, Any]]:
     )
 
 
+# Of `visible`, the CRM's half (DESIGN_CRM_LINK.md L-4, 6.3): the channel not linked, or the viewer's account,
+# as its row is now, a supervisor or the conversation's owner. A NULL on either side is no match.
+_VISIBLE_OWNER = (
+    "(NOT ch.crm_linked OR EXISTS (SELECT 1 FROM workbench_account va"
+    " WHERE va.id = :visible_account_id AND va.tenant_id = :visible_tenant_id"
+    " AND (va.role = :visible_supervisor OR va.crm_user_ref = c.crm_owner_ref)))"
+)
+
+
 def visible(viewer: Viewer) -> tuple[str, dict[str, Any]]:
     """The one condition on which conversations `viewer` sees, over `FROM_VISIBLE`'s `c`, `ch` and `t`.
 
     The SQL to put in a WHERE and the values it binds. The conversation is
     the viewer's tenant's, and its channel one `_visible_channel` lets
-    through; the channel's status is not looked at.
+    through; the channel's status is not looked at. On a channel linked to
+    the CRM, the viewer's account row says: a supervisor sees all, a
+    colleague those whose `crm_owner_ref` is their `crm_user_ref`
+    (`operations.in_reach` is the same rule).
     """
     channel, params = _visible_channel(viewer)
-    return f"c.tenant_id = :visible_tenant_id AND {channel}", params
+    params = {**params, "visible_account_id": viewer.account_id, "visible_supervisor": rounds.SUPERVISOR}
+    return f"c.tenant_id = :visible_tenant_id AND {channel} AND {_VISIBLE_OWNER}", params
 
 
 # -- what is answered ---------------------------------------------------------------------

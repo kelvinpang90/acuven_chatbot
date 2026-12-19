@@ -249,6 +249,31 @@ def test_what_the_customer_is_told():
     assert operations.told(rounds.TELL_BY_CHOICE, queued) == operations.TELL_QUEUED
 
 
+def _account(role="agent", ref=None) -> dict:
+    return {"role": role, "crm_user_ref": ref}
+
+
+@pytest.mark.parametrize(
+    "account, owner, reached",
+    [
+        (_account(ref="crm-1"), "crm-1", True),
+        (_account(ref="crm-1"), "crm-2", False),
+        (_account(ref="crm-1"), None, False),
+        (_account(), "crm-1", False),
+        (_account(), None, False),
+        # Byte for byte: a difference of case alone is someone else.
+        (_account(ref="crm-a"), "CRM-A", False),
+        (_account(ref="CRM-A"), "crm-a", False),
+        (_account("supervisor"), None, True),
+        (_account("supervisor"), "crm-2", True),
+        (_account("supervisor", "crm-1"), "crm-2", True),
+    ],
+)
+def test_on_a_linked_channel_a_colleague_reaches_only_their_own(account, owner, reached):
+    assert operations.in_reach(True, account, {"crm_owner_ref": owner}) is reached
+    assert operations.in_reach(False, account, {"crm_owner_ref": owner}) is True
+
+
 def test_whose_room_opened_up():
     assert operations.freed({"assignee_id": 5}, {"assignee_id": None}) == 5
     assert operations.freed({"assignee_id": 5}, {"assignee_id": 6}) == 5
