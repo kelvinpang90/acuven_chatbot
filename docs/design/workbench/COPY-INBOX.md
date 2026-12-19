@@ -5,7 +5,7 @@
 | 键 | 出现在哪里 | English | 中文 |
 | --- | --- | --- | --- |
 | `all` | 筛选：全部 | All | 全部 |
-| `waiting` | 筛选与标签：顾客要人工，还没人接 | Waiting | 等人工 |
+| `waiting` | 标签：要人工、还没人接；筛选：要人工的全部，含已分给同事而还没回的 | Waiting | 等人工 |
 | `team` | 筛选：同事在处理的 | With team | 人工处理中 |
 | `mine` | 筛选：我名下的 | Mine | 我的 |
 | `numbers` | 筛选：号码（只有一个号码时不显示） | All WhatsApp numbers | 全部 WhatsApp 号码 |

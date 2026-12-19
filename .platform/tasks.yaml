@@ -3353,17 +3353,16 @@ tasks:
   - id: CHAT-TASK-105
     title: 工作台前端：对话列表，与手机上的账号菜单
     purpose: >-
-      接着 CHAT-TASK-104，按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.5 的 D-11、第 8 节与第 14.1 节，做 W-18 后一半的第一部分：登录之后的版面、对话列表、每 3 秒问一次变化、手机上的账号菜单。打开一段对话是 CHAT-TASK-106，回复是 107，交还与发模板是 108；上线状态、认领、转、指定、队列、提醒是 W-19，从 CRM 进入是 L-T7，都不在这里。
-      外观照 Kelvin 2026-12-20 确认的视觉稿 docs/design/workbench/，规则以那里的 README.md 为准，尤其「对话列表与详情」一节（版面、标签、号码、时刻）；样式可从 inbox.css 搬进 Workbench.css，类名一律以 wb- 开头，颜色用已有的变量。照这几张画板做：inbox-none、inbox-empty、inbox-loading、inbox-failed、inbox-lost、inbox-phone、inbox-phone-zh、inbox-phone-menu、inbox-filter-empty-phone。列表右边在 106 之前没有内容：照 inbox-empty 的右边，只有网格底与公司标记，不写 none_h；列表的一行这时只是显示，不能点。
-      文案新建 frontend/src/i18n/workbenchInbox.ts，键与 docs/design/workbench/COPY-INBOX.md 的表相同，英文、中文一次写全，含 106 到 108 要用的；表里已有的字用 workbench.ts 的键。原有文案的 home_h、home_sub、ch_short 这一步之后没有页面再用，先留着不删。
-      接口都已上线，字段、状态码与错误代号以 backend/app/routers/workbench_desk.py 开头的说明为准；在已有的四个之外只用两个：GET /api/workbench/conversations 与 GET /api/workbench/changes。请求写在 workbenchApi.ts，应答缺字段或类型不对的当作读不懂。不调 team、notices、presence，不带 held（那是 L-T7）。
-      列表：筛选四项依次是 all、waiting、team、mine，对应 view 的 all、requested、human、mine，默认 all；应答的 channels 多于一个时才显示号码筛选，用浏览器自带的下拉框，选项是 numbers 加各渠道的 display_number，选了就带 channel。换筛选后先显示骨架，上一次筛选的应答迟到了作废。next_page 不为空时列表末尾有 more，点了接着读下一页，按编号去重；读不出时按钮留着，旁边用 bad_sub 说明。第一次或换筛选后读不出：401 按登录失效（下面说），其它显示 list_bad、bad_sub 与重试。空的：筛选 waiting 用 empty_f 与 empty_f_sub，其余用 empty_h 与 empty_sub。有 group 的在标签后写组名。时刻取 last_message_at，为空取 updated_at。
-      问变化：列表第一次读出之后开始，since 用那次的 read_at，之后用上一次变化应答的 read_at，原样带回（里面的加号要编码）；上一次有了结果再等 3 秒问下一次，同时只有一次在途，一次等 15 秒没有应答算失败。应答里的对话逐段并进列表：手上那份的 updated_at 不早于它的，不动（后端会重复给最近 5 分钟的）；合现在的筛选与号码的，替换或插进去，次序是时刻从晚到早、同一时刻编号从大到小；不合的从列表拿掉；排在已读的最后一行之后而后面还有页的，不插。是否合筛选照后端：requested 与 human 看 state，mine 看名下同事的用户名是不是登录的人。too_many 为真，或离上次整份重读满 5 分钟时，从第一页重读到原来读到的页数，整份换掉，滚动位置不动，失败就留着旧的、下一次再读。
-      连续两次问变化失败（没有应答、5xx、读不懂、404）时，页头下面显示 lost 那一条，成功一次就拿掉；期间照样每 3 秒问，since 不动。任何一个请求回 401 时回登录页并用 expired，停止一切定时；403 password_change_required 时重新读会话，按打开页面时的规则决定去哪一页。离开这一页（退出、改密码）时定时与在途的请求都停掉，迟到的应答不起作用。
-      页头：1000 像素起照旧；再窄时只有标记与账号按钮，按钮上是用户名，按了打开账号菜单，用浏览器自带的 dialog 元素：用户名与角色、语言、主题、改密码（ch_h）、退出（out），可按关闭键、Esc、点外面关掉。没能确认退出、密码已改、别的标签页换了会话这几条，从原来的位置改成页头下面的一整条；在菜单里退出没成功时菜单关掉、显示那一条。用户名在任何宽度下都看得见，而且自己单独占一个元素：浏览器验收的 login 一步靠它认出已经登录。
+      接着 CHAT-TASK-104，按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.5 的第 8 节与第 14.1 节，做 W-18 后一半的第一部分：登录之后的版面、对话列表、手机上的账号菜单。打开一段对话是 CHAT-TASK-106，列表与对话自己跟上变化是 107，回复是 108，交还与发模板是 109；上线状态、认领、转、指定、队列、提醒是 W-19，从 CRM 进入是 L-T7，都不在这里。
+      外观照 Kelvin 2026-12-20 确认的视觉稿 docs/design/workbench/，规则以那里的 README.md 为准，尤其「对话列表与详情」一节（版面、标签、号码、时刻）；样式可从 inbox.css 搬进 Workbench.css，类名一律以 wb- 开头，颜色用已有的变量。照这几张画板做：inbox-none、inbox-empty、inbox-loading、inbox-failed、inbox-phone、inbox-phone-zh、inbox-phone-menu、inbox-filter-empty-phone。列表右边在 106 之前没有内容：照 inbox-empty 的右边，只有网格底与公司标记，不写 none_h；列表的一行这时只是显示，不能点。
+      文案新建 frontend/src/i18n/workbenchInbox.ts，键与 docs/design/workbench/COPY-INBOX.md 的表相同，英文、中文一次写全，含 106 到 109 要用的；表里已有的字用 workbench.ts 的键。原有文案的 home_h、home_sub、ch_short 这一步之后没有页面再用，先留着不删。
+      接口都已上线，字段、状态码与错误代号以 backend/app/routers/workbench_desk.py 开头的说明为准；在已有的四个之外只用一个：GET /api/workbench/conversations。请求写在 workbenchApi.ts，应答缺字段或类型不对的当作读不懂。不调 changes、team、notices、presence。
+      列表：筛选四项依次是 all、waiting、team、mine，对应 view 的 all、requested、human、mine，默认 all；应答的 channels 多于一个时才显示号码筛选，用浏览器自带的下拉框（去掉自带的箭头，换上画板那个 SVG 箭头），选项是 numbers 加各渠道的 display_number，选了就带 channel。换筛选后先显示骨架，上一次筛选的应答迟到了作废。next_page 不为空时列表末尾有 more，点了接着读下一页，按编号去重；读不出时按钮留着，旁边用 bad_sub 说明。第一次或换筛选后读不出，显示 list_bad、bad_sub 与重试。空的：筛选 waiting 用 empty_f 与 empty_f_sub，其余用 empty_h 与 empty_sub。有 group 的在标签后写组名。时刻取 last_message_at，为空取 updated_at。
+      这一页上任何一个请求（以后各任务加的也一样）回 401 时回登录页并用 expired；403 password_change_required 时重新读会话，按打开页面时的规则决定去哪一页。离开这一页（退出、改密码）时在途的请求作废，迟到的应答不起作用。
+      页头：1000 像素起照旧；再窄时只有标记与账号按钮，按钮上是用户名，按了打开账号菜单（写在 WorkbenchHome.tsx），用浏览器自带的 dialog 元素：用户名与角色、语言、主题、改密码（ch_h）、退出（out），可按关闭键、Esc、点外面关掉。没能确认退出、密码已改、别的标签页换了会话这几条，从原来的位置改成页头下面的一整条；在菜单里退出没成功时菜单关掉、显示那一条。两种宽度按 matchMedia 只画其中一种页头，不是两种都画再用样式藏一种；账号菜单关着时不留在页面里。这样页面上的用户名平时只有一个元素、自己单独占着、看得见：浏览器验收的 login 一步与现有测试都靠它。
       带浏览器验收，步骤加在新文件 scripts/acceptance/steps/conversations.mjs，登记进 workbench.mjs：open_conversations，列表里看得见 ZZ.ACCEPT0001 与 ZZ.ACCEPT0002 两段，两行都有 With AI；check_filters，点 Mine 后两段都不见了、看得见 Nothing here right now，再点 All 两段都回来。沿用验收脚本已有的约束：只读、不截图、不写死主机、不打印页面内容，每步末尾查页面有没有抛错；不依赖窗口宽度与类名；对话可能多于两段，不断言总数。测试加在 workbench.test.mjs 的假页面上，各有一条会过的和会失败的。
-      页面测试新建 frontend/tests/workbenchInbox.spec.ts；假数据加在 data.ts，用 workbenchApi.ts 的类型。时间用 Playwright 的 page.clock 推进，不真等。原有 workbench.spec.ts 里进到登录后页面的测试，要给那两个读取接口配上答案，断言请求清单的改成不计这两个，看 home_h、home_sub 的改看列表，看 home 两张画板图形的改看 inbox-none，手机上找改密码、退出、角色的改从账号菜单里找；条数不减，别的断言不放松。
-      明确不碰：后端、nginx、依赖与锁文件、index.html、index.css、登录页与改密码页的内容、i18n/workbench.ts、docs/、.platform/。预计约 1500 行；路径多于 12 个，是因为要带验收的三个文件，而列表与版面拆开后两边都没有可验的页面。
+      页面测试新建 frontend/tests/workbenchInbox.spec.ts；假数据加在 data.ts，用 workbenchApi.ts 的类型。原有 workbench.spec.ts 里进到登录后页面的测试，要给那个读取接口配上答案，断言请求清单的改成不计它，看 home_h、home_sub 的改看列表，看 home-desktop、home-phone、state-password-changed、state-sign-out-failed 这四张画板图形的都改看 inbox-none（旧首页的电路线不再画；inbox-none 里有号码筛选的箭头，那几条测试的假数据给两个号码），手机上找改密码、退出、角色的改从账号菜单里找；条数不减，别的断言不放松。
+      明确不碰：后端、nginx、依赖与锁文件、index.html、index.css、登录页与改密码页的内容、i18n/workbench.ts、docs/、.platform/。预计约 1200 行。
     status: ready
     depends_on:
       - CHAT-TASK-104
@@ -3371,10 +3370,9 @@ tasks:
     acceptance_criteria:
       - 列表：四个筛选与号码筛选各自带对参数；只有一个号码时没有号码筛选；六种标签、组名、带加号与不带加号的号码、今天与更早的时刻都照 README.md 的规则，中英两种；再看一些接上下一页且不重复；换筛选后旧的应答迟到不上屏；有页面测试
       - 空、骨架、读不出与重试各有页面测试；读不出不清掉已有的一页
-      - 问变化：since 与上次给的逐字相同；新来的插到对的位置，变了的换位置，不再合筛选的拿掉，updated_at 相同的重复项不改动；too_many 与满 5 分钟各重读一次，读到原来的页数；同时只有一次在途；有页面测试
-      - 连续两次失败才显示断线那一条，恢复后消失；401 回登录页并说明，之后不再有请求；403 password_change_required 进强制改密码页；退出与进改密码页之后不再问变化；有页面测试
+      - 401 回登录页并说明，403 password_change_required 进强制改密码页；退出与进改密码页之后，迟到的应答不把人带回来；有页面测试
       - 手机：375 像素宽时列表与账号菜单在中英两种下都不横向滚动，32 个字符的用户名截短且完整的在 title；菜单里能换语言、换主题、改密码、退出，Esc 能关；退出没成功显示那一条；1000 像素起页头照旧、左右两栏，999 像素是单栏；有页面测试
-      - 文案与 COPY-INBOX.md 逐键逐字相同，由测试比对；除会话、改密码与这两个读取接口外没有别的后端请求，localStorage、sessionStorage、地址栏里没有号码、防跨站令牌；改数据的请求只有原有的三种；有页面测试
+      - 文案与 COPY-INBOX.md 逐键逐字相同，由测试比对；除会话、改密码与这个读取接口外没有别的后端请求，localStorage、sessionStorage、地址栏里没有号码、防跨站令牌；改数据的请求只有原有的三种；有页面测试
       - 验收：open_conversations 要两段假对话都看得见且都标着 With AI，check_filters 要筛选后都不见、换回后都在；沿用验收脚本已有的约束；脚本自己的测试由必需 CI 检查 frontend 执行并通过
       - 改动只落在 allowed_change_paths；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；构建与全部页面测试由 PR 的必需 CI 检查 frontend 执行并通过
     allowed_change_paths:
@@ -3382,12 +3380,10 @@ tasks:
       - frontend/src/i18n/workbenchInbox.ts
       - frontend/src/pages/Workbench.tsx
       - frontend/src/pages/Workbench.css
-      - frontend/src/components/WorkbenchFrame.tsx
       - frontend/src/components/WorkbenchHome.tsx
       - frontend/src/components/WorkbenchList.tsx
       - frontend/tests/workbench.spec.ts
       - frontend/tests/workbenchInbox.spec.ts
-      - frontend/tests/fixtures.ts
       - frontend/tests/data.ts
       - scripts/acceptance/workbench.mjs
       - scripts/acceptance/steps/conversations.mjs
@@ -3408,28 +3404,26 @@ tasks:
   - id: CHAT-TASK-106
     title: 工作台前端：打开一段对话，看消息
     purpose: >-
-      接着 CHAT-TASK-105，按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.5 的 D-30 到 D-32、第 8 节与第 14.1 节，做 W-18 后一半的第二部分：从列表打开一段对话，看消息，往前翻，对话变了自己跟上。这一步只看：回复框、没送成的回复是 CHAT-TASK-107，交还与发模板是 108，画板上的这些部分本任务不放。
+      接着 CHAT-TASK-105，按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.5 的 D-32、第 8 节与第 14.1 节，做 W-18 后一半的第二部分：从列表打开一段对话，看消息，往前翻。列表与对话自己跟上变化是 CHAT-TASK-107，回复框、没送成的回复是 108，交还与发模板是 109，画板上的这些部分本任务不放。
       外观照 docs/design/workbench/ 的视觉稿，规则以 README.md「对话列表与详情」一节为准，文案用 105 写好的 workbenchInbox.ts，不另写。照这几张画板的对话部分做：inbox-desktop、inbox-desktop-zh、inbox-none、inbox-loading、chat-phone、chat-phone-zh、chat-ai、chat-waiting、chat-other、chat-phone-app、chat-failed、chat-gone。
       接口加一个：GET /api/workbench/conversations/ 后接编号，字段以 backend/app/routers/workbench_desk.py 开头的说明为准；分配记录（events）这一步不显示。
-      打开：列表的一行改成按钮，点了读这段对话，不带 background（人自己打开，算一次操作）；选中的一行标上 aria-current。1000 像素起右边显示，没有打开时照 inbox-none；再窄时对话盖过列表，返回键回到列表，滚动位置与焦点回到原来那一行。换到另一段后，上一段迟到的应答作废。读取中显示骨架；404 显示 gone_h 与 gone_sub，列表里也拿掉；其它失败显示 chat_bad、bad_sub 与重试；401 与 403 照 105 的规则。
-      页头是号码与现在由谁处理，照 README.md 的表；打开的对话的摘要另外留一份，问变化的应答里有它时就更新，哪怕它不合现在的筛选。
+      打开：列表的一行改成按钮，点了读这段对话，不带 background（人自己打开，算一次操作）；选中的一行标上 aria-current。1000 像素起右边显示，没有打开时照 inbox-none；再窄时对话盖过列表，返回键回到列表，滚动位置与焦点回到原来那一行；那一行已经不在列表里的，滚动位置不动，焦点放到选中的筛选按钮。换到另一段后，上一段迟到的应答作废。读取中显示骨架；404 显示 gone_h 与 gone_sub，列表里也拿掉；其它失败显示 chat_bad、bad_sub 与重试；401 与 403 照 105 的规则。
+      页头是号码与现在由谁处理，照 README.md 的表。
       消息：按编号从小到大；种类、颜色、写谁发的、按天分段照 README.md；role 为 user 是顾客，其余都是我们这边。has_older 为真时顶上有 older，点了带 before 读更早的一页（不带 background），接在前面，正在看的位置不动；读不出时按钮留着，旁边用 bad_sub 说明。
-      自己跟上：问变化的应答，或整份重读的列表，给出这段对话更晚的 updated_at 时，带 background 等于 1 重读最近一页；10 秒后再这样补读一次，因为顾客来信时后端先更新对话、后写消息，读早了会少一条。重读同时只有一次在途，途中又变了的，完了再读一次；失败的留着现在的内容，下一次问变化之后再读；404 显示看不到了。重读的结果按消息编号并进已有的，翻出来的旧页不丢；最近一页与手上的接不上（中间隔着没读到的）时，只留最近一页。
-      滚动：刚打开在最底部；新消息来时，原来就在底部（差不到 80 像素）的跟着到底部，往上翻着看的不动。消息正文照原样显示，保留换行，里面的标签、链接不解释。消息区能用键盘滚动，新消息对读屏用 aria-live 的 polite 播报，翻旧页不播报。
-      带浏览器验收，步骤加在 105 建的 scripts/acceptance/steps/conversations.mjs：open_conversation 点开 ZZ.ACCEPT0002，等到它的六条消息都看得见、次序对。六条的原文照抄 backend/app/tenancy/seed_acceptance.py 里第二段对话，写成步骤文件里的常量，并注明出处；线上那两段就是它造的。窄窗口下打开后列表会被盖住，步骤不能依赖列表还看得见。沿用验收脚本已有的约束。
-      页面测试加在 frontend/tests/workbenchInbox.spec.ts，时间用 page.clock 推进；105 里说列表的行不能点的断言照本任务改。
+      刚打开时滚在最底部。消息正文照原样显示，保留换行，里面的标签、链接不解释。消息区能用键盘滚动。
+      带浏览器验收，步骤加在 105 建的 scripts/acceptance/steps/conversations.mjs：open_conversation 点开 ZZ.ACCEPT0002，等到它的六条消息都画在页面上、次序对（有排版位置就算，不要求同时落在滚动区能看到的那一段里）。六条的原文照抄 backend/app/tenancy/seed_acceptance.py 里第二段对话，写成步骤文件里的常量，并注明出处；线上那两段就是它造的。窄窗口下打开后列表会被盖住，步骤不能依赖列表还看得见。沿用验收脚本已有的约束。
+      页面测试加在 frontend/tests/workbenchInbox.spec.ts；105 里说列表的行不能点的断言照本任务改。
       明确不碰：后端、nginx、依赖与锁文件、登录页与改密码页、文案、docs/、.platform/。
     status: ready
     depends_on:
       - CHAT-TASK-105
     acceptance_criteria:
       - 打开：桌面两栏并排、手机盖过列表且能返回到原来的位置；快速换两段时只显示后一段；骨架、404、其它失败与重试各有页面测试
-      - 页头：README.md 那张表的六种情形各显示对的字，中英两种；问变化的应答改了名下同事时页头跟着换，对话不合现在的筛选时也换；有页面测试
+      - 页头：README.md 那张表的六种情形各显示对的字，中英两种；有页面测试
       - 消息：顾客、AI、我、别的同事、手机上发的、crm_agent 六种各照规则，含标签与换行的正文按原样显示、不变成元素；今天与更早的按天分段；有页面测试
       - 往前翻：带对 before、不带 background，位置不动，读到头按钮消失，失败能再试；有页面测试
-      - 自己跟上：变化后带 background 等于 1 重读一次，10 秒后再补一次，没变时不读；同时只有一次在途；旧页保留，接不上时只留最近一页；在底部的跟着走，往上看着的不动；有页面测试
       - 375 像素宽时中英两种都不横向滚动，含一长串没有空格的正文；localStorage、sessionStorage、地址栏里没有号码、消息正文；有页面测试
-      - 验收：open_conversation 要 ZZ.ACCEPT0002 的六条消息都看得见、次序对；沿用验收脚本已有的约束；脚本自己的测试由必需 CI 检查 frontend 执行并通过，含少一条消息就失败的一条
+      - 验收：open_conversation 要 ZZ.ACCEPT0002 的六条消息都在页面上、次序对；沿用验收脚本已有的约束；脚本自己的测试由必需 CI 检查 frontend 执行并通过，含少一条消息就失败的一条
       - 改动只落在 allowed_change_paths；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；构建与全部页面测试由 PR 的必需 CI 检查 frontend 执行并通过，现有的一条不少
     allowed_change_paths:
       - frontend/src/workbenchApi.ts
@@ -3457,31 +3451,83 @@ tasks:
         - open_conversation
       timeout_seconds: 300
   - id: CHAT-TASK-107
+    title: 工作台前端：列表与打开的对话自己跟上变化
+    purpose: >-
+      接着 CHAT-TASK-106，按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.5 的 D-11、D-32、第 8 节与第 14.1 节，做 W-18 后一半的第三部分：每 3 秒问一次变化，列表、打开的对话与断线提示跟着它走。回复是 CHAT-TASK-108，交还与发模板是 109。
+      外观照 docs/design/workbench/ 的 inbox-lost，规则以 README.md「对话列表与详情」一节为准，文案用 105 写好的 workbenchInbox.ts，不另写；列表与对话的样子不变。
+      接口加一个：GET /api/workbench/changes，字段以 backend/app/routers/workbench_desk.py 开头的说明为准，应答缺字段或类型不对的当作读不懂。不带 held（那是 L-T7）；colleagues、unread_notices 这一步不用（W-19）。
+      问变化：列表第一次读出之后开始，since 用那次的 read_at，之后用上一次变化应答的 read_at，原样带回（里面的加号要编码）；上一次有了结果再等 3 秒问下一次，同时只有一次在途，一次等 15 秒没有应答算失败（用 setTimeout 加 AbortController，page.clock 推不动 AbortSignal.timeout）。应答里的对话逐段并进列表：它的 updated_at 早于手上那份的，不动；同一时刻或更晚的，以它为准（后端会重复给最近 5 分钟的，同一时刻内容也可能不同）；合现在的筛选与号码的，替换或插进去，次序是时刻从晚到早、同一时刻编号从大到小；不合的从列表拿掉；排到已读的最后一行之后而后面还有页的，不插，原来在列表里的也拿掉，等往下读时再出现。是否合筛选照后端：requested 与 human 看 state，mine 看名下同事的用户名是不是登录的人。too_many 为真，或离上次整份重读满 5 分钟时，从第一页重读到原来读到的页数，整份换掉，滚动位置不动，失败就留着旧的、下一次再读；重读期间不问变化，它失败不算进断线。
+      连续两次问变化失败（没有应答、读不懂，以及 401 与 403 password_change_required 之外的一切失败状态）时，页头下面显示 lost 那一条，成功一次就拿掉；期间照样每 3 秒问，since 不动。401 与 403 password_change_required 照 105 的规则，并停掉一切定时。离开这一页（退出、改密码）时定时与在途的请求都停掉，迟到的应答不起作用。
+      自己跟上：问变化的应答，或整份重读的列表，给出这段对话更晚的 updated_at 时，带 background 等于 1 重读最近一页；10 秒后再这样补读一次，因为顾客来信时后端先更新对话、后写消息，读早了会少一条。重读同时只有一次在途，途中又变了的，完了再读一次；失败的留着现在的内容，下一次问变化之后再读；404 显示看不到了。重读的结果按消息编号并进已有的，翻出来的旧页不丢；最近一页与手上的接不上（中间隔着没读到的）时，只留最近一页，在途的旧页作废。打开的对话的摘要另外留一份，问变化的应答里有它时就更新，页头跟着换，哪怕它不合现在的筛选。
+      滚动：新消息来时，原来就在底部（差不到 80 像素）的跟着到底部，往上翻着看的不动；只留最近一页的那种情形一律到底部。新消息对读屏用 aria-live 的 polite 播报，翻旧页不播报。
+      带浏览器验收，步骤加在 scripts/acceptance/steps/conversations.mjs：check_follows，在已打开的那一段上，等到页面至少问成功两次变化（接口地址与状态码，验收脚本的 Page 本来就记着；要数次数就给 Page 加一个只数次数的方法，不记正文），六条消息还都在，没有断线提示。沿用验收脚本已有的约束。
+      页面测试加在 frontend/tests/workbenchInbox.spec.ts，时间用 Playwright 的 page.clock 推进，不真等。进到登录后页面的现有测试都要给 changes 配上答案，断言请求清单的改成不计它；条数不减，别的断言不放松。
+      明确不碰：后端、nginx、依赖与锁文件、登录页与改密码页、文案、docs/、.platform/。
+    status: ready
+    depends_on:
+      - CHAT-TASK-106
+    acceptance_criteria:
+      - 问变化：列表第一次读出之后才开始，since 与上次给的逐字相同，每次有了结果再等 3 秒，同时只有一次在途；有页面测试
+      - 并进列表：新来的插到对的位置，变了的换位置，不再合筛选或号码的拿掉，重复给的同一份不改变显示，updated_at 相同而内容不同的以新来的为准，更早的不动，排到已读的最后一行之后的照规则处理；有页面测试
+      - too_many 与满 5 分钟各整份重读一次，读到原来的页数，滚动位置不动，失败留着旧的；重读期间不问变化；有页面测试
+      - 连续两次失败才显示断线那一条，恢复后消失；401 回登录页、403 password_change_required 进强制改密码页；离开这一页之后不再有请求；有页面测试
+      - 打开的对话：变化后带 background 等于 1 重读一次，10 秒后再补一次，没变时不读；同时只有一次在途；页头跟着摘要换，不合现在的筛选时也换；404 显示看不到了；有页面测试
+      - 重读的消息并进已有的：旧页保留，接不上时只留最近一页而且迟到的旧页不接上去；在底部的跟着走，往上看着的不动；有页面测试
+      - 验收：check_follows 要问成功至少两次、六条消息还在、没有断线提示；沿用验收脚本已有的约束；脚本自己的测试由必需 CI 检查 frontend 执行并通过，含变化接口回 503 就失败的一条
+      - 改动只落在 allowed_change_paths；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；构建与全部页面测试由 PR 的必需 CI 检查 frontend 执行并通过，现有的一条不少
+    allowed_change_paths:
+      - frontend/src/workbenchApi.ts
+      - frontend/src/pages/Workbench.css
+      - frontend/src/components/WorkbenchHome.tsx
+      - frontend/src/components/WorkbenchList.tsx
+      - frontend/src/components/WorkbenchChat.tsx
+      - frontend/tests/workbenchInbox.spec.ts
+      - frontend/tests/workbench.spec.ts
+      - frontend/tests/data.ts
+      - scripts/acceptance/workbench.mjs
+      - scripts/acceptance/lib/page.mjs
+      - scripts/acceptance/steps/conversations.mjs
+      - scripts/acceptance/workbench.test.mjs
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+    acceptance:
+      kind: browser
+      command: acceptance.browser
+      writes: false
+      steps:
+        - login
+        - open_conversations
+        - open_conversation
+        - check_follows
+      timeout_seconds: 300
+  - id: CHAT-TASK-108
     title: 工作台前端：回复顾客，与没送成的回复
     purpose: >-
-      接着 CHAT-TASK-106，按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.5 的 D-18、D-28、D-30、D-31、第 5.11、8 节与第 14.1 节，做 W-18 后一半的第三部分：回复框、发送、没送成的回复、被同事先接了、24 小时窗口。发模板与交还是 CHAT-TASK-108，画板上的这两处按钮本任务不放；窗口关了的这时只有说明与禁用的框。
+      接着 CHAT-TASK-107，按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.5 的 D-18、D-28、D-30、D-31、第 5.11、8 节与第 14.1 节，做 W-18 后一半的第四部分：回复框、发送、没送成的回复、被同事先接了、24 小时窗口。发模板与交还是 CHAT-TASK-109，画板上的这两处按钮本任务不放；窗口关了的这时只有说明与禁用的框。
       外观照 docs/design/workbench/ 的视觉稿，规则以 README.md「对话列表与详情」一节为准，文案用 105 写好的 workbenchInbox.ts，不另写。照这几张画板的回复部分做：inbox-desktop、chat-phone、chat-ai、chat-waiting、chat-waiting-phone、chat-other、chat-closed、chat-closed-phone、chat-unsent、chat-taken。
       接口加一个：POST /api/workbench/conversations/ 后接编号与 reply，正文是 text 与 key，带 Content-Type 为 application/json 与 X-CSRF-Token；状态码与错误代号以 backend/app/routers/workbench_actions.py 开头的说明为准。每次应答里的 summary 不为空时，当作问变化给的一份，并进列表与页头。
       谁能回：摘要的 assigning 为假、没有名下同事、名下是我、或我是主管，四样有一样就能回；都不是时没有回复框，只有 others。框上的说明：state 为 ai 用 take_ai，state 为 requested 而没有名下同事用 take_wait，其余不写。
       窗口：window_closes_at 为空或已经到了就算关，到点页面自己换成关着的样子，不等下一次读取；关着时框禁用、占位字 shut、框上 shut_sub，写了一半的字留在框里。开着时框下写 until_today 或 until，看关的那一刻是今天还是明天。接口回 409 window_closed 时立刻当作关了，直到详情给出更晚的时刻。
-      写：框里回车是换行，Ctrl 或 Cmd 加回车与按钮都是发送；去掉首尾空白后是空的不能发；超过 4096 个字符（按码点数）显示 too_long、不能发，不截断。每段对话各自留着没写完的字，只在内存里，换一段再回来还在。
+      写：框里回车是换行，Ctrl 或 Cmd 加回车与按钮都是发送；去掉首尾空白后是空的不能发；去掉之后超过 4096 个字符（按码点数）显示 too_long、不能发，不截断。每段对话各自留着没写完的字，只在内存里，换一段再回来还在。
       发：一条待发的消息生成一个幂等键（浏览器自带的 randomUUID），这条消息以后每次提交都用它。点了发送，框清空，消息区末尾出现这一条，写 sending；途中可以接着写，但发送按钮禁用，连点与连按只发一次。没有应答之前不自动再发。
-      应答：200 看 status，sent 带 background 等于 1 重读，读到之后由读到的那一条取代，不出现两条，重读失败时先照已发出的样子留着；failed 写 failed 与 resend；unknown 写 maybe 与 reuse。没有应答、5xx 或读不懂，写 no_answer 与 resend：后端可能已经发出，用同一个键再提交不会发两遍。409 reply_pending 照 sending，409 reply_unknown 照 maybe。409 window_closed 把字放回框里。409 not_holder，以及别的 409 而 summary 说明我不能回了的，照 chat-taken：框只读、里面是刚才的字，上面 taken，按钮 copy 把字放进剪贴板，换一段对话后不留。404 照 106 的看不到了。401、403 password_change_required 照 105。403 csrf_failed 多半是别的标签页重新登录了：重新读会话，还是同一个用户名的，换上新的令牌，这一条写 failed 与 resend，什么都不丢；换了人的，按打开页面时的规则整页重来，内存里的对话与字都清掉。其余的照 failed。
-      没送成的：详情的 unsent 给出自己最近 24 小时没送成的，pending 照 sending，failed 照 failed，unknown 照 maybe，按 created_at 排进消息里，时刻写在说明前。与页面自己记着的同一个键只显示一条，正在重新提交的照 sending，其余以详情为准。resend 用原来的键与原文；窗口关了或我不能回了的不给 resend（窗口关了怎么重发由 108 接上）。reuse 把字放进回复框，框里已有字的接在后面另起一行，之后发的是新消息、新键；原来那一条还在，直到后端不再给，这是设计定的。unsent 里有 pending 时，每次问变化之后带 background 等于 1 重读，因为它变成 unknown 时问变化不会报。
+      应答：200 看 status，sent 照已发出的样子留着并带 background 等于 1 重读，在这个应答之后才开始的重读成功了，页面记着的这一条就拿掉（不拿正文去比对，两条一样的话也不会弄错）；failed 写 failed 与 resend；unknown 写 maybe 与 reuse。没有应答（等满 30 秒也算）、5xx 或读不懂，写 no_answer 与 resend：后端可能已经发出，用同一个键再提交不会发两遍。409 reply_pending 照 sending，409 reply_unknown 照 maybe。这三种都立刻带 background 等于 1 重读一次，之后每次问变化之后再读，直到详情的 unsent 给出这个键（从此以详情为准），最多读满 1 分钟：对话本来就在我名下时，后端记下这些不动对话行，问变化不会报。后端说过有这个键的（reply_pending，或 unsent 里出现过），之后开始的重读成功而 unsent 里没有它了，就是已经发出，这一条拿掉；后端从没说过有它的，不能这样推断，留着等人按 resend，得到 sent 才拿掉。409 window_closed 把字放回框里、这一条拿掉；详情 unsent 里本来就有的那一条重发时遇到它，则留着不动，不往框里放，免得发两遍。409 key_taken 照 failed，但 resend 换一个新键。422 text_too_long 把字放回框里并显示 too_long。凡是把字放回框里，框里已有新写的字时，放回的在前、另起一行接新写的。409 not_holder，以及别的 409 而 summary 说明我不能回了的，照 chat-taken：框只读、里面是刚才的字（连同框里新写的），上面 taken，按钮 copy 把框里全部的字放进剪贴板，换一段对话后不留。404 照 106 的看不到了。401、403 password_change_required 照 105。403 csrf_failed 多半是别的标签页重新登录了：重新读会话，还是同一个用户名的，换上新的令牌，这一条写 failed 与 resend，什么都不丢；换了人的，按打开页面时的规则整页重来，内存里的对话与字都清掉。其余的照 failed。
+      没送成的：详情的 unsent 给出自己最近 24 小时没送成的，pending 照 sending，failed 照 failed，unknown 照 maybe，按 created_at 排进消息里，时刻写在说明前。与页面自己记着的同一个键只显示一条，正在重新提交的照 sending，其余以详情为准；详情里没有、只有页面自己记着的（没等到应答、防跨站头不符的）留着，直到发成功或离开页面。resend 用原来的键与原文；窗口关了或我不能回了的不给 resend（窗口关了怎么重发由 109 接上）。reuse 把字放进回复框，框里已有字的接在后面另起一行，之后发的是新消息、新键；原来那一条还在，直到后端不再给，这是设计定的。unsent 里有 pending 时，每次问变化之后带 background 等于 1 重读，因为它变成 unknown 时问变化不会报。
       写着写着被别人接了（问变化的应答说我不能回了）：框里有字的照 chat-taken，没有字的照 others。
       带浏览器验收，步骤加在 scripts/acceptance/steps/conversations.mjs：check_reply_closed，在 open_conversation 打开的那一段上，回复框看得见而且是禁用的，页面上没有能按的 Send；验收租户的顾客最后来信固定在几天前，窗口总是关着。只看，不往框里写字。沿用验收脚本已有的约束。
       页面测试加在 frontend/tests/workbenchInbox.spec.ts，时间用 page.clock 推进；fixtures.ts 的假后端加上：回复的 Content-Type 不是 application/json 就回 415。现有各测试的行为与严格程度不变。
       明确不碰：后端、nginx、依赖与锁文件、登录页与改密码页、文案、docs/、.platform/；不做认领、转、指定、交还、发模板。预计约 1300 行。
     status: ready
     depends_on:
-      - CHAT-TASK-106
+      - CHAT-TASK-107
       - CHAT-TASK-083
     acceptance_criteria:
       - 谁能回：AI 在回答、等人工、名下是我、名下是别人、名下是别人而我是主管、assigning 为假而有一轮在进行，六种各看得到或看不到回复框、框上的说明对；有页面测试
       - 窗口：开着、今天就关、到点自己关、为空、接口回 window_closed、关了之后顾客又来信，各有页面测试；关着时没有请求发得出去，写了一半的字还在
       - 发送：正文恰好是 text 与 key、带了防跨站头与 JSON 的媒体类型；连点、连按只发一次；空白与 4097 个表情符号不发请求，4096 个发；sent 之后只有一条消息；有页面测试
-      - 没送成：failed、unknown、没有应答（断网与 503）、reply_pending、reply_unknown 各显示对的字与按钮；resend 用同一个键与原文，reuse 之后再发是新的键；不自动重发；详情与页面自己记着的同一个键只显示一条；有 pending 时每次问变化之后重读；有页面测试
-      - 被先接了：not_holder 时字还在、能复制、说得出是谁；写着时被接了也一样；有页面测试
+      - 没送成：failed、unknown、没有应答（断网与 503）、reply_pending、reply_unknown 各显示对的字与按钮；resend 用同一个键与原文，reuse 之后再发是新的键；不自动重发；详情与页面自己记着的同一个键只显示一条；有 pending 时每次问变化之后重读，变成 unknown 或已发出时跟着换；应答丢了而其实发出去了的，重发得到 sent 后只剩一条；有页面测试
+      - 被先接了：not_holder 时字还在、能复制、说得出是谁；写着时被接了也一样；字放回框里时（window_closed、not_holder、reuse）途中新写的字不丢；有页面测试
       - 会话：防跨站头不符而用户名没变时，字与对话都在，重发用新令牌成功；换了人时整页重来，看不到前一个人的对话与字；localStorage、sessionStorage、地址栏里没有写的字、幂等键与令牌；有页面测试
       - 验收：check_reply_closed 要回复框看得见且禁用、没有能按的 Send；沿用验收脚本已有的约束；脚本自己的测试由必需 CI 检查 frontend 执行并通过，含框没有禁用就失败的一条
       - 改动只落在 allowed_change_paths；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；375 像素宽时不横向滚动；构建与全部页面测试由 PR 的必需 CI 检查 frontend 执行并通过，现有的一条不少
@@ -3512,28 +3558,28 @@ tasks:
         - open_conversation
         - check_reply_closed
       timeout_seconds: 300
-  - id: CHAT-TASK-108
+  - id: CHAT-TASK-109
     title: 工作台前端：交还给 AI，与发模板
     purpose: >-
-      接着 CHAT-TASK-107，按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.5 的 D-29、D-31、第 6.3、8 节与第 14.1 节，做 W-18 后一半的最后一部分：把对话交还给 AI，与发模板（设计写「登记时定」归哪个任务，定在这里）。
+      接着 CHAT-TASK-108，按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.5 的 D-29、D-31、第 6.3、8 节与第 14.1 节，做 W-18 后一半的最后一部分：把对话交还给 AI，与发模板（设计写「登记时定」归哪个任务，定在这里）。
       外观照 docs/design/workbench/ 的视觉稿，规则以 README.md「对话列表与详情」一节为准，文案用 105 写好的 workbenchInbox.ts，不另写。照这几张画板做：chat-handing-back、chat-handed-back、chat-handback-failed、chat-closed、chat-closed-phone、template-desktop、template-phone、template-none，以及 inbox-desktop 与 chat-phone 上的那两处按钮。
-      接口加三个，字段、状态码与错误代号以 backend/app/routers/workbench_desk.py 与 workbench_actions.py 开头的说明为准：POST 对话的 handback（没有正文），GET 对话的 templates，POST 对话的 template（template_id、params、key，JSON）。两个 POST 都带 X-CSRF-Token。应答的 summary、401、两种 403、404 照 107 的做法。
-      交还：state 不是 ai，而且 assigning 为假、或名下是我、或我是主管时，对话页头有 handback。按下就交还，不再问一遍；途中按钮禁用、写 handing，连点只发一次。200，以及 409 no_round（已经在 AI 手上），都当作交还了，回复框上面写 given；其它失败，含没有应答，写 not_given，按钮能再按；防跨站头不符而用户名没变的，换上新令牌也写 not_given。这两条说明在发出下一条、换一段对话、或这段对话又有人接手时消失。框里没写完的字不动。
+      接口加三个，字段、状态码与错误代号以 backend/app/routers/workbench_desk.py 与 workbench_actions.py 开头的说明为准：POST 对话的 handback（没有正文），GET 对话的 templates，POST 对话的 template（template_id、params、key，JSON）。两个 POST 都带 X-CSRF-Token。应答的 summary、401、两种 403、404 照 108 的做法。
+      交还：state 不是 ai，而且 assigning 为假、或名下是我、或我是主管时，对话页头有 handback。按下就交还，不再问一遍；途中按钮禁用、写 handing，连点只发一次。200，以及 409 no_round（已经在 AI 手上），都当作交还了，回复框上面写 given；应答的 summary 为空时，页面先当作 state 是 ai、没有名下同事，等问变化给出新的；其它失败，含没有应答，写 not_given，按钮能再按；防跨站头不符而用户名没变的，换上新令牌也写 not_given。这两条说明在发出下一条、换一段对话、或这段对话又有人接手时消失。框里没写完的字不动。
       发模板的按钮：有回复框时才有；窗口开着是次要按钮，关着是主按钮。按了读这段对话能用的模板，弹出选模板，用浏览器自带的 dialog 元素；读取中显示骨架，读不出用 bad_sub 与重试，一个都没有照 template-none。
-      选了模板（默认第一个）后，slot_count 有几个就有几个输入框；提交与预览都先去掉首尾空白、把中间连续的空白（含制表符、换行）压成一个空格，后端不收这些。预览把正文里两层花括号的序号换成填的字，一次换完，填的字里再有这样的序号也不换；没填的序号原样显示。有空没填的不发，在那一项下面写 tpl_need。换一个模板，已填的按第几个空留着。
-      发送：弹窗关掉，这一条以填好的正文出现在消息区，键、应答与没送成的处理都照 107 的回复；没有应答的 resend 用同一个键把同一个模板与参数再提交一次。模板在窗口开着、关着都能发。
-      接上 107 留的：failed 的那一条在窗口关着时也给 resend，按了打开选模板，发出时仍用这一条原来的键（D-31），发成功后这一条由新的取代；窗口开着时照旧直接发原文。
+      选了模板（默认第一个）后，slot_count 有几个就有几个输入框；提交与预览都先去掉首尾空白、把中间连续的空白（含制表符、换行）压成一个空格，后端不收这些。每个输入框最多 1024 个字符，后端的上限就是这个。预览把正文里两层花括号的序号换成填的字，一次换完，填的字里再有这样的序号也不换；没填的序号原样显示。有空没填的不发，在那一项下面写 tpl_need。换一个模板，已填的按第几个空留着。
+      发送：弹窗关掉，这一条以填好的正文出现在消息区，键、应答与没送成的处理都照 108 的回复；没有应答的 resend 用同一个键把同一个模板与参数再提交一次。409 template_not_available 与 template_params_invalid 原样重发不会成功，这一条写 failed，resend 打开选模板重新选，仍用原来的键。模板在窗口开着、关着都能发。
+      接上 108 留的：failed 的那一条在窗口关着时也给 resend，按了打开选模板，发出时仍用这一条原来的键（D-31），发成功后这一条由新的取代；窗口开着时照旧直接发原文。
       带浏览器验收，步骤加在 scripts/acceptance/steps/conversations.mjs：check_templates，在已打开的那一段上按 Use a template，看得见 No templates yet（验收租户没有登记模板），按 Close 后弹窗不见了。不按别的。沿用验收脚本已有的约束。
-      页面测试加在 frontend/tests/workbenchInbox.spec.ts；fixtures.ts 的假后端加上：发模板的 Content-Type 不是 application/json 就回 415。现有各测试的行为与严格程度不变；107 里「窗口关着没有 resend」的断言照本任务改。
+      页面测试加在 frontend/tests/workbenchInbox.spec.ts；fixtures.ts 的假后端加上：发模板的 Content-Type 不是 application/json 就回 415。现有各测试的行为与严格程度不变；108 里「窗口关着没有 resend」的断言照本任务改。
       明确不碰：后端、nginx、依赖与锁文件、登录页与改密码页、文案、docs/、.platform/；不做认领、转、指定。
     status: ready
     depends_on:
-      - CHAT-TASK-107
+      - CHAT-TASK-108
     acceptance_criteria:
       - 交还按钮：AI 在回答、等人工而我不是主管、等人工而我是主管、名下是我、名下是别人、assigning 为假而有一轮在进行，六种各有或没有；有页面测试
       - 交还：成功与 no_round 说已交还、标签变成 AI；503、断网、别的 409 说没成且能再按；途中禁用、连点只发一次；没有正文、带了防跨站头；写了一半的字还在；有页面测试
       - 选模板：两个模板换着选、零个空与两个空、预览、没填时不发且写在那一项下面、连续空白被压成一个、填的字里有花括号序号时不再换；读取中、读不出与重试、一个都没有；Esc 与关闭键能关；有页面测试
-      - 发模板：窗口开着与关着都能发，正文恰好是 template_id、params、key；没有应答时重发的三项与第一次相同；template_not_available 照没发出；有页面测试
+      - 发模板：窗口开着与关着都能发，正文恰好是 template_id、params、key；没有应答时重发的三项与第一次相同；template_not_available 与 template_params_invalid 照没发出，重发是重新选模板；有页面测试
       - 窗口关着时重发没发出的那一条：打开选模板，提交用原来的键，成功后只剩一条；有页面测试
       - 375 像素宽时选模板与对话页头在中英两种下都不横向滚动，按钮的字不折行；有页面测试
       - 验收：check_templates 要看得见 No templates yet、关掉后弹窗不见；沿用验收脚本已有的约束；脚本自己的测试由必需 CI 检查 frontend 执行并通过，含弹窗关不掉就失败的一条

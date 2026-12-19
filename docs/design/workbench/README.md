@@ -23,7 +23,7 @@
 | `login-wrong-phone` | 登录：信息不对 |
 | `first-password-desktop`、`first-password-phone` | 临时密码登录后，必须先设置新密码 |
 | `password-desktop`、`password-phone` | 自己改密码 |
-| `home-desktop`、`home-phone` | 登录之后，对话列表做好之前的样子；做好后由 `inbox-*` 取代 |
+| `home-desktop`、`home-phone` | 登录之后，对话列表做好之前的样子；做好后由 `inbox-*` 取代；`state-password-changed`、`state-sign-out-failed` 从那以后也只看提示的字与颜色，不看外框 |
 | `state-loading`、`state-off`、`state-offline` | 正在读取、这里没有开工作台、连不上 |
 | `state-signing-in`、`state-locked`、`state-crowded`、`state-signed-out` | 登录：等待中、试错太多次、登录的人太多、登录已失效 |
 | `state-password-rules`、`state-password-wrong`、`state-password-unsure` | 改密码：不合规则、当前密码不对、不确定有没有改成 |
@@ -88,9 +88,9 @@
 - **时刻**：按浏览器所在时区。英文 `2:05 pm`，中文 `下午 2:05`，都是十二小时制。列表里今天的写时刻，更早的写日期（`Dec 16`、`12月16日`）；
   消息按天分段，今天写 `today`，更早的写 `Wednesday, Dec 16`、`12月16日 星期三`。填进句子的 `{time}` 不是今天的，日期写在前面：`Dec 16, 2:05 pm`、`12月16日 下午 2:05`；
   `until` 与 `until_today` 自己带了「明天」「今天」，只填时刻。
-- **消息**：顾客在左，白底描边，只写时刻；AI 在右，深蓝；人在右，浅蓝，写谁发的。有同事编号的写用户名，是我写 `by_you`；`source` 是 `human` 而没有同事的写 `by_phone`；
+- **消息**：顾客在左，白底描边，只写时刻；AI 在右，深蓝；人在右，浅蓝，写谁发的。有同事编号的写用户名，是我写 `by_you`；`source` 是 `human` 而没有同事的写 `by_phone`（导演台的人工回复也这样记，分不出来，有意接受）；
   `source` 是 `crm_agent` 的照人的样子，不写是谁。正文照原样显示，保留换行，不解释成格式、链接或 HTML。
-- **回复框**：没有单独的「接手」按钮，直接回复就接手，框上先说清楚。名下是别人而我不是主管时，没有回复框，只有一句 `others`。窗口关了，框还在但禁用，主按钮换成发模板。
+- **回复框**：没有单独的「接手」按钮，直接回复就接手，框上先说清楚。不开分配的渠道回复后没有名下同事，`take_ai`、`take_wait` 说「归你」不准，有意接受。名下是别人而我不是主管时，没有回复框，只有一句 `others`。窗口关了，框还在但禁用，主按钮换成发模板。
 - **没送成的**：虚线框，排在消息里按时刻该在的位置，时刻写在说明前面（`2:21 pm · Not sent.`；画板上没有画时刻，设计 D-31 要求带上）。
 - **交还**：按下就交还，不再问一遍；结果写在回复框上面。
 - **弹出的**（账号菜单、选模板）：桌面居中，手机贴着底边；Esc、关闭键都能关，焦点不跑到后面去。
