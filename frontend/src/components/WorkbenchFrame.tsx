@@ -1,13 +1,56 @@
 import type { ReactNode } from 'react'
 import { WORKBENCH_LANGS, type WorkbenchLang, type WorkbenchText } from '../i18n/workbench'
-import { AcuvenMark, ChatbotMark, ThemeIcons, Wires } from './WorkbenchArt'
+import { AcuvenMark, ChatbotMark, SampleChat, ThemeIcons, Wires } from './WorkbenchArt'
 
 // What every workbench screen shares (CHAT-TASK-092): the language and theme
-// buttons in the top right, the two names, and the frame of the three
-// whole-page states -- reading, switched off, can't connect -- which are a card
-// in the middle at any width.
+// buttons in the top right, the two names, the frame of the three whole-page
+// states -- reading, switched off, can't connect -- which are a card in the
+// middle at any width, and the frame the sign-in and the change of password
+// share (CHAT-TASK-104). And the notices, each with its colour.
 
 export type WorkbenchTheme = 'light' | 'dark'
+
+/** Every notice a page shows above its form or its content. */
+export type Notice =
+  | 'wrong'
+  | 'locked'
+  | 'crowded'
+  | 'in_fail'
+  | 'expired'
+  | 'unsure'
+  | 'not_saved'
+  | 'other_tab'
+  | 'changed'
+  | 'not_out'
+  | 'out_tab'
+
+/** What a page carries to the next one after the session is read again. */
+export type Carried = 'changed' | 'other_tab' | 'out_tab'
+
+// Red for what went wrong, yellow for a wait or a warning, green only for a
+// password changed (docs/design/workbench/README.md).
+const TONE: Record<Notice, string> = {
+  wrong: 'wb-notice wb-notice-err',
+  locked: 'wb-notice wb-notice-err',
+  in_fail: 'wb-notice wb-notice-err',
+  not_saved: 'wb-notice wb-notice-err',
+  not_out: 'wb-notice wb-notice-err',
+  crowded: 'wb-notice wb-notice-warn',
+  expired: 'wb-notice wb-notice-warn',
+  unsure: 'wb-notice wb-notice-warn',
+  other_tab: 'wb-notice wb-notice-warn',
+  out_tab: 'wb-notice wb-notice-warn',
+  changed: 'wb-notice wb-notice-ok',
+}
+
+/** A notice, kept as its key so that it follows the language. */
+export function NoticeBox({ t, notice }: { t: WorkbenchText; notice: Notice }) {
+  return (
+    <div className={TONE[notice]} role="alert">
+      {t[notice]}
+    </div>
+  )
+}
 
 /** The language and theme picked, the words in that language, and how to change either. */
 export interface Look {
@@ -62,6 +105,51 @@ export function Company({ large = false }: { large?: boolean }) {
       <span className="wb-company-name">
         Acuven <span className="wb-company-tech">Technology</span>
       </span>
+    </div>
+  )
+}
+
+/**
+ * The sign-in's frame, which the change of password shares: from 1000 pixels
+ * wide the sample chat takes the left half; narrower, only the sign-in shows a
+ * strip of it above the form.
+ */
+export function SidePage({ look, strip = false, children }: { look: Look; strip?: boolean; children: ReactNode }) {
+  const { t } = look
+  return (
+    <div className="wb-page wb-login">
+      <section className="wb-hero wb-grid">
+        <Wires name="hero" />
+        <div className="wb-hero-top">
+          <Brand size={44} />
+        </div>
+        <div className="wb-hero-body">
+          <p className="wb-hero-title">{t.hero}</p>
+          <SampleChat t={t} />
+        </div>
+        <div className="wb-hero-foot">
+          <Company large />
+        </div>
+      </section>
+
+      <div className="wb-side wb-grid">
+        <header className="wb-bar">
+          <Brand />
+          <Controls look={look} />
+        </header>
+        {strip && (
+          <div className="wb-strip wb-grid">
+            <Wires name="strip" />
+            <SampleChat t={t} short />
+          </div>
+        )}
+        <div className="wb-center">
+          <main className="wb-login-card">{children}</main>
+        </div>
+        <footer className="wb-foot">
+          <Company />
+        </footer>
+      </div>
     </div>
   )
 }

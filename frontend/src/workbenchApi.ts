@@ -1,15 +1,19 @@
 import { ApiError } from './api'
 
-// The workbench's requests (CHAT-TASK-092). Two so far, both on the session;
-// fields, statuses and codes are backend/app/routers/workbench.py's.
+// The workbench's requests (CHAT-TASK-092, CHAT-TASK-104): reading the session,
+// logging in and out, and changing one's password; fields, statuses and codes
+// are backend/app/routers/workbench.py's.
 //
 // The session is a cookie the page cannot read, so nothing here holds it. No
 // console token either: the workbench signs people in itself, and the director's
-// token has no business on a page an agent opens. Nothing is sent twice on its
-// own: a login that may or may not have landed is not something to repeat
-// behind the person's back.
+// token has no business on a page an agent opens. The anti-forgery token is
+// passed in by the page, which keeps it in memory only. Nothing is sent twice on
+// its own: a login or a change of password that may or may not have landed is
+// not something to repeat behind the person's back.
 
 const SESSION_PATH = '/api/workbench/session'
+const PASSWORD_PATH = '/api/workbench/password'
+const CSRF_HEADER = 'X-CSRF-Token'
 
 export type WorkbenchRole = 'agent' | 'supervisor'
 
@@ -31,6 +35,21 @@ export interface LoginFields {
 
 /** The most characters each field takes, counted in code points: LOGIN_FIELDS in the router. */
 export const LOGIN_LIMITS: Record<keyof LoginFields, number> = { tenant: 64, username: 64, password: 256 }
+
+/** In code points: PASSWORD_FIELDS in the router, and auth's 12 to 128 for a new one. */
+export const CURRENT_PASSWORD_MAX = 256
+export const NEW_PASSWORD_MIN = 12
+export const NEW_PASSWORD_MAX = 128
+
+export interface PasswordFields {
+  current_password: string
+  new_password: string
+}
+
+/** The codes the page tells apart; the rest it treats alike. */
+export const CSRF_FAILED = 'csrf_failed'
+export const BAD_CURRENT_PASSWORD = 'bad_current_password'
+export const WEAK_PASSWORD = 'weak_password'
 
 /** The status an ApiError carries when no answer came at all. */
 export const NO_ANSWER = 0
@@ -85,5 +104,35 @@ export function logIn(fields: LoginFields): Promise<WorkbenchSession> {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ tenant: fields.tenant, username: fields.username, password: fields.password }),
+  })
+}
+
+// A request answered 204 with no body when it worked. Status 0 when the network
+// failed; UNREADABLE for any other 2xx, and for a failure without a code.
+async function emptyRequest(path: string, init: RequestInit): Promise<void> {
+  let response: Response
+  try {
+    response = await fetch(path, { ...init, credentials: 'same-origin', cache: 'no-store' })
+  } catch {
+    throw new ApiError(NO_ANSWER, 'network_error')
+  }
+  if (response.status === 204) return
+  const body: unknown = await response.json().catch(() => undefined)
+  const detail = (body as { detail?: unknown } | undefined)?.detail
+  if (!response.ok && typeof detail === 'string') throw new ApiError(response.status, detail)
+  throw new ApiError(response.status, UNREADABLE)
+}
+
+/** Log out: 204, or 401 when the session had ended already, 403 csrf_failed when the token is not its. */
+export function logOut(csrfToken: string): Promise<void> {
+  return emptyRequest(SESSION_PATH, { method: 'DELETE', headers: { [CSRF_HEADER]: csrfToken } })
+}
+
+/** Change one's own password: 204, else 403 bad_current_password, 422 weak_password, 401, 403 csrf_failed... */
+export function changePassword(csrfToken: string, fields: PasswordFields): Promise<void> {
+  return emptyRequest(PASSWORD_PATH, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', [CSRF_HEADER]: csrfToken },
+    body: JSON.stringify({ current_password: fields.current_password, new_password: fields.new_password }),
   })
 }

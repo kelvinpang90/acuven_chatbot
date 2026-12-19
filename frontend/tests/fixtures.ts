@@ -1,9 +1,17 @@
 import { test as base, expect, type Request } from '@playwright/test'
+import { WORKBENCH_SESSION } from './data'
 
 export { expect }
 
-/** One answer: JSON, a body that is not JSON, or none at all, as when the network is down. */
-export type Reply = { status: number; body: object } | { status: number; text: string } | { offline: true }
+/**
+ * One answer: JSON, a body that is not JSON, a status with no body at all (a
+ * 204), or no answer at all, as when the network is down.
+ */
+export type Reply =
+  | { status: number; body: object }
+  | { status: number; text: string }
+  | { status: number; empty: true }
+  | { offline: true }
 
 /**
  * What the fake backend answers: a body for 200, or a function that picks the
@@ -28,6 +36,14 @@ export const TOKEN = 'made-up'
 export class FakeBackend {
   readonly calls: Call[] = []
   private readonly answers = new Map<string, Answer>()
+
+  /**
+   * The anti-forgery token the workbench's session stands for. A request that
+   * changes something there, the login aside, without it in X-CSRF-Token is
+   * answered 403 csrf_failed, as the real one is. A test that swaps the session
+   * swaps this too.
+   */
+  csrfToken: string = WORKBENCH_SESSION.csrf_token
 
   on(method: string, path: string, answer: Answer): void {
     this.answers.set(`${method} ${path}`, answer)
@@ -57,9 +73,16 @@ const PUBLIC = '/api/bots'
 // console token, and a page that sends one there has leaked it.
 const WORKBENCH = '/api/workbench/'
 
-// The login, which takes JSON only and answers anything else with 415
-// (check_media_type in backend/app/routers/workbench.py).
+// The login and the change of password, which take JSON only and answer
+// anything else with 415 (check_media_type in backend/app/routers/workbench.py).
+// The change of password checks the anti-forgery header first, as its
+// dependency does there; the login has none to check.
 const WORKBENCH_LOGIN = '/api/workbench/session'
+const WORKBENCH_PASSWORD = '/api/workbench/password'
+const TAKES_JSON = [WORKBENCH_LOGIN, WORKBENCH_PASSWORD]
+
+// What reads and does not change anything.
+const READS = ['GET', 'HEAD', 'OPTIONS']
 
 function mediaType(headers: Record<string, string>): string {
   return (headers['content-type'] ?? '').split(';', 1)[0].trim().toLowerCase()
@@ -117,9 +140,13 @@ export const test = base.extend<{ backend: FakeBackend }>({
           if (headers['x-console-token'] !== undefined) {
             problems.push(`the console token went to ${request.method()} ${url.pathname}`)
           }
+          const login = request.method() === 'POST' && url.pathname === WORKBENCH_LOGIN
+          if (!login && !READS.includes(request.method()) && headers['x-csrf-token'] !== backend.csrfToken) {
+            return route.fulfill({ status: 403, json: { detail: 'csrf_failed' } })
+          }
           if (
             request.method() === 'POST' &&
-            url.pathname === WORKBENCH_LOGIN &&
+            TAKES_JSON.includes(url.pathname) &&
             mediaType(headers) !== 'application/json'
           ) {
             return route.fulfill({ status: 415, json: { detail: 'unsupported_media_type' } })
@@ -143,6 +170,7 @@ export const test = base.extend<{ backend: FakeBackend }>({
         const reply: Reply = typeof answer === 'function' ? await answer(request) : { status: 200, body: answer }
         if ('offline' in reply) return route.abort('internetdisconnected')
         if ('text' in reply) return route.fulfill({ status: reply.status, contentType: 'text/html', body: reply.text })
+        if ('empty' in reply) return route.fulfill({ status: reply.status, body: '' })
         return route.fulfill({ status: reply.status, json: reply.body })
       })
 
