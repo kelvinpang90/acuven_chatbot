@@ -3063,7 +3063,7 @@ tasks:
       绑定账号（password_hash 为空）不能用密码，改三处：sessions.login 查到这样的账号，按用户名不存在处理，做一次假的摘要、记 unknown_user、不带账号编号；sessions.change_password 在会话仍有效时回一种新的结果，什么都不改，不计错误次数；accounts.reset_password 以一种新的种类拒绝，什么都不写。它没有临时密码，所以没有「必须改密码」。
       令牌原文、密钥、jti、sub 不进日志、报错与对象的 repr。
       明确不碰：接口与配置（CHAT-TASK-097）、开通绑定账号（CHAT-TASK-102）、会话的其余规则、数据库结构与迁移、模型、依赖、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-093
     acceptance_criteria:
