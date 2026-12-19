@@ -719,6 +719,8 @@ def test_a_channel_is_created_active_answering_nobody_and_recorded(engine, migra
         "status": "active",
         # Migration 0007's default: a new channel does not assign.
         "assignment_enabled": 0,
+        # Migration 0010's default: a new channel is not linked to the CRM.
+        "crm_linked": 0,
     }
     assert row["created_at"] == row["updated_at"]
     # The raw bytes carry no plaintext; the vault opens them, for this table and column, to the original.

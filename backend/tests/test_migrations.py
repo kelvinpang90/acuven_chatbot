@@ -32,7 +32,7 @@ AUDIT_TABLES = ("chat_messages", "tool_calls", "model_usage")
 OWNER_COLUMNS = ("tenant_id", "channel_id", "customer_ref")
 # What migration 0007 adds to an audit table (`chat_messages`).
 SENDER_COLUMNS = ("agent_account_id",)
-HEAD = "0009"
+HEAD = "0010"
 TENANCY_TABLES = ("chatbot_instance", "tenant", "meta_app", "bot", "channel", "config_change")
 # Migration 0004's.
 CONVERSATION_TABLE = "customer_conversation"

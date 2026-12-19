@@ -412,6 +412,8 @@ def test_a_new_account_is_away_with_a_temporary_password_and_recorded(database, 
         "created_at": NOW_MS,
         "password_updated_at": NOW_MS,
         "disabled_at": None,
+        # Migration 0010's: not bound to a CRM user.
+        "crm_user_ref": None,
     }
     assert auth.verify_password(PASSWORD, row["password_hash"])
     [record] = _records(database)

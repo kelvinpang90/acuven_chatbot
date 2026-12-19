@@ -44,6 +44,7 @@ from tests.test_migrations import (
     tenant_row,
 )
 from tests.test_assignment_columns_migration import ASSIGNMENT_CHECKS
+from tests.test_crm_link_migration import CRM_USER_CHECK
 
 ER_DUP_ENTRY = 1062
 ER_CHECK_CONSTRAINT_VIOLATED = 3819
@@ -187,6 +188,8 @@ def test_every_check_is_exercised_below():
     exercised |= {AI_NO_ROUND, ROUND_TIMES, STAFF_EXPIRY, SESSION_TIMES}
     # The conversation's assignment, across columns: test_assignment_columns_migration's.
     exercised |= set(ASSIGNMENT_CHECKS)
+    # The bound account's password and staff, across columns: test_crm_link_migration's.
+    exercised.add(CRM_USER_CHECK)
     assert set(_checks()) == exercised
 
 
