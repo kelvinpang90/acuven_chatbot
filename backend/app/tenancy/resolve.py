@@ -54,6 +54,13 @@ is as old as the cached channel too; the one command that links a channel sets
 its handover in the same transaction, and either says "push", so the moment of
 switching leaves no gap.
 
+Whether this instance is linked to the CRM at all (CHAT-TASK-103,
+DESIGN_CRM_LINK section 7 and section 15 rule 6): the CRM's old requests name
+no channel, so once any channel of the instance is linked -- disabled or not,
+whatever its tenant's status; until phase 3 there is one CRM per instance --
+they are all refused. `crm_linked` answers that, read at most `CACHE_SECONDS`
+ago like the rest; a read that fails is ChannelUnavailable and not remembered.
+
 A channel found by its id (CHAT-TASK-064): a sender with no message in hand
 knows the conversation's channel by its row's id. `channel_by_id` reads that
 row's phone_number_id alone and then asks `find_channel`, so the credentials
@@ -275,6 +282,18 @@ def read_inbox_channel() -> ResolvedChannel | None:
     return _resolved(rows[0])
 
 
+def read_crm_linked() -> bool:
+    """Whether any channel of this instance is linked to the CRM, read now; disabled ones count."""
+    query = sa.select(Channel.id).where(Channel.crm_linked == sa.true()).limit(1)
+    try:
+        with tenancy_db.runtime_engine().connect() as connection:
+            return connection.execute(query).first() is not None
+    except (tenancy_db.InstanceError, sa.exc.SQLAlchemyError) as error:
+        raise ChannelUnavailable(
+            f"cannot read whether a channel is linked to the CRM from the database ({type(error).__name__})"
+        ) from error
+
+
 def read_demo_channel() -> ResolvedChannel:
     """The industry demo channel, read now.
 
@@ -334,15 +353,18 @@ _verify_tokens_cache: tuple[float, tuple[str, ...]] | None = None
 _inbox_cache: tuple[float, ResolvedChannel | None] | None = None
 # When the industry demo channel was found, and what it was; None until it is.
 _demo_cache: tuple[float, ResolvedChannel] | None = None
+# When whether a channel is linked to the CRM was read, and the answer; None until it is.
+_crm_linked_cache: tuple[float, bool] | None = None
 
 
 def clear_cache() -> None:
     """Forget every channel and the verify tokens, so the next lookup reads them again (for tests)."""
-    global _verify_tokens_cache, _inbox_cache, _demo_cache
+    global _verify_tokens_cache, _inbox_cache, _demo_cache, _crm_linked_cache
     _cache.clear()
     _verify_tokens_cache = None
     _inbox_cache = None
     _demo_cache = None
+    _crm_linked_cache = None
 
 
 def find_channel(phone_number_id: str) -> ResolvedChannel | None:
@@ -405,6 +427,20 @@ def inbox_channel() -> ResolvedChannel | None:
     if cached is None or now - cached[0] >= CACHE_SECONDS:
         cached = (now, read_inbox_channel())
         _inbox_cache = cached
+    return cached[1]
+
+
+def crm_linked() -> bool:
+    """Whether any channel of this instance is linked to the CRM, read at most `CACHE_SECONDS` ago.
+
+    A read that fails is raised and not remembered.
+    """
+    global _crm_linked_cache
+    now = time.monotonic()
+    cached = _crm_linked_cache
+    if cached is None or now - cached[0] >= CACHE_SECONDS:
+        cached = (now, read_crm_linked())
+        _crm_linked_cache = cached
     return cached[1]
 
 

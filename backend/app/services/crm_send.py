@@ -38,17 +38,35 @@ The CRM names no channel, so all of them go out on the one channel of this
 instance that hands over to the CRM inbox (`resolve.inbox_channel`,
 CHAT-TASK-029), taken after the key and run as a turn on it. None, or more than
 one, is answered as "not sent".
+
+Moved to the workbench (CHAT-TASK-103, DESIGN_CRM_LINK section 7 and section
+15 rule 6): while any channel of this instance is linked to the CRM
+(`resolve.crm_linked`, disabled channels included), all three are refused with
+a 422 `moved_to_workbench`, which the CRM reads as "not sent" -- a 409 it would
+read as "not known". A send checks it once the key is taken, so a request sent
+before is still a duplicate and one being sent still a 409; a new one frees the
+key and sends nothing, queues nothing and takes nobody over. A hand-back is
+refused before anything, and ends no round. Not knowing whether a channel is
+linked is answered as having no channel to use. Unlinked again, all three are
+as before.
+
+`set_owner` is the CRM's notice that a visitor's owner changed (`POST
+/internal/crm/owner`, CHAT-TASK-103, DESIGN_CRM_LINK 6.1 point 2 and section
+7): written as `conversation_store.set_crm_owner` writes the owner from an
+event's answer, which also leaves out any channel not linked.
 """
 from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime
 
 from app.config import settings
 import time
 
 from app.console import events
 from app.config import CrmTemplate
+from app.conversations import store as conversation_store
 from app.conversations.store import ConversationUnavailable
 from app.services import audit, crm_events, crm_templates, handover, whatsapp
 from app.services.user_store import user_store
@@ -67,6 +85,9 @@ SENT_SECONDS = 48 * 60 * 60
 MAX_TITLE_CHARS = 300
 
 SENDING = {"state": "sending"}
+
+# The answer to the CRM's old requests while a channel is linked (DESIGN_CRM_LINK section 7).
+MOVED_TO_WORKBENCH = {"result": "rejected", "error_code": "moved_to_workbench"}
 
 # What the console and the audit log call a reply typed in the CRM. Beside
 # `notify.HUMAN_TOOL` ("human.reply"), which is one typed at the console.
@@ -260,6 +281,12 @@ def _deliver(
 
     # After the key, so a request already answered is answered the same
     # whatever has happened to the channels since.
+    linked = _linked("send", request_id)
+    if linked is None or linked:
+        # Nothing has left this process: free the key, and answer "not sent".
+        _forget(client, key, request_id)
+        return (503, {"result": "unavailable"}) if linked is None else (422, dict(MOVED_TO_WORKBENCH))
+
     inbox = _inbox_channel("send", request_id)
     if inbox is None:
         # Nothing has left this process: free the key, and answer "not sent".
@@ -281,6 +308,19 @@ def _deliver(
             reason=reason,
             detail=detail,
         )
+
+
+def _linked(what: str, request_id: str) -> bool | None:
+    """Whether a channel of this instance is linked to the CRM; None, said in the log, when it cannot be read."""
+    try:
+        linked = resolve.crm_linked()
+    except resolve.ChannelUnavailable as error:
+        logger.error("crm %s %s: cannot tell whether a channel is linked to the CRM (%s)", what, request_id, error)
+        return None
+    if linked:
+        logger.warning("crm %s %s: refused, a channel is linked to the CRM and replies are in the workbench",
+                       what, request_id)
+    return linked
 
 
 def _inbox_channel(what: str, request_id: str) -> resolve.ResolvedChannel | None:
@@ -419,7 +459,14 @@ def hand_back(
     In a turn on the CRM inbox channel, as a send is: nothing goes to the
     visitor, but the `handover_changed` events do. Without exactly one such
     channel nothing is handed back, and the answer is the offline store's.
+
+    With a channel linked to the CRM nothing is read or ended: a 422.
     """
+    linked = _linked("handback", request_id)
+    if linked is None:
+        return 503, {"result": "unavailable"}
+    if linked:
+        return 422, dict(MOVED_TO_WORKBENCH)
     inbox = _inbox_channel("handback", request_id)
     if inbox is None:
         return 503, {"result": "unavailable"}
@@ -480,6 +527,26 @@ def _hand_back(
         "result": "ended",
         "handover": {**released[0], "occurred_at": crm_events.utc(at)},
     }
+
+
+def set_owner(
+    *, phone: str | None, bsuid: str | None, owner_ref: str | None, set_at: datetime, now: datetime
+) -> tuple[int, dict]:
+    """Write the owner the CRM says a visitor now has. Returns the status code and body.
+
+    `owner_ref` and `set_at` arrive checked by `conversation_store.crm_owner`;
+    `now` is the container's local time. A row written is `stored`; none --
+    no conversation on a linked channel, a newer moment on every one, no
+    channel linked -- is `ignored`, so the CRM stops retrying. A database that
+    cannot be written is 503, which the CRM retries. The log names neither the
+    visitor nor the owner.
+    """
+    try:
+        written = conversation_store.set_crm_owner((phone, bsuid), owner_ref, set_at, now)
+    except ConversationUnavailable as error:
+        logger.error("crm owner: the owner the CRM sent was not written (%s)", error)
+        return 503, {"result": "unavailable"}
+    return 200, {"result": "stored" if written else "ignored"}
 
 
 def _record_for(phone: str, bsuid: str | None):
