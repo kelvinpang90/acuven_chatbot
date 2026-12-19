@@ -42,8 +42,8 @@ Each change that changes something writes one config_change row: the action
 `agent_group.set_members` with the `account_ids` before and after (smallest
 first), `agent_group.delete` with `deleted_at` and `conversations_moved` --
 how many conversations joined the default group's, from 0. One that would
-change nothing succeeds and writes nothing. This module only ever inserts
-into config_change.
+change nothing succeeds and writes nothing. This module only ever adds
+config_change rows, through `manage.record`.
 
 Committed: when someone was put into a group, or a group was deleted, the
 tenant's queue is chosen for again (`assignment.fill_openings`, the end of
