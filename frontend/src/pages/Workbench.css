@@ -665,70 +665,165 @@
 
 /* -- signed in ------------------------------------------------------------ */
 
-/* On a phone: the names and the language and theme buttons; below them, who is
- * signed in, and the password and sign-out buttons beside or, when there is no
- * room, under it. The break is what starts that second line. */
+/* Only one of the two headers is drawn, picked by the page at the same 1000
+ * pixels (CHAT-TASK-105). From 1000: one line, which wraps only when it has
+ * to, the buttons first. */
 .wb-home-bar {
   position: relative;
   display: flex;
   flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
-  gap: 0 12px;
+  gap: 14px;
   padding: 14px 20px;
   background: var(--wb-panel);
   border-bottom: 1px solid var(--wb-line);
 }
 
-.wb-home-break {
-  order: 2;
-  flex: 0 0 100%;
-  height: 0;
+.wb-home-bar .wb-brand-name {
+  font-size: 19px;
 }
 
 .wb-home-actions {
-  order: 4;
   flex: none;
   display: flex;
   gap: 8px;
-  margin-top: 12px;
-  margin-left: auto;
-}
-
-.wb-on-desk {
-  display: none;
-}
-
-/* Above the content: a password changed, a sign-out not confirmed. */
-.wb-home-notice {
-  position: relative;
-  box-sizing: border-box;
-  width: 100%;
-  max-width: 520px;
-  align-self: center;
-  padding: 16px 20px 0;
 }
 
 .wb-page-name {
-  display: none;
   padding-left: 14px;
   border-left: 1px solid var(--wb-control-line);
   font-size: 16px;
   color: var(--wb-dim);
 }
 
-.wb-home-bar .wb-controls {
-  order: 1;
-  margin-left: auto;
-}
-
 .wb-who {
-  order: 3;
   flex: 0 1 auto;
   min-width: 0;
   display: flex;
   align-items: center;
   gap: 10px;
-  margin-top: 12px;
+}
+
+.wb-home-bar .wb-who {
+  margin-left: auto;
+}
+
+/* Narrower: the mark, and the account button with the username, cut when it
+ * does not fit. */
+.wb-phone-bar {
+  position: relative;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  background: var(--wb-panel);
+  border-bottom: 1px solid var(--wb-line);
+}
+
+.wb-phone-bar .wb-brand {
+  flex: none;
+}
+
+.wb-account {
+  box-sizing: border-box;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 190px;
+  min-height: 44px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--wb-control-line);
+  border-radius: 10px;
+  background: var(--wb-control);
+  color: var(--wb-text);
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.wb-account svg {
+  flex: none;
+}
+
+.wb-account-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Under the header, across the page: a password changed, a sign-out not
+ * confirmed, a session changed in another tab (inbox-lost). */
+.wb-notice-strip {
+  position: relative;
+  flex: none;
+  padding: 9px 20px;
+  border-width: 0 0 1px;
+  border-radius: 0;
+  text-align: center;
+}
+
+/* The account menu: the browser's modal dialog, against the bottom edge. The
+ * sheet fills it, so a click on the dialog itself is on its backdrop. */
+.wb-menu {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 600px;
+  max-height: 100%;
+  margin: auto auto 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--wb-text);
+}
+
+.wb-menu::backdrop {
+  background: rgba(5, 10, 22, 0.55);
+}
+
+.wb-sheet {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px 18px 22px;
+  border: 1px solid var(--wb-line);
+  border-bottom: 0;
+  border-radius: 18px 18px 0 0;
+  background: var(--wb-panel);
+}
+
+.wb-sheet-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.wb-sheet .wb-controls {
+  justify-content: space-between;
+}
+
+.wb-sheet .wb-secondary {
+  width: 100%;
+}
+
+.wb-close {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--wb-text);
 }
 
 .wb-user {
@@ -882,55 +977,6 @@
     background: var(--wb-panel);
     border: 1px solid var(--wb-line);
     border-radius: 16px;
-  }
-
-  /* Signed in: one line, which wraps only when it has to, the buttons first. */
-  .wb-home-bar {
-    gap: 14px;
-    justify-content: flex-end;
-  }
-
-  .wb-home-break {
-    display: none;
-  }
-
-  .wb-home-actions {
-    order: 0;
-    margin-top: 0;
-    margin-left: 0;
-  }
-
-  .wb-on-desk {
-    display: inline;
-  }
-
-  .wb-on-phone {
-    display: none;
-  }
-
-  .wb-home-bar .wb-mark {
-    width: 36px;
-    height: 36px;
-  }
-
-  .wb-home-bar .wb-brand-name {
-    font-size: 19px;
-  }
-
-  .wb-page-name {
-    display: inline;
-  }
-
-  .wb-who {
-    order: 0;
-    flex: 0 1 auto;
-    margin-top: 0;
-    margin-left: auto;
-  }
-
-  .wb-home-bar .wb-controls {
-    order: 0;
-    margin-left: 0;
   }
 
   .wb-wires-home-desk {

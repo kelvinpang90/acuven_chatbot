@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import type { Page } from '@playwright/test'
 import { WORKBENCH_TEXT, type WorkbenchKey } from '../src/i18n/workbench'
+import { WORKBENCH_INBOX_TEXT } from '../src/i18n/workbenchInbox'
 import { WORKBENCH_SESSION } from './data'
 import { expect, test, type FakeBackend, type Reply } from './fixtures'
 
@@ -101,6 +102,14 @@ async function fitsAcross(page: Page) {
   expect(widths.root).not.toBeNull()
   expect(widths.doc[0]).toBeLessThanOrEqual(widths.doc[1])
   expect(widths.root![0]).toBeLessThanOrEqual(widths.root![1])
+}
+
+/** Below 1000 pixels: the account button, then the menu it opens. */
+async function openMenu(page: Page, username: string) {
+  await page.getByRole('button', { name: `${WORKBENCH_INBOX_TEXT.en.account}: ${username}`, exact: true }).click()
+  const menu = page.getByRole('dialog', { name: WORKBENCH_INBOX_TEXT.en.account })
+  await expect(menu).toBeVisible()
+  return menu
 }
 
 // -- opening the page ---------------------------------------------------------
@@ -571,7 +580,9 @@ test.describe('on a 375-pixel phone', () => {
     await expect(name).toHaveAttribute('title', username)
     await expect(name).toHaveCSS('text-overflow', 'ellipsis')
     expect(await name.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true)
-    const role = page.getByText(EN.lead, { exact: true })
+    // The role is in the account menu since CHAT-TASK-105.
+    const menu = await openMenu(page, username)
+    const role = menu.getByText(EN.lead, { exact: true })
     await expect(role).toBeVisible()
     expect(await role.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
   })
@@ -1257,16 +1268,18 @@ test.describe('the change of password on a 375-pixel phone', () => {
     await page.goto('/workbench')
     await expect(page.getByRole('heading', { name: EN.home_h })).toBeVisible()
     await expect(page.getByRole('button', { name: EN.ch_h, exact: true })).toHaveCount(0)
-    for (const name of [EN.ch_short, EN.out]) {
-      const button = page.getByRole('button', { name, exact: true })
+    // Changing the password, signing out and the role are in the account menu since CHAT-TASK-105.
+    const menu = await openMenu(page, username)
+    for (const name of [EN.ch_h, EN.out]) {
+      const button = menu.getByRole('button', { name, exact: true })
       await expect(button).toBeVisible()
       await expect(button).toHaveCSS('white-space', 'nowrap')
       expect(await button.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
     }
-    await expect(page.getByText(EN.lead, { exact: true })).toBeVisible()
+    await expect(menu.getByText(EN.lead, { exact: true })).toBeVisible()
     await fitsAcross(page)
 
-    await page.getByRole('button', { name: EN.ch_short, exact: true }).click()
+    await menu.getByRole('button', { name: EN.ch_h, exact: true }).click()
     await expect(page.getByRole('heading', { name: EN.ch_h })).toBeVisible()
     await fitsAcross(page)
     await fillPassword(page, OLD, 'short', 'shorter')
