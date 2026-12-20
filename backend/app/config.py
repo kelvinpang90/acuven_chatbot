@@ -61,7 +61,7 @@ class Settings(BaseSettings):
     # Haiku by default (2026-09-14, the owner's call on cost), 5.5 in place of 4.5
     # since 2026-12-20: a tenth of its price per token. Until 2026-09-14 each bot
     # hard-coded its model and this setting was dead weight -- see
-    # test_only_retail_names_a_model_so_the_setting_decides_the_rest.
+    # test_only_these_bots_name_a_model_so_the_setting_decides_the_rest.
     anthropic_model: str = "claude-haiku-5-5"
 
     # Transcription (task 36). Declared ahead of the code that reads it because
