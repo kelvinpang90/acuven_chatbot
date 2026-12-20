@@ -14,7 +14,13 @@ _USD_PER_MTOK = {
     "claude-opus-5": (5.0, 25.0),
     "claude-sonnet-5": (2.0, 10.0),
     "claude-haiku-4-5": (1.0, 5.0),
+    "claude-haiku-5-5": (0.10, 0.50),
 }
+
+# A model that charges more once the prompt is long: above this many prompt tokens,
+# cached ones included, the whole call is at the second pair of rates. A customer's
+# PDF is what gets a prompt here that long.
+_LONG_PROMPT = {"claude-haiku-5-5": (100_000, (0.50, 2.50))}
 
 # A model we have no rate for is priced as the most expensive one in use. Quoting
 # too high loses an argument we would otherwise have won; quoting too low is a
@@ -30,7 +36,11 @@ CACHE_READ_MULTIPLIER = 0.1
 USD_TO_MYR = 4.30
 
 
-def _rates(model: str) -> tuple[float, float]:
+def _rates(model: str, prompt_tokens: int) -> tuple[float, float]:
+    if model in _LONG_PROMPT:
+        threshold, long_rates = _LONG_PROMPT[model]
+        if prompt_tokens > threshold:
+            return long_rates
     return _USD_PER_MTOK.get(model, _FALLBACK)
 
 
@@ -50,7 +60,9 @@ def usage_tokens(usage) -> dict[str, int]:
 
 def cost_myr(model: str, tokens: dict[str, int]) -> float:
     """Ringgit for one API call. Four token counts, each at its own rate."""
-    input_rate, output_rate = _rates(model)
+    input_rate, output_rate = _rates(
+        model, tokens["input"] + tokens["cache_write"] + tokens["cache_read"]
+    )
     usd = (
         tokens["input"] * input_rate
         + tokens["output"] * output_rate

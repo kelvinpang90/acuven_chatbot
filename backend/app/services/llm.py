@@ -30,6 +30,18 @@ _client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
 # answer plus a tool call, and `_reply_text` below no longer trusts either way.
 MAX_REPLY_TOKENS = 1024
 
+# What a model is sent differently from the rest, by its id. Haiku 5.5 thinks
+# before it answers unless told not to, and the thinking comes out of max_tokens:
+# under the ceiling above, a turn that thought for long would stop with nothing
+# written and the customer would get the apology. Hence a ceiling with room for it.
+# Medium was measured on 2026-12-20 on the same questions in three languages: at
+# "low" 7 replies of 216 came back in a language the customer had not written in,
+# with thinking off 4 of 81, at "medium" 1 of 270. Only the models named here are
+# sent `effort`: Haiku 4.5 refuses the request over it.
+_MODEL_OPTIONS = {
+    "claude-haiku-5-5": {"max_tokens": 4096, "output_config": {"effort": "medium"}},
+}
+
 # The runner loops until Claude stops asking for tools, with no ceiling of its own.
 # A demo that quietly spends a minute and a stack of tokens in a tool loop is worse
 # than one that answers imperfectly, so give it a floor to hit.
@@ -349,13 +361,18 @@ def model_for(bot: BotConfig) -> str:
     return bot.model or settings.anthropic_model
 
 
+def _model_options(model: str) -> dict:
+    """The request fields that depend on the model, the same on both reply paths."""
+    return {"max_tokens": MAX_REPLY_TOKENS, **_MODEL_OPTIONS.get(model, {})}
+
+
 def _reply_without_tools(model: str, system: list[dict], messages: list[dict]):
     """The path a bot with no tools takes: one turn, the plain messages endpoint."""
     return _client.messages.create(
         model=model,
-        max_tokens=MAX_REPLY_TOKENS,
         system=system,
         messages=messages,
+        **_model_options(model),
     )
 
 
@@ -410,7 +427,7 @@ def _reply_with_tools(
     `until_done()` would run the same loop with nothing to watch. Iterating instead
     lets us announce the calls Claude asked for, then time the runner executing them.
     """
-    options: dict = {}
+    options = _model_options(model)
     if bot.sequential_tools:
         # At most one tool call per response, so each call is decided after the
         # previous one has answered. Without it, a model can ask for a booking and
@@ -419,7 +436,6 @@ def _reply_with_tools(
         options["tool_choice"] = {"type": "auto", "disable_parallel_tool_use": True}
     runner = _client.beta.messages.tool_runner(
         model=model,
-        max_tokens=MAX_REPLY_TOKENS,
         system=system,
         messages=messages,
         tools=tools,
@@ -431,6 +447,11 @@ def _reply_with_tools(
     for message in runner:
         last_message = message
         _record_usage(bot, model, message)
+        if message.stop_reason == "refusal":
+            # A tool call in a refused turn is not one the model stands by, and the
+            # customer is about to get the apology: running it would book something
+            # they are told did not happen.
+            break
         calls = [block for block in message.content if block.type == "tool_use"]
         if not calls:
             continue
@@ -628,14 +649,18 @@ def get_reply(
 def _reply_text(bot: BotConfig, response, language: str | None = None) -> str:
     """The words to send, or the apology, but never nothing.
 
-    Two ways a turn can finish without a usable answer, both of which used to be
-    passed straight on as if they were one:
+    Three ways a turn can finish without a usable answer, the first two of which
+    used to be passed straight on as if they were one:
 
     `stop_reason == "max_tokens"` means generation was cut off wherever it
     happened to be. If it stopped inside a tool call there is no text at all; if
     it stopped inside a sentence the text ends mid-word, and in a sales demo
     that means a price that arrives with a digit missing. Neither is worth
     sending, and both are worth a line in the log naming the bot.
+
+    `stop_reason == "refusal"` means the model's safety check declined the turn,
+    which Haiku 5.5 does and Haiku 4.5 did not. It can come after part of an
+    answer, and that part is not one to send either.
 
     A caller may treat the return value as sendable, which is what lets the
     router build the outgoing message before committing the turn to history.
@@ -647,8 +672,11 @@ def _reply_text(bot: BotConfig, response, language: str | None = None) -> str:
         logger.error(
             "bot=%s ran out of output tokens mid-reply (max_tokens=%s); sending the fallback instead",
             bot.id,
-            MAX_REPLY_TOKENS,
+            _model_options(model_for(bot))["max_tokens"],
         )
+        return FALLBACK_REPLY.pick(language)
+    if stop_reason == "refusal":
+        logger.error("bot=%s refused by the model; sending the fallback instead", bot.id)
         return FALLBACK_REPLY.pick(language)
     if not text:
         logger.error("bot=%s produced no text to send (stop_reason=%s)", bot.id, stop_reason)

@@ -11,6 +11,7 @@ from anthropic.types.beta import (
     BetaCitationPageLocation,
     BetaMessage,
     BetaTextBlock,
+    BetaThinkingBlock,
     BetaToolUseBlock,
     BetaUsage,
 )
@@ -136,7 +137,7 @@ def test_the_customer_never_leaks_into_the_cached_prefix():
     assert "60198704432" not in stable_first["text"]
 
 
-def test_only_retail_names_a_model_so_the_setting_decides_the_rest():
+def test_only_these_bots_name_a_model_so_the_setting_decides_the_rest():
     """Until 2026-09-14 every bot named its own model, which left ANTHROPIC_MODEL
     in .env doing nothing at all -- the one knob that looked like it chose the
     model chose nothing. Now it does, and a bot names a model of its own only
@@ -145,10 +146,19 @@ def test_only_retail_names_a_model_so_the_setting_decides_the_rest():
     Retail has one (2026-09-15, the owner's call): on Haiku scene 1 broke three
     ways in one run -- an empty turn, no CRM card after the order, and a guessed
     customer_id on the invoice -- and on Sonnet 5 it played through. A list here
-    rather than a blanket rule, so the next bot to opt out has to say so."""
+    rather than a blanket rule, so the next bot to opt out has to say so.
+
+    Food, hotel and realestate have another (2026-12-20, the owner's call): on
+    Haiku 5.5 they went back on things they had done. A guest was told the booking
+    just confirmed had not been made, and a viewing was filed twice in every run."""
     from app.bots.registry import list_bots
 
-    own_models = {"retail": "claude-sonnet-5"}
+    own_models = {
+        "retail": "claude-sonnet-5",
+        "food": "claude-haiku-4-5",
+        "hotel": "claude-haiku-4-5",
+        "realestate": "claude-haiku-4-5",
+    }
     for bot in list_bots():
         assert bot.model == own_models.get(bot.id), f"{bot.id} names {bot.model}"
         assert llm.model_for(bot) == (own_models.get(bot.id) or llm.settings.anthropic_model)
@@ -159,7 +169,54 @@ def test_the_model_a_fresh_deployment_gets_is_haiku():
     .env on the machine running the tests would be free to override."""
     from app.config import Settings
 
-    assert Settings.model_fields["anthropic_model"].default == "claude-haiku-4-5"
+    assert Settings.model_fields["anthropic_model"].default == "claude-haiku-5-5"
+
+
+def _options_sent(model: str, with_tools: bool) -> dict:
+    """What a turn on `model` sends besides the conversation, the prompt and the tools."""
+
+    @beta_tool
+    def check_stock(sku: str) -> str:
+        """Look up how many units of a SKU are on hand.
+
+        Args:
+            sku: The product code to look up.
+        """
+        return "12 units in stock"
+
+    bot = get_bot("hotel").model_copy(update={"model": model})
+    final = _assistant_message([BetaTextBlock(type="text", text="Hi")], "end_turn")
+    messages = llm._client.beta.messages if with_tools else llm._client.messages
+    with patch.object(llm, "get_tools", return_value=[check_stock] if with_tools else []):
+        with patch.object(messages, "parse" if with_tools else "create", return_value=final) as call:
+            llm.get_reply(bot, _customer(), history=[])
+    names = ("model", "max_tokens", "output_config", "thinking", "temperature", "top_p", "top_k")
+    return {name: call.call_args.kwargs[name] for name in names if _was_sent(call.call_args.kwargs.get(name))}
+
+
+def _was_sent(value) -> bool:
+    return value is not None and not isinstance(value, (anthropic.NotGiven, anthropic.Omit))
+
+
+@pytest.mark.parametrize("with_tools", [True, False])
+def test_haiku_5_5_thinks_at_medium_and_has_room_for_it(with_tools):
+    """It thinks by default, out of the same ceiling the reply is written under.
+    Both paths, since each builds its own request."""
+    sent = _options_sent("claude-haiku-5-5", with_tools)
+
+    assert sent == {
+        "model": "claude-haiku-5-5",
+        "max_tokens": 4096,
+        "output_config": {"effort": "medium"},
+    }
+
+
+@pytest.mark.parametrize("with_tools", [True, False])
+@pytest.mark.parametrize("model", ["claude-haiku-4-5", "claude-haiku-4-5-20251001", "claude-sonnet-5"])
+def test_the_other_models_are_sent_what_they_always_were(model, with_tools):
+    """Haiku 4.5 answers `effort` with a 400, and retail's Sonnet 5 was chosen on
+    how it behaves without it."""
+    assert _options_sent(model, with_tools) == {"model": model, "max_tokens": llm.MAX_REPLY_TOKENS}
 
 
 def test_a_bot_can_still_name_a_model_of_its_own():
@@ -496,6 +553,53 @@ def test_a_turn_that_produced_no_text_becomes_the_fallback():
     with patch.object(llm, "get_tools", return_value=[]):
         with patch.object(llm._client.messages, "create", return_value=silent):
             assert llm.get_reply(bot, _customer(), history=[]) == llm.FALLBACK_REPLY.pick(None)
+
+
+@pytest.mark.parametrize("content", [[], [BetaTextBlock(type="text", text="Sure, first you")]])
+def test_a_turn_the_model_refused_becomes_the_fallback(content):
+    """The safety check can stop an answer half written, and the half is not sent."""
+    refused = _assistant_message(content, "refusal")
+
+    with patch.object(llm, "get_tools", return_value=[]):
+        with patch.object(llm._client.messages, "create", return_value=refused):
+            assert llm.get_reply(get_bot("hotel"), _customer(), history=[]) == llm.FALLBACK_REPLY.pick(None)
+
+
+def test_a_tool_the_refused_turn_asked_for_is_not_run():
+    """The customer gets the apology and will ask again, so a booking made on the
+    way to it would be made twice."""
+    ran = []
+
+    @beta_tool
+    def book(room: str) -> str:
+        """Book a room.
+
+        Args:
+            room: The room to book.
+        """
+        ran.append(room)
+        return "booked"
+
+    call = BetaToolUseBlock(type="tool_use", id="tu_1", name="book", input={"room": "101"})
+    refused = _assistant_message([call], "refusal")
+
+    with patch.object(llm, "get_tools", return_value=[book]):
+        with patch.object(llm._client.beta.messages, "parse", return_value=refused) as parse:
+            reply = llm.get_reply(get_bot("hotel"), _customer(), history=[])
+
+    assert ran == []
+    assert parse.call_count == 1
+    assert reply == llm.FALLBACK_REPLY.pick(None)
+
+
+def test_thinking_ahead_of_the_answer_is_not_sent():
+    """Haiku 5.5 may open with a thinking block, so the answer is not always first."""
+    thinking = BetaThinkingBlock(type="thinking", thinking="they want a room", signature="s")
+    response = _assistant_message([thinking, BetaTextBlock(type="text", text="Which dates?")], "end_turn")
+
+    with patch.object(llm, "get_tools", return_value=[]):
+        with patch.object(llm._client.messages, "create", return_value=response):
+            assert llm.get_reply(get_bot("hotel"), _customer(), history=[]) == "Which dates?"
 
 
 def test_get_reply_never_returns_something_whatsapp_would_refuse():
