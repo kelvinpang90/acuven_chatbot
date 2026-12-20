@@ -3606,7 +3606,7 @@ tasks:
       没送成的：详情的 unsent 给出自己最近 24 小时没送成的，pending 照 sending，failed 照 failed，unknown 照 maybe，按 created_at 排进消息里，时刻写在说明前；按钮与 109 的相同。与页面自己记着的同一个键只显示一条：正在重新提交的照 sending，其余以详情为准。详情里没有、只有页面自己记着的照 109 留着。reuse 之后原来那一条还在，直到后端不再给，这是设计定的。
       对上结果：没有应答、409 reply_pending（改成照 sending）、409 reply_unknown 之后，立刻带 background 等于 1 重读一次，之后每次问变化之后再读，直到详情的 unsent 给出这个键，最多读满 1 分钟：对话本来就在我名下时，后端记下这些不动对话行，问变化不会报。后端说过有这个键的（reply_pending，或 unsent 里出现过），之后开始的重读成功而 unsent 里没有它了：提交之后不到 24 小时的就是已经发出，这一条拿掉；已满 24 小时的是后端不再给了，也拿掉。后端从没说过有它的不能这样推断，留着等人按 resend，得到 sent 才拿掉；读满 1 分钟还照 sending 的，改写 no_answer 与 resend。unsent 里有 pending 时，每次问变化之后都带 background 等于 1 重读，因为它变成 unknown 时问变化不会报。
       被先接了：409 not_holder，以及别的 409 而 summary 说明我不能回了的，而且 summary 说得出在谁名下的，照 chat-taken：框只读、里面是刚才的字（连同框里新写的，次序照 109），上面 taken，按钮 copy 把框里全部的字放进剪贴板，页面记着的这一条拿掉，换一段对话后不留；这个键以前提交过的，这一条留着、字不放进框里，这时框里有新写的字才照 chat-taken，没有就照 others。说不出在谁名下的照 failed，并重读这段对话。写着写着被别人接了（问变化的应答说我不能回了）：框里有字的照 chat-taken，没有字的照 others。
-      403 csrf_failed 多半是别的标签页重新登录了：重新读会话，用户名变了的，按打开页面时的规则整页重来，内存里的对话与字都清掉。用户名没变的还不能算同一个人，用户名只在一家公司里不重复：换上新的令牌，再带 background 等于 1 读打开的这段对话，读得到才算同一个人，这一条写 failed 与 resend，什么都不丢；404 的照换了人处理，整页重来；别的失败先写 failed 与 resend，下一次重发还从这里开始核对，核对过之前不拿新令牌提交。重新读会话并核对写成一个函数，放在 WorkbenchHome.tsx，用哪段对话来核对由调用的地方给，后面的任务都用它。
+      403 csrf_failed 多半是别的标签页重新登录了：重新读会话，用户名变了的，按打开页面时的规则整页重来，内存里的对话与字都清掉。用户名没变的还不能算同一个人，用户名只在一家公司里不重复：换上新的令牌，再带 background 等于 1 读打开的这段对话，读得到才算同一个人，这一条写 failed 与 resend，什么都不丢；404 的照换了人处理，整页重来；别的失败先写 failed 与 resend，下一次重发还从这里开始核对，核对过之前不拿新令牌提交。重新读会话并核对写成一个函数，放在 WorkbenchHome.tsx，用哪段对话来核对由调用的地方给，也可以没有（没有时整页重来）；怎么认人、换了人就整页重来，都在这个函数里判、在这个函数里做，调用的地方只看结果，以后改认人的办法只改这一处。后面的任务都用它。
       带浏览器验收，只跑已有的四步，确认没有弄坏；不加新步骤，不改验收脚本。
       页面测试加在 frontend/tests/workbenchInbox.spec.ts，时间用 page.clock 推进；109 里 not_holder、csrf_failed、reply_pending 照 failed 或 no_answer 的断言照本任务改，别的不放松。
       明确不碰：后端、nginx、依赖与锁文件、登录页与改密码页、文案、验收脚本、docs/、.platform/；不做认领、转、指定、交还、发模板。预计约 1000 行。
@@ -3743,9 +3743,9 @@ tasks:
       外观照 docs/design/workbench/ 的视觉稿，规则以 README.md「工作台分配」一节为准，没写的照「对话列表与详情」一节。照这几张画板的上线状态做：assign-desktop、assign-desktop-zh、assign-phone、assign-phone-zh、assign-auto-away-phone、assign-status-failed-phone；画板上的别的部分本任务不放。
       文案：新建 frontend/src/i18n/workbenchAssign.ts，与 COPY-ASSIGN.md 的表逐键、逐字一致，做法照 105 的 workbenchInbox.ts。
       接口加一个：PUT /api/workbench/presence，正文是 presence（online 或 away），带 Content-Type 为 application/json 与 X-CSRF-Token；字段与状态码以 backend/app/routers/workbench_desk.py 开头的说明为准，openings 不用。
-      什么时候显示：列表应答的 channels 里有一个 assignment_enabled 为真时才有这一行，都为假时页面与现在一样。自己现在在线还是离开，从问变化应答的 colleagues 里按用户名取；还没有这个应答、或里面没有自己时，不显示这一行。
-      点按钮：途中禁用，连点只发一次；200 以应答的 presence 为准；这次提交有结果之前（有了应答，或失败、等满 15 秒）问出去的变化（点之前的、途中的都是），里面自己的状态不算，也不能因此写成 auto_off。点了离开而没等到应答的，之后变化说离开也算这一页点的，到这一页再见到自己在线为止。其它失败、读不懂、等满 15 秒没有应答，显示 not_set，按钮能再按；再按一次或状态变成想要的那样时这句话消失。401 与 403 password_change_required 照 106。
-      403 csrf_failed：用 110 放在 WorkbenchHome.tsx 里的那个函数重新读会话并核对是不是同一个人，没有打开的对话时用列表里的第一段来核对（带 background 等于 1），列表也是空的就整页重来；是同一个人的换上新令牌、显示 not_set，不替人再按一次。后面各条的按钮都用这一个做法。
+      什么时候显示：列表应答的 channels 里有一个 assignment_enabled 为真时才有这一行，都为假时页面与现在一样；以最近一次成功的列表应答为准，正在读或没读成时不变。自己现在在线还是离开，从问变化应答的 colleagues 里按用户名取；还没有这个应答、或里面没有自己时，不显示这一行。
+      点按钮：途中禁用，连点只发一次；200 以应答的 presence 为准；这次提交有结果之前（有了应答，或失败、等满 15 秒）问出去的变化（点之前的、途中的都是），里面自己的状态不算，也不能因此写成 auto_off。点了离开而没等到应答的（502、504、读不懂的 200 也算，一样写 not_set），之后变化说离开也算这一页点的，到这一页再见到自己在线为止。其它失败、读不懂、等满 15 秒没有应答，显示 not_set，按钮能再按；再按一次或状态变成想要的那样时这句话消失。401 与 403 password_change_required 照 106。
+      403 csrf_failed：用 110 放在 WorkbenchHome.tsx 里的那个函数重新读会话并核对是不是同一个人，没有打开的对话时用列表里的第一段来核对（带 background 等于 1），列表也是空的就不给它对话，由它整页重来；是同一个人的换上新令牌、显示 not_set，不替人再按一次；核对没做成的也写 not_set，下一次按先核对，核对过之前不用新令牌提交。后面各条的按钮都用这一个做法。
       系统改成的离开：这一页见过自己在线（问变化给的，或上线成功）、后来变化说离开、又不是这一页点的，照 assign-auto-away-phone 显示 auto_off；再上线就恢复。只记在内存里，重新打开页面后不记得，有意接受。
       问变化的定时照 108 的写法（有了应答再用 setTimeout 等 3 秒），不改成 setInterval，也不另做心跳：登记时实测过，标签页在后台 11 分钟，这种写法最长间隔 4.1 秒，不会被后端当成页面关了。
       带浏览器验收。验收租户的渠道不开分配，验收账号也不许点上线（DESIGN_BROWSER_ACCEPTANCE.md 的 B-4），所以方案里写的看见「离开」做不到，改成核对不开分配时什么都没多出来：步骤 check_unassigned 写在新文件 scripts/acceptance/steps/assignment.mjs，等页面问成功至少两次变化（108 给 Page 加的方法；第二次成功时第一次的结果早已画出来）之后，整份文档里没有按钮（button 元素或 role 为 button 的）的字恰好是 Go online、Set as away、Queue、Take this chat、Transfer 或 Assign。只看不点。后面各条不改这个步骤。沿用验收脚本已有的约束。
@@ -4351,15 +4351,16 @@ tasks:
     title: 工作台前端：从 CRM 点去回复直接进来
     purpose: >-
       接着 CHAT-TASK-126，按已批准设计 docs/product/DESIGN_CRM_LINK.md 0.3 的L-7、L-8、第 6.2 节与第 15 节第 10 到 12 条，做 L-T7 的第二部分：页面接住 CRM 带来的一次性令牌，换成会话，打开那一段对话。对话看不到了时字留着是 CHAT-TASK-128，负责人换了就消失是 129。
-      外观照 docs/design/workbench/ 的视觉稿，规则以 README.md「从 CRM 进入」一节为准，没写的照前面几节；照这几张画板做：crm-opening-phone、crm-switch-desktop、crm-switch-desktop-zh、crm-switch-phone、crm-switching-phone、crm-link-desktop、crm-link-phone-zh、crm-link-signed-in-phone、crm-paused-phone、crm-chat-desktop、crm-chat-desktop-zh、crm-chat-phone、crm-menu-phone、crm-not-opened、crm-not-opened-phone、crm-signed-out-phone、crm-signed-out-phone-zh。卡片用 092 的 StatePage。
+      外观照 docs/design/workbench/ 的视觉稿，规则以 README.md「从 CRM 进入」一节为准，没写的照前面几节；照这几张画板做：crm-opening-phone、crm-switch-desktop、crm-switch-desktop-zh、crm-switch-phone、crm-switching-phone、crm-link-desktop、crm-link-phone-zh、crm-link-signed-in-phone、crm-paused-phone、crm-chat-desktop、crm-chat-desktop-zh、crm-chat-phone、crm-chat-phone-zh、crm-chat-long-phone、crm-menu-phone、crm-not-opened、crm-not-opened-phone、crm-signed-out-phone、crm-signed-out-phone-zh。卡片用 092 的 StatePage。
       文案：新建 frontend/src/i18n/workbenchCrm.ts，与 COPY-CRM.md 的表逐键、逐字一致，做法照 105 的 workbenchInbox.ts；kept_text 是 128 用的，也一次写齐。
       接口加一个：POST /api/workbench/session/crm，正文只有 token，带 Content-Type 为 application/json，不带 X-CSRF-Token；字段与状态码以 backend/app/routers/workbench.py 开头的说明为准。读会话与登录的应答从 126 起多一项 crm_user_ref（文字或 null），缺了当作读不懂。open_conversation 是编号或 null，缺了或类型不对的也当作读不懂。
       读令牌：地址的片段以 crm= 开头时，后面的全部是令牌。页面一打开，在发任何请求之前读出来，立刻用 history.replaceState 把片段抹掉、不多留一条历史，别的片段不动。令牌只放内存，不进 localStorage、sessionStorage、地址栏、控制台与任何别的请求；main.tsx 用了 StrictMode，开发时初始化与 effect 各跑两遍，也只提交一次。空的或超过 4096 个字符的，照常先读会话，不问换不换也不提交，直接照 401 处理。
       先读会话（GET /session），这期间显示 crm_open。401 not_authenticated 是没有登录，直接提交令牌。200 时拿令牌正文（第二段，base64url 的 JSON）里的 sub 与应答的 crm_user_ref 比，逐字相同就直接提交，不同、为空或解不开都先问：sw_go 才提交，sw_stay 丢掉令牌、照打开页面时的规则重新来。解出来的只用来比，不显示、不验签、不当作身份。404 是没有开工作台，丢掉令牌。别的失败照 state-offline，重试时令牌还在，从读会话重新来；还登录着别的账号的，原来答应过换的也再问一次。
-      提交的结果：200 照应答进页面，再打开 open_conversation 那一段，照 107 的打开（不带 background，算一次操作），它不在列表里也照样打开；手机返回时的焦点照 107。应答为 null、而令牌正文里有不为空的 conv 时，停在列表，写 not_opened；没有 conv 的停在列表，不写。401 与 422 照 link_h 那一张，429 照 pause_h 那一张，按钮按提交之前有没有登录着的会话选 link_inbox 或 link_in：前者照打开页面时的规则重新来，后者到登录页，不带提示。404 是没有开工作台。别的失败、读不懂、等满 15 秒没有应答，照 state-offline，重试从读会话重新来，不自动再提交，因为服务端可能已经换好了、令牌已经用掉：提交过一次而没等到结果的令牌，重试读出来登录着的就是同一个人时，不再提交，直接进页面，打开令牌正文里 conv 指的那一段（1 到 19 位、不以 0 开头的数字文字或正整数才算，超过浏览器能精确表示的整数的不算，不算的当作没有，停在列表、不写话）；看不看得到由后端判，404 照 107 的看不到了。读出来没有登录或是别的账号的，照上一段。连点只提交一次。
+      提交的结果：200 照应答进页面，再打开 open_conversation 那一段，照 107 的打开（不带 background，算一次操作），它不在列表里也照样打开；手机返回时的焦点照 107。应答为 null、而令牌正文里有能用的 conv 时，停在列表，写 not_opened；没有的停在列表，不写。能用的 conv 是 1 到 19 位、不以 0 开头的数字文字，或正整数，转成数之后浏览器还能精确表示；别的一律当作没有。对话编号在页面里都是数。401 与 422 照 link_h 那一张，429 照 pause_h 那一张，按钮按提交之前有没有登录着的会话选 link_inbox 或 link_in：前者照打开页面时的规则重新来，后者到登录页，不带提示。404 是没有开工作台。别的失败、读不懂、等满 15 秒没有应答，照 state-offline，重试从读会话重新来，不自动再提交，因为服务端可能已经换好了、令牌已经用掉：提交过一次而没等到结果的令牌，重试读出来登录着的就是同一个人时，不再提交，直接进页面，打开令牌正文里 conv 指的那一段，没有能用的 conv 就停在列表、不写话；看不看得到由后端判，404 照 107 的看不到了。读出来没有登录或是别的账号的，照上一段。连点只提交一次。
       页面开着时片段变成带令牌的（在同一个标签页里粘贴链接）：照刚打开页面一样重来，原来这一页没写完的字不留，有意接受；正在提交时来的，等那一次有了结果再从头处理最后来的那一个。在地址栏外不监听别的。
-      从 CRM 来的账号（crm_user_ref 不为空）：桌面页头与手机账号菜单都没有改密码。凡是现在带着 expired 回登录页的，这种账号改成 crm_out，颜色与位置照 expired；人自己按退出的照旧不带提示。记在这台浏览器里的公司代号不因为从 CRM 进来而变。登录页的组件不用改：在 Workbench.tsx 里把 crm_out 并进给它的文字，在 WorkbenchFrame.tsx 放宽提示的种类与类型。
-      同一个人再点一次会换新会话，他别的标签页里下一次改数据会得到 403 csrf_failed，这是平常的事。所以改 110 放在 WorkbenchHome.tsx 的核对函数：重新读会话之后，新旧两个 crm_user_ref 都不为空而且相同，就是同一个人，换上新令牌，不再用读对话来核对，也就不会因为那段对话刚好看不到了而整页重来、丢掉写的字；只有一个为空，或都不为空而不同，是换了人，整页重来；都为空的照 110 原样。调用它的地方都跟着这一条。
+      从 CRM 来的账号（crm_user_ref 不为空），手机上打开对话时页头最下面写 as_me，填登录着的用户名，照 README.md：读取中、读不出与看不到了时也在，还不知道号码时标题写 inbox，桌面与别的账号都没有；会话换了就跟着换。
+      从 CRM 来的账号：桌面页头与手机账号菜单都没有改密码。凡是现在带着 expired 回登录页的，这种账号改成 crm_out，颜色与位置照 expired；人自己按退出的照旧不带提示。记在这台浏览器里的公司代号不因为从 CRM 进来而变。登录页的组件不用改：在 Workbench.tsx 里把 crm_out 并进给它的文字，在 WorkbenchFrame.tsx 放宽提示的种类与类型。
+      同一个人再点一次会换新会话，他别的标签页里下一次改数据会得到 403 csrf_failed，这是平常的事。所以改 110 放在 WorkbenchHome.tsx 的核对函数：重新读会话之后，新旧两个 crm_user_ref 都不为空而且相同，就是同一个人，换上新令牌，不再用读对话来核对，也就不会因为那段对话刚好看不到了而整页重来、丢掉写的字；只有一个为空，或都不为空而不同，是换了人，整页重来；都为空的照 110 原样。没有对话可核对时也先看这两个编号。判断都在这个函数里（110、113 就是这样写的），调用它的地方不用改。
       带浏览器验收，只跑已有的步骤，确认没有弄坏；不加新步骤，不改验收脚本。验收账号不是从 CRM 来的，从 CRM 进入这一段由页面测试把关，真机走一遍归那份设计的第 12 节。
       页面测试写在新文件 frontend/tests/workbenchCrm.spec.ts，时间用 page.clock 推进，令牌是测试里现造的、没有真签名。fixtures.ts 的假后端加上：这个接口不要防跨站头，Content-Type 不是 application/json 就回 415。data.ts 的会话加上 crm_user_ref，为 null；现有各测试的行为与严格程度不变。
       明确不碰：后端、nginx、依赖与锁文件、登录页的三个框与改密码页、COPY 开头的文案表与画板、验收脚本、docs/、.platform/。预计约 800 行。
@@ -4371,7 +4372,7 @@ tasks:
       - 文案：workbenchCrm.ts 与 COPY-CRM.md 的表逐键、逐字一致，中英两种；有页面测试
       - 令牌：发出第一个请求之前地址栏里已经没有它，后退也回不到带它的地址；localStorage、sessionStorage、控制台与别的请求里都没有；提交的正文恰好是 token，只提交一次；空的与超长的不提交；有页面测试
       - 没有登录、登录着同一个人时不问；登录着别的账号、没绑定的账号、令牌解不开时先问，换与不换各对，不换时没有提交；连点只提交一次；有页面测试
-      - 进来：打开的是应答给的那一段，桌面与手机，也含不在列表第一页的；手机能返回列表；应答为空时有 conv 的写 not_opened、没有的不写，打开一段对话后消失；有页面测试
+      - 进来：打开的是应答给的那一段，桌面与手机，也含不在列表第一页的；手机能返回列表，页头写着登录的是谁（中英两种，读取中与读不出时也在，很长的截短而 title 里完整，交还的按钮照样放得下），桌面与没有绑定 CRM 的账号没有这一行；应答为空时有能用的 conv 写 not_opened、没有或写得不对的不写，打开一段对话后消失；有页面测试
       - 进不来：401、422、429 各显示对的卡片，按钮在原来有与没有登录时各对、走得对，空的与超长的令牌也一样；404、503、断网、读不懂、没有应答各对，重试从读会话重新来、不自动再提交；服务端其实换好了而应答丢了的，重试后进得去、打开那一段、没有第二次提交；有页面测试
       - 从 CRM 来的账号宽窄两种页面都没有改密码，别的账号都还有；会话失效时写 crm_out，别的账号照旧写 expired；防跨站头不符时，从 CRM 来的同一个人不整页重来、写的字还在、能再按，换了人的整页重来；有页面测试
       - 页面开着时片段变了照规则重来，提交途中来的等有了结果再处理；有页面测试
@@ -4383,10 +4384,10 @@ tasks:
       - frontend/src/pages/Workbench.css
       - frontend/src/components/WorkbenchHome.tsx
       - frontend/src/components/WorkbenchList.tsx
+      - frontend/src/components/WorkbenchChat.tsx
       - frontend/src/components/WorkbenchFrame.tsx
       - frontend/src/components/WorkbenchCrm.tsx
       - frontend/tests/workbenchCrm.spec.ts
-      - frontend/tests/workbench.spec.ts
       - frontend/tests/fixtures.ts
       - frontend/tests/data.ts
     allowed_commands:
@@ -4409,10 +4410,10 @@ tasks:
       接着 CHAT-TASK-127，按已批准设计 docs/product/DESIGN_CRM_LINK.md 0.3 的第 6.3 节，做 L-T7 的第三部分：正开着的对话看不到了时，正在写的字不丢。现在只有接口回 404 才知道看不到了；负责人一换就知道是 CHAT-TASK-129，到时也走这里的做法。
       外观照 docs/design/workbench/ 的视觉稿，规则以 README.md「从 CRM 进入」一节为准，没写的照前面几节；文案用 127 写好的 workbenchCrm.ts 与已有的 workbenchInbox.ts，不另写。照这两张画板做：crm-taken、crm-taken-phone-zh；框里没有字的照 chat-gone。不加接口。
       什么时候：读这一段、重读、读模板，以及回复、发模板、交还、接手、转、指定这些操作得到 404 而 detail 是 not_found 的，一律算看不到了，写成一个函数，后面也用它。不分号码有没有关联 CRM。detail 是 target_not_found 或 group_not_found 的是选的同事或组没了，对话还在，照 116 与 117，不归这里。还有一处例外：防跨站头不符之后核对是不是同一个人而读的那一次，它的 404 照 110 与 127 的核对规则，不归这里。
-      样子：回复框里有字（去掉首尾空白后不为空）的照 crm-taken：消息区换成 gone_h、gone_sub，框只读、上面写 kept_text，按钮 copy 照 110 复制全部；没有字的照 chat-gone。列表里也拿掉，照 107。焦点原来在框里的还在框里，不在的照 107。这样一直到打开另一段或回到列表为止，那段没写完的字随后丢掉。框已经因为别的原因只读而里面有字的（110 的 chat-taken、115 的 moved_off），也换成 crm-taken，字照旧。
-      显示着看不到了的那一段不算正开着：108 的重读与补读停掉；后端又给出它时列表照 108 插回去，但不自己打开，要人再点，点了照平常打开：还显示着看不到了时点的就是这一段，没写完的字留在框里、能回就能接着写。要核对是不是同一个人时（只有 127 说的两边都没有 CRM 编号的才要读对话），当作没有打开的对话，照 113 用列表里的第一段；列表也空的整页重来，字也就没了，有意接受，只有密码登录的账号会遇到。
+      样子：回复框里有字（去掉首尾空白后不为空）的照 crm-taken：消息区换成 gone_h、gone_sub，框只读、上面写 kept_text，按钮 copy 照 110 复制全部；没有字的照 chat-gone。手机上的页头照画板，127 加的 as_me 那一行还在。列表里也拿掉，照 107。焦点原来在框里的还在框里，不在的照 107。这样一直到打开另一段或回到列表为止，那段没写完的字随后丢掉。框已经因为别的原因只读而里面有字的（110 的 chat-taken、115 的 moved_off），也换成 crm-taken，字照旧。
+      显示着看不到了的那一段不算正开着：108 的重读与补读停掉；后端又给出它时列表照 108 插回去，但不自己打开，要人再点，点了照平常打开：还显示着看不到了时点的就是这一段，没提交过的字留在框里、能回就能接着写；提交过的照下面的「回复正在途中」。要核对是不是同一个人时（只有 127 说的两边都没有 CRM 编号的才要读对话），当作没有打开的对话，照 113 用列表里的第一段；列表也空的整页重来，字也就没了，有意接受，只有密码登录的账号会遇到。
       弹窗：正在这一段上开着的选模板、转、指定的弹窗与窄屏的更多操作都关掉，提交到一半、平时关不掉的也关。已经交给后端的不撤回；之后到的应答只有 401 与 403 password_change_required 照 106 处理，别的不起作用，也不写话。接手、交还正在途中的一样。
-      回复正在途中：照 109 一段对话同时只有一条在途。它的应答说已经发出（200 而 status 为 sent）的什么都不加；401 与 403 password_change_required 照 106；403 csrf_failed 先照 127 核对，换了人的整页重来，是同一个人的换上新令牌、再照下面的；其余一律，含 404、failed、unknown、reply_pending、reply_unknown 与没有应答，把那一条的字接进框里，在前、另起一行接原来框里的，照上面显示，哪怕框里原来没有字：只能复制，不会发两遍。在途的是模板的不放。以前没送成、留在消息里的那几条也不放。看不到了时，页面记着的这一段的各条连同幂等键都丢掉，再打开时只照详情给的显示；应答回来之前已经打开另一段或回到列表的，不起作用，字不留。
+      回复正在途中：照 109 一段对话同时只有一条在途。它的应答说已经发出（200 而 status 为 sent）的什么都不加；401 与 403 password_change_required 照 106；403 csrf_failed 先照 127 核对，换了人的整页重来，是同一个人的换上新令牌、再照下面的，核对没做成的也照下面的，下一次操作先核对、核对过之前不用新令牌提交；其余一律，含 404、failed、unknown、reply_pending、reply_unknown 与没有应答，把那一条的字接进框里，在前、另起一行接原来框里的，照上面显示，哪怕框里原来没有字；这时只能复制。已经照 chat-gone 显示着的，框出现时不抢焦点。接进来的字，键第一次提交就得到 404 或 csrf_failed 的，后端没有收下，算没提交过；别的可能已经发出，重新点开这一段时从框里拿掉、只留没提交过的，照详情的 unsent 显示，免得同一段话发两遍（详情里也没有的就没了，有意接受，拿掉之前都能复制）。在途的是模板的不放。以前没送成、留在消息里的那几条也不放。看不到了时，页面记着的这一段的各条连同幂等键都丢掉，再打开时只照详情给的显示；应答回来之前已经打开另一段、回到列表或重新点开了这一段的，不起作用、不放进框里，免得同一段话发两遍；重新点开的照详情的 unsent 显示。只有一种例外：重新点开之后才到的，是键第一次提交的 404 或 csrf_failed，后端没有收下，字照样接进框里，别的不变。
       带浏览器验收，只跑已有的步骤，确认没有弄坏；不加新步骤，不改验收脚本。验收账号不是从 CRM 来的，从 CRM 进入这一段由页面测试把关，真机走一遍归那份设计的第 12 节。
       页面测试加在 frontend/tests/workbenchCrm.spec.ts，时间用 page.clock 推进。现有测试里断言 404 之后的样子、而框里有字的，照本任务改；别的不放松。
       明确不碰：后端、nginx、依赖与锁文件、登录页的三个框与改密码页、COPY 开头的文案表与画板、验收脚本、docs/、.platform/。预计约 450 行。
@@ -4421,9 +4422,9 @@ tasks:
       - CHAT-TASK-127
     acceptance_criteria:
       - 读这一段、重读、读模板、发回复、发模板、交还、接手、转与指定得到 404 not_found 时样子都相同；target_not_found 与 group_not_found 时对话、弹窗与写的字都还在，116 与 117 的断言不改；有页面测试
-      - 框里有字：字还在、只读、能复制全部，桌面与手机、中英两种；没有字的照 chat-gone；原来就因为别人接了而只读的字也还在；有页面测试
+      - 框里有字：字还在、只读、能复制全部，桌面与手机、中英两种，手机上从 CRM 来的账号还写着登录的是谁；没有字的照 chat-gone；原来就因为别人接了而只读的字也还在；有页面测试
       - 打开另一段之后恢复平常；看不到了之后不再重读这一段；后端又给出它时列表里有、不自己打开、点了能打开；有页面测试
-      - 回复在途时看不到了：sent、failed、unknown、reply_pending、reply_unknown、404、没有应答各对，途中新写的字都在，次序对；有页面测试
+      - 回复在途时看不到了：sent、failed、unknown、reply_pending、reply_unknown、404、没有应答各对，途中新写的字都在，次序对；之后重新点开同一段，键第一次提交就得到 404 或 csrf_failed 的字还在框里能发，以前提交过而这次 404 的、没有应答的都不在框里、只照详情的 unsent 显示；有页面测试
       - 弹窗开着与正在提交时都关掉，迟到的应答不改变页面，401 照旧回登录页；有页面测试
       - 375 像素宽时中英两种都不横向滚动，含 64 个字符的用户名，按钮的字不折行（写着用户名的那个除外），有页面测试；改动只落在 allowed_change_paths；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；构建与全部页面测试由 PR 的必需 CI 检查 frontend 执行并通过，现有的一条不少
     allowed_change_paths:
