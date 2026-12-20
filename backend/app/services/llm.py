@@ -447,6 +447,11 @@ def _reply_with_tools(
     for message in runner:
         last_message = message
         _record_usage(bot, model, message)
+        if message.stop_reason == "refusal":
+            # A tool call in a refused turn is not one the model stands by, and the
+            # customer is about to get the apology: running it would book something
+            # they are told did not happen.
+            break
         calls = [block for block in message.content if block.type == "tool_use"]
         if not calls:
             continue
@@ -654,8 +659,8 @@ def _reply_text(bot: BotConfig, response, language: str | None = None) -> str:
     sending, and both are worth a line in the log naming the bot.
 
     `stop_reason == "refusal"` means the model's safety check declined the turn,
-    which Haiku 5.5 and later models do. It can come after part of an answer, and
-    that part is not one to send either.
+    which Haiku 5.5 does and Haiku 4.5 did not. It can come after part of an
+    answer, and that part is not one to send either.
 
     A caller may treat the return value as sendable, which is what lets the
     router build the outgoing message before committing the turn to history.

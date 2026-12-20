@@ -565,6 +565,33 @@ def test_a_turn_the_model_refused_becomes_the_fallback(content):
             assert llm.get_reply(get_bot("hotel"), _customer(), history=[]) == llm.FALLBACK_REPLY.pick(None)
 
 
+def test_a_tool_the_refused_turn_asked_for_is_not_run():
+    """The customer gets the apology and will ask again, so a booking made on the
+    way to it would be made twice."""
+    ran = []
+
+    @beta_tool
+    def book(room: str) -> str:
+        """Book a room.
+
+        Args:
+            room: The room to book.
+        """
+        ran.append(room)
+        return "booked"
+
+    call = BetaToolUseBlock(type="tool_use", id="tu_1", name="book", input={"room": "101"})
+    refused = _assistant_message([call], "refusal")
+
+    with patch.object(llm, "get_tools", return_value=[book]):
+        with patch.object(llm._client.beta.messages, "parse", return_value=refused) as parse:
+            reply = llm.get_reply(get_bot("hotel"), _customer(), history=[])
+
+    assert ran == []
+    assert parse.call_count == 1
+    assert reply == llm.FALLBACK_REPLY.pick(None)
+
+
 def test_thinking_ahead_of_the_answer_is_not_sent():
     """Haiku 5.5 may open with a thinking block, so the answer is not always first."""
     thinking = BetaThinkingBlock(type="thinking", thinking="they want a room", signature="s")

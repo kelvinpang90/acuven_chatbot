@@ -235,6 +235,10 @@ def test_haiku_5_5_costs_more_once_the_prompt_passes_100k_tokens():
     assert at_the_line == pytest.approx((1_000 * 0.10 + 99_000 * 0.01 + 100 * 0.50) / 1e6 * cost.USD_TO_MYR)
     assert past_it == pytest.approx((1_001 * 0.50 + 99_000 * 0.05 + 100 * 2.50) / 1e6 * cost.USD_TO_MYR)
 
+    # A customer's PDF is written to the cache on the turn it arrives.
+    written = cost.cost_myr("claude-haiku-5-5", _tokens(cache_write=100_001))
+    assert written == pytest.approx(100_001 * 0.50 * cost.CACHE_WRITE_MULTIPLIER / 1e6 * cost.USD_TO_MYR)
+
 
 def test_an_unpriced_model_is_quoted_at_the_dearest_rate_we_know():
     """Quoting low would be a promise we cannot keep once the bill arrives."""
