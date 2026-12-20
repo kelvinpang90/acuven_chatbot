@@ -43,10 +43,13 @@ const TONE: Record<Notice, string> = {
   changed: 'wb-notice wb-notice-ok',
 }
 
-/** A notice, kept as its key so that it follows the language. */
-export function NoticeBox({ t, notice }: { t: WorkbenchText; notice: Notice }) {
+/**
+ * A notice, kept as its key so that it follows the language. `strip` is the
+ * signed-in page's: one band across the page under its header (inbox-lost).
+ */
+export function NoticeBox({ t, notice, strip = false }: { t: WorkbenchText; notice: Notice; strip?: boolean }) {
   return (
-    <div className={TONE[notice]} role="alert">
+    <div className={strip ? `${TONE[notice]} wb-notice-strip` : TONE[notice]} role="alert">
       {t[notice]}
     </div>
   )
