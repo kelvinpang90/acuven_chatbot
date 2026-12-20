@@ -18,8 +18,10 @@ const NOTHING = 'Nothing here right now'
 const LIST_WAIT_MS = 30_000
 
 export async function openConversations(page) {
-  // A second look, as at the sign-in: one lost answer must not be the end of it.
-  const shown = (await openList(page)) ?? (await openList(page))
+  // The sign-in leaves the page open, and the Worker takes its screenshot of that step now: opening the
+  // page again at once leaves the screenshot without an answer, and the run without a verdict.
+  // Only a list that does not show is worth a second look: one lost answer must not be the end of it.
+  const shown = (await listed(page)) ?? (await openList(page))
   if (shown !== 'tagged') throw fail('assertion_failed')
   page.checkNothingThrew()
 }
