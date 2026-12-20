@@ -3402,7 +3402,7 @@ tasks:
       带浏览器验收，步骤加在新文件 scripts/acceptance/steps/conversations.mjs，登记进 workbench.mjs：open_conversations，列表里看得见 ZZ.ACCEPT0001 与 ZZ.ACCEPT0002 两段，两行都有 With AI；check_filters，点 Mine 后两段都不见了、看得见 Nothing here right now，再点 All 两段都回来。沿用验收脚本已有的约束：只读、不截图、不写死主机、不打印页面内容，每步末尾查页面有没有抛错；不依赖窗口宽度与类名；对话可能多于两段，不断言总数。测试加在 workbench.test.mjs 的假页面上，各有一条会过的和会失败的。
       页面测试加在 105 建的 frontend/tests/workbenchInbox.spec.ts；假数据加在 data.ts，用 workbenchApi.ts 的类型。原有 workbench.spec.ts 里进到登录后页面的测试，要给那个读取接口配上答案，断言请求清单的改成不计它，看 home_h、home_sub 的改看列表，看 home-desktop、home-phone、state-password-changed、state-sign-out-failed 这四张画板图形的都改看 inbox-none（旧首页的电路线不再画；inbox-none 里有号码筛选的箭头，那几条测试的假数据给两个号码）；条数不减，别的断言不放松。
       明确不碰：后端、nginx、依赖与锁文件、index.html、index.css、登录页与改密码页的内容、i18n/workbench.ts、docs/、.platform/。预计约 1300 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-105
       - CHAT-TASK-078
