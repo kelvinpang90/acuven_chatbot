@@ -21,6 +21,7 @@ from app.routers.whatsapp_webhook import dispatch_message
 from app.services import llm, user_store as user_store_module
 from app.services.user_store import UserProfile, user_store
 from app.session_store import Message, ToolCall
+from app.tools import human
 
 PHONE = "60123450130"
 SEARCHED = ToolCall(id="tu_1", name="search", input={"query": "login"}, output="No known issue.")
@@ -125,6 +126,16 @@ def test_a_long_result_is_kept_short_and_says_it_was_cut():
 
     (call,) = used
     assert call.output == "x" * llm.MAX_REMEMBERED_OUTPUT_CHARS + llm.OUTPUT_CUT
+    assert "again" not in llm.OUTPUT_CUT  # a tool that opens a ticket would open another
+
+
+def test_the_order_to_stop_is_not_kept_once_a_person_was_asked_for():
+    """A customer waiting in the queue is still answered, and the bot must not read that it may not."""
+    call = BetaToolUseBlock(type="tool_use", id="tu_1", name="request_human_help", input={"reason": "refund"})
+    kept = llm._remembered(call, {"tu_1": {"content": human.HANDED_OVER}})
+
+    assert kept.output == human.HANDED_OVER_EARLIER
+    assert not kept.is_error
 
 
 # -- what the next turn is shown ----------------------------------------------
@@ -160,6 +171,42 @@ def test_with_the_tools_switched_off_the_calls_are_not_shown():
     assert create.call_args.kwargs["messages"] == [{"role": m.role, "content": m.content} for m in HISTORY]
 
 
+def test_a_failed_call_is_shown_as_failed():
+    failed = ToolCall(id="tu_1", name="search", input={"query": "broken"}, output="unreadable", is_error=True)
+    _, _, sent = _ask(_says("Hi"), history=[Message("assistant", "Sorry.", [failed]), Message("user", "and now?")])
+
+    (result,) = sent.call_args.kwargs["messages"][1]["content"]
+    assert result["is_error"] is True
+
+
+def test_the_oldest_calls_are_left_out_when_there_are_too_many_and_the_words_stay():
+    history = []
+    for n in range(20):
+        call = ToolCall(id=f"tu_{n}", name="search", input={"query": "q"}, output="x" * 2000)
+        history += [Message("user", f"question {n}"), Message("assistant", f"answer {n}", [call])]
+    _, _, sent = _ask(_says("Hi"), history=[*history, Message("user", "thanks")])
+
+    messages = sent.call_args.kwargs["messages"]
+    shown = [m["content"][0]["id"] for m in messages if m["role"] == "assistant" and isinstance(m["content"], list)]
+    assert shown == [f"tu_{n}" for n in range(11, 20)]
+    assert [m["content"] for m in messages if isinstance(m["content"], str)] == [
+        *(m.content for m in history), "thanks",
+    ]
+
+
+def test_the_files_go_where_they_came_in_with_calls_in_between():
+    document = llm.Document(data=b"%PDF-", filename="prices.pdf", marker="[document] prices.pdf")
+    history = [Message("user", document.marker), *HISTORY[1:]]
+    tools, parse = _model(_says("Done."))
+    with tools, parse as sent:
+        llm.get_reply(get_bot("saas"), None, history, image=llm.Image(b"png", media_type="image/png"), document=document)
+
+    messages = sent.call_args.kwargs["messages"]
+    assert [[b["type"] for b in m["content"]] if isinstance(m["content"], list) else "words" for m in messages] == [
+        ["document", "text"], ["tool_use"], ["tool_result"], "words", ["image", "text"],
+    ]
+
+
 # -- what is on file ----------------------------------------------------------
 
 
@@ -172,6 +219,14 @@ def test_the_calls_survive_being_saved():
 
     assert read.history == profile.history
     assert read.history[1].tools == [SEARCHED]
+
+
+def test_a_call_that_failed_is_still_failed_after_being_saved():
+    failed = ToolCall(id="tu_1", name="search", input={}, output="unreadable", is_error=True)
+    profile = UserProfile(key_id=PHONE, phone=PHONE)
+    profile.add_message("assistant", "Sorry.", [failed])
+
+    assert user_store_module._deserialise(user_store_module._serialise(profile)).history[0].tools == [failed]
 
 
 @pytest.mark.parametrize("tools", [

@@ -16,7 +16,7 @@ from app.services import audit
 from app.services.language import Localized
 from app.services.user_store import UserProfile
 from app.session_store import Message, ToolCall
-from app.tools import local
+from app.tools import human, local
 from app.tools.registry import get_tools
 
 logger = logging.getLogger(__name__)
@@ -54,9 +54,14 @@ MAX_CONSOLE_OUTPUT_CHARS = 2000
 # How much of a tool's result is kept with the reply it led to. Every later turn
 # is sent it again for as long as the message is in the window, so a catalogue
 # kept whole would be paid for twenty times over. Cut, it says so: half a list
-# must not read as all of it.
+# must not read as all of it. It does not say to call the tool again -- for one
+# that opens a ticket, that is a second ticket.
 MAX_REMEMBERED_OUTPUT_CHARS = 2000
-OUTPUT_CUT = "\n[cut short here; call the tool again to see the rest]"
+OUTPUT_CUT = "\n[shortened when filed; the result was complete at the time]"
+
+# How much of the calls one request carries, all the replies in it together. The
+# newest are kept: those are what the customer is still talking about.
+MAX_REPLAYED_CHARS = 20_000
 
 # What the Messages API will accept inside an image block. Anything else is a 400
 # that arrives after the customer has already waited for the download, so the
@@ -430,6 +435,8 @@ def _remembered(call, results: dict[str, dict]) -> ToolCall:
     """A finished call as the history keeps it."""
     result = results.get(call.id)
     output = "" if result is None else str(result.get("content", ""))
+    if output == human.HANDED_OVER:
+        output = human.HANDED_OVER_EARLIER
     if len(output) > MAX_REMEMBERED_OUTPUT_CHARS:
         output = output[:MAX_REMEMBERED_OUTPUT_CHARS] + OUTPUT_CUT
     return ToolCall(
@@ -549,6 +556,16 @@ def _record_usage(bot: BotConfig, model: str, response) -> None:
     )
 
 
+def _within_budget(history: list[Message]) -> list[Message]:
+    """The history, the calls of its oldest replies left out once the newer ones fill `MAX_REPLAYED_CHARS`."""
+    left = MAX_REPLAYED_CHARS
+    kept = []
+    for message in reversed(history):
+        left -= sum(len(call.output) + len(json.dumps(call.input, ensure_ascii=False)) for call in message.tools)
+        kept.append(message if left >= 0 else Message(message.role, message.content))
+    return kept[::-1]
+
+
 def _with_its_tools(message: Message) -> list[dict]:
     """One message of the history, the calls it rests on ahead of its words.
 
@@ -597,7 +614,7 @@ def _as_messages(
     blocks in one that does not, so then the history is its words alone.
     """
     if with_tools:
-        messages = [each for m in history for each in _with_its_tools(m)]
+        messages = [each for m in _within_budget(history) for each in _with_its_tools(m)]
     else:
         messages = [{"role": m.role, "content": m.content} for m in history]
 

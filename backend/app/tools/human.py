@@ -35,6 +35,13 @@ HANDED_OVER = (
     "do not promise what the colleague will decide, and do not ask them anything "
     "else. Everything they say from now on goes to that person, not to you."
 )
+# What the history keeps of that (CHAT-130). Left as it was said, it would tell
+# the bot to stop on every later turn, the ones it does answer included: a
+# customer waiting in the queue is told to keep asking it things.
+HANDED_OVER_EARLIER = (
+    "A colleague was asked to take this request, and the customer was told so. "
+    "If the customer writes again and you are the one answering, help them as usual."
+)
 NO_ONE_TO_HAND_TO = (
     "There is nobody to hand this conversation to on this channel, so it stays "
     "with you. Do not tell the customer you are transferring them. Say what you "

@@ -21,7 +21,7 @@ The web chat does not go through Meta and does not accept voice messages.
 
 | Data | Where | Retention |
 |---|---|---|
-| Current conversation memory: phone number, name, language, last 20 exchanges | Our server (Redis) | **Deleted automatically 7 days** after the last message |
+| Current conversation memory: phone number, name, language, last 20 exchanges, and the tool calls behind those replies (the input, and the first 2,000 characters of each result; may include names, phone numbers, addresses and orders) | Our server (Redis) | **Deleted automatically 7 days** after the last message |
 | Full conversation log, input and output of every tool call, usage cost | Our server (MySQL) | **Not deleted automatically at present** |
 | Customer accounts, orders, e-invoices | ERP | Kept as part of the ERP's business records |
 | Contacts, deals, follow-up notes | CRM | Kept as part of the CRM's business records |
