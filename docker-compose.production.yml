@@ -1,0 +1,39 @@
+# The production instance (CHAT-025, docs/product/DESIGN.md section 4): Acuven's
+# own customer service, beside the Demo of docker-compose.prod.yml on the same
+# host. The same backend image and commit, with its own deploy directory,
+# backend/.env (deploy/production.env.example), database and Redis number.
+#
+# Despite its name, docker-compose.prod.yml is the Demo's. The two never share a
+# directory, a project name, a service name or a container name.
+name: acuven_chatbot
+
+services:
+  # Not `backend`: compose gives a container its service name as an alias on every
+  # network it joins, and data_net is shared with the other projects' backends.
+  production_backend:
+    image: ${BACKEND_IMAGE}
+    container_name: acuven_chatbot_backend
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env
+    environment:
+      # aichat's number (Q-14). Until aichat is stopped in phase 1a both use it:
+      # its keys all begin `aichat:` and this app's `chat:`.
+      - REDIS_URL=redis://infra_redis:6379/17
+      - TZ=Asia/Kuala_Lumpur
+    # Meta sends a coexistence number's sync once; see docker-compose.prod.yml.
+    volumes:
+      - coexistence_data:/data/coexistence
+    # No proxy_net and no port: nothing outside reaches this instance until phase
+    # 1a moves its domain here. No frontend either: the one built today is the
+    # Demo's (section 4).
+    networks:
+      - default
+      - data_net
+
+networks:
+  data_net:
+    external: true
+
+volumes:
+  coexistence_data:
