@@ -290,6 +290,11 @@ describe('the acceptance script', { concurrency: 4 }, () => {
     assert.equal(opened, 3)
   })
 
+  it('open_conversations fails when the list never shows', async () => {
+    const { lines } = await run({ steps: ['login', 'open_conversations'] })
+    assert.deepEqual(lines, ['ACCEPTANCE_STEP: login ok', ...failed('open_conversations', 'assertion_failed')])
+  })
+
   it('open_conversations fails when one of the two chats is not with AI', async () => {
     const all = `<ul>${row('ZZ.ACCEPT0001', 'With AI')}${row('ZZ.ACCEPT0002', 'With you')}</ul>`
     const { lines } = await run({ page: inbox({ all }), steps: LIST_STEPS })
