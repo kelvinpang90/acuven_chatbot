@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN" data-wb-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>手机：正在写的时候顾客换给了别人，中文</title>
+<link rel="stylesheet" href="../colors.css">
+<link rel="stylesheet" href="../inbox.css">
+<link rel="stylesheet" href="../assign.css">
+<link rel="stylesheet" href="../settings.css">
+<script>
+const names = { light: '换成深色', dark: '换成浅色' }
+function flip(button) {
+  const root = document.documentElement.dataset
+  root.wbTheme = root.wbTheme === 'light' ? 'dark' : 'light'
+  button.title = names[root.wbTheme]
+  button.setAttribute('aria-label', button.title)
+}
+if (location.hash === '#dark') document.documentElement.dataset.wbTheme = 'dark'
+addEventListener('load', () => { for (const el of document.querySelectorAll('.thread')) el.scrollTop = el.scrollHeight; for (const el of document.querySelectorAll('[data-at]')) el.scrollTop = el.dataset.at })
+</script>
+</head>
+<body>
+<div class="page phone"><header class="chathead"><button type="button" class="back" aria-label="返回列表"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"></path></svg></button><div class="heads"><h1>对话</h1></div></header><div class="blank "><h2>你看不到这段对话了</h2><p>它可能已经归别人负责。</p></div><footer class="composer"><p class="hint">这是你刚才写的，还要用的话请先复制。</p><textarea class="box" aria-label="写回复…" readonly>下午 3 点起可以入住，我会先跟前台打招呼。</textarea><div class="acts"><span class="gap"></span><button type="button" class="second">复制文字</button></div></footer></div>
+</body>
+</html>

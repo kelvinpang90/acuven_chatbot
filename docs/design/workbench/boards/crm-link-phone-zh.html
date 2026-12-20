@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN" data-wb-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>手机：链接进不来，中文</title>
+<link rel="stylesheet" href="../colors.css">
+<link rel="stylesheet" href="../inbox.css">
+<link rel="stylesheet" href="../assign.css">
+<link rel="stylesheet" href="../settings.css">
+<script>
+const names = { light: '换成深色', dark: '换成浅色' }
+function flip(button) {
+  const root = document.documentElement.dataset
+  root.wbTheme = root.wbTheme === 'light' ? 'dark' : 'light'
+  button.title = names[root.wbTheme]
+  button.setAttribute('aria-label', button.title)
+}
+if (location.hash === '#dark') document.documentElement.dataset.wbTheme = 'dark'
+addEventListener('load', () => { for (const el of document.querySelectorAll('.thread')) el.scrollTop = el.scrollHeight; for (const el of document.querySelectorAll('[data-at]')) el.scrollTop = el.dataset.at })
+</script>
+</head>
+<body>
+<div style="box-sizing: border-box; width: 100%; min-height: 100vh; position: relative; overflow: hidden; padding: 18px 20px 22px; gap: 22px; display: flex; flex-direction: column; background-image: linear-gradient(var(--wb-grid) 1px, transparent 1px), linear-gradient(90deg, var(--wb-grid) 1px, transparent 1px); background-size: 32px 32px; background-color: var(--wb-bg); color: var(--wb-text); font-family: system-ui, 'Segoe UI', Roboto, 'PingFang SC', 'Microsoft YaHei', sans-serif; font-size: 16px; line-height: 1.5">
+<svg aria-hidden="true" viewBox="0 0 480 800" preserveAspectRatio="xMidYMid slice" fill="none" style="position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0.55"><path d="M0 128H163l40 40H374l34 -34H480" stroke-width="1.5" style="stroke: var(--wb-wire)"></path><path class="flow" d="M0 128H163l40 40H374l34 -34H480" stroke-width="2" stroke-linecap="round" stroke-dasharray="46 520" stroke-dashoffset="-60" style="stroke: var(--wb-flow)"></path><path d="M403 0V96l46 46V400l-36 36V800" stroke-width="1.5" style="stroke: var(--wb-wire)"></path><path class="flow" d="M403 0V96l46 46V400l-36 36V800" stroke-width="2" stroke-linecap="round" stroke-dasharray="46 520" stroke-dashoffset="-180" style="stroke: var(--wb-flow)"></path><path d="M0 672H96l48 -48H336l60 60H480" stroke-width="1.5" style="stroke: var(--wb-wire)"></path><path class="flow" d="M0 672H96l48 -48H336l60 60H480" stroke-width="2" stroke-linecap="round" stroke-dasharray="46 520" stroke-dashoffset="-300" style="stroke: var(--wb-flow)"></path><circle cx="203" cy="168" r="9" fill-opacity="0.28" style="fill: var(--wb-accent)"></circle><circle cx="203" cy="168" r="3.5" style="fill: var(--wb-flow)"></circle><circle cx="449" cy="400" r="9" fill-opacity="0.28" style="fill: var(--wb-accent)"></circle><circle cx="449" cy="400" r="3.5" style="fill: var(--wb-flow)"></circle><circle cx="144" cy="624" r="9" fill-opacity="0.28" style="fill: var(--wb-accent)"></circle><circle cx="144" cy="624" r="3.5" style="fill: var(--wb-flow)"></circle><circle cx="374" cy="168" r="9" fill-opacity="0.28" style="fill: var(--wb-accent)"></circle><circle cx="374" cy="168" r="3.5" style="fill: var(--wb-flow)"></circle></svg>
+<header style="position: relative; display: flex; justify-content: space-between; align-items: center; gap: 12px">
+<div style="display: inline-flex; align-items: center; gap: 10px">
+<svg aria-hidden="true" width="34" height="34" viewBox="0 0 48 48" fill="none" style="flex: none"><defs><linearGradient id="b79" x1="4" y1="6" x2="44" y2="44" gradientUnits="userSpaceOnUse"><stop style="stop-color: var(--wb-mark)"></stop><stop offset="1" style="stop-color: var(--wb-accent)"></stop></linearGradient></defs><path d="M24 5v7" stroke-width="3" style="stroke: var(--wb-mark)"></path><circle cx="24" cy="4.5" r="3.5" style="fill: var(--wb-mark)"></circle><path d="M13 11h22a9 9 0 0 1 9 9v10a9 9 0 0 1-9 9H23l-10 7v-7a9 9 0 0 1-9-9V20a9 9 0 0 1 9-9z" fill="url(#b79)"></path><rect x="14.5" y="19" width="5" height="11" rx="2.5" style="fill: var(--wb-on-accent)"></rect><rect x="28.5" y="19" width="5" height="11" rx="2.5" style="fill: var(--wb-on-accent)"></rect></svg><span style="font-size: 18px; font-weight: 700; letter-spacing: -0.2px; white-space: nowrap; color: var(--wb-text)">AI Chatbot</span></div>
+<div style="display: flex; gap: 8px">
+<div role="group" aria-label="Language" style="display: inline-flex; flex: none; border: 1px solid var(--wb-control-line); border-radius: 10px; background: var(--wb-control); overflow: hidden">
+<button type="button" aria-pressed="false" style="min-height: 44px; padding: 0 13px; border: 0; background: transparent; color: var(--wb-dim); font: inherit; font-size: 14px; font-weight: 400">English</button>
+<button type="button" aria-pressed="true" style="min-height: 44px; padding: 0 13px; border: 0; background: var(--wb-control-on); color: var(--wb-text); font: inherit; font-size: 14px; font-weight: 600">中文</button></div>
+<button type="button" onclick="flip(this)" aria-label="换成深色" title="换成深色" style="box-sizing: border-box; flex: none; width: 46px; min-height: 46px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--wb-control-line); border-radius: 10px; background: var(--wb-control); color: var(--wb-text)">
+<svg class="to-light" aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4.2"></circle><path d="M12 2.5v2.6M12 18.9v2.6M2.5 12h2.6M18.9 12h2.6M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8"></path></svg>
+<svg class="to-dark" aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.2A8.3 8.3 0 0 1 9.8 4a8.3 8.3 0 1 0 10.2 10.2z"></path></svg></button></div></header>
+<div style="position: relative; flex: 1; display: flex; justify-content: center; align-items: center">
+<main style="position: relative; box-sizing: border-box; width: 100%; max-width: 420px; display: flex; flex-direction: column; gap: 18px; padding: 30px; background: var(--wb-panel); border: 1px solid var(--wb-line); border-radius: 16px">
+<div style="display: flex; flex-direction: column; gap: 8px">
+<h1 style="margin: 0; font-size: 24px; line-height: 1.3; font-weight: 600; color: var(--wb-text)">这个链接进不来</h1>
+<p style="margin: 0; font-size: 15px; line-height: 1.6; color: var(--wb-dim)">从 CRM 来的链接一分钟内有效，而且只能用一次。请回到 CRM，重新点「去回复」。</p>
+<p style="margin: 0; font-size: 15px; line-height: 1.6; color: var(--wb-dim)">如果一直进不来，请联系给你开通账号的人。</p></div>
+<div style="display: flex; flex-direction: column; gap: 10px">
+<button type="button" style="box-sizing: border-box; width: 100%; min-height: 44px; padding: 8px 16px; border-radius: 10px; font-family: inherit; font-size: 16px; border: 1px solid var(--wb-field-line); background: transparent; color: var(--wb-text); overflow-wrap: anywhere">用密码登录</button></div></main></div>
+<footer style="position: relative; display: flex; justify-content: center">
+<div style="display: inline-flex; align-items: center; gap: 10px">
+<svg aria-hidden="true" width="33" height="22" viewBox="634 354 292 197"><defs><linearGradient id="al80" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#009dff"></stop><stop offset="1" stop-color="#0a4fe6"></stop></linearGradient><linearGradient id="ar80" x1="0" y1="0" x2="0.6" y2="1"><stop offset="0" stop-color="#0090ff"></stop><stop offset="1" stop-color="#12307c"></stop></linearGradient></defs><path d="M737 360L765 360L752 412L697 515L765 515L748 545L640 545Z" fill="url(#al80)"></path><path d="M765 360L861 545L820 545L752 412Z" fill="url(#ar80)"></path><path d="M765 360L861 545" stroke-width="4" style="stroke: var(--wb-brand-edge)"></path><path d="M884 420L920 420L867 512L848 484Z" style="fill: var(--wb-brand-stroke)"></path></svg><span style="font-size: 14px; font-weight: 700; letter-spacing: -0.2px; color: var(--wb-text)">Acuven <span style="color: var(--wb-brand)">Technology</span></span></div></footer></div>
+</body>
+</html>

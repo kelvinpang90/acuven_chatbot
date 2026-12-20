@@ -3,13 +3,14 @@
 - 登录页与改密码页：Kelvin 2026-12-18 确认深浅两套主题、英文文案、AI Chatbot 的新标记；同日定：第一次打开固定用白色。
 - 对话列表与详情（`inbox-*`、`chat-*`、`template-*`）：Kelvin 2026-12-20 确认。规则见「对话列表与详情」一节。
 - 工作台分配（`assign-*`、`transfer-*`、`alerts-*`）：Kelvin 2026-12-20 确认。规则见「工作台分配」一节。
-- 主管的设置页（`settings-*`、`groups-*`、`topics-*`）：Kelvin 2026-12-20 确认。规则见最后一节「主管的设置页」。
+- 主管的设置页（`settings-*`、`groups-*`、`topics-*`）：Kelvin 2026-12-20 确认。规则见「主管的设置页」一节。
+- 从 CRM 进入（`crm-*`）：Kelvin 2026-12-20 确认。规则见最后一节「从 CRM 进入」。
 
 本目录只管外观与文案。流程、接口与安全规则以 [DESIGN_WORKBENCH.md](../../product/DESIGN_WORKBENCH.md) 和登记的任务为准。
 
 | 文件 | 内容 |
 | --- | --- |
-| `boards/*.html` | 124 张画板，断网也能用浏览器打开；点右上角的太阳或月亮切换主题，地址后加 `#dark` 直接看黑色 |
+| `boards/*.html` | 143 张画板，断网也能用浏览器打开；点右上角的太阳或月亮切换主题，地址后加 `#dark` 直接看黑色 |
 | `colors.css` | 两套主题的颜色，变量名 `--wb-*`；前端照抄变量名与取值。公司标记的四个渐变色不随主题变，留在标记的 SVG 里 |
 | `inbox.css` | 对话列表与详情的画板共用的样式，只用 `colors.css` 的变量，没有新颜色 |
 | `assign.css` | 工作台分配的画板另加的样式，接在 `inbox.css` 后面，没有新颜色 |
@@ -18,6 +19,7 @@
 | [COPY-INBOX.md](COPY-INBOX.md) | 对话列表、详情、回复与发模板的文案，英文与中文 |
 | [COPY-ASSIGN.md](COPY-ASSIGN.md) | 上线状态、排队、接手、转出与指定、分配记录、提醒的文案，英文与中文 |
 | [COPY-SETTINGS.md](COPY-SETTINGS.md) | 主管设置页的文案，英文与中文 |
+| [COPY-CRM.md](COPY-CRM.md) | 从 CRM 进入、换账号、对话看不到了的文案，英文与中文 |
 | `reference/*.png` | 登录页的四张截图（桌面、手机 × 白、黑） |
 
 ## 画板
@@ -226,3 +228,33 @@
 - **别人刚改过**：要改的那一项已经被删掉，弹窗关掉、重新读这一块，上面写 `gone`（红）。
 - **已经不是主管**：照 `settings-not-lead`，页头换成同事的，按钮 `back` 回到对话。
 - **画板没画、只在文案表里的**：`gone`（位置照 `topics-order-failed`）、`g_rename_h`（照 `groups-new`，按钮是 `keep`）、`g_bad`（照 `groups-new` 里 `g_taken` 的位置）、`g_mem_gone`（照 `transfer-refused` 的红提示）、`g_stuck_none`（照 `groups-delete-default`）、`g_del_sub_no`、`g_empty_h`、`g_empty_sub`（照 `topics-empty`）、`t_need_group`（照 `topics-full-phone`）、`t_taken`、`t_long`、`t_desc_long`（照 `topics-wrong`）。
+
+## 从 CRM 进入
+
+流程与安全规则见 [DESIGN_CRM_LINK.md](../../product/DESIGN_CRM_LINK.md) 第 6.2、6.3 节与第 15 节。没有新样式、新颜色：卡片照 `state-offline`，其余照对话列表与详情。
+
+### 画板
+
+| 画板 | 画的是什么 |
+| --- | --- |
+| `crm-opening-phone` | 手机：从 CRM 点过来，正在打开 |
+| `crm-switch-desktop`、`crm-switch-desktop-zh`、`crm-switch-phone`、`crm-switching-phone` | 已经登录着别的账号，先问换不换；正在换 |
+| `crm-link-desktop`、`crm-link-phone-zh`、`crm-link-signed-in-phone` | 链接进不来；后一张是原来的账号还登录着 |
+| `crm-paused-phone` | 失败太多次，暂停登录 |
+| `crm-chat-desktop`、`crm-chat-desktop-zh`、`crm-chat-phone` | 进来之后，那段对话已经打开 |
+| `crm-menu-phone` | 手机：从 CRM 来的账号的账号菜单，没有改密码 |
+| `crm-not-opened`、`crm-not-opened-phone` | 进来了，但那段对话看不到 |
+| `crm-taken`、`crm-taken-phone-zh` | 正在写的时候对话看不到了 |
+| `crm-signed-out-phone`、`crm-signed-out-phone-zh` | 从 CRM 来的账号登录失效 |
+
+画板里的号码、用户名、对话都是编的。
+
+### 照着做时的规则
+
+- **正在打开**：从 CRM 点过来，到进了对话列表或出现别的卡片为止，都是 `crm_open` 这一张；点了 `sw_go` 之后留在原来的卡片上，主按钮写 `sw_going`，两个按钮都禁用。
+- **先问换不换**：只有浏览器里登录着的不是链接里那个人时才问，是同一个人不问。卡片写 `sw_h`、`sw_sub`、`sw_care`。`sw_stay` 留在原来的账号，链接作废。
+- **进不来**：过期、用过、没有绑定账号、账号停用，都只写 `link_h`、`link_sub`、`link_help`，不说是哪一种。失败太多次写 `pause_h`、`pause_sub`。两张卡片都只有一个按钮：原来有账号登录着写 `link_inbox`，没有写 `link_in`。连不上照 `state-offline`。
+- **进来之后**：那段对话直接打开，手机上盖过列表，返回键回到列表。那段对话看不到时停在列表，页头下面一整条黄的写 `not_opened`，到打开任何一段对话或出现另一条整页的提示（`lost` 除外，两条都有时 `lost` 在上）为止。
+- **从 CRM 来的账号没有密码**：页头与账号菜单都没有改密码，其余不变。登录失效时登录页写 `crm_out`（黄），位置与 `expired` 一样；登录页照旧有公司代号、用户名、密码三项，别的账号还要用。
+- **对话看不到了**：顾客换了负责人，那一段从列表消失，正开着的照 `chat-gone`。框里有字时照 `crm-taken`：下面留着框，只读，上面写 `kept_text`，按钮 `copy` 复制全部；到打开另一段或回到列表为止。手机上页头只有返回键与 `inbox`。不管是怎么知道看不到的，都一样。
+- 画板上的列表没有上线状态、排队与组：关联了 CRM 的号码不开自动分配。实例上同时有别的号码时，那些照「工作台分配」一节。
