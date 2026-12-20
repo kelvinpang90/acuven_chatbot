@@ -3361,7 +3361,7 @@ tasks:
       带浏览器验收，只跑已有的 login 一步：它登录后靠页头上的用户名判断，正好验新页头；不加新步骤，不改验收脚本。
       页面测试新建 frontend/tests/workbenchInbox.spec.ts。原有 workbench.spec.ts 里窄屏上找改密码、退出、角色的，改从账号菜单里找；条数不减，别的断言不放松。
       明确不碰：后端、nginx、依赖与锁文件、index.html、index.css、登录页与改密码页的内容、i18n/workbench.ts、验收脚本、docs/、.platform/；不加任何接口请求。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-104
     acceptance_criteria:
