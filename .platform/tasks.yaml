@@ -3743,8 +3743,8 @@ tasks:
       外观照 docs/design/workbench/ 的视觉稿，规则以 README.md「工作台分配」一节为准，没写的照「对话列表与详情」一节。照这几张画板的上线状态做：assign-desktop、assign-desktop-zh、assign-phone、assign-phone-zh、assign-auto-away-phone、assign-status-failed-phone；画板上的别的部分本任务不放。
       文案：新建 frontend/src/i18n/workbenchAssign.ts，与 COPY-ASSIGN.md 的表逐键、逐字一致，做法照 105 的 workbenchInbox.ts。
       接口加一个：PUT /api/workbench/presence，正文是 presence（online 或 away），带 Content-Type 为 application/json 与 X-CSRF-Token；字段与状态码以 backend/app/routers/workbench_desk.py 开头的说明为准，openings 不用。
-      什么时候显示：列表应答的 channels 里有一个 assignment_enabled 为真时才有这一行，都为假时页面与现在一样。自己现在在线还是离开，从问变化应答的 colleagues 里按用户名取；还没有这个应答、或里面没有自己时，不显示这一行。
-      点按钮：途中禁用，连点只发一次；200 以应答的 presence 为准；这次提交有结果之前（有了应答，或失败、等满 15 秒）问出去的变化（点之前的、途中的都是），里面自己的状态不算，也不能因此写成 auto_off。点了离开而没等到应答的（502、504、读不懂的 200 也算），之后变化说离开也算这一页点的，到这一页再见到自己在线为止。其它失败、读不懂、等满 15 秒没有应答，显示 not_set，按钮能再按；再按一次或状态变成想要的那样时这句话消失。401 与 403 password_change_required 照 106。
+      什么时候显示：列表应答的 channels 里有一个 assignment_enabled 为真时才有这一行，都为假时页面与现在一样；以最近一次成功的列表应答为准，正在读或没读成时不变。自己现在在线还是离开，从问变化应答的 colleagues 里按用户名取；还没有这个应答、或里面没有自己时，不显示这一行。
+      点按钮：途中禁用，连点只发一次；200 以应答的 presence 为准；这次提交有结果之前（有了应答，或失败、等满 15 秒）问出去的变化（点之前的、途中的都是），里面自己的状态不算，也不能因此写成 auto_off。点了离开而没等到应答的（502、504、读不懂的 200 也算，一样写 not_set），之后变化说离开也算这一页点的，到这一页再见到自己在线为止。其它失败、读不懂、等满 15 秒没有应答，显示 not_set，按钮能再按；再按一次或状态变成想要的那样时这句话消失。401 与 403 password_change_required 照 106。
       403 csrf_failed：用 110 放在 WorkbenchHome.tsx 里的那个函数重新读会话并核对是不是同一个人，没有打开的对话时用列表里的第一段来核对（带 background 等于 1），列表也是空的就不给它对话，由它整页重来；是同一个人的换上新令牌、显示 not_set，不替人再按一次；核对没做成的也写 not_set，下一次按先核对，核对过之前不用新令牌提交。后面各条的按钮都用这一个做法。
       系统改成的离开：这一页见过自己在线（问变化给的，或上线成功）、后来变化说离开、又不是这一页点的，照 assign-auto-away-phone 显示 auto_off；再上线就恢复。只记在内存里，重新打开页面后不记得，有意接受。
       问变化的定时照 108 的写法（有了应答再用 setTimeout 等 3 秒），不改成 setInterval，也不另做心跳：登记时实测过，标签页在后台 11 分钟，这种写法最长间隔 4.1 秒，不会被后端当成页面关了。
