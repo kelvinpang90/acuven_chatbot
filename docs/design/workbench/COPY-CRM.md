@@ -19,5 +19,6 @@
 | `pause_h` | 登录暂停：标题 | Sign-in is paused | 暂时不能登录 |
 | `pause_sub` | 登录暂停：说明 | There were too many failed attempts. This clears on its own within an hour. | 失败的次数太多了，最长一小时后自动恢复。 |
 | `not_opened` | 进来了，但那段对话看不到 | We couldn’t open the chat you came for. Someone else may be looking after that customer now. | 你要找的那段对话没有打开，那位顾客可能已经由别人负责。 |
+| `as_me` | 手机：对话页头，从 CRM 进来的账号 | Signed in as {name} | 登录账号：{name} |
 | `kept_text` | 正在写的时候对话看不到了 | Here’s what you were writing. Copy it if you still need it. | 这是你刚才写的，还要用的话请先复制。 |
 | `crm_out` | 登录已失效：从 CRM 进来的账号 | You’ve been signed out. To get back in, click “Reply in workbench” in the CRM. | 登录已失效。请回到 CRM 点「去回复」重新进来。 |
