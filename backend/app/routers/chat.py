@@ -19,6 +19,7 @@ from app.models import (
 from app.routers.console import demo_channel_or_503, require_console_write
 from app.services import audit, language, llm, phone
 from app.services.user_store import UserProfile, identity, user_store
+from app.session_store import ToolCall
 from app.tenancy import resolve
 
 router = APIRouter(prefix="/api")
@@ -207,8 +208,9 @@ def _send_message(key: str, body: SendMessageRequest) -> SendMessageResponse:
         # path as WhatsApp rather than a parallel one: the real phone number is in
         # the system prompt, so the retail bot looks the caller up in the CRM
         # instead of asking whoever is sitting at the laptop who they are.
-        reply = llm.get_reply(bot, profile, profile.history)
-        profile.add_message("assistant", reply)
+        used: list[ToolCall] = []
+        reply = llm.get_reply(bot, profile, profile.history, used=used)
+        profile.add_message("assistant", reply, used)
         audit.record_message("assistant", reply)
         # Saved after the turn is complete, so the conversation is on file for the
         # phone to pick up next -- the same trade in the other direction.

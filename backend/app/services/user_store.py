@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass, field, fields
 
 from app.config import settings
 from app.services import phone
-from app.session_store import MAX_HISTORY_MESSAGES, Message
+from app.session_store import MAX_HISTORY_MESSAGES, Message, ToolCall
 from app.tenancy import resolve
 
 logger = logging.getLogger(__name__)
@@ -106,9 +106,9 @@ class UserProfile:
     # task 31 lists what each bot is expected to keep when its turn comes.
     profile: dict[str, dict] = field(default_factory=dict)
 
-    def add_message(self, role: str, content: str) -> None:
+    def add_message(self, role: str, content: str, tools: list[ToolCall] | None = None) -> None:
         """Append a turn, keeping the same window the in-memory session uses."""
-        self.history.append(Message(role=role, content=content))
+        self.history.append(Message(role=role, content=content, tools=list(tools or ())))
         del self.history[: max(0, len(self.history) - MAX_HISTORY_MESSAGES)]
 
 
@@ -154,6 +154,36 @@ def _serialise(profile: UserProfile) -> str:
     return json.dumps(asdict(profile), ensure_ascii=False)
 
 
+def _tool_calls(stored) -> list[ToolCall]:
+    """The calls filed with a message, or none of them if any cannot be replayed.
+
+    The Messages API refuses a malformed tool block the way it refuses an empty
+    message (see `_deserialise`), so the words are kept without them instead.
+    """
+    if not isinstance(stored, list):
+        return []
+    calls = []
+    for call in stored:
+        if not (
+            isinstance(call, dict)
+            and all(isinstance(call.get(name), str) for name in ("id", "name", "output"))
+            and call["id"]
+            and call["name"]
+            and isinstance(call.get("input"), dict)
+        ):
+            return []
+        calls.append(
+            ToolCall(
+                id=call["id"],
+                name=call["name"],
+                input=call["input"],
+                output=call["output"],
+                is_error=bool(call.get("is_error")),
+            )
+        )
+    return calls
+
+
 def _deserialise(raw: str) -> UserProfile | None:
     try:
         data = json.loads(raw)
@@ -164,7 +194,7 @@ def _deserialise(raw: str) -> UserProfile | None:
         # apology, fixable only by deleting their key by hand. Healing on read
         # means the records already spoiled recover by themselves.
         history = [
-            Message(role=m["role"], content=m["content"])
+            Message(role=m["role"], content=m["content"], tools=_tool_calls(m.get("tools")))
             for m in data.get("history", [])
             if (m.get("content") or "").strip()
         ]

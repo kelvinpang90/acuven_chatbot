@@ -1241,7 +1241,7 @@ def test_a_bot_with_its_tools_is_not_told_it_has_none():
     bot = get_bot("retail")
     captured = {}
 
-    def _capture(bot_, model, system, messages, tools):
+    def _capture(bot_, model, system, messages, tools, used):
         captured["system"] = system
         return _assistant_message([BetaTextBlock(type="text", text="ok")], "end_turn")
 
