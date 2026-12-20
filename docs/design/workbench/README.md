@@ -1,17 +1,20 @@
 # 工作台的视觉稿
 
 - 登录页与改密码页：Kelvin 2026-12-18 确认深浅两套主题、英文文案、AI Chatbot 的新标记；同日定：第一次打开固定用白色。
-- 对话列表与详情（`inbox-*`、`chat-*`、`template-*`）：Kelvin 2026-12-20 确认。规则见最后一节。
+- 对话列表与详情（`inbox-*`、`chat-*`、`template-*`）：Kelvin 2026-12-20 确认。规则见「对话列表与详情」一节。
+- 工作台分配（`assign-*`、`transfer-*`、`alerts-*`）：Kelvin 2026-12-20 确认。规则见最后一节「工作台分配」。
 
 本目录只管外观与文案。流程、接口与安全规则以 [DESIGN_WORKBENCH.md](../../product/DESIGN_WORKBENCH.md) 和登记的任务为准。
 
 | 文件 | 内容 |
 | --- | --- |
-| `boards/*.html` | 54 张画板，断网也能用浏览器打开；点右上角的太阳或月亮切换主题，地址后加 `#dark` 直接看黑色 |
+| `boards/*.html` | 85 张画板，断网也能用浏览器打开；点右上角的太阳或月亮切换主题，地址后加 `#dark` 直接看黑色 |
 | `colors.css` | 两套主题的颜色，变量名 `--wb-*`；前端照抄变量名与取值。公司标记的四个渐变色不随主题变，留在标记的 SVG 里 |
 | `inbox.css` | 对话列表与详情的画板共用的样式，只用 `colors.css` 的变量，没有新颜色 |
+| `assign.css` | 工作台分配的画板另加的样式，接在 `inbox.css` 后面，没有新颜色 |
 | [COPY.md](COPY.md) | 登录、改密码与页头的文案，英文与中文 |
 | [COPY-INBOX.md](COPY-INBOX.md) | 对话列表、详情、回复与发模板的文案，英文与中文 |
+| [COPY-ASSIGN.md](COPY-ASSIGN.md) | 上线状态、排队、接手、转出与指定、分配记录、提醒的文案，英文与中文 |
 | `reference/*.png` | 登录页的四张截图（桌面、手机 × 白、黑） |
 
 ## 画板
@@ -90,10 +93,83 @@
   `until` 与 `until_today` 自己带了「明天」「今天」，只填时刻。
 - **消息**：顾客在左，白底描边，只写时刻；AI 在右，深蓝；人在右，浅蓝，写谁发的。有同事编号的写用户名，是我写 `by_you`；`source` 是 `human` 而没有同事的写 `by_phone`（导演台的人工回复也这样记，分不出来，有意接受）；
   `source` 是 `crm_agent` 的照人的样子，不写是谁。正文照原样显示，保留换行，不解释成格式、链接或 HTML。
-- **回复框**：没有单独的「接手」按钮，直接回复就接手，框上先说清楚。不开分配的渠道回复后没有名下同事，`take_ai`、`take_wait` 说「归你」不准，有意接受。名下是别人而我不是主管时，没有回复框，只有一句 `others`。窗口关了，框还在但禁用，主按钮换成发模板。
+- **回复框**：没有单独的「接手」按钮（开了自动分配的对话例外，见「工作台分配」），直接回复就接手，框上先说清楚。不开分配的渠道回复后没有名下同事，`take_ai`、`take_wait` 说「归你」不准，有意接受。名下是别人而我不是主管时，没有回复框，只有一句 `others`。窗口关了，框还在但禁用，主按钮换成发模板。
 - **没送成的**：虚线框，排在消息里按时刻该在的位置，时刻写在说明前面（`2:21 pm · Not sent.`；画板上没有画时刻，设计 D-31 要求带上）。
 - **交还**：按下就交还，不再问一遍；结果写在回复框上面。
 - **弹出的**（账号菜单、选模板）：桌面居中，手机贴着底边；Esc、关闭键都能关，焦点不跑到后面去。
 - **骨架**（正在读取的灰条）慢慢闪，系统设了减少动态效果时不闪。
 - **画板没画、只在文案表里的**：`t_team`、`more`、`older`、`tpl_need`、`until_today`、`too_long`、`no_answer`。`more` 与 `older` 用次要按钮，居中；`tpl_need` 写在那一项下面，用 `--wb-error`；
   `too_long` 照 `chat-handback-failed` 的红提示；`no_answer` 照 `chat-unsent` 里不确定的那一条，后面的按钮是 `resend`。
+
+## 工作台分配
+
+### 画板
+
+| 画板 | 画的是什么 |
+| --- | --- |
+| `assign-desktop`、`assign-desktop-zh` | 桌面：在线；刚分到我的一段，写明几点前要回；后一张是中文 |
+| `assign-phone`、`assign-phone-zh` | 手机：离开状态的列表；在线的列表，中文 |
+| `assign-auto-away-phone`、`assign-status-failed-phone` | 手机：系统把我设成了离开；状态没改成 |
+| `assign-queue`、`assign-queue-empty-phone` | 只看排队的，等得最久的在最上面；没有人排队 |
+| `assign-take`、`assign-take-phone`、`assign-take-lost` | 还没人接：先接手，或直接回复；接手时被同事先接了 |
+| `assign-timed-out`、`assign-moved-off` | 正在写的时候：到时被收回；归了别人 |
+| `assign-chat-phone`、`assign-actions-phone` | 手机：刚分到我的一段；更多操作 |
+| `transfer-desktop`、`transfer-desktop-zh`、`transfer-phone` | 同事转出：选同事；手机上选了离开的同事 |
+| `transfer-queue` | 转给一个组 |
+| `transfer-loading`、`transfer-failed`、`transfer-nobody-phone`、`transfer-refused` | 名单在读取、读不出、没有别的同事可选、对方的账号刚停用 |
+| `transfer-done`、`transfer-done-queue` | 已转给同事；已转给组，在排队 |
+| `assign-supervisor` | 主管指定：任何一段都可以，名单里有自己 |
+| `alerts-desktop`、`alerts-phone`、`alerts-phone-zh` | 提醒：主管的，手机上同事的，手机上主管的（中文） |
+| `alerts-empty`、`alerts-failed` | 没有提醒；提醒读不出 |
+
+画板里的号码、姓名、组名、对话都是编的。
+
+### 照着做时的规则
+
+上面「对话列表与详情」的规则照旧，这里只写多出来的与不同的。
+
+- **不开自动分配时一样都不显示**：列表应答的 `channels` 里没有一个 `assignment_enabled` 为真时，没有上线状态、没有 `queue` 筛选，页面与「对话列表与详情」一节一样。
+  单段对话看摘要的 `assigning`：为假的没有接手、转出与指定。提醒的铃铛不受影响，一直在。
+- **上线状态**：列表最上面的一行，桌面与手机同一个位置。在线写 `on`、`on_sub` 与按钮 `go_off`；离开写 `off`、`off_sub` 与 `go_on`（主按钮）。
+  这一页见过自己在线、后来变成离开、又不是在这一页点的，说明换成 `auto_off`，整行变黄（在另一个标签页点的也这样显示，有意接受）；再点上线就恢复。没改成时这一行下面写 `not_set`，红。
+- **标签与对话页头**：上一节那张表里插三处，仍按次序取第一条合的。
+
+  | 情形（接口的摘要） | 插在哪里 | 列表 | 对话页头 |
+  | --- | --- | --- | --- |
+  | 名下是我，`reply_due_at` 不为空 | 「名下是我」之前 | 标签仍是 `t_you`，组名的位置写 `due`，用 `--wb-warn-text` | `s_due`，用 `--wb-warn-text` |
+  | 没有名下同事，`queued_at` 不为空 | 「名下是别人」之后、「`requested`」之前 | 标签 `t_queue`，样子同 `waiting`；组名的位置写 `since` | `s_queue` |
+
+  `since` 与 `s_queue` 的 `{time}` 都取 `queued_at`；组没有名字时，`since` 只写时刻那一半，`s_queue` 退回 `s_wait`。
+- **排队筛选**：`queue` 排在筛选的最后。选了它，号码的下拉换成组的下拉（第一项 `queues`，其余是接口给的组），离开它就换回来、号码恢复原来选的。
+  次序照后端：这一轮开始得最早的在最上面，也就是顾客等得最久的。一段都没有时写 `empty_q`、`empty_q_sub`。
+- **接手**：没有名下同事而 `assigning` 为真时，回复框上面那句话旁边有 `take`；按了就归我，不用先回复。直接回复照样算接手。排队的那句话换成 `take_queue`，别的仍是 `take_ai`、`take_wait`。
+  被同事先接了写 `claim_lost`，别的没接成写 `not_taken`，都是红的。
+- **写到一半对话不归我了**：写好的字都留着。没有人接的写 `timed_out`，框照样能写，发出去就是再接回来；归了别人而我不能回的写 `moved_off`，框只读，按钮是 `copy`。两条都是黄的。
+- **转出与指定**：名下是我的，对话页头有 `transfer` 与 `handback`；主管看任何一段 `assigning` 为真的，有 `assign`，能交还的再加 `handback`。手机上这些收进「更多操作」（`acts`），按了从底边弹出。
+  弹窗分 `people` 与 `groups` 两栏，先显示 `people`。
+  - 同事：在线的在前，再按用户名。同事看到的名单没有自己；主管的有自己，写 `me`；现在名下的那位不列。每人写在线或离开、手上几段（`hand_0`、`hand_1`、`hand_n`）与所在的组；`platform_staff` 为真的名字后面有「Acuven」小标（名字，不翻译）。选了离开的写 `away_warn`，照样能转。
+  - 组：写几个人在线（`g_on`、`g_off`），下面写 `to_queue`；`phone_touched` 为真的写 `to_queue_phone`。
+  - 没选之前主按钮禁用。成了弹窗关掉，回复框那里写 `moved` 或 `moved_q`（绿）；不成的写在弹窗里。
+- **分配记录**：居中的小灰字，按时刻插在消息之间，后面接「 · 」与时刻，时刻不折行。只写下表这些，其余种类不写；同一轮里「开始」与「手机回复」时刻相同的，是手机先开始的一轮，不写 `e_ask`。
+
+  | 接口的记录 | 写什么 |
+  | --- | --- |
+  | `round_started`，`actor_kind` 是 `system` | `e_ask` |
+  | `menu_sent` | `e_menu` |
+  | `group_set` | `e_group`，组取 `to_group` |
+  | `queued` | `e_queue`，组取 `to_group` |
+  | `assigned`，`actor_kind` 是 `auto` | `e_auto` |
+  | `assigned`，`reason` 是 `claim` 或 `takeover` | `e_take` |
+  | `assigned`，其它 | `e_assign` |
+  | `transferred`，有 `to_account` | `e_move` |
+  | `transferred`，有 `to_group` | `e_move_q` |
+  | `reclaimed`，`reason` 是 `reply_timeout` | `e_late`，`{who}` 取 `from_account` |
+  | 其它 `reclaimed`，与 `unassigned` | `e_off`，`{name}` 取 `from_account`；没有的不写 |
+  | `round_ended`，`reason` 是 `handback` 或 `bot_command` | `e_back` |
+  | `round_ended`，其它 | `e_end` |
+
+  `{who}` 取 `actor_account`；`actor_kind` 是 `admin_number` 的写 `admin`。是我的写 `you_s`（句首）或 `you_o`（句中）。填空要的名字接口没给的，这一条不写。
+- **提醒**：页头的铃铛，角上是未读数，没有未读就没有数字，超过 99 写 `99+`。桌面从右上弹出，手机贴着底边。一条写一句话与时刻：`queue_waiting` 写 `n_queue`，`reply_timeout` 写 `n_timeout`，`reclaimed_from_you` 写 `n_you`，`account_changed` 写 `n_account`。
+  没读过的有圆点、底色深一点。点一条就标成已读，有对话的同时打开那段对话。有未读时标题旁有 `read_all`。更早的用上一节的 `more`。
+- **中文里填「你」**：两边不留空格。几个组的名字连着写时，英文用逗号加空格，中文用顿号。
+- **画板没画、只在文案表里的**：`not_taken`、`move_lost`、`not_moved`（红，位置照 `transfer-refused`）、`assigning`、`moving`（主按钮上的字）、`to_queue_phone`、`e_menu`、`e_off`、`e_end`。

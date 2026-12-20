@@ -1,0 +1,53 @@
+/* 工作台分配（W-19）的画板样式，接在 inbox.css 后面用。颜色只用 colors.css 的变量，没有新颜色。 */
+/* 上线状态：列表最上面的一行 */
+.status { flex: none; display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--wb-line); }
+.status > div { flex: 1; min-width: 0; }
+.status b { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; }
+.status p { margin: 1px 0 0; font-size: 13px; line-height: 1.45; color: var(--wb-dim); }
+.status .second, .status .first { flex: none; }
+.dot { flex: none; width: 9px; height: 9px; box-sizing: border-box; border-radius: 50%; border: 2px solid var(--wb-dim); }
+.dot.on { border-color: var(--wb-passed); background: var(--wb-passed); }
+.status.auto { background: var(--wb-warn-bg); border-color: var(--wb-warn-line); }
+.status.auto b, .status.auto p { color: var(--wb-warn-text); }
+.status.auto .dot { border-color: currentColor; }
+.status + .notice { margin: 10px 16px 0; }
+.meta.due { color: var(--wb-warn-text); font-weight: 600; }
+.heads p.due { color: var(--wb-warn-text); font-weight: 600; }
+
+/* 提醒 */
+.bell { position: relative; flex: none; width: 44px; height: 44px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--wb-control-line); border-radius: 10px; background: var(--wb-control); }
+.bell[aria-expanded='true'] { background: var(--wb-control-on); }
+.count { position: absolute; top: -7px; right: -7px; min-width: 20px; height: 20px; box-sizing: border-box; padding: 0 5px; border-radius: 999px; background: var(--wb-reply); color: var(--wb-on-accent); font-size: 12px; font-weight: 700; line-height: 20px; text-align: center; }
+.phone .tools { display: inline-flex; gap: 12px; }
+.pop { position: absolute; z-index: 2; top: 78px; right: 20px; box-sizing: border-box; width: 400px; max-height: calc(100% - 100px); display: flex; flex-direction: column; border: 1px solid var(--wb-control-line); border-radius: 14px; background: var(--wb-panel); box-shadow: 0 12px 32px rgba(5, 10, 22, .22); overflow: hidden; }
+.pop .sheethead, .alerts .sheethead { padding: 10px 10px 10px 18px; border-bottom: 1px solid var(--wb-line); }
+.pop h2, .alerts h2 { margin: 0; flex: 1; font-size: 17px; font-weight: 600; }
+.alerts.sheet { padding: 0; gap: 0; }
+.alertlist { margin: 0; padding: 0; list-style: none; overflow: auto; }
+.alert { box-sizing: border-box; width: 100%; min-height: 64px; padding: 12px 18px; display: flex; gap: 12px; border: 0; border-bottom: 1px solid var(--wb-line); background: transparent; text-align: left; font-size: 15px; line-height: 1.45; }
+li:last-child > .alert { border-bottom: 0; }
+.alert > i { flex: none; width: 9px; height: 9px; margin-top: 7px; border-radius: 50%; }
+.alert.new { background: var(--wb-control-on); font-weight: 600; }
+.alert.new > i { background: var(--wb-chip-text); }
+.alert small { display: block; margin-top: 2px; font-size: 13px; font-weight: 400; color: var(--wb-dim); }
+.pop .blank, .alerts .blank { padding: 34px 28px; }
+
+/* 对话里的分配记录 */
+.event { align-self: center; max-width: 92%; font-size: 13px; line-height: 1.45; color: var(--wb-dim); text-align: center; }
+
+/* 还没人接时，回复框上面的一行 */
+.offer { display: flex; align-items: center; gap: 14px; }
+.offer .hint { flex: 1; min-width: 0; }
+.offer .second { flex: none; }
+
+/* 转给谁 */
+.sheet .tabs button { flex: 1; }
+.picks { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; border: 0; max-height: 296px; overflow: auto; }
+.pick { flex: none; display: flex; align-items: center; gap: 12px; min-height: 60px; box-sizing: border-box; padding: 8px 14px; border: 1px solid var(--wb-control-line); border-radius: 10px; font-size: 15px; }
+.pick.on { border-color: var(--wb-accent); background: var(--wb-control-on); }
+.pick input { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--wb-accent); }
+.pick > span:nth-child(2) { flex: 1; min-width: 0; }
+.pick b { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.pick small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--wb-dim); }
+.pick .is { flex: none; display: inline-flex; align-items: center; gap: 7px; font-size: 13px; color: var(--wb-dim); }
+.staff { flex: none; padding: 1px 8px; border: 1px solid var(--wb-control-line); border-radius: 999px; font-size: 12px; font-weight: 400; color: var(--wb-dim); }
