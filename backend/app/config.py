@@ -58,10 +58,11 @@ class Settings(BaseSettings):
 
     anthropic_api_key: str = ""
     # The model every bot answers with, unless a bot's JSON names one of its own.
-    # Haiku by default (2026-09-14, the owner's call on cost): about a fifth of
-    # Opus 5 per token. Until that day each bot hard-coded its model and this
-    # setting was dead weight -- see test_no_bot_hard_codes_a_model_so_the_setting_decides.
-    anthropic_model: str = "claude-haiku-4-5"
+    # Haiku by default (2026-09-14, the owner's call on cost), 5.5 in place of 4.5
+    # since 2026-12-20: a tenth of its price per token. Until 2026-09-14 each bot
+    # hard-coded its model and this setting was dead weight -- see
+    # test_only_retail_names_a_model_so_the_setting_decides_the_rest.
+    anthropic_model: str = "claude-haiku-5-5"
 
     # Transcription (task 36). Declared ahead of the code that reads it because
     # an undeclared key with a value in `.env` is not ignored -- it fails

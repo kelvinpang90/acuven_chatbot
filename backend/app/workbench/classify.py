@@ -63,6 +63,12 @@ MAX_REASON_CHARS = 500
 # into something that looks like a number.
 MAX_OUTPUT_TOKENS = 16
 
+# What a model is sent on top, by its id. Haiku 5.5 thinks before it answers unless
+# told not to, and the thinking would come out of the ceiling above; switched off,
+# it answers with the bare number. No model is sent a temperature: Haiku 5.5 refuses
+# the request over it, which here would only ever show up as "cannot tell".
+_MODEL_OPTIONS = {"claude-haiku-5-5": {"thinking": {"type": "disabled"}}}
+
 # What the model writes when it cannot tell. Any other reply that is not one of
 # the numbers given counts the same, so this is only the polite way of saying it.
 UNDECIDED_WORD = "NONE"
@@ -120,10 +126,10 @@ def classify(
         response = _client.messages.create(
             model=chosen_model,
             max_tokens=MAX_OUTPUT_TOKENS,
-            temperature=0,
             system=SYSTEM_PROMPT,
             messages=[{"role": "user", "content": _request(categories, recent, reason)}],
             timeout=TIMEOUT_SECONDS,
+            **_MODEL_OPTIONS.get(chosen_model, {}),
         )
     except anthropic.APIStatusError as exc:
         logger.warning(

@@ -218,6 +218,24 @@ def test_cached_tokens_are_billed_at_their_own_rates():
     assert read == pytest.approx(plain * cost.CACHE_READ_MULTIPLIER)
 
 
+def test_the_default_model_is_priced_at_its_own_rate():
+    """Left out of the table it would be quoted as Opus, fifty times too high."""
+    quoted = cost.cost_myr("claude-haiku-5-5", _tokens(input=10_000, output=1_000))
+
+    # 10,000 in at $0.10/MTok + 1,000 out at $0.50/MTok = $0.0015.
+    assert quoted == pytest.approx(0.0015 * cost.USD_TO_MYR)
+
+
+def test_haiku_5_5_costs_more_once_the_prompt_passes_100k_tokens():
+    """Cached tokens count towards the length, and the whole call moves to the dearer rates."""
+    at_the_line = cost.cost_myr("claude-haiku-5-5", _tokens(input=1_000, cache_read=99_000, output=100))
+    past_it = cost.cost_myr("claude-haiku-5-5", _tokens(input=1_001, cache_read=99_000, output=100))
+
+    # $0.10 / $0.01 / $0.50 per MTok, then $0.50 / $0.05 / $2.50.
+    assert at_the_line == pytest.approx((1_000 * 0.10 + 99_000 * 0.01 + 100 * 0.50) / 1e6 * cost.USD_TO_MYR)
+    assert past_it == pytest.approx((1_001 * 0.50 + 99_000 * 0.05 + 100 * 2.50) / 1e6 * cost.USD_TO_MYR)
+
+
 def test_an_unpriced_model_is_quoted_at_the_dearest_rate_we_know():
     """Quoting low would be a promise we cannot keep once the bill arrives."""
     unknown = cost.cost_myr("claude-something-new", _tokens(input=1000, output=1000))

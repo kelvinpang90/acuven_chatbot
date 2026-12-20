@@ -144,7 +144,8 @@ def test_an_instruction_in_the_customers_words_still_lands_on_a_category_or_noth
 
 def test_the_request_holds_the_categories_the_last_six_messages_and_the_reason(client):
     messages = [f"message {n}" for n in range(1, 10)]
-    classify.classify(CATEGORIES, messages, reason="customer asked for a refund")
+    with patch.object(settings, "anthropic_model", "claude-haiku-4-5"):
+        classify.classify(CATEGORIES, messages, reason="customer asked for a refund")
 
     (call,) = client.calls
     assert _request_data(call) == {
@@ -158,8 +159,19 @@ def test_the_request_holds_the_categories_the_last_six_messages_and_the_reason(c
     }
     # Nothing rides along besides the data and the instructions: no tools, no
     # history, no customer record in the system prompt.
-    assert set(call) == {"model", "max_tokens", "temperature", "system", "messages", "timeout"}
+    assert set(call) == {"model", "max_tokens", "system", "messages", "timeout"}
     assert call["system"] == classify.SYSTEM_PROMPT
+
+
+def test_haiku_5_5_is_told_not_to_think(client):
+    """Thinking would come out of a ceiling that only has room for the number."""
+    with patch.object(settings, "anthropic_model", "claude-haiku-5-5"):
+        classify.classify(CATEGORIES, [SECRET_WORDS])
+
+    (call,) = client.calls
+    assert call["thinking"] == {"type": "disabled"}
+    # Any of these and the API answers 400, which `classify` turns into "cannot tell".
+    assert not {"temperature", "top_p", "top_k"} & set(call)
 
 
 def test_no_reason_means_no_reason_key(client):
