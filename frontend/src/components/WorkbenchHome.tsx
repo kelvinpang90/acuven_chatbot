@@ -1,17 +1,37 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react'
+import { accountName, WORKBENCH_INBOX_TEXT } from '../i18n/workbenchInbox'
 import type { WorkbenchSession } from '../workbenchApi'
 import { ChatbotMark, Rings, Wires } from './WorkbenchArt'
 import { Brand, Company, Controls, NoticeBox, type Look, type Notice } from './WorkbenchFrame'
 
 // What a signed-in person sees for now (CHAT-TASK-092), after the boards
 // home-desktop and home-phone: who they are and that the inbox is on its way,
-// and, since CHAT-TASK-104, the buttons to change the password and to sign out,
-// with the notices of state-password-changed and state-sign-out-failed above
-// the content. The conversations come after that.
+// and, since CHAT-TASK-104, the buttons to change the password and to sign out.
 //
-// A username too long for its line is cut with an ellipsis and kept whole in
-// the title; the role beside it is never cut. When the buttons do not fit on
-// the line, they go to the next one; their words never wrap.
+// Since CHAT-TASK-105 the header is the inbox's (inbox-desktop, inbox-phone):
+// from 1000 pixels wide it is as it was; narrower, only the mark and the
+// account button, which opens the account menu (inbox-phone-menu) with the
+// rest. Only one of the two headers is drawn, picked with matchMedia, and the
+// menu is on the page only while open: the username shown is then one element
+// of its own, which the browser acceptance's login step looks for. The notices
+// -- a password changed, a sign-out not confirmed, a session changed in another
+// tab -- are a band under the header (inbox-lost), each in its colour.
+//
+// A username too long for its place is cut with an ellipsis and kept whole in
+// the title; the role beside it is never cut. On the wide header, when the
+// buttons do not fit on the line, they go to the next one; their words never wrap.
+
+const WIDE = '(min-width: 1000px)'
+
+function followWidth(onChange: () => void): () => void {
+  const query = window.matchMedia(WIDE)
+  query.addEventListener('change', onChange)
+  return () => query.removeEventListener('change', onChange)
+}
+
+function isWide(): boolean {
+  return window.matchMedia(WIDE).matches
+}
 
 export default function WorkbenchHome({
   look,
@@ -28,10 +48,33 @@ export default function WorkbenchHome({
   onSignOut: () => Promise<boolean>
 }) {
   const { t } = look
+  const wide = useSyncExternalStore(followWidth, isWide)
   const [notice, setNotice] = useState<Notice | null>(brought)
   const [busy, setBusy] = useState(false)
+  const [menu, setMenu] = useState(false)
   // Set at once, before the disabled button is drawn: a double click signs out once.
   const sending = useRef(false)
+  const account = useRef<HTMLButtonElement>(null)
+  const refocus = useRef(false)
+  const role = session.role === 'supervisor' ? t.lead : t.agent
+
+  // The menu belongs to the narrow header: widened, it goes with it, and does
+  // not come back by itself when narrowed again.
+  useEffect(() => {
+    if (wide) setMenu(false)
+  }, [wide])
+
+  // Closed, the focus goes back to the button that opened it.
+  useEffect(() => {
+    if (menu || !refocus.current) return
+    refocus.current = false
+    account.current?.focus()
+  }, [menu])
+
+  function closeMenu() {
+    refocus.current = true
+    setMenu(false)
+  }
 
   async function signOut() {
     if (sending.current) return
@@ -42,40 +85,66 @@ export default function WorkbenchHome({
     if (moved) return
     sending.current = false
     setBusy(false)
+    closeMenu()
     setNotice('not_out')
   }
 
   return (
     <div className="wb-page wb-home">
-      <header className="wb-home-bar">
-        <Brand />
-        <span className="wb-page-name">{t.inbox}</span>
-        <span className="wb-home-break" aria-hidden="true" />
-        <div className="wb-who">
-          <span className="wb-user" title={session.username}>
-            {session.username}
-          </span>
-          <span className="wb-role">{session.role === 'supervisor' ? t.lead : t.agent}</span>
-        </div>
-        <Controls look={look} />
-        <div className="wb-home-actions">
-          <button type="button" className="wb-secondary" disabled={busy} onClick={onPassword}>
-            <span className="wb-on-desk">{t.ch_h}</span>
-            <span className="wb-on-phone">{t.ch_short}</span>
+      {wide ? (
+        <header className="wb-home-bar">
+          <Brand size={36} />
+          <span className="wb-page-name">{t.inbox}</span>
+          <div className="wb-who">
+            <span className="wb-user" title={session.username}>
+              {session.username}
+            </span>
+            <span className="wb-role">{role}</span>
+          </div>
+          <Controls look={look} />
+          <div className="wb-home-actions">
+            <button type="button" className="wb-secondary" disabled={busy} onClick={onPassword}>
+              {t.ch_h}
+            </button>
+            <button type="button" className="wb-secondary" disabled={busy} onClick={signOut}>
+              {t.out}
+            </button>
+          </div>
+        </header>
+      ) : (
+        <header className="wb-phone-bar">
+          <Brand size={36} />
+          <button
+            ref={account}
+            type="button"
+            className="wb-account"
+            aria-haspopup="dialog"
+            aria-expanded={menu}
+            aria-label={accountName(look.lang, session.username)}
+            onClick={() => setMenu(true)}
+          >
+            <span className="wb-account-name" title={session.username}>
+              {session.username}
+            </span>
+            <Chevron />
           </button>
-          <button type="button" className="wb-secondary" disabled={busy} onClick={signOut}>
-            {t.out}
-          </button>
-        </div>
-      </header>
+        </header>
+      )}
+      {notice && <NoticeBox t={t} notice={notice} strip />}
+      {menu && !wide && (
+        <AccountMenu
+          look={look}
+          username={session.username}
+          role={role}
+          busy={busy}
+          onClose={closeMenu}
+          onPassword={onPassword}
+          onSignOut={signOut}
+        />
+      )}
       <div className="wb-home-body wb-grid">
         <Wires name="home-desk" />
         <Wires name="home-phone" />
-        {notice && (
-          <div className="wb-home-notice">
-            <NoticeBox t={t} notice={notice} />
-          </div>
-        )}
         <main className="wb-home-main">
           <div className="wb-orbit">
             <Rings />
@@ -89,5 +158,104 @@ export default function WorkbenchHome({
         </footer>
       </div>
     </div>
+  )
+}
+
+/**
+ * The account menu on a narrow screen: who is signed in, the language and
+ * theme, changing the password and signing out. The browser's own modal
+ * dialog, so the focus stays in it; the close button, Esc and a click outside
+ * all close it. It sits against the bottom edge.
+ */
+function AccountMenu({
+  look,
+  username,
+  role,
+  busy,
+  onClose,
+  onPassword,
+  onSignOut,
+}: {
+  look: Look
+  username: string
+  role: string
+  busy: boolean
+  onClose: () => void
+  onPassword: () => void
+  onSignOut: () => void
+}) {
+  const { t } = look
+  const words = WORKBENCH_INBOX_TEXT[look.lang]
+  const dialog = useRef<HTMLDialogElement>(null)
+
+  useEffect(() => {
+    const shown = dialog.current
+    if (shown && !shown.open) shown.showModal()
+  }, [])
+
+  // The sheet fills the dialog: a click on the dialog itself is on its backdrop.
+  function outside(event: MouseEvent<HTMLDialogElement>) {
+    if (event.target === event.currentTarget) onClose()
+  }
+
+  return (
+    <dialog ref={dialog} className="wb-menu" aria-label={words.account} onClose={onClose} onClick={outside}>
+      <div className="wb-sheet">
+        <div className="wb-sheet-head">
+          <div className="wb-who">
+            <span className="wb-user" title={username}>
+              {username}
+            </span>
+            <span className="wb-role">{role}</span>
+          </div>
+          <button type="button" className="wb-close" aria-label={words.close} title={words.close} onClick={onClose}>
+            <Cross />
+          </button>
+        </div>
+        <Controls look={look} />
+        <button type="button" className="wb-secondary" disabled={busy} onClick={onPassword}>
+          {t.ch_h}
+        </button>
+        <button type="button" className="wb-secondary" disabled={busy} onClick={onSignOut}>
+          {t.out}
+        </button>
+      </div>
+    </dialog>
+  )
+}
+
+function Chevron() {
+  return (
+    <svg
+      aria-hidden="true"
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M6 9l6 6 6-6" />
+    </svg>
+  )
+}
+
+function Cross() {
+  return (
+    <svg
+      aria-hidden="true"
+      width="22"
+      height="22"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M6 6l12 12M18 6L6 18" />
+    </svg>
   )
 }
