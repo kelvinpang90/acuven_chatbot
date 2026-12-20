@@ -144,7 +144,7 @@
   次序照后端：这一轮开始得最早的在最上面，也就是顾客等得最久的。一段都没有时写 `empty_q`、`empty_q_sub`。
 - **接手**：没有名下同事而 `assigning` 为真时，回复框上面那句话旁边有 `take`；按了就归我，不用先回复。直接回复照样算接手。排队的那句话换成 `take_queue`，别的仍是 `take_ai`、`take_wait`。
   被同事先接了写 `claim_lost`，别的没接成写 `not_taken`，都是红的。
-- **写到一半对话不归我了**：写好的字都留着。没有人接的写 `timed_out`，框照样能写，发出去就是再接回来；归了别人而我不能回的写 `moved_off`，框只读，按钮是 `copy`。两条都是黄的。
+- **写到一半对话不归我了**：写好的字都留着。到时收回后在排队的写 `timed_out`，回到 AI 的（自己主动接手的一轮）写 `timed_out_ai`，框照样能写，发出去就是再接回来；归了别人而我不能回的写 `moved_off`，框只读，按钮是 `copy`。三条都是黄的。
 - **转出与指定**：名下是我的，对话页头有 `transfer` 与 `handback`；主管看任何一段 `assigning` 为真的，有 `assign`，能交还的再加 `handback`。手机上这些收进「更多操作」（`acts`），按了从底边弹出。
   弹窗分 `people` 与 `groups` 两栏，先显示 `people`。
   - 同事：在线的在前，再按用户名。同事看到的名单没有自己；主管的有自己，写 `me`；现在名下的那位不列。每人写在线或离开、手上几段（`hand_0`、`hand_1`、`hand_n`）与所在的组；`platform_staff` 为真的名字后面有「Acuven」小标（名字，不翻译）。选了离开的写 `away_warn`，照样能转。
@@ -173,4 +173,4 @@
 - **提醒**：页头的铃铛，角上是未读数，没有未读就没有数字，超过 99 写 `99+`。桌面从右上弹出，手机贴着底边。一条写一句话与时刻（照填进句子的 `{time}`，不是今天的带日期）：`queue_waiting` 写 `n_queue`，`reply_timeout` 写 `n_timeout`，`reclaimed_from_you` 写 `n_you`，`account_changed` 写 `n_account`。
   没读过的有圆点、底色深一点。点一条就标成已读，有对话的同时打开那段对话。有未读时标题旁有 `read_all`。更早的用上一节的 `more`。
 - **中文里填「你」**：两边不留空格。几个组的名字连着写时，英文用逗号加空格，中文用顿号。
-- **画板没画、只在文案表里的**：`not_taken`、`move_lost`、`not_moved`（红，位置照 `transfer-refused`）、`assigning`、`moving`（主按钮上的字）、`to_queue_phone`、`e_menu`、`e_off`、`e_end`。
+- **画板没画、只在文案表里的**：`timed_out_ai`（照 `assign-timed-out`）、`not_taken`、`move_lost`、`not_moved`（红，位置照 `transfer-refused`）、`assigning`、`moving`（主按钮上的字）、`to_queue_phone`、`e_menu`、`e_off`、`e_end`。

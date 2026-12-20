@@ -3743,8 +3743,8 @@ tasks:
       外观照 docs/design/workbench/ 的视觉稿，规则以 README.md「工作台分配」一节为准，没写的照「对话列表与详情」一节。照这几张画板的上线状态做：assign-desktop、assign-desktop-zh、assign-phone、assign-phone-zh、assign-auto-away-phone、assign-status-failed-phone；画板上的别的部分本任务不放。
       文案：新建 frontend/src/i18n/workbenchAssign.ts，与 COPY-ASSIGN.md 的表逐键、逐字一致，做法照 105 的 workbenchInbox.ts。
       接口加一个：PUT /api/workbench/presence，正文是 presence（online 或 away），带 Content-Type 为 application/json 与 X-CSRF-Token；字段与状态码以 backend/app/routers/workbench_desk.py 开头的说明为准，openings 不用。
-      什么时候显示：列表应答的 channels 里有一个 assignment_enabled 为真时才有这一行，都为假时页面与现在一样。自己现在在线还是离开，从问变化应答的 colleagues 里按用户名取；还没有这个应答时不显示这一行。
-      点按钮：途中禁用，连点只发一次；200 以应答的 presence 为准；上线状态的应答到手之前问出去的变化（点之前的、途中的都是），里面自己的状态不算，也不能因此写成 auto_off。点了离开而没等到应答的，之后变化说离开也算这一页点的。其它失败、读不懂、等满 15 秒没有应答，显示 not_set，按钮能再按；再按一次或状态变成想要的那样时这句话消失。401 与 403 password_change_required 照 106。
+      什么时候显示：列表应答的 channels 里有一个 assignment_enabled 为真时才有这一行，都为假时页面与现在一样。自己现在在线还是离开，从问变化应答的 colleagues 里按用户名取；还没有这个应答、或里面没有自己时，不显示这一行。
+      点按钮：途中禁用，连点只发一次；200 以应答的 presence 为准；这次提交有结果之前（有了应答，或失败、等满 15 秒）问出去的变化（点之前的、途中的都是），里面自己的状态不算，也不能因此写成 auto_off。点了离开而没等到应答的，之后变化说离开也算这一页点的，到这一页再见到自己在线为止。其它失败、读不懂、等满 15 秒没有应答，显示 not_set，按钮能再按；再按一次或状态变成想要的那样时这句话消失。401 与 403 password_change_required 照 106。
       403 csrf_failed：用 110 放在 WorkbenchHome.tsx 里的那个函数重新读会话并核对是不是同一个人，没有打开的对话时用列表里的第一段来核对（带 background 等于 1），列表也是空的就整页重来；是同一个人的换上新令牌、显示 not_set，不替人再按一次。后面各条的按钮都用这一个做法。
       系统改成的离开：这一页见过自己在线（问变化给的，或上线成功）、后来变化说离开、又不是这一页点的，照 assign-auto-away-phone 显示 auto_off；再上线就恢复。只记在内存里，重新打开页面后不记得，有意接受。
       问变化的定时照 108 的写法（有了应答再用 setTimeout 等 3 秒），不改成 setInterval，也不另做心跳：登记时实测过，标签页在后台 11 分钟，这种写法最长间隔 4.1 秒，不会被后端当成页面关了。
@@ -3841,7 +3841,7 @@ tasks:
       接口加一个：POST 对话的 claim（没有正文），带 X-CSRF-Token；状态码与错误代号以 backend/app/routers/workbench_actions.py 开头的说明为准。应答的 summary、401、404、403 password_change_required 照 109 的做法，403 csrf_failed 照 113 的核对。
       按钮：assigning 为真而没有名下同事时，回复框上面有 take，同事与主管都有。queued_at 不为空时那句话用 take_queue，别的照 109；109 里不写说明的情形只有按钮。窗口关着时这一行照有，shut_sub 另写在它下面。按了途中禁用，连点只发一次；接手在途时不能发送，发送在途时不能接手。
       应答：200 照摘要换页头与回复框（summary 为空时页面先当作名下是我，等问变化给出新的），框里的字不动，不另写成功的话。409 already_assigned：名下就是我的，当作接成了；是别人的，显示 claim_lost，我因此不能回的照 110 的规则（框里有字的只读、按钮是 copy，没有字的是 others）。其它 409、5xx、没有应答（等满 15 秒也算）或读不懂，显示 not_taken，按钮能再按，并带 background 等于 1 重读这段对话。
-      到时被收回：手上的摘要名下是我、reply_due_at 不为空，新的摘要没有名下同事、queued_at 不为空，而且那个时限不晚于给出新摘要的那次应答的时刻（问变化的用 read_at，别的用收到时页面记的最近一次 read_at），框里有字，就显示 timed_out；框照样能写能发，发出去就是再接回来。不是到时的（主管转去了别的组）不写这一句，字照样留着。
+      到时被收回：手上的摘要名下是我、reply_due_at 不为空，新的摘要没有名下同事，而且那个时限不晚于给出新摘要的那次应答的时刻（问变化的用 read_at，别的用收到时页面记的最近一次 read_at），框里有字，就写一句：queued_at 不为空的写 timed_out，state 是 ai 的（自己主动接手的一轮到时就结束，不排队）写 timed_out_ai，两样都不是的不写；框照样能写能发，发出去就是再接回来。不是到时的（主管转去了别的组）不写，字照样留着。时限刚过、系统还没来得及收回的几秒里被主管转走或交还的，也会写成到时，有意接受。
       归了别人：原来名下是我、新的摘要是别人、我不能回了，框里有字的框只读、按钮是 copy，上面写 moved_off；没有字的照 others。110 里「写着写着被别人接了」原来不在我名下的照旧写 taken；发出去得到 409 not_holder 的也照旧。
       这几句话在下一次发送或接手、换一段对话、名下同事再变时消失。
       带浏览器验收，只跑已有的步骤，确认没有弄坏；不加新步骤，不改验收脚本。
@@ -3854,7 +3854,7 @@ tasks:
       - 按钮：AI 在回答、在排队、等定组、有人在手机上回过而没有名下同事、名下是我、名下是别人、assigning 为假，七种各有或没有，上面的话对；有页面测试
       - 接手：没有正文、带了防跨站头；连点只发一次；成功后页头、标签与回复框都换，写了一半的字还在；与发送互斥；有页面测试
       - 没接成：被别人先接了写得出是谁、字能复制；名下其实是我的当作接成；503、断网、别的 409 显示 not_taken 且能再按；404 照看不到了；有页面测试
-      - 到时被收回：字还在、能接着发；主管转去别的组时不写 timed_out；浏览器的钟快一小时或慢一小时时结果一样；有页面测试
+      - 到时被收回：回到队列与回到 AI 各写对的话，字还在、能接着发；主管转去别的组时不写 timed_out；浏览器的钟快一小时或慢一小时时结果一样；有页面测试
       - 归了别人：原来是我的写 moved_off 且能复制全部，原来没有人的照旧写 taken，没写字的照 others；有页面测试
       - 375 像素宽时中英两种都不横向滚动，按钮的字不折行，有页面测试；改动只落在 allowed_change_paths；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；构建与全部页面测试由 PR 的必需 CI 检查 frontend 执行并通过，现有的一条不少
     allowed_change_paths:
@@ -3891,7 +3891,7 @@ tasks:
       按钮：assigning 为真时，名下是我的同事有 transfer，主管任何一段都有 assign；与 111 的 handback 并排。窄屏上有这两个之一时，它与 handback 一起收进更多操作：页头一个按钮（读屏用 acts），按了从底边弹出；两个都没有的，handback 照 111 的样子。111 里窄屏而 assigning 为真的交还按钮，断言改成从更多操作里找，别的不放松。
       弹窗用浏览器自带的 dialog 元素，每次打开都读一次 team：读取中是骨架，读不出写 team_bad、bad_sub 与重试，关掉后迟到的应答作废。名单照 README.md：在线的在前，其余照接口给的次序；同事的没有自己，主管的有自己，现在名下的那位不列；没有人可选写 no_people。没选之前主按钮禁用。选了离开的写 away_warn，照样能提交。
       提交：途中主按钮禁用、写 moving 或 assigning，弹窗关不掉，连点只发一次，等满 15 秒没有应答算失败。200：弹窗关掉，归了别人的写 moved，归了自己的不写；应答的 summary 为空时，页面先当作名下是选的那位，等问变化给出新的；我因此不能回的，框里有字的只读、按钮是 copy，没有字的照 others，不再写 moved_off。
-      409 target_is_assignee 而 summary 说名下就是我的，当作成了。其余不成的写在弹窗里，红：409 target_disabled、target_expired 与 404 target_not_found 写 target_gone，重读名单，选的那位不再列、选择清空；409 target_is_assignee 而 summary 说得出在别人名下的，写 move_lost，重读名单，选择清空；409 not_holder 说明已经不在我名下，再选谁都不行，所以关掉弹窗，照 115 按最新的摘要显示（到时被收回写 timed_out，归了别人写 moved_off，框里没有字的照 others；summary 为空的写 not_moved 并重读）；其余的（含 403 supervisor_only、5xx、没有应答、读不懂）写 not_moved，按钮能再按，并带 background 等于 1 重读这段对话。弹窗开着时归属变了，不关弹窗，提交时由接口判。404 not_found 关掉弹窗，照看不到了。
+      409 target_is_assignee 而 summary 说名下就是我的，当作成了。其余不成的写在弹窗里，红：409 target_disabled、target_expired 与 404 target_not_found 写 target_gone，重读名单，选的那位不再列、选择清空；409 target_is_assignee 而 summary 说得出在别人名下的，写 move_lost，重读名单，选择清空；409 not_holder 说明已经不在我名下，再选谁都不行，所以关掉弹窗，照 115 按最新的摘要显示（到时被收回写 timed_out 或 timed_out_ai，归了别人写 moved_off，框里没有字的照 others；summary 为空的写 not_moved 并重读）；其余的（含 403 supervisor_only、5xx、没有应答、读不懂）写 not_moved，按钮能再按，并带 background 等于 1 重读这段对话。弹窗开着时归属变了，不关弹窗，提交时由接口判。404 not_found 关掉弹窗，照看不到了。
       带浏览器验收，只跑已有的步骤，确认没有弄坏；不加新步骤，不改验收脚本。
       页面测试加在 frontend/tests/workbenchAssign.spec.ts，时间用 page.clock 推进；现有各测试的行为与严格程度不变。fixtures.ts 的假后端加上：transfer 与 assign 的 Content-Type 不是 application/json 就回 415。
       明确不碰：后端、nginx、依赖与锁文件、登录页与改密码页、COPY 开头的三张文案表与画板、docs/、.platform/；不做转给组、分配记录与提醒。预计约 950 行。
@@ -3983,7 +3983,7 @@ tasks:
     purpose: >-
       接着 CHAT-TASK-117，按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.5 的第 5.9、8 节，做 W-19 的第六部分：在消息之间用小字写出这段对话怎么分的、谁接的、谁转的。
       外观照 docs/design/workbench/ 的视觉稿，规则以 README.md「工作台分配」一节为准，没写的照「对话列表与详情」一节；文案用 113 写好的 workbenchAssign.ts 与已有的 workbenchInbox.ts，不另写。照 assign-desktop、assign-desktop-zh、assign-take、assign-timed-out、transfer-done、transfer-done-queue 里的小灰字做。哪种记录写哪一句，照 README.md 那张表，表里没有的种类不写，不认识的种类与原因也不报错。画板与表不同的以表为准。
-      接口不加新的：用详情的 events，字段以 backend/app/routers/workbench_desk.py 开头的说明为准，按 107 的办法核对，读不懂照详情读不懂处理。它只在最近一页里给，最多 100 条，从早到晚。每次重读最近一页，按编号并进已有的，同一编号以新的为准，已经显示的不因为超过 100 条而消失；翻旧页的应答里它是空的，不动。
+      接口不加新的：用详情的 events，字段以 backend/app/routers/workbench_desk.py 开头的说明为准，按 107 的办法核对，读不懂照详情读不懂处理。它只在最近一页里给，最多 100 条，从早到晚。每次重读最近一页，按编号并进已有的，同一编号以新的为准，已经显示的不因为超过 100 条而消失，后端删掉的留到重新打开这段对话为止，有意接受；翻旧页的应答里它是空的，不动。
       放在哪里：与消息一起按时刻排，同一时刻的先消息、再记录、再没送成的回复，几条记录按编号。还有更早的消息没翻出来（has_older 为真）时，比最早那条消息还早的记录先不显示，翻出来了再显示；没有更早的了就全显示。按天分段把记录也算进去。
       记录只是旁注：来了新的记录时不向读屏播报（记录的元素自己标 aria-live 为 off，108 播报的字里也不含它），也不算新消息；原来在底部的照 108 跟到底部。
       名字照原样显示，不解释成标签；我是登录的人，按用户名认，与 106 的标签一致。
@@ -4031,8 +4031,8 @@ tasks:
       接口加两个，字段与状态码以 backend/app/routers/workbench_desk.py 开头的说明为准：GET /api/workbench/notices（翻更早的带 before）；POST 一条提醒的 read（没有正文，带 X-CSRF-Token，204）。401、403 password_change_required 照 106，403 csrf_failed 照 113 的核对。
       铃铛：桌面与手机的产品页头都有，不管开没开自动分配；未读数取问变化应答的 unread_notices，读屏用 alerts 或 alerts_n。手机上打开一段对话时没有产品页头，也就没有铃铛，有意接受。
       打开：桌面从右上弹出，手机照账号菜单贴着底边；点外面、Esc、关闭键都能关，焦点回到铃铛。每次打开都读第一页，读取中是骨架，读不出写 alerts_bad、bad_sub 与重试，一条都没有写 no_alerts 与 no_alerts_sub。next_before 不为空时底下有 more，读更早的一页接在后面，读不出的按钮留着、旁边写 bad_sub。开着的时候问变化说未读数变了，重读第一页，按编号并进已有的；这一页正在标或已经标成读过的不改回没读过；这样的重读失败就留着现在的，不另写话，下次未读数再变时再读。打开本身不算读过。
-      一条提醒：照 README.md 按种类写，时刻照填进句子的写法（今天只写时刻，更早的前面加日期）；不认识的种类、填空要的名字为空的，不显示，但仍算没读过。点一条：没读过的先在页面上当作读过、发 read；有对话的同时关掉弹出的、照 107 打开那段对话，不等 read 的应答；没有对话的留在原处。read 没成的恢复成没读过，不另写话；404 的当作读过。
-      全部已读：未读数大于 0 就有 read_all，哪怕列出来的是空的。没读过的（含不显示的）从新到旧一条一条发 read，一次一条，还有更早的页就接着读，直到读完；途中按钮禁用，有一条没成就停下，剩下的还是没读过，能再按。页面上的未读数跟着自己标的减，之后以标完以后才问出去的变化为准。
+      一条提醒：照 README.md 按种类写，时刻照填进句子的写法（今天只写时刻，更早的前面加日期）；不认识的种类、填空要的名字为空的，不显示，但仍算没读过。点一条：没读过的先在页面上当作读过、发 read；有对话的同时关掉弹出的、照 107 打开那段对话，不等 read 的应答，手机上再返回列表时焦点照 107；没有对话的留在原处。read 没成的恢复成没读过，不另写话；404 的当作读过。
+      全部已读：未读数大于 0 就有 read_all，哪怕列出来的是空的。没读过的（含不显示的）从新到旧一条一条发 read，一次一条，还有更早的页就接着读，直到读完；途中按钮禁用，有一条没成就停下，剩下的还是没读过，能再按。不管点一条还是全部已读，页面上的未读数都立刻跟着自己标的减（没成的加回来），之后以标完以后才问出去的变化为准。
       带浏览器验收，步骤加在 scripts/acceptance/steps/assignment.mjs：open_notices，按读屏名字恰好是 Alerts 的按钮（验收账号是同事、渠道不开分配，不会有提醒），看得见 You’re all caught up，按 Close 后它不见了。不按别的。沿用验收脚本已有的约束。
       页面测试加在 frontend/tests/workbenchAssign.spec.ts，时间用 page.clock 推进；现有各测试的行为与严格程度不变。105 里窄屏页头只有一个按钮的断言，照本任务改成铃铛与账号两个，别的不放松。
       明确不碰：后端、nginx、依赖与锁文件、登录页与改密码页、COPY 开头的三张文案表与画板、docs/、.platform/。预计约 900 行。

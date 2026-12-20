@@ -54,6 +54,7 @@
 | `target_gone` | 转不了：对方的账号停用或到期 | {name} can’t take chats any more. Pick someone else. | {name} 的账号已经停用，请换一位。 |
 | `not_moved` | 没转成 | We couldn’t move this chat. Try again in a moment. | 没有转成，请稍后再试。 |
 | `timed_out` | 正在写的时候到时被收回 | Time ran out, so this chat went back to the queue. Your text is still below. | 没有在时限内回复，对话已被收回。写好的字还在下面。 |
+| `timed_out_ai` | 正在写的时候到时，对话回到 AI | Time ran out, so AI has this chat again. Your text is still below. | 没有在时限内回复，对话已回到 AI。写好的字还在下面。 |
 | `moved_off` | 正在写的时候归了别人 | {name} has this chat now. Your text is still below. | 这段对话现在归 {name}。写好的字还在下面。 |
 | `alerts` | 提醒：标题与按钮（读屏） | Alerts | 提醒 |
 | `alerts_n` | 提醒按钮：有未读（读屏） | Alerts, {n} unread | 提醒，{n} 条未读 |
