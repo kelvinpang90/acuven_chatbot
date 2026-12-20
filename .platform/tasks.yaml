@@ -4075,3 +4075,245 @@ tasks:
         - check_unassigned
         - open_notices
       timeout_seconds: 300
+  - id: CHAT-TASK-120
+    title: 工作台前端：主管设置的入口、文案与组的名单
+    purpose: >-
+      接着 CHAT-TASK-119，按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.5 的第 8 节与 docs/product/REQUIREMENTS_ASSIGNMENT.md 的 R-9.4，做 W-20 的第一部分：设置页的全部文案、主管进设置的入口、页面的版面与读取，以及只看的组的名单。「分配」这一块是 CHAT-TASK-121，新建、改名、删组是 122，选成员是 123，类别是 124。
+      外观照 docs/design/workbench/ 的视觉稿，样式可从 settings.css 搬进 Workbench.css，类名以 wb- 开头，颜色用已有的变量；规则以 README.md「主管的设置页」一节为准，没写的照前面几节。照这几张画板做：groups-desktop、groups-desktop-zh、groups-phone 的版面与名单（按钮本任务不放）、settings-menu-phone、settings-loading、settings-load-failed。
+      文案：新建 frontend/src/i18n/workbenchSettings.ts，与 COPY-SETTINGS.md 的表逐键、逐字一致，做法照 105 的 workbenchInbox.ts。后面各条用的也一次写齐。
+      入口：只有主管有，照 README.md 放在桌面页头与手机的账号菜单里；同事的页头与菜单和现在一样。地址不变，重新打开页面回到对话。1000 到 1180 像素的主管页头不显示角色、用户名截短，按钮照旧不折行；现有测试里与这一条不合的断言照它改，别的不放松。手机在设置里时上面是设置的页头，没有铃铛，有意接受。
+      进了设置，对话那一边不卸载，只是藏起来（读屏与键盘也到不了），问变化、上线心跳与未读数照常；回到对话时，列表、打开的那一段、写了一半的字、两边的滚动位置与进去之前一样，焦点回到进来时按的那个按钮，手机上是账号按钮。在设置里点一条提醒，有对话的就离开设置、打开那一段。
+      左边（手机是上面一排）这一步只有 p_groups 一块，p_rules 由 121 加在它前面并成为进来先看到的，p_topics 由 124 加在最后；没有做的不显示。
+      接口加一个：GET /api/workbench/groups。字段、上下限、状态码与错误代号以 backend/app/routers/workbench_manage.py 开头的说明为准；应答缺字段或类型不对的当作读不懂。每次打开这一块都读一次：读取中是骨架，读不出写 set_bad、bad_sub 与重试，等满 15 秒没有应答也算读不出；离开这一块后迟到的应答作废。401 与 403 password_change_required 照 106。读设置不算操作，后端自己分得清，页面不用管。
+      名单：照接口的次序，一个组一张卡，写组名、默认组的小标、账号能用的成员；没有能用的成员写 g_none；一个组都没有写 g_empty_h，g_empty_sub 说的是新建，由 122 加上。组名与用户名照原样显示，不解释成标签。
+      带浏览器验收，步骤 check_no_settings 写在新文件 scripts/acceptance/steps/settings.mjs，登记进 workbench.mjs：验收账号是同事，等页面问成功至少两次变化（108 给 Page 加的方法）之后，页面上没有字恰好是 Settings 的按钮；页面上有读屏名字以 Your account 开头的账号按钮时（窄窗口），先按它打开账号菜单再查一遍，然后按 Close 关上，菜单不见了才算过。只看不改。沿用验收脚本已有的约束。
+      页面测试写在新文件 frontend/tests/workbenchSettings.spec.ts，时间用 page.clock 推进。现有各测试的行为与严格程度不变。
+      明确不碰：后端、nginx、依赖与锁文件、登录页与改密码页、COPY 开头的四张文案表与画板、docs/、.platform/。预计约 900 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-119
+    acceptance_criteria:
+      - 文案：workbenchSettings.ts 与 COPY-SETTINGS.md 的表逐键、逐字一致，中英两种；有页面测试
+      - 入口：主管在桌面页头与手机账号菜单里都有，同事都没有；1000、1180、1181 与 1280 像素宽时主管页头里的东西互不遮挡、按钮的字不折行，含 32 个字符的用户名；有页面测试
+      - 回到对话：打开的那一段、写了一半的字与滚动位置都在，焦点回到进来时的按钮；在设置里时问变化照常、未读数跟着换；点提醒能打开那一段；有页面测试
+      - 读取：骨架、读不出与重试、没有应答、离开后迟到的应答、401 回登录页；每次打开都重新读；有页面测试
+      - 名单：默认组的小标、停用的成员不写、没有能用的成员、一个组都没有各对，中英两种；含标签的组名按原样显示；有页面测试
+      - 验收：check_no_settings 在宽窄两种页面上都要找不到 Settings；沿用验收脚本已有的约束；脚本自己的测试由必需 CI 检查 frontend 执行并通过，含页头里有、菜单里有各就失败的一条
+      - 375 像素宽时中英两种都不横向滚动，含很长的组名与用户名，按钮的字不折行，有页面测试；改动只落在 allowed_change_paths；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；构建与全部页面测试由 PR 的必需 CI 检查 frontend 执行并通过，现有的一条不少
+    allowed_change_paths:
+      - frontend/src/i18n/workbenchSettings.ts
+      - frontend/src/workbenchApi.ts
+      - frontend/src/pages/Workbench.css
+      - frontend/src/components/WorkbenchHome.tsx
+      - frontend/src/components/WorkbenchSettings.tsx
+      - frontend/src/components/WorkbenchGroups.tsx
+      - frontend/tests/workbenchSettings.spec.ts
+      - frontend/tests/data.ts
+      - frontend/tests/workbench.spec.ts
+      - scripts/acceptance/workbench.mjs
+      - scripts/acceptance/steps/settings.mjs
+      - scripts/acceptance/workbench.test.mjs
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+    acceptance:
+      kind: browser
+      command: acceptance.browser
+      writes: false
+      steps:
+        - login
+        - open_conversations
+        - check_no_settings
+        - open_notices
+      timeout_seconds: 300
+  - id: CHAT-TASK-121
+    title: 工作台前端：主管改分配的规则
+    purpose: >-
+      接着 CHAT-TASK-120，按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.5 的D-14、第 5.4、7.3、8 节，做 W-20 的第二部分：设置里的「分配」这一块——基础分法、默认组与四个数，以及改设置共同的做法。新建、改名、删组是 CHAT-TASK-122，选成员是 123，类别是 124。
+      外观照 docs/design/workbench/ 的视觉稿，规则以 README.md「主管的设置页」一节为准，没写的照前面几节；文案用 120 写好的 workbenchSettings.ts 与已有的几个文案文件，不另写。照这几张画板做：settings-desktop、settings-desktop-zh、settings-phone、settings-phone-end、settings-phone-zh、settings-changed、settings-saving-phone、settings-saved、settings-failed、settings-wrong、settings-wrong-phone、settings-no-default、settings-group-gone-phone、settings-leave-phone、settings-not-lead。
+      接口加两个：GET 与 PUT /api/workbench/settings。字段、上下限、状态码与错误代号以 backend/app/routers/workbench_manage.py 开头的说明为准；应答缺字段或类型不对的当作读不懂。这一块打开时 settings 与 groups 一起读，两样都读出才显示，settings 回 404 也照读不出处理（开第一个账号时就建了，平时遇不到）；默认组的下拉是 groups 给的组。PUT 的六项一次给齐，后存的盖掉先存的，有意接受。
+      数：框里写的是 README.md 那张单位与上下限表的单位，提交时换成接口的秒。读到的秒数不是整分钟的，显示成最接近的整分钟，正好一半的进一（90 秒写 2）；没有改过的那一项提交时原样交回读到的秒数，不因为显示取整而变。去掉首尾空白后只认 0 到 9，空的、小数、负数、超出上下限的都是填得不对。框里是文字框，不用浏览器的数字框，免得滚轮改数。
+      底边：照 README.md 出现、消失与换字。改过没有，比的是框里的值与刚读出时显示的值；数按数比，前后空白、前面的零不算改，填得不对的算改了。按保存时有填得不对的就不发请求，逐项标红，焦点到第一项；改对一项，那一项的红字就消失，全对了底边换回 unsaved；别的项后来填错的，到下次按保存才标红。保存中全部不能改、按钮写 saving。200 以应答的内容为准，当作新的刚读出的值。
+      没成：404 group_not_found 与 409 default_group_required 都是别人刚改过默认组或删了组：重读 settings 与 groups，当作新的刚读出的值；这里没改过的项（含默认组）跟着换，改过的留着。重读之后没有改动了，底边照常消失；还有的写 not_kept、能再按。只有在这里选的组读出来确实没有了，才清空选择、在默认组下面写 r_gone、底边写 fix：写着 r_gone 就算填得不对，底边不消失、按保存不发请求，到另选一个或 discard 为止。重读失败的，什么都不换，写 not_kept。其余的（5xx、断网、读不懂、等满 15 秒没有应答、422）写 not_kept，改的都留着，能再按；没有应答时后端也许已经存了，再存一遍结果一样。
+      离开：有没保存的改动时，换一块、回对话、改密码、退出、点有对话的提醒都先问 leave_h；leave 就丢掉改动照原来要去的地方走，stay、Esc 与关闭键都是留下。没有改动时不问。保存途中走（退出、改密码、点提醒）照样先问，问着时存好了就自己关掉弹窗、照原来要去的地方走，没存成就留着弹窗等人选，已经不是主管的关掉弹窗、照 settings-not-lead。关掉或刷新标签页用浏览器自己的询问，也只在有改动时。宽窄之间换了，改动还在。被 401 与 403 password_change_required 带走的不问。
+      改设置共同的做法，后面两条都用，写成一处：途中按钮禁用，换一块与回对话也不能按，连点只发一次；退出、改密码、点有对话的提醒不挡，走了之后迟到的应答不起作用；401 与 403 password_change_required 照 106；403 csrf_failed 用 113 的核对，是同一个人的换上新令牌、当作没成、不替人再按一次；403 supervisor_only 时重新读会话、换上新的角色与令牌，角色已经不是主管的，或会话读不出的，照 settings-not-lead，页头换成同事的，不问要不要保存，back 回到对话；读出来仍是主管的当作没成。成了的改动算一次操作，后端自己记。
+      带浏览器验收，只跑已有的步骤，确认没有弄坏；不加新步骤，不改验收脚本。
+      页面测试加在 frontend/tests/workbenchSettings.spec.ts，时间用 page.clock 推进；现有各测试的行为与严格程度不变。fixtures.ts 的假后端加上：工作台的 PUT 与 PATCH 正文的 Content-Type 不是 application/json 就回 415。现有测试里已带正确媒体类型的不受影响。
+      明确不碰：后端、nginx、依赖与锁文件、登录页与改密码页、COPY 开头的四张文案表与画板、docs/、.platform/。预计约 1000 行，不再拆：读出来、改、存是同一个表单，拆开前一半的框按了没有用。
+    status: ready
+    depends_on:
+      - CHAT-TASK-120
+    acceptance_criteria:
+      - 读出来：两种分法、四个数与单位、默认组、还没有默认组各对，中英两种；settings 或 groups 一样读不出就是读不出，重试两样都读；有页面测试
+      - 保存：正文恰好是六项、秒数对，带了防跨站头与 JSON 的媒体类型；没改过的不是整分钟的秒数原样交回；还没有默认组时能存别的、交回 null；连点只发一次；存好写 saved，再改就换回 unsaved；有页面测试
+      - 填得不对：每个数的上下限各两头、空的、小数、负数、全角数字都标红且不发请求，焦点到第一项，改对后红字消失；改回原样底边消失；discard 回到刚读出的；有页面测试
+      - 没成：503、断网、没有应答写 not_kept 且改的都在、能再按；选的组没了写 r_gone、没另选就不发请求；别人换了默认组并删掉原来的，换上现在的默认组，改过的项还在、再按就成，discard 之后也是现在的默认组；default_group_required 一样；有页面测试
+      - 离开：五种离开各先问，留下改动还在，离开就到要去的地方；没有改动时不问；有页面测试
+      - 已经不是主管：照 settings-not-lead，页头没有设置的入口；防跨站头不符时同一个人的改动还在、能再按成功；有页面测试
+      - 375 像素宽时中英两种都不横向滚动，含很长的组名与用户名，按钮的字不折行，有页面测试；改动只落在 allowed_change_paths；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；构建与全部页面测试由 PR 的必需 CI 检查 frontend 执行并通过，现有的一条不少
+    allowed_change_paths:
+      - frontend/src/workbenchApi.ts
+      - frontend/src/pages/Workbench.css
+      - frontend/src/pages/Workbench.tsx
+      - frontend/src/components/WorkbenchHome.tsx
+      - frontend/src/components/WorkbenchNotices.tsx
+      - frontend/src/components/WorkbenchSettings.tsx
+      - frontend/src/components/WorkbenchRules.tsx
+      - frontend/tests/workbenchSettings.spec.ts
+      - frontend/tests/fixtures.ts
+      - frontend/tests/data.ts
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+    acceptance:
+      kind: browser
+      command: acceptance.browser
+      writes: false
+      steps:
+        - login
+        - open_conversations
+        - open_conversation
+        - check_no_settings
+      timeout_seconds: 300
+  - id: CHAT-TASK-122
+    title: 工作台前端：主管新建组、改名与删组
+    purpose: >-
+      接着 CHAT-TASK-121，按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.5 的第 5.5、6.3、8 节与 docs/product/REQUIREMENTS_ASSIGNMENT.md 的 R-9.7，做 W-20 的第三部分：组的新建、改名与删除。选成员是 CHAT-TASK-123，类别是 124，这一步卡上没有 g_members，一个组都没有时加上 g_empty_sub，新建之后也不自动打开选成员。
+      外观照 docs/design/workbench/ 的视觉稿，规则以 README.md「主管的设置页」一节为准，没写的照前面几节；文案用 120 写好的 workbenchSettings.ts 与已有的几个文案文件，不另写。照这几张画板做：groups-desktop、groups-desktop-zh、groups-phone（除了 g_members）、groups-new、groups-new-phone、groups-delete、groups-delete-default、groups-delete-topics-phone。
+      接口加四个：POST /api/workbench/groups，PATCH 与 DELETE 一个组，GET /api/workbench/categories（这里只用它的名称与 group）。字段、上下限、状态码与错误代号以 backend/app/routers/workbench_manage.py 开头的说明为准；应答缺字段或类型不对的当作读不懂。这一块打开时 groups 与 categories 一起读，两样都读出才显示。改数据的请求带 X-CSRF-Token，有正文的带 Content-Type 为 application/json，照 121 的共同做法：途中禁用、连点只发一次，401、403、没有应答都一样处理。
+      弹窗用浏览器自带的 dialog 元素，提交途中关不掉；关掉后焦点回到打开它的按钮，那个按钮已经没有了的到 g_new。填的字没提交就关掉，不问。
+      新建与改名：框里先放现在的名称。去掉首尾空白后（浏览器 trim 去掉的，加上 U+001C 到 U+001F 与 U+0085，后端连它们一起去掉）按码点数 1 到 64 个、没有连着四个以上的空白，才提交，不合的写 g_bad。409 name_taken 写 g_taken，422 写 g_bad，都标红、字留着。成了：新建的用应答的组接在名单最后，改名的换掉那一张，弹窗关掉，不另写成功的话。
+      删除：按了先看读到的：是默认组写 g_stuck_default，还有类别归它写 g_stuck_topics、列出那些类别的名称，都照画板给一个去改的按钮；g_to_rules 到「分配」这一块，g_to_topics 在 124 之前没有地方去，先只有关闭。两样都是的只说 g_stuck_default，后端也先看它；类别的名称照接口的次序，分隔照组员的写法。两样都不是才问 g_del_h，说明里填默认组的名称，没有默认组用 g_del_sub_no。204 之后那一张从名单拿掉。409 default_group 与 group_has_categories 说明别人刚改过：重读这一块，换成对应的那一张说明；读出来又没有了的，或重读失败的，写 not_kept、能再按。409 no_default_group 写 g_stuck_none，按钮是 g_to_rules。
+      要改的组已经不在（404 not_found）：弹窗关掉，重读这一块，名单上面写 gone，到下一次操作为止；重读失败的，留着现在的名单、只拿掉那一张。其余没成的写 not_kept 在弹窗里，字留着、能再按，同时在后面重读这一块，因为没有应答的也许已经做了；重读失败就留着现在的。
+      组变了之后列表应答里的 groups（筛选、转给组用的）不另外去读，等 108 的整份重读自己换，最多晚 5 分钟，有意接受。
+      带浏览器验收，只跑已有的步骤，确认没有弄坏；不加新步骤，不改验收脚本。主管登录进设置的步骤要另一个验收账号，由会话另做。
+      页面测试加在 frontend/tests/workbenchSettings.spec.ts，时间用 page.clock 推进；现有各测试的行为与严格程度不变。
+      明确不碰：后端、nginx、依赖与锁文件、登录页与改密码页、COPY 开头的四张文案表与画板、docs/、.platform/。预计约 800 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-121
+    acceptance_criteria:
+      - 新建：正文恰好是 name，是去掉首尾空白的；带了防跨站头与 JSON 的媒体类型；连点只发一次；成了名单最后多一张；有页面测试
+      - 名称：空的、65 个字符、64 个表情符号、连着四个空格、全角空格各照规则；同名写 g_taken 且字还在；有页面测试
+      - 改名：框里先有现在的名称；成了只换那一张；已经被删掉的写 gone 并重读；有页面测试
+      - 删除：默认组、还有一个与几个类别归它的各说对的话、不发请求；能删的先问，取消不发请求，确认后拿掉；没有默认组的说明对；有页面测试
+      - 删的时候别人刚改过：default_group、group_has_categories、no_default_group 各换成对的说明；有页面测试
+      - 没成：503、断网、没有应答写 not_kept、能再按，后面的名单重读过；Esc 与取消能关，途中关不掉，焦点回到按钮；有页面测试
+      - 375 像素宽时中英两种都不横向滚动，含很长的组名与用户名，按钮的字不折行，有页面测试；改动只落在 allowed_change_paths；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；构建与全部页面测试由 PR 的必需 CI 检查 frontend 执行并通过，现有的一条不少
+    allowed_change_paths:
+      - frontend/src/workbenchApi.ts
+      - frontend/src/pages/Workbench.css
+      - frontend/src/components/WorkbenchSettings.tsx
+      - frontend/src/components/WorkbenchGroups.tsx
+      - frontend/tests/workbenchSettings.spec.ts
+      - frontend/tests/fixtures.ts
+      - frontend/tests/data.ts
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+    acceptance:
+      kind: browser
+      command: acceptance.browser
+      writes: false
+      steps:
+        - login
+        - open_conversations
+        - open_conversation
+        - check_no_settings
+      timeout_seconds: 300
+  - id: CHAT-TASK-123
+    title: 工作台前端：主管选组的成员
+    purpose: >-
+      接着 CHAT-TASK-122，按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.5 的第 5.5、8 节与 docs/product/REQUIREMENTS_ASSIGNMENT.md 的 R-9.7，做 W-20 的第四部分：选一个组里有谁。类别是 CHAT-TASK-124。
+      外观照 docs/design/workbench/ 的视觉稿，规则以 README.md「主管的设置页」一节为准，没写的照前面几节；文案用 120 写好的 workbenchSettings.ts 与已有的几个文案文件，不另写。照这几张画板做：groups-people、groups-people-phone，以及 groups-desktop、groups-phone 上的 g_members；读取中与读不出照 transfer-loading 与 transfer-failed。
+      接口加一个：PUT 一个组的 members，正文只有 account_ids。字段、上下限、状态码与错误代号以 backend/app/routers/workbench_manage.py 开头的说明为准；应答缺字段或类型不对的当作读不懂。名单要的账号用 116 加的 GET /api/workbench/team，它只给能用的账号。改数据的请求带 X-CSRF-Token，有正文的带 Content-Type 为 application/json，照 121 的共同做法：途中禁用、连点只发一次，401、403、没有应答都一样处理。
+      弹窗每次打开都重新读 groups 与 team，两样都读出才显示；读取中是骨架，读不出写 team_bad、bad_sub 与重试，关掉后迟到的应答作废。读出来这个组已经不在了的，关掉弹窗，照 122 写 gone。
+      名单：team 给的全部账号，加上这个组里 team 没有的成员（不看 enabled，两样读出的时刻不同），按用户名排；后一种写 g_off_acc，能去掉，没保存之前也能再勾回来。是我的写 me，platform_staff 为真的有 Acuven 小标；账号停用的不写小标，接口没有给。现在在组里的先勾着。按用户名认是不是我，与 106 一致。一个都不勾也能保存。
+      保存：交回勾着的全部账号编号，整份换掉；读出之后别人又改过的会被盖掉，有意接受。没有改动时按保存也照样提交，后端当作没有变化。200 用应答的组换掉名单里那一张，弹窗关掉。
+      没成：404 member_not_found 写 g_mem_gone，重读 groups 与 team，还在名单里的勾选照旧、不在的去掉，新出现的按它现在在不在组里，组已经不在的照 not_found，重读途中弹窗照旧禁用，重读失败的名单与勾选都不动、能再按；404 not_found 关掉弹窗，照 122 写 gone；其余写 not_kept，勾选都留着、能再按。两种 404 看 detail 分。
+      新建组成了之后自动打开这个弹窗，关掉也行，组已经在名单里了，写着 g_none。
+      带浏览器验收，只跑已有的步骤，确认没有弄坏；不加新步骤，不改验收脚本。主管登录进设置的步骤要另一个验收账号，由会话另做。
+      页面测试加在 frontend/tests/workbenchSettings.spec.ts，时间用 page.clock 推进；现有各测试的行为与严格程度不变。
+      明确不碰：后端、nginx、依赖与锁文件、登录页与改密码页、COPY 开头的四张文案表与画板、docs/、.platform/。预计约 500 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-122
+    acceptance_criteria:
+      - 名单：能用的账号与组里停用的都在、按用户名排，自己、Acuven 小标、账号已停用各对，中英两种；每次打开都重新读；有页面测试
+      - 读取中、读不出与重试、关掉后迟到的应答；有页面测试
+      - 保存：正文恰好是 account_ids，是勾着的那些；全部去掉交回空的；去掉停用的；连点只发一次；成了那张卡跟着换；有页面测试
+      - 没成：member_not_found 时写 g_mem_gone、名单换新、别的勾选还在；组没了写 gone；503、断网、没有应答写 not_kept 且能再按；有页面测试
+      - 新建组之后自动打开，关掉后组还在；Esc 与取消能关，途中关不掉，焦点回到按钮；键盘能勾选；有页面测试
+      - 375 像素宽时中英两种都不横向滚动，含很长的组名与用户名，按钮的字不折行，有页面测试；改动只落在 allowed_change_paths；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；构建与全部页面测试由 PR 的必需 CI 检查 frontend 执行并通过，现有的一条不少
+    allowed_change_paths:
+      - frontend/src/workbenchApi.ts
+      - frontend/src/pages/Workbench.css
+      - frontend/src/components/WorkbenchSettings.tsx
+      - frontend/src/components/WorkbenchGroups.tsx
+      - frontend/src/components/WorkbenchMembers.tsx
+      - frontend/tests/workbenchSettings.spec.ts
+      - frontend/tests/fixtures.ts
+      - frontend/tests/data.ts
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+    acceptance:
+      kind: browser
+      command: acceptance.browser
+      writes: false
+      steps:
+        - login
+        - open_conversations
+        - open_conversation
+        - check_no_settings
+      timeout_seconds: 300
+  - id: CHAT-TASK-124
+    title: 工作台前端：主管管理类别
+    purpose: >-
+      接着 CHAT-TASK-123，按已批准设计 docs/product/DESIGN_WORKBENCH.md 0.5 的D-13、第 5.6、7.1、8 节，做 W-20 的最后一部分：类别的名单、新建、修改、删除与次序。
+      外观照 docs/design/workbench/ 的视觉稿，规则以 README.md「主管的设置页」一节为准，没写的照前面几节；文案用 120 写好的 workbenchSettings.ts 与已有的几个文案文件，不另写。照这几张画板做：topics-desktop、topics-desktop-zh、topics-phone、topics-phone-zh、topics-new、topics-edit-phone、topics-wrong、topics-empty、topics-full-phone、topics-delete、topics-order-failed。
+      接口加三个：POST /api/workbench/categories，PATCH 与 DELETE 一个类别。字段、上下限、状态码与错误代号以 backend/app/routers/workbench_manage.py 开头的说明为准；应答缺字段或类型不对的当作读不懂。左边加上最后一块 p_topics；这一块打开时 categories 与 groups 一起读，两样都读出才显示，默认组取 groups 里 default 为真的。122 里 g_stuck_topics 的 g_to_topics 按钮接上，到这一块。改数据的请求带 X-CSRF-Token，有正文的带 Content-Type 为 application/json，照 121 的共同做法：途中禁用、连点只发一次，401、403、没有应答都一样处理。弹窗照 122 的做法。
+      弹窗：名称先去掉首尾空白（照 122 的空白）。按码点数 1 到 24 个，不合写 t_long；只有数字（半角或全角）写 t_number。说明同样先去掉首尾空白，最多 255 个，超过写 t_desc_long，两处的字数都是去掉之后的；里面的换行与制表符提交前换成空格，因为后端不收；空的交 null。组用浏览器自带的下拉框，没选之前主按钮禁用，是应答里没有的组时也算没选。409 name_taken 写 t_taken；404 group_not_found 在组下面写 r_gone，重读 groups，选择清空；409 too_many_categories 重读这一块，满 10 个的关掉弹窗，t_full 自己会出来；读出来又不满了的，或重读失败的，弹窗留着、写 not_kept、能再按；其余没成的写 not_kept，字留着、能再按，并在后面重读这一块。
+      新建交 name、description、group_id 三项，不交 position，后端排在最后。修改只交改了的项，一项都没改就直接关掉、不发请求。成了用应答换掉名单里那一张。要改的已经不在（404 not_found）照 122 写 gone。删除先问 t_del_h，204 之后拿掉。
+      次序：按一下箭头，页面上立刻换位置，再把新次序里 position 与自己是第几个（从 0 起）不同的，从前到后一条一条 PATCH，正文只有 position；平时是两条，后端给的数有重复或有空档时多几条。途中这一块所有按钮都按不动，用 aria-disabled，不用 disabled，免得焦点丢掉；换一块与回对话照 121 也不能按，从别的路走掉的，没发的几条不再发，有意接受。每条成了用应答的换掉。有一条没成就停下，重读这一块，写 t_not_moved，显示读到的次序；重读也失败的照读不出处理。焦点留在移动的那一张的同一个箭头上，它变成不能按时到另一个箭头；没成时也一样，那一张已经不在、两个箭头都不能按或重读失败的，焦点到左边的 p_topics。
+      带浏览器验收，只跑已有的步骤，确认没有弄坏；不加新步骤，不改验收脚本。主管登录进设置的步骤要另一个验收账号，由会话另做。
+      页面测试加在 frontend/tests/workbenchSettings.spec.ts，时间用 page.clock 推进；现有各测试的行为与严格程度不变。
+      明确不碰：后端、nginx、依赖与锁文件、登录页与改密码页、COPY 开头的四张文案表与画板、docs/、.platform/。预计约 1000 行，不再拆：次序只有一处箭头与一段提交，离开名单没有单独的用处。
+    status: ready
+    depends_on:
+      - CHAT-TASK-123
+    acceptance_criteria:
+      - 名单：照接口的次序，没有说明的不写，进哪个组对；一个都没有时有与没有默认组两种说明、满 10 个、一个组都没有各对，后两种不能新建；中英两种；有页面测试
+      - 新建与修改：正文恰好是该有的项，修改只交改了的，说明清空交 null、换行换成空格；没改就不发请求；连点只发一次；成了名单跟着换；有页面测试
+      - 填得不对：空的、25 个字符、24 个表情符号、半角与全角的数字、256 个字的说明、没选组各照规则；字数按码点；有页面测试
+      - 没成：name_taken、group_not_found、too_many_categories、已经被删掉、503、断网、没有应答各显示对的话，字还在；有页面测试
+      - 删除：先问，取消不发请求，确认后拿掉；从删不了的组那里能走到这一块；有页面测试
+      - 次序：往上往下各换对，头尾的箭头不能按；position 有重复时也换对；途中不能按别的；中间一条没成时显示读到的次序与 t_not_moved；焦点照规则；有页面测试
+      - 375 像素宽时中英两种都不横向滚动，含很长的组名与用户名，按钮的字不折行，有页面测试；改动只落在 allowed_change_paths；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；构建与全部页面测试由 PR 的必需 CI 检查 frontend 执行并通过，现有的一条不少
+    allowed_change_paths:
+      - frontend/src/workbenchApi.ts
+      - frontend/src/pages/Workbench.css
+      - frontend/src/components/WorkbenchSettings.tsx
+      - frontend/src/components/WorkbenchGroups.tsx
+      - frontend/src/components/WorkbenchTopics.tsx
+      - frontend/tests/workbenchSettings.spec.ts
+      - frontend/tests/fixtures.ts
+      - frontend/tests/data.ts
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+    acceptance:
+      kind: browser
+      command: acceptance.browser
+      writes: false
+      steps:
+        - login
+        - open_conversations
+        - open_conversation
+        - check_no_settings
+      timeout_seconds: 300

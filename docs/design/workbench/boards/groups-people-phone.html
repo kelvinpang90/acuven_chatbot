@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en" data-wb-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>手机：选成员，有一位账号已停用</title>
+<link rel="stylesheet" href="../colors.css">
+<link rel="stylesheet" href="../inbox.css">
+<link rel="stylesheet" href="../assign.css">
+<link rel="stylesheet" href="../settings.css">
+<script>
+const names = { light: 'Switch to dark mode', dark: 'Switch to light mode' }
+function flip(button) {
+  const root = document.documentElement.dataset
+  root.wbTheme = root.wbTheme === 'light' ? 'dark' : 'light'
+  button.title = names[root.wbTheme]
+  button.setAttribute('aria-label', button.title)
+}
+if (location.hash === '#dark') document.documentElement.dataset.wbTheme = 'dark'
+addEventListener('load', () => { for (const el of document.querySelectorAll('.thread')) el.scrollTop = el.scrollHeight; for (const el of document.querySelectorAll('[data-at]')) el.scrollTop = el.dataset.at })
+</script>
+</head>
+<body>
+<div class="page phone"><header class="chathead"><button type="button" class="back" aria-label="Back to chats"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"></path></svg></button><div class="heads"><h1>Settings</h1></div></header>
+<div class="parts"><div class="tabs" role="group" aria-label="Settings"><button type="button" aria-pressed="false">Assignment</button><button type="button" aria-pressed="true">Groups</button><button type="button" aria-pressed="false">Topics</button></div></div><main class="right"><div class="pane"><div class="inner"><div class="intro"><div><h2>Groups</h2><p>Chats go to a group first, then to someone in it. One person can be in several groups.</p></div><button type="button" class="first">New group</button></div><ul class="things"><li class="thing"><div class="about"><h3>Bookings<span class="role">Default</span></h3><p>alex, farah, meiling, priya</p></div><div class="does"><button type="button">People</button><button type="button">Rename</button><button type="button">Delete</button></div></li><li class="thing"><div class="about"><h3>Billing</h3><p>acuven-jo, alex</p></div><div class="does"><button type="button">People</button><button type="button">Rename</button><button type="button">Delete</button></div></li><li class="thing"><div class="about"><h3>Events</h3><p>sam</p></div><div class="does"><button type="button">People</button><button type="button">Rename</button><button type="button">Delete</button></div></li></ul></div></div></main><div class="veil"><section class="sheet" role="dialog" aria-modal="true" aria-label="Who’s in Billing?"><div class="sheethead"><h2>Who’s in Billing?</h2><button type="button" class="back" aria-label="Close"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18"></path></svg></button></div><fieldset class="picks"><label class="pick on"><input type="checkbox" checked><span><b>acuven-jo<span class="staff">Acuven</span></b></span></label><label class="pick on"><input type="checkbox" checked><span><b>alex</b></span></label><label class="pick on"><input type="checkbox" checked><span><b>daniel</b></span><span class="is">Account off</span></label><label class="pick"><input type="checkbox"><span><b>farah (you)</b></span></label><label class="pick"><input type="checkbox"><span><b>meiling</b></span></label><label class="pick"><input type="checkbox"><span><b>priya</b></span></label><label class="pick"><input type="checkbox"><span><b>sam</b></span></label></fieldset><p>Anyone you take out keeps the chats they already have. Can’t find someone? Ask whoever set up your account to add them.</p><div class="ends"><button type="button" class="second">Cancel</button><button type="button" class="first">Save</button></div></section></div></div>
+</body>
+</html>
