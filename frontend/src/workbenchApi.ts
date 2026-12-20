@@ -2,7 +2,8 @@ import { ApiError } from './api'
 
 // The workbench's requests (CHAT-TASK-092, CHAT-TASK-104): reading the session,
 // logging in and out, and changing one's password; fields, statuses and codes
-// are backend/app/routers/workbench.py's.
+// are backend/app/routers/workbench.py's. Since CHAT-TASK-106 also the list of
+// conversations, whose are backend/app/routers/workbench_desk.py's.
 //
 // The session is a cookie the page cannot read, so nothing here holds it. No
 // console token either: the workbench signs people in itself, and the director's
@@ -13,6 +14,7 @@ import { ApiError } from './api'
 
 const SESSION_PATH = '/api/workbench/session'
 const PASSWORD_PATH = '/api/workbench/password'
+const CONVERSATIONS_PATH = '/api/workbench/conversations'
 const CSRF_HEADER = 'X-CSRF-Token'
 
 export type WorkbenchRole = 'agent' | 'supervisor'
@@ -48,6 +50,7 @@ export interface PasswordFields {
 
 /** The codes the page tells apart; the rest it treats alike. */
 export const CSRF_FAILED = 'csrf_failed'
+export const PASSWORD_CHANGE_REQUIRED = 'password_change_required'
 export const BAD_CURRENT_PASSWORD = 'bad_current_password'
 export const WEAK_PASSWORD = 'weak_password'
 
@@ -135,4 +138,193 @@ export function changePassword(csrfToken: string, fields: PasswordFields): Promi
     headers: { 'Content-Type': 'application/json', [CSRF_HEADER]: csrfToken },
     body: JSON.stringify({ current_password: fields.current_password, new_password: fields.new_password }),
   })
+}
+
+// -- the list of conversations (CHAT-TASK-106) ---------------------------------
+
+/** A colleague, group or category: `Named` in app/workbench/views.py. */
+export interface WorkbenchNamed {
+  id: number
+  name: string | null
+}
+
+/** A conversation as the list shows it: `Summary` in app/workbench/views.py. Moments carry their offset. */
+export interface WorkbenchSummary {
+  id: number
+  channel_id: number
+  // The customer's number, or a string of digits and letters when they hid it.
+  customer_ref: string
+  state: string
+  via: string | null
+  since: string | null
+  hold: boolean
+  last_message_at: string | null
+  updated_at: string
+  assignee: WorkbenchNamed | null
+  assigned_at: string | null
+  group: WorkbenchNamed | null
+  waiting_for_group: boolean
+  queued_at: string | null
+  reply_due_at: string | null
+  phone_touched: boolean
+  assigning: boolean
+}
+
+/** A WhatsApp number to filter by: `ChannelChoice` in app/workbench/views.py. */
+export interface WorkbenchChannel {
+  id: number
+  display_number: string
+  assignment_enabled: boolean
+}
+
+/** One page of the list: `ConversationList` in app/workbench/views.py. */
+export interface WorkbenchConversations {
+  read_at: string
+  conversations: WorkbenchSummary[]
+  next_page: string | null
+  channels: WorkbenchChannel[]
+  groups: WorkbenchNamed[]
+}
+
+/** The list's `view`; `queue` is W-19's. */
+export type WorkbenchView = 'all' | 'requested' | 'human' | 'mine'
+
+export interface ConversationsQuery {
+  view: WorkbenchView
+  channel: number | null
+  // A `next_page` given before, of the same view; null for the first page.
+  cursor: string | null
+}
+
+type Fields = Record<string, unknown>
+
+function isObject(value: unknown): value is Fields {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isId(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+}
+
+function isMoment(value: unknown): value is string {
+  return typeof value === 'string' && !Number.isNaN(Date.parse(value))
+}
+
+function isNullable(value: unknown, test: (value: unknown) => boolean): boolean {
+  return value === null || test(value)
+}
+
+function isString(value: unknown): value is string {
+  return typeof value === 'string'
+}
+
+function isNamed(value: unknown): value is WorkbenchNamed {
+  return isObject(value) && isId(value.id) && isNullable(value.name, isString)
+}
+
+function isSummary(given: unknown): given is WorkbenchSummary {
+  if (!isObject(given)) return false
+  return (
+    isId(given.id) &&
+    isId(given.channel_id) &&
+    isString(given.customer_ref) &&
+    isString(given.state) &&
+    isNullable(given.via, isString) &&
+    isNullable(given.since, isMoment) &&
+    typeof given.hold === 'boolean' &&
+    isNullable(given.last_message_at, isMoment) &&
+    isMoment(given.updated_at) &&
+    isNullable(given.assignee, isNamed) &&
+    isNullable(given.assigned_at, isMoment) &&
+    isNullable(given.group, isNamed) &&
+    typeof given.waiting_for_group === 'boolean' &&
+    isNullable(given.queued_at, isMoment) &&
+    isNullable(given.reply_due_at, isMoment) &&
+    typeof given.phone_touched === 'boolean' &&
+    typeof given.assigning === 'boolean'
+  )
+}
+
+function isChannel(value: unknown): value is WorkbenchChannel {
+  return (
+    isObject(value) &&
+    isId(value.id) &&
+    isString(value.display_number) &&
+    typeof value.assignment_enabled === 'boolean'
+  )
+}
+
+function isListOf<T>(value: unknown, test: (item: unknown) => item is T): value is T[] {
+  return Array.isArray(value) && value.every(test)
+}
+
+// Only the fields named here are kept, so nothing the page was not meant to
+// have rides along. Null when anything is missing or of another type.
+function listed(body: unknown): WorkbenchConversations | null {
+  if (!isObject(body)) return null
+  const { read_at, conversations, next_page, channels, groups } = body
+  if (
+    !isMoment(read_at) ||
+    !isListOf(conversations, isSummary) ||
+    !isNullable(next_page, isString) ||
+    !isListOf(channels, isChannel) ||
+    !isListOf(groups, isNamed)
+  ) {
+    return null
+  }
+  const named = (item: WorkbenchNamed | null) => item && { id: item.id, name: item.name }
+  return {
+    read_at,
+    conversations: conversations.map((item) => ({
+      id: item.id,
+      channel_id: item.channel_id,
+      customer_ref: item.customer_ref,
+      state: item.state,
+      via: item.via,
+      since: item.since,
+      hold: item.hold,
+      last_message_at: item.last_message_at,
+      updated_at: item.updated_at,
+      assignee: named(item.assignee),
+      assigned_at: item.assigned_at,
+      group: named(item.group),
+      waiting_for_group: item.waiting_for_group,
+      queued_at: item.queued_at,
+      reply_due_at: item.reply_due_at,
+      phone_touched: item.phone_touched,
+      assigning: item.assigning,
+    })),
+    next_page: next_page as string | null,
+    channels: channels.map(({ id, display_number, assignment_enabled }) => ({ id, display_number, assignment_enabled })),
+    groups: groups.map(({ id, name }) => ({ id, name })),
+  }
+}
+
+/**
+ * One page of the list. A failure is an ApiError as the session's: the status
+ * and the `detail` code, status 0 when the network failed, and UNREADABLE for
+ * a 2xx that was not JSON or not a page of the list.
+ */
+export async function readConversations(query: ConversationsQuery): Promise<WorkbenchConversations> {
+  const params = new URLSearchParams({ view: query.view })
+  if (query.channel !== null) params.set('channel', String(query.channel))
+  if (query.cursor !== null) params.set('cursor', query.cursor)
+  let response: Response
+  try {
+    response = await fetch(`${CONVERSATIONS_PATH}?${params}`, {
+      method: 'GET',
+      credentials: 'same-origin',
+      cache: 'no-store',
+    })
+  } catch {
+    throw new ApiError(NO_ANSWER, 'network_error')
+  }
+  const body: unknown = await response.json().catch(() => undefined)
+  if (!response.ok) {
+    const detail = (body as { detail?: unknown } | undefined)?.detail
+    throw new ApiError(response.status, typeof detail === 'string' ? detail : '')
+  }
+  const page = listed(body)
+  if (page === null) throw new ApiError(response.status, UNREADABLE)
+  return page
 }

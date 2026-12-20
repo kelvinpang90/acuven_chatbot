@@ -847,58 +847,311 @@
   white-space: nowrap;
 }
 
-.wb-home-body {
-  position: relative;
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-}
-
-.wb-home-main {
-  position: relative;
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 14px;
-  padding: 24px;
-  text-align: center;
-}
-
-.wb-orbit {
-  position: relative;
-  width: 180px;
-  height: 180px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
 .wb-rings {
   position: absolute;
   inset: 0;
 }
 
-.wb-home-title {
+/* -- the inbox (CHAT-TASK-106), after inbox.css ------------------------------ */
+
+/* The window's height: only the list scrolls, inside. */
+.wb-home {
+  height: 100svh;
+  overflow: hidden;
+}
+
+.wb-desk {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+/* Below 1000 pixels the list is the whole width. */
+.wb-list {
+  box-sizing: border-box;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--wb-panel);
+}
+
+.wb-filters {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px 12px;
+  border-bottom: 1px solid var(--wb-line);
+}
+
+.wb-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--wb-line);
+  border-radius: 11px;
+  background: var(--wb-bg);
+}
+
+.wb-tabs button {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 40px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--wb-dim);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.wb-tabs button[aria-pressed='true'] {
+  background: var(--wb-control-on);
+  color: var(--wb-text);
+  font-weight: 600;
+}
+
+/* The browser's own drop-down, its arrow swapped for the board's. */
+.wb-numbers {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.wb-numbers select {
+  appearance: none;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 40px 0 12px;
+  border: 1px solid var(--wb-control-line);
+  border-radius: 10px;
+  background: var(--wb-control);
+  color: var(--wb-text);
+  font-family: inherit;
+  font-size: 14px;
+  text-overflow: ellipsis;
+}
+
+.wb-numbers svg {
+  position: absolute;
+  right: 12px;
+  color: var(--wb-text);
+  pointer-events: none;
+}
+
+.wb-rows {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.wb-rows ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wb-row {
+  box-sizing: border-box;
+  min-height: 76px;
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  border-bottom: 1px solid var(--wb-line);
+}
+
+.wb-row-line {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.wb-num {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 16px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-when {
+  flex: none;
+  font-size: 13px;
+  color: var(--wb-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--wb-dim);
+}
+
+/* A row's tag; a long name in it is cut, never the row widened. */
+.wb-badge {
+  box-sizing: border-box;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 2px 10px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.wb-badge::before {
+  content: '';
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.wb-badge-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wb-badge-ai {
+  color: var(--wb-tool);
+  border-color: currentColor;
+  font-weight: 400;
+}
+
+.wb-badge-waiting {
+  color: var(--wb-warn-text);
+  background: var(--wb-warn-bg);
+  border-color: var(--wb-warn-line);
+}
+
+.wb-badge-you {
+  color: var(--wb-chip-text);
+  background: var(--wb-chip);
+  border-color: currentColor;
+}
+
+.wb-badge-other {
+  color: var(--wb-dim);
+  border-color: var(--wb-control-line);
+  font-weight: 400;
+}
+
+/* Show more, centred; when the next page was not read, the reason beside it. */
+.wb-more {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 14px 16px;
+  text-align: center;
+}
+
+.wb-more p {
+  margin: 0;
+  font-size: 14px;
+  color: var(--wb-dim);
+}
+
+/* Nothing yet, nothing at all, or the list not read. */
+.wb-blank {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 28px;
+  text-align: center;
+}
+
+.wb-blank h2 {
   margin: 0;
   font-family: inherit;
-  font-size: 22px;
+  font-size: 19px;
   line-height: 1.3;
   font-weight: 600;
   color: var(--wb-text);
 }
 
-.wb-home-sub {
+.wb-blank p {
   margin: 0;
-  max-width: 360px;
+  max-width: 340px;
   font-size: 15px;
   line-height: 1.6;
   color: var(--wb-dim);
 }
 
-.wb-home-foot {
-  padding: 0 20px 22px;
+.wb-blank button {
+  margin-top: 8px;
+}
+
+@keyframes wb-bone {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.wb-bone {
+  flex: none;
+  max-width: 100%;
+  border-radius: 6px;
+  background: var(--wb-line);
+  animation: wb-bone 1.6s ease-in-out infinite;
+}
+
+.wb-bone-when {
+  margin-left: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wb-bone {
+    animation: none;
+  }
+}
+
+/* The right of the page, until a conversation opens there (inbox-empty). */
+.wb-pane {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.wb-pane-blank {
+  flex: 1;
+}
+
+.wb-pane-foot {
+  flex: none;
+  padding: 22px 20px;
 }
 
 /* -- from 1000 pixels: the desktop boards ---------------------------------- */
@@ -985,5 +1238,11 @@
 
   .wb-wires-home-phone {
     display: none;
+  }
+
+  .wb-list {
+    flex: none;
+    width: 372px;
+    border-right: 1px solid var(--wb-line);
   }
 }

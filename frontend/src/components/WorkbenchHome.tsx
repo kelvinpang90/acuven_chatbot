@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react'
 import { accountName, WORKBENCH_INBOX_TEXT } from '../i18n/workbenchInbox'
 import type { WorkbenchSession } from '../workbenchApi'
-import { ChatbotMark, Rings, Wires } from './WorkbenchArt'
 import { Brand, Company, Controls, NoticeBox, type Look, type Notice } from './WorkbenchFrame'
+import WorkbenchList, { Chevron } from './WorkbenchList'
 
-// What a signed-in person sees for now (CHAT-TASK-092), after the boards
-// home-desktop and home-phone: who they are and that the inbox is on its way,
-// and, since CHAT-TASK-104, the buttons to change the password and to sign out.
+// What a signed-in person sees (CHAT-TASK-092): who they are and, since
+// CHAT-TASK-104, the buttons to change the password and to sign out.
+//
+// Since CHAT-TASK-106 the body is the inbox: from 1000 pixels the list on the
+// left and, until a conversation can be opened (CHAT-TASK-107), only the grid
+// and the company's mark on the right (inbox-empty); narrower, the list alone.
+// The whole page is the window's height, and only the list scrolls.
 //
 // Since CHAT-TASK-105 the header is the inbox's (inbox-desktop, inbox-phone):
 // from 1000 pixels wide it is as it was; narrower, only the mark and the
@@ -39,6 +43,7 @@ export default function WorkbenchHome({
   brought = null,
   onPassword,
   onSignOut,
+  onLost,
 }: {
   look: Look
   session: WorkbenchSession
@@ -46,6 +51,8 @@ export default function WorkbenchHome({
   onPassword: () => void
   /** Resolves true once the page has moved on, false when signing out could not be confirmed. */
   onSignOut: () => Promise<boolean>
+  /** A read refused: true when the page takes it in hand, the session having ended or wanting a new password. */
+  onLost: (failure: unknown) => boolean
 }) {
   const { t } = look
   const wide = useSyncExternalStore(followWidth, isWide)
@@ -142,20 +149,16 @@ export default function WorkbenchHome({
           onSignOut={signOut}
         />
       )}
-      <div className="wb-home-body wb-grid">
-        <Wires name="home-desk" />
-        <Wires name="home-phone" />
-        <main className="wb-home-main">
-          <div className="wb-orbit">
-            <Rings />
-            <ChatbotMark size={76} />
+      <div className="wb-desk">
+        <WorkbenchList lang={look.lang} t={t} username={session.username} onLost={onLost} />
+        {wide && (
+          <div className="wb-pane">
+            <div className="wb-pane-blank wb-grid" />
+            <footer className="wb-foot wb-pane-foot wb-grid">
+              <Company />
+            </footer>
           </div>
-          <h1 className="wb-home-title">{t.home_h}</h1>
-          <p className="wb-home-sub">{t.home_sub}</p>
-        </main>
-        <footer className="wb-foot wb-home-foot">
-          <Company />
-        </footer>
+        )}
       </div>
     </div>
   )
@@ -221,24 +224,6 @@ function AccountMenu({
         </button>
       </div>
     </dialog>
-  )
-}
-
-function Chevron() {
-  return (
-    <svg
-      aria-hidden="true"
-      width="18"
-      height="18"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d="M6 9l6 6 6-6" />
-    </svg>
   )
 }
 

@@ -1,11 +1,17 @@
-import { useCallback, useEffect, useLayoutEffect, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ApiError } from '../api'
 import WorkbenchHome from '../components/WorkbenchHome'
 import WorkbenchLogin from '../components/WorkbenchLogin'
 import WorkbenchPassword from '../components/WorkbenchPassword'
 import { StatePage, type Carried, type Look, type Notice, type WorkbenchTheme } from '../components/WorkbenchFrame'
 import { WORKBENCH_LANGS, WORKBENCH_TEXT, type WorkbenchLang } from '../i18n/workbench'
-import { CSRF_FAILED, logOut, readSession, type WorkbenchSession } from '../workbenchApi'
+import {
+  CSRF_FAILED,
+  PASSWORD_CHANGE_REQUIRED,
+  logOut,
+  readSession,
+  type WorkbenchSession,
+} from '../workbenchApi'
 import './Workbench.css'
 
 // The workbench (CHAT-TASK-092): where agents and supervisors sign in. One
@@ -31,6 +37,13 @@ import './Workbench.css'
 // retry gets through, shown where `expired` is on the sign-in, and dropped on
 // "switched off". The anti-forgery token is the session's, in this state only:
 // going to the sign-in drops it, and the password fields with their pages.
+//
+// The inbox's reads, and the requests later tasks add to it (CHAT-TASK-106):
+// a 401 goes to the sign-in with `expired`; a 403 password_change_required
+// reads the session again and lets the same rules pick the page. Signing out
+// keeps its own rules. An answer that comes after the page it was asked from
+// has gone -- signed out, gone to change the password -- does nothing: the
+// view a request was made from is compared with the one shown when it answers.
 
 type View =
   | { kind: 'loading' }
@@ -85,6 +98,13 @@ export default function Workbench() {
   const [theme, setTheme] = useState<WorkbenchTheme>(storedTheme)
   const [lang, setLang] = useState<WorkbenchLang>(storedLang)
   const [view, setView] = useState<View>({ kind: 'loading' })
+  // The view last asked for, at once, before React draws it.
+  const current = useRef<View>(view)
+
+  const go = useCallback((next: View) => {
+    current.current = next
+    setView(next)
+  }, [])
 
   // Before the first paint, so the page never shows in index.css's colours.
   useLayoutEffect(() => {
@@ -103,30 +123,52 @@ export default function Workbench() {
     document.title = 'AI Chatbot'
   }, [])
 
-  const open = useCallback((carried: Carried | null) => {
-    readSession().then(
-      (session) => setView(arrived(session, carried)),
-      (failure: unknown) => setView(openingFailed(failure, carried)),
-    )
-  }, [])
+  const open = useCallback(
+    (carried: Carried | null) => {
+      readSession().then(
+        (session) => go(arrived(session, carried)),
+        (failure: unknown) => go(openingFailed(failure, carried)),
+      )
+    },
+    [go],
+  )
 
   useEffect(() => open(null), [open])
 
   function reopen(carried: Carried | null) {
-    setView({ kind: 'loading' })
+    go({ kind: 'loading' })
     open(carried)
   }
 
   function toLogin(brought: Notice | null) {
-    setView({ kind: 'login', brought })
+    go({ kind: 'login', brought })
+  }
+
+  // A read from the inbox refused (`here` is the view it was asked from):
+  // true when it is this page's to handle, and handled.
+  function lost(failure: unknown, here: View): boolean {
+    if (current.current !== here) return true
+    if (!(failure instanceof ApiError)) return false
+    if (failure.status === 401) {
+      toLogin('expired')
+      return true
+    }
+    if (failure.status === 403 && failure.message === PASSWORD_CHANGE_REQUIRED) {
+      reopen(null)
+      return true
+    }
+    return false
   }
 
   // True once the page has moved on; false leaves the person where they are,
   // told they may still be signed in.
   async function signOut(session: WorkbenchSession): Promise<boolean> {
+    const here = current.current
     try {
       await logOut(session.csrf_token)
     } catch (failure) {
+      // Moved on meanwhile, by an answer to another request.
+      if (current.current !== here) return true
       if (failure instanceof ApiError && failure.status === 401) {
         toLogin(null)
         return true
@@ -137,7 +179,7 @@ export default function Workbench() {
       }
       return false
     }
-    toLogin(null)
+    if (current.current === here) toLogin(null)
     return true
   }
 
@@ -159,14 +201,16 @@ export default function Workbench() {
 
   switch (view.kind) {
     case 'home': {
-      const { session } = view
+      const here = view
+      const { session } = here
       return (
         <WorkbenchHome
           look={look}
           session={session}
-          brought={view.carried}
-          onPassword={() => setView({ kind: 'password', session, forced: false, carried: null })}
+          brought={here.carried}
+          onPassword={() => go({ kind: 'password', session, forced: false, carried: null })}
           onSignOut={() => signOut(session)}
+          onLost={(failure) => lost(failure, here)}
         />
       )
     }
@@ -181,7 +225,7 @@ export default function Workbench() {
           onChanged={() => reopen('changed')}
           onExpired={() => toLogin('expired')}
           onSessionChanged={() => reopen('other_tab')}
-          onCancel={() => setView({ kind: 'home', session, carried: null })}
+          onCancel={() => go({ kind: 'home', session, carried: null })}
           onSignOut={() => signOut(session)}
         />
       )
@@ -191,7 +235,7 @@ export default function Workbench() {
         <WorkbenchLogin
           look={look}
           brought={view.brought}
-          onSignedIn={(session) => setView(arrived(session, null))}
+          onSignedIn={(session) => go(arrived(session, null))}
         />
       )
     case 'off':
