@@ -1,4 +1,5 @@
-# What runs on the VPS. Every compose command in /opt/ai_chatbot has to name this
+# The Demo instance, on the VPS. (The production instance is
+# docker-compose.production.yml, in a directory of its own.) Every compose command in /opt/ai_chatbot has to name this
 # file -- `docker compose -f docker-compose.prod.yml ...` -- because the other one
 # in this directory is the local development stack, and compose reads that one by
 # default.

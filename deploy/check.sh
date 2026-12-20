@@ -12,9 +12,15 @@
 # to reach (app/switch_check.py). A non-zero exit stops the deploy before
 # `up -d`: the containers that were serving keep serving, and the workflow
 # goes red. `compose run --rm -T --no-deps` for the reasons migrate.sh gives.
+#
+# Which instance: the Demo's compose file and service unless CHATBOT_COMPOSE_FILE and
+# CHATBOT_SERVICE name the production instance's (CHAT-025).
 set -euo pipefail
 
-if ! docker compose -f docker-compose.prod.yml run --rm -T --no-deps backend python -m app.switch_check; then
+compose_file="${CHATBOT_COMPOSE_FILE:-docker-compose.prod.yml}"
+service="${CHATBOT_SERVICE:-backend}"
+
+if ! docker compose -f "$compose_file" run --rm -T --no-deps "$service" python -m app.switch_check; then
   echo "the check before switching failed: the new image would not start on this database; no container has been switched, and what was serving still is"
   echo "(if this run migrated, what is serving now runs on the migrated database, as it would after any later step failing)"
   echo "if it says the migrations have not reached the database, run this deploy again with migrate on; otherwise fix what it names, then run this deploy again"

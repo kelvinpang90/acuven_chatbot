@@ -53,6 +53,8 @@ jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
     steps:
       - name: Resolve the commit to deploy
         id: resolve
@@ -208,3 +210,51 @@ jobs:
           done
           echo "::error::health check did not report $DEPLOY_SHA after $attempt attempts (last body: ${body:0:200})"
           exit 1
+
+  # The production instance (CHAT-025, Q-12): the same commit, the images already
+  # built, and only once the Demo has passed its health check. Skipped, and shown as
+  # skipped, until the repository variable PRODUCTION_DEPLOY_PATH names its directory
+  # on the host, which is set once its database and backend/.env exist
+  # (deploy/production.env.example). From then on its failure turns the run red.
+  deploy-production:
+    needs: build-and-deploy
+    if: vars.PRODUCTION_DEPLOY_PATH != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Deploy the production instance
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          command_timeout: 13m
+          script_stop: true
+          # As the Demo's script above, whose comments give the reasons; only what
+          # differs is explained. One complete command a line.
+          script: |
+            { command exec 9>>/run/lock/acuven-deploy.lock; } 2>/dev/null || { command exec 9</run/lock/acuven-deploy.lock; } 2>/dev/null || { echo "cannot open the host deploy lock; nothing has been changed"; exit 1; }
+            flock -n 9 || { echo "another deploy holds the host lock ($(head -1 /run/lock/acuven-deploy.lock 2>/dev/null)); waiting up to 300s"; flock -w 300 9; } || { echo "the host deploy lock was not free within 300s; nothing has been changed (re-run this job)"; exit 1; }
+            printf '%s %s pid=%s since=%s\n' acuven_chatbot "${{ needs.build-and-deploy.outputs.sha }}" "$$" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" 2>/dev/null >/run/lock/acuven-deploy.lock || true
+            echo "holding the host deploy lock"
+            # The Demo's directory named here by mistake would lose its checkout and .env.
+            cd "${{ vars.PRODUCTION_DEPLOY_PATH }}"
+            if [ "$(pwd -P)" = "$(cd ${{ env.VPS_DEPLOY_PATH }} && pwd -P)" ]; then echo "PRODUCTION_DEPLOY_PATH names the Demo's directory; nothing has been changed"; exit 1; fi
+            if [ ! -f backend/.env ]; then echo "there is no backend/.env here; nothing has been changed (see deploy/production.env.example)"; exit 1; fi
+            git fetch -q origin master
+            # A rollback to a commit from before this instance existed rolls the Demo
+            # back alone; production keeps the version it has.
+            if ! git cat-file -e "${{ needs.build-and-deploy.outputs.sha }}:docker-compose.production.yml" 2>/dev/null; then echo "this commit has no docker-compose.production.yml; the production instance is left as it is"; exit 0; fi
+            git checkout -q --detach "${{ needs.build-and-deploy.outputs.sha }}"
+            echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+            export BACKEND_IMAGE="${{ env.BACKEND_IMAGE }}:${{ needs.build-and-deploy.outputs.sha }}" CHATBOT_COMPOSE_FILE=docker-compose.production.yml CHATBOT_SERVICE=production_backend
+            docker compose -f docker-compose.production.yml pull
+            if [ "${{ inputs.migrate }}" = "false" ]; then echo "migrations are switched off for this run; not migrating"; else bash deploy/migrate.sh; fi
+            bash deploy/check.sh
+            docker compose -f docker-compose.production.yml up -d
+            # So that a bare compose command here means this file and this version.
+            # Nothing else belongs in this .env: it is rewritten whole.
+            printf 'COMPOSE_FILE=docker-compose.production.yml\nBACKEND_IMAGE=%s\n' "$BACKEND_IMAGE" >.env
+            # No public address to ask yet (phase 1a gives it one). Old images are the
+            # Demo job's to remove; docker keeps the one this container runs on.
+            bash deploy/healthcheck.sh acuven_chatbot_backend "${{ needs.build-and-deploy.outputs.sha }}"

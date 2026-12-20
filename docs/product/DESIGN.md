@@ -313,7 +313,7 @@ Demo 实例迁移时生成：一个 `demo` 租户「行业演示」（demo 号�
 | GitHub 仓库改名、GHCR 镜像名（VPS `/opt/ai_chatbot/.env` 的镜像变量同步改）、分支保护与必需检查 | Kelvin | 阶段 0 开始时（Q-01、Q-13、Q-21） |
 | Demo 的 `/opt/ai_chatbot/backend/.env` 加 `CHATBOT_ENV=demo` | Kelvin | CHAT-005 合并前 |
 | OpenClaw 控制面登记（`worker: none`、`status: pilot`，再分配 Worker） | 控制面会话 | CHAT-004 合并、`onboard check` ready 后 |
-| 生产实例 MySQL 库与账号、`.env`（含 `CHATBOT_ENV=production`、`CHATBOT_SECRETS_KEY`） | Kelvin | CHAT-025 之前 |
+| 生产实例的 MySQL 库与账号、部署目录、`backend/.env`、仓库变量 `PRODUCTION_DEPLOY_PATH`（步骤见 `deploy/production.env.example`） | Kelvin | CHAT-025 的 PR 合并之后；设变量之前工作流跳过生产部署 |
 | 停 aichat 容器，`aicustomer.acuventech.com` 的 nginx vhost 改指生产实例 | Kelvin / 会话 | 1a |
 | `acuven_aichat` 归档、README 指向新仓库 | Kelvin / aichat 会话 | 1a 跑稳后 |
 | `acuven-shop` 需求文档按契约修订、重新批准，再登记网店侧任务（清单、调用接口、令牌、嵌入、核验） | 网店会话、Kelvin | 1b |

@@ -26,6 +26,12 @@
 # 7. and one newer than the image -- the rollback migrate off is for -- passes,
 #    and the switch brings the old version back.
 #
+# 8. the production instance (CHAT-025) comes up beside the Demo from its own compose
+#    file: refused on the Demo's database with nothing started, then migrated, checked
+#    and serving on its own -- with no channel, so a customer's message is answered
+#    with nothing done, and none of the Demo's routes -- while the Demo's container is
+#    left alone.
+#
 # Not shown here: a migration that fails halfway through its statements (both
 # images carry the same migrations, so step 3's failure is the instance check
 # refusing before any of them runs); a migration filing old rows under the
@@ -44,13 +50,15 @@ BACKEND=ai_chatbot_backend
 FRONTEND=ai_chatbot_frontend
 MYSQL=rehearsal_mysql
 UNMIGRATED=rehearsal_unmigrated
+PRODUCTION=acuven_chatbot_backend
+PRODUCTION_PROJECT=acuven_chatbot
 OLD_IMAGE=rehearsal-backend:old
 NEW_IMAGE=rehearsal-backend:new
 NETWORKS=(proxy_net data_net)
 
 # Never on a machine that has the real thing: everything below is created here
 # and removed at the end, by name.
-for name in "$BACKEND" "$FRONTEND" "$MYSQL" "$UNMIGRATED"; do
+for name in "$BACKEND" "$FRONTEND" "$MYSQL" "$UNMIGRATED" "$PRODUCTION"; do
   if docker container inspect "$name" >/dev/null 2>&1; then
     echo "refusing to run: a container named $name already exists on this machine"
     exit 1
@@ -72,10 +80,12 @@ cleanup() {
   status=$?
   trap - EXIT
   cd "$REPO"
-  docker rm -f "$BACKEND" "$FRONTEND" "$MYSQL" "$UNMIGRATED" >/dev/null 2>&1 || true
+  docker rm -f "$BACKEND" "$FRONTEND" "$MYSQL" "$UNMIGRATED" "$PRODUCTION" >/dev/null 2>&1 || true
   # A one-off migration container that outlived its run, if there is one.
   docker ps -aq --filter label=com.docker.compose.project="$COMPOSE_PROJECT_NAME" | xargs -r docker rm -f >/dev/null 2>&1 || true
-  docker network rm "${NETWORKS[@]}" "${COMPOSE_PROJECT_NAME}_default" >/dev/null 2>&1 || true
+  docker ps -aq --filter label=com.docker.compose.project="$PRODUCTION_PROJECT" | xargs -r docker rm -f >/dev/null 2>&1 || true
+  docker network rm "${NETWORKS[@]}" "${COMPOSE_PROJECT_NAME}_default" "${PRODUCTION_PROJECT}_default" >/dev/null 2>&1 || true
+  docker volume rm "${PRODUCTION_PROJECT}_coexistence_data" >/dev/null 2>&1 || true
   rm -rf "$STAGE"
   exit "$status"
 }
@@ -253,5 +263,72 @@ bash deploy/check.sh || fail "check.sh refused a database newer than the image"
 compose up -d
 wait_until_serving old
 echo "serving commit old"
+
+step "8. the production instance, beside the Demo"
+demo="$(backend_id)"
+mkdir -p "$STAGE/production/backend" "$STAGE/production/deploy"
+cp "$REPO/docker-compose.production.yml" "$STAGE/production/"
+cp "$REPO/deploy/migrate.sh" "$REPO/deploy/check.sh" "$REPO/deploy/healthcheck.sh" "$STAGE/production/deploy/"
+docker exec -e MYSQL_PWD=rehearsal "$MYSQL" mysql -uroot -e \
+  "CREATE DATABASE acuven_chatbot CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; GRANT ALL PRIVILEGES ON acuven_chatbot.* TO 'chatbot'@'%'"
+# From deploy/production.env.example itself, so a line there that the app refuses
+# fails here. The first database is the Demo's: the mistake most easily made.
+production_env() {
+  sed -e "s#^MYSQL_URL=.*#MYSQL_URL=mysql://chatbot:rehearsal@$MYSQL:3306/$1#" \
+    -e "s#^CHATBOT_SECRETS_KEY=.*#CHATBOT_SECRETS_KEY=$(head -c 32 /dev/urandom | base64)#" \
+    "$REPO/deploy/production.env.example" >backend/.env
+}
+# The project's name comes from the compose file here, as on the host.
+demo_project="$COMPOSE_PROJECT_NAME"
+cd "$STAGE/production"
+unset COMPOSE_PROJECT_NAME
+export BACKEND_IMAGE="$NEW_IMAGE" CHATBOT_COMPOSE_FILE=docker-compose.production.yml CHATBOT_SERVICE=production_backend
+
+# Step 7 left the Demo's database at a revision no image knows; put it back, so that
+# what refuses is the instance check.
+sql "UPDATE alembic_version SET version_num = '$(docker run --rm "$NEW_IMAGE" python -c "from app.switch_check import image_migrations; print(image_migrations().get_current_head())")'"
+production_env ai_chatbot
+if output="$(bash deploy/migrate.sh 2>&1)"; then
+  fail "the production instance migrated the Demo's database"
+fi
+grep -m1 "belongs to the demo instance" <<<"$output" | sed 's/^/  migrate| /' || fail "migrate.sh failed, but not for the reason staged: $(tail -8 <<<"$output")"
+if docker container inspect "$PRODUCTION" >/dev/null 2>&1; then fail "a production container was started although its migrations were refused"; fi
+
+production_env acuven_chatbot
+bash deploy/migrate.sh
+bash deploy/check.sh
+docker compose -f docker-compose.production.yml up -d
+if ! bash deploy/healthcheck.sh "$PRODUCTION" new; then
+  docker logs --tail 40 "$PRODUCTION" 2>&1 | sed 's/^/  production| /' || true
+  fail "the production instance did not come up"
+fi
+if bash "$REPO/deploy/healthcheck.sh" "$PRODUCTION" another >/dev/null 2>&1; then fail "healthcheck.sh passed a commit the container does not run"; fi
+
+# status <path> [body]: what the production instance answers, asked from inside it.
+status() {
+  docker exec "$PRODUCTION" python -c "
+import sys, urllib.error, urllib.request
+body = sys.argv[2].encode() if len(sys.argv) > 2 else None
+request = urllib.request.Request('http://127.0.0.1:8000' + sys.argv[1], data=body)
+try:
+    print(urllib.request.urlopen(request, timeout=5).status)
+except urllib.error.HTTPError as error:
+    print(error.code)
+" "$@"
+}
+message='{"entry":[{"changes":[{"field":"messages","value":{"metadata":{"phone_number_id":"100000000000001"},"messages":[{"from":"60100000000","id":"wamid.rehearsal","type":"text","text":{"body":"hello"}}]}}]}]}'
+[ "$(status /webhook/whatsapp "$message")" = "200" ] || fail "a message for a number with no channel was not taken as nothing to do"
+[ "$(status /webhook/whatsapp)" = "403" ] || fail "the webhook's subscription check did not refuse a call with no token"
+for path in /api/bots /console/tools; do
+  [ "$(status "$path")" = "404" ] || fail "the production instance serves the Demo's $path"
+done
+rows="$(docker exec -e MYSQL_PWD=rehearsal "$MYSQL" mysql -uchatbot acuven_chatbot -N -s -e "SELECT (SELECT COUNT(*) FROM channel) + (SELECT COUNT(*) FROM chat_messages) + (SELECT COUNT(*) FROM customer_conversation)")"
+[ "$rows" = "0" ] || fail "the production database has $rows channels, messages and conversations, not none"
+[ "$(backend_id)" = "$demo" ] || fail "the Demo's container was replaced by the production instance's deploy"
+[ "$(docker inspect -f '{{.State.Running}}' "$BACKEND")" = "true" ] || fail "the Demo's backend is no longer running"
+serves old || fail "the Demo no longer reports commit old (answer: $(health))"
+cd "$STAGE"
+export COMPOSE_PROJECT_NAME="$demo_project"
+echo "the production instance serves commit new; the Demo's container still serves commit old"
 
 step "rehearsal passed"
