@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en" data-wb-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>手机：进来了，但那段对话已经归别人</title>
+<link rel="stylesheet" href="../colors.css">
+<link rel="stylesheet" href="../inbox.css">
+<link rel="stylesheet" href="../assign.css">
+<link rel="stylesheet" href="../settings.css">
+<script>
+const names = { light: 'Switch to dark mode', dark: 'Switch to light mode' }
+function flip(button) {
+  const root = document.documentElement.dataset
+  root.wbTheme = root.wbTheme === 'light' ? 'dark' : 'light'
+  button.title = names[root.wbTheme]
+  button.setAttribute('aria-label', button.title)
+}
+if (location.hash === '#dark') document.documentElement.dataset.wbTheme = 'dark'
+addEventListener('load', () => { for (const el of document.querySelectorAll('.thread')) el.scrollTop = el.scrollHeight; for (const el of document.querySelectorAll('[data-at]')) el.scrollTop = el.dataset.at })
+</script>
+</head>
+<body>
+<div class="page phone"><header class="top"><div class="brand"><svg aria-hidden="true" width="36" height="36" viewBox="0 0 48 48" fill="none" style="flex: none"><defs><linearGradient id="b19" x1="4" y1="6" x2="44" y2="44" gradientUnits="userSpaceOnUse"><stop style="stop-color: var(--wb-mark)"></stop><stop offset="1" style="stop-color: var(--wb-accent)"></stop></linearGradient></defs><path d="M24 5v7" stroke-width="3" style="stroke: var(--wb-mark)"></path><circle cx="24" cy="4.5" r="3.5" style="fill: var(--wb-mark)"></circle><path d="M13 11h22a9 9 0 0 1 9 9v10a9 9 0 0 1-9 9H23l-10 7v-7a9 9 0 0 1-9-9V20a9 9 0 0 1 9-9z" fill="url(#b19)"></path><rect x="14.5" y="19" width="5" height="11" rx="2.5" style="fill: var(--wb-on-accent)"></rect><rect x="28.5" y="19" width="5" height="11" rx="2.5" style="fill: var(--wb-on-accent)"></rect></svg><span>AI Chatbot</span></div><div class="tools"><button type="button" class="bell" aria-haspopup="dialog" aria-expanded="false" aria-label="Alerts" title="Alerts"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 7 2.5 7h-17S6 15 6 9M10 20a2.3 2.3 0 0 0 4 0"></path></svg></button><button type="button" class="account" aria-haspopup="dialog" aria-label="Your account: meiling"><span>meiling</span><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"></path></svg></button></div></header><div class="notice warn strip" role="status">We couldn’t open the chat you came for. Someone else may be looking after that customer now.</div><section class="list"><div class="filters"><div class="tabs" role="group" aria-label="Inbox"><button type="button" aria-pressed="true">All</button><button type="button" aria-pressed="false">Waiting</button><button type="button" aria-pressed="false">With team</button><button type="button" aria-pressed="false">Mine</button></div>
+<button type="button" class="numbers">All WhatsApp numbers<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"></path></svg></button></div><ul class="rows"><li><button type="button" class="row"><span class="line"><span class="num">+60100000101</span><span class="when">2:02 pm</span></span><span class="line"><span class="tag team">With your team</span></span></button></li><li><button type="button" class="row"><span class="line"><span class="num">+60100000103</span><span class="when">1:40 pm</span></span><span class="line"><span class="tag ai">With AI</span></span></button></li><li><button type="button" class="row"><span class="line"><span class="num">+60100000105</span><span class="when">Dec 16</span></span><span class="line"><span class="tag ai">With AI</span></span></button></li></ul></section></div>
+</body>
+</html>
