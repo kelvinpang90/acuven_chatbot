@@ -17,9 +17,15 @@
 #   aliases, so nothing is proxied to it and the running backend is not touched;
 # - -T because the deploy's SSH session has no terminal; --no-deps because the
 #   backend service depends on nothing here, and must never start anything.
+#
+# Which instance: the Demo's compose file and service unless CHATBOT_COMPOSE_FILE and
+# CHATBOT_SERVICE name the production instance's (CHAT-025).
 set -euo pipefail
 
-if ! docker compose -f docker-compose.prod.yml run --rm -T --no-deps backend alembic upgrade head; then
+compose_file="${CHATBOT_COMPOSE_FILE:-docker-compose.prod.yml}"
+service="${CHATBOT_SERVICE:-backend}"
+
+if ! docker compose -f "$compose_file" run --rm -T --no-deps "$service" alembic upgrade head; then
   echo "the migrations failed; no container has been switched, and what was serving still is"
   echo "fix what the error above names, then run this deploy again"
   # Worded against the wrong reading on purpose: with migrate off, deploy/check.sh
