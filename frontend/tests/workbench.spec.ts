@@ -2,20 +2,45 @@ import { readFileSync } from 'node:fs'
 import type { Page } from '@playwright/test'
 import { WORKBENCH_TEXT, type WorkbenchKey } from '../src/i18n/workbench'
 import { WORKBENCH_INBOX_TEXT } from '../src/i18n/workbenchInbox'
-import { WORKBENCH_SESSION } from './data'
+import { WORKBENCH_LIST, WORKBENCH_SESSION } from './data'
 import { expect, test, type FakeBackend, type Reply } from './fixtures'
 
 // The workbench's sign-in and the shell behind it (CHAT-TASK-092), the change of
 // password and signing out (CHAT-TASK-104), held to the boards, colours and
-// words in docs/design/workbench/.
+// words in docs/design/workbench/. Since CHAT-TASK-106 the shell is the list of
+// conversations, which workbenchInbox.spec.ts tests; here it is only there.
 
 const SESSION = '/api/workbench/session'
 const PASSWORD = '/api/workbench/password'
+const CONVERSATIONS = '/api/workbench/conversations'
 const EN = WORKBENCH_TEXT.en
 const ZH = WORKBENCH_TEXT.zh
 
 const SIGNED_OUT: Reply = { status: 401, body: { detail: 'not_authenticated' } }
 const SIGNED_IN: Reply = { status: 200, body: WORKBENCH_SESSION }
+
+// The shell reads the list as it opens: an answer for it, over two numbers, in every test.
+test.beforeEach(({ backend }) => {
+  backend.on('GET', CONVERSATIONS, WORKBENCH_LIST)
+})
+
+/** The shell is up: the inbox's filters, in the language given, and a row of the list. */
+async function listed(page: Page, lang: 'en' | 'zh' = 'en') {
+  await expect(page.getByRole('group', { name: WORKBENCH_TEXT[lang].inbox, exact: true })).toBeVisible()
+  const all = page.getByRole('button', { name: WORKBENCH_INBOX_TEXT[lang].all, exact: true })
+  await expect(all).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByText('+60100000103', { exact: true })).toBeVisible()
+}
+
+/** Not the shell: no list of conversations. */
+async function notListed(page: Page) {
+  await expect(page.getByRole('group', { name: EN.inbox, exact: true })).toHaveCount(0)
+}
+
+/** The requests made, the list's reads not counted. */
+function counted(backend: FakeBackend) {
+  return backend.calls.filter((call) => !(call.method === 'GET' && call.path === CONVERSATIONS))
+}
 
 /** A file in the repository, by its path from the root. */
 function repo(path: string): string {
@@ -138,8 +163,8 @@ test('signed in already: the shell says who, in either language', async ({ page,
   backend.on('GET', SESSION, () => SIGNED_IN)
   await page.goto('/workbench/')
 
-  await expect(page.getByRole('heading', { name: EN.home_h })).toBeVisible()
-  await expect(page.getByText(EN.home_sub)).toBeVisible()
+  await listed(page)
+  await expect(page.getByRole('button', { name: WORKBENCH_INBOX_TEXT.en.mine, exact: true })).toBeVisible()
   await expect(page.getByText(EN.inbox, { exact: true })).toBeVisible()
   await expect(page.getByText(WORKBENCH_SESSION.username, { exact: true })).toBeVisible()
   await expect(page.getByText(EN.agent, { exact: true })).toBeVisible()
@@ -149,15 +174,16 @@ test('signed in already: the shell says who, in either language', async ({ page,
   await expect(page.getByRole('button', { name: EN.out, exact: true })).toBeVisible()
 
   await page.getByRole('button', { name: '中文' }).click()
-  await expect(page.getByRole('heading', { name: ZH.home_h })).toBeVisible()
+  await listed(page, 'zh')
   await expect(page.getByText(ZH.agent, { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: ZH.ch_h, exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: ZH.out, exact: true })).toBeVisible()
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN')
 
-  expect(await missingPaths(page, 'home-desktop')).toEqual([])
-  expect(await missingPaths(page, 'home-phone')).toEqual([])
-  expect(backend.calls.map((call) => `${call.method} ${call.path}`)).toEqual([`GET ${SESSION}`])
+  // The old home's circuit lines are gone with it: the inbox's board, with the numbers' arrow.
+  expect(await missingPaths(page, 'inbox-none')).toEqual([])
+  expect(await missingPaths(page, 'inbox-empty')).toEqual([])
+  expect(paths(backend)).toEqual([`GET ${SESSION}`])
 })
 
 test('a 404 means the workbench is off here: no sign-in form', async ({ page, backend }) => {
@@ -191,7 +217,7 @@ for (const { name, reply } of UNREACHABLE) {
 
     answer = SIGNED_IN
     await page.getByRole('button', { name: EN.retry }).click()
-    await expect(page.getByRole('heading', { name: EN.home_h })).toBeVisible()
+    await listed(page)
     expect(backend.sent('GET', SESSION)).toHaveLength(2)
   })
 }
@@ -209,7 +235,7 @@ test('signing in sends the three fields as JSON, keeps no secret, and fills in t
   const password = '  pass word  '
   await fill(page, '  demo-shop  ', ' meiling ', password)
   await signIn(page)
-  await expect(page.getByRole('heading', { name: EN.home_h })).toBeVisible()
+  await listed(page)
   await expect(page.getByText(WORKBENCH_SESSION.username, { exact: true })).toBeVisible()
 
   const logins = backend.calls.filter((call) => call.method === 'POST')
@@ -231,10 +257,10 @@ test('signing in sends the three fields as JSON, keeps no secret, and fills in t
   await expect(field(page, EN.user)).toHaveValue('')
   await expect(field(page, EN.pw)).toHaveValue('')
 
-  for (const call of backend.calls) {
+  for (const call of counted(backend)) {
     expect([`GET ${SESSION}`, `POST ${SESSION}`]).toContain(`${call.method} ${call.path}`)
-    expect(call.headers).not.toHaveProperty('x-console-token')
   }
+  for (const call of backend.calls) expect(call.headers).not.toHaveProperty('x-console-token')
 })
 
 test('a field left empty is said under it, and nothing is sent', async ({ page, backend }) => {
@@ -337,7 +363,7 @@ test('Enter sends the login once; Enter and clicks while it is out send nothing 
   await waiting.click({ force: true })
 
   gate.release(SIGNED_IN)
-  await expect(page.getByRole('heading', { name: EN.home_h })).toBeVisible()
+  await listed(page)
   expect(backend.sent('POST', SESSION)).toHaveLength(1)
 })
 
@@ -573,7 +599,7 @@ test.describe('on a 375-pixel phone', () => {
       body: { ...WORKBENCH_SESSION, username, role: 'supervisor' },
     }))
     await page.goto('/workbench')
-    await expect(page.getByRole('heading', { name: EN.home_h })).toBeVisible()
+    await listed(page)
     await fitsAcross(page)
 
     const name = page.getByText(username, { exact: true })
@@ -619,8 +645,9 @@ async function openChange(page: Page, name: string = EN.ch_h) {
   await expect(page.getByRole('heading', { name: EN.ch_h })).toBeVisible()
 }
 
+/** The requests made, in order, the list's reads not counted. */
 function paths(backend: FakeBackend): string[] {
-  return backend.calls.map((call) => `${call.method} ${call.path}`)
+  return counted(backend).map((call) => `${call.method} ${call.path}`)
 }
 
 test('a temporary password goes to the forced change, on login and on opening, and to the shell once changed', async ({
@@ -640,7 +667,7 @@ test('a temporary password goes to the forced change, on login and on opening, a
   await signIn(page)
   await expect(page.getByRole('heading', { name: EN.first_h })).toBeVisible()
   await expect(page.getByText(EN.first_sub)).toBeVisible()
-  await expect(page.getByRole('heading', { name: EN.home_h })).toHaveCount(0)
+  await notListed(page)
   await expect(page.getByRole('button', { name: EN.cancel })).toHaveCount(0)
   await expect(page.getByRole('button', { name: EN.ch_h })).toHaveCount(0)
   await expect(page.getByRole('button', { name: EN.out, exact: true })).toBeVisible()
@@ -656,16 +683,16 @@ test('a temporary password goes to the forced change, on login and on opening, a
   reading = TEMPORARY
   await page.reload()
   await expect(page.getByRole('heading', { name: EN.first_h })).toBeVisible()
-  await expect(page.getByRole('heading', { name: EN.home_h })).toHaveCount(0)
+  await notListed(page)
   await expect(page.getByRole('button', { name: EN.cancel })).toHaveCount(0)
 
   await fillPassword(page, OLD, NEW, NEW, EN.temp)
   await save(page)
-  await expect(page.getByRole('heading', { name: EN.home_h })).toBeVisible()
+  await listed(page)
   const alert = page.getByRole('alert')
   await expect(alert).toHaveText(EN.changed)
   await expect(alert).toHaveCSS('background-color', rgb(LIGHT['--wb-ok-bg']))
-  expect(await missingPaths(page, 'state-password-changed')).toEqual([])
+  expect(await missingPaths(page, 'inbox-none')).toEqual([])
 
   expect(backend.sent('POST', PASSWORD)).toEqual([{ current_password: OLD, new_password: NEW }])
   expect(paths(backend)).toEqual([
@@ -694,7 +721,7 @@ test('changing it from the shell: Cancel goes back; saved, the session is read a
 
   await fillPassword(page, OLD, NEW, NEW)
   await page.getByRole('button', { name: EN.cancel, exact: true }).click()
-  await expect(page.getByRole('heading', { name: EN.home_h })).toBeVisible()
+  await listed(page)
   await expect(page.getByRole('alert')).toHaveCount(0)
 
   // Back again, nothing typed before is kept.
@@ -702,7 +729,7 @@ test('changing it from the shell: Cancel goes back; saved, the session is read a
   await expect(field(page, EN.cur)).toHaveValue('')
   await fillPassword(page, OLD, NEW, NEW)
   await save(page)
-  await expect(page.getByRole('heading', { name: EN.home_h })).toBeVisible()
+  await listed(page)
   await expect(page.getByRole('alert')).toHaveText(EN.changed)
   await expect(page.getByRole('alert')).toHaveCSS('background-color', rgb(LIGHT['--wb-ok-bg']))
 
@@ -852,7 +879,7 @@ test('a session swapped in another tab: all three emptied, the session read agai
   await fillPassword(page, OLD, NEW, NEW)
   await save(page)
 
-  await expect(page.getByRole('heading', { name: EN.home_h })).toBeVisible()
+  await listed(page)
   await expect(page.getByText(other.username, { exact: true })).toBeVisible()
   const alert = page.getByRole('alert')
   await expect(alert).toHaveText(EN.other_tab)
@@ -983,7 +1010,7 @@ test('the notice carried after a change waits through "can\'t connect" and shows
 
   reading = SIGNED_IN
   await page.getByRole('button', { name: EN.retry }).click()
-  await expect(page.getByRole('heading', { name: EN.home_h })).toBeVisible()
+  await listed(page)
   await expect(page.getByRole('alert')).toHaveText(EN.changed)
   expect(backend.sent('POST', PASSWORD)).toHaveLength(1)
 })
@@ -1054,9 +1081,9 @@ for (const { name, reply } of [
     const alert = page.getByRole('alert')
     await expect(alert).toHaveText(EN.not_out)
     await expect(alert).toHaveCSS('background-color', rgb(LIGHT['--wb-err-bg']))
-    await expect(page.getByRole('heading', { name: EN.home_h })).toBeVisible()
+    await listed(page)
     await expect(button).toBeEnabled()
-    expect(await missingPaths(page, 'state-sign-out-failed')).toEqual([])
+    expect(await missingPaths(page, 'inbox-none')).toEqual([])
     expect(paths(backend)).toEqual([`GET ${SESSION}`, `DELETE ${SESSION}`])
   })
 }
@@ -1069,7 +1096,7 @@ test('signing out with a session swapped in another tab reads it again and says 
   backend.on('GET', SESSION, () => reading)
   await page.goto('/workbench')
   // The first read answered before the swap, or the page would hold the new token.
-  await expect(page.getByRole('heading', { name: EN.home_h })).toBeVisible()
+  await listed(page)
 
   backend.csrfToken = 'another-tab-token'
   reading = { status: 200, body: { ...WORKBENCH_SESSION, username: 'someone-else', csrf_token: 'another-tab-token' } }
@@ -1168,10 +1195,8 @@ test('signed in, password changed and signed out: no secret kept, and only the f
     `GET ${SESSION}`,
     `DELETE ${SESSION}`,
   ])
-  for (const call of backend.calls) {
-    expect(allowed).toContain(`${call.method} ${call.path}`)
-    expect(call.headers).not.toHaveProperty('x-console-token')
-  }
+  for (const call of counted(backend)) expect(allowed).toContain(`${call.method} ${call.path}`)
+  for (const call of backend.calls) expect(call.headers).not.toHaveProperty('x-console-token')
 })
 
 test('switching language and theme on the change of password: the notices follow, what was typed stays', async ({
@@ -1266,7 +1291,7 @@ test.describe('the change of password on a 375-pixel phone', () => {
     const username = 'w'.repeat(32)
     backend.on('GET', SESSION, () => ({ status: 200, body: { ...WORKBENCH_SESSION, username, role: 'supervisor' } }))
     await page.goto('/workbench')
-    await expect(page.getByRole('heading', { name: EN.home_h })).toBeVisible()
+    await listed(page)
     await expect(page.getByRole('button', { name: EN.ch_h, exact: true })).toHaveCount(0)
     // Changing the password, signing out and the role are in the account menu since CHAT-TASK-105.
     const menu = await openMenu(page, username)

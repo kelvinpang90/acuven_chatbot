@@ -10,7 +10,12 @@ import type {
   SupportTicket,
   Viewing,
 } from '../src/api'
-import type { WorkbenchSession } from '../src/workbenchApi'
+import type {
+  WorkbenchChannel,
+  WorkbenchConversations,
+  WorkbenchSession,
+  WorkbenchSummary,
+} from '../src/workbenchApi'
 
 export const CUSTOMER = { key: '60120000001', name: 'Test Customer' }
 
@@ -140,4 +145,90 @@ export const WORKBENCH_SESSION: WorkbenchSession = {
   must_change_password: false,
   expires_at: '2026-12-19T22:00:00.000+08:00',
   csrf_token: 'made-up-csrf-token',
+}
+
+/** A moment as the workbench writes it, in Kuala Lumpur, on the day the list tests take for today: `workbenchMoment('14:09')`. */
+export function workbenchMoment(time: string, day = '2026-12-20'): string {
+  return `${day}T${time.padStart(5, '0')}:00.000+08:00`
+}
+
+/** One conversation in the workbench's list: with AI, nobody's, written to at 2:09 pm. */
+export function workbenchSummary(id: number, fields: Partial<WorkbenchSummary> = {}): WorkbenchSummary {
+  return {
+    id,
+    channel_id: 1,
+    customer_ref: `60100000${id}`,
+    state: 'ai',
+    via: null,
+    since: null,
+    hold: false,
+    last_message_at: workbenchMoment('14:09'),
+    updated_at: workbenchMoment('14:09'),
+    assignee: null,
+    assigned_at: null,
+    group: null,
+    waiting_for_group: false,
+    queued_at: null,
+    reply_due_at: null,
+    phone_touched: false,
+    assigning: false,
+    ...fields,
+  }
+}
+
+export const WORKBENCH_CHANNELS: WorkbenchChannel[] = [
+  { id: 1, display_number: '60100000001', assignment_enabled: true },
+  { id: 2, display_number: '60100000002', assignment_enabled: false },
+]
+
+const BOOKINGS = { id: 1, name: 'Bookings' }
+const BILLING = { id: 2, name: 'Billing' }
+
+/**
+ * The boards' list (inbox-none, inbox-phone), latest first, and a row for
+ * each of the six tags: mine, waiting, with AI, a colleague's, answered by
+ * phone from a hidden number, the team's with no message, and one from days ago.
+ */
+export const WORKBENCH_ROWS: WorkbenchSummary[] = [
+  workbenchSummary(101, {
+    state: 'human',
+    assignee: { id: 7, name: WORKBENCH_SESSION.username },
+    group: BOOKINGS,
+    last_message_at: workbenchMoment('14:21'),
+  }),
+  workbenchSummary(102, {
+    state: 'requested',
+    since: workbenchMoment('14:12'),
+    group: BOOKINGS,
+    last_message_at: workbenchMoment('14:14'),
+  }),
+  workbenchSummary(103),
+  workbenchSummary(104, {
+    channel_id: 2,
+    state: 'human',
+    assignee: { id: 8, name: 'alex' },
+    group: BILLING,
+    last_message_at: workbenchMoment('13:47'),
+  }),
+  workbenchSummary(106, {
+    customer_ref: 'MY.00000000000106',
+    state: 'human',
+    phone_touched: true,
+    last_message_at: workbenchMoment('11:30'),
+  }),
+  workbenchSummary(107, {
+    state: 'human',
+    last_message_at: null,
+    updated_at: workbenchMoment('10:05'),
+  }),
+  workbenchSummary(105, { last_message_at: workbenchMoment('09:00', '2026-12-16') }),
+]
+
+/** The first and only page of the list, over two numbers. */
+export const WORKBENCH_LIST: WorkbenchConversations = {
+  read_at: workbenchMoment('15:00'),
+  conversations: WORKBENCH_ROWS,
+  next_page: null,
+  channels: WORKBENCH_CHANNELS,
+  groups: [BOOKINGS, BILLING],
 }

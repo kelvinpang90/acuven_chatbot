@@ -2,8 +2,8 @@
 //
 //   node --test scripts/acceptance/workbench.test.mjs
 //
-// Needs Chrome and openssl. The made-up page follows what CHAT-TASK-092 and 104 fix
-// about the real one; that the real one is like that is only known from a run
+// Needs Chrome and openssl. The made-up page follows what CHAT-TASK-092, 104 and 106
+// fix about the real one; that the real one is like that is only known from a run
 // against the Demo (local.mjs).
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -52,6 +52,32 @@ const workbench = (signedIn) => `<!doctype html><title>made up</title>
 </script>`
 
 const HOME = workbench((username) => `<header><span title="${username}">${username}</span></header><h1>Inbox</h1>`)
+
+/** A row of the made-up list, as CHAT-TASK-106 fixes it: a list item with the number, the time and the tag. */
+const row = (number, tag) => `<li><span>${number}</span><span>2:09 pm</span><span>${tag}</span></li>`
+const CHATS = `<ul>${row('+60100000003', 'With you')}${row('ZZ.ACCEPT0001', 'With AI')}${row('ZZ.ACCEPT0002', 'With AI')}</ul>`
+const NOTHING = '<h2>Nothing here right now</h2><p>New WhatsApp chats show up on their own.</p>'
+
+/**
+ * The page signed in, with the list under the filters All and Mine: `all` and `mine` are what each shows, after a
+ * moment of reading. The shell reads them from the page, as it runs there.
+ */
+function inbox({ all = CHATS, mine = NOTHING } = {}) {
+  const shell = (username) =>
+    `<header><span>${username}</span></header>` +
+    `<button type="button" onclick="pick('All')">All</button><button type="button" onclick="pick('Mine')">Mine</button>` +
+    `<main>${window.views.All}</main>`
+  return `${workbench(shell)}<script>
+  window.views = ${JSON.stringify({ All: all, Mine: mine })}
+  window.pick = (name) => {
+    const main = document.querySelector('main')
+    main.innerHTML = '<ul aria-busy="true"><li></li></ul>'
+    setTimeout(() => (main.innerHTML = window.views[name]), 300)
+  }
+</script>`
+}
+
+const LIST_STEPS = ['login', 'open_conversations', 'check_filters']
 
 let files
 let tls
@@ -233,6 +259,29 @@ describe('the acceptance script', { concurrency: 4 }, () => {
     }
     assert.deepEqual((await run({ pageStatus: 500 })).lines, failed('login', 'navigation_failed'))
     assert.deepEqual((await run({ away: true })).lines, failed('login', 'host_unreachable'))
+  })
+
+  it('open_conversations and check_filters pass on the two chats with AI, gone under Mine and back under All', async () => {
+    const { code, lines, logins } = await run({ page: inbox(), steps: LIST_STEPS })
+    assert.deepEqual(lines, [
+      'ACCEPTANCE_STEP: login ok',
+      'ACCEPTANCE_STEP: open_conversations ok',
+      'ACCEPTANCE_STEP: check_filters ok',
+      'ACCEPTANCE_VERDICT: PASS',
+    ])
+    assert.equal(code, 0)
+    assert.equal(logins.length, 1)
+  })
+
+  it('open_conversations fails when one of the two chats is not with AI', async () => {
+    const all = `<ul>${row('ZZ.ACCEPT0001', 'With AI')}${row('ZZ.ACCEPT0002', 'With you')}</ul>`
+    const { lines } = await run({ page: inbox({ all }), steps: LIST_STEPS })
+    assert.deepEqual(lines, ['ACCEPTANCE_STEP: login ok', ...failed('open_conversations', 'assertion_failed')])
+  })
+
+  it('check_filters fails when Mine still shows the two chats', async () => {
+    const { lines } = await run({ page: inbox({ mine: CHATS }), steps: ['login', 'check_filters'] })
+    assert.deepEqual(lines, ['ACCEPTANCE_STEP: login ok', ...failed('check_filters', 'assertion_failed')])
   })
 
   it('a step it does not know fails under its own name, after the ones before it', async () => {

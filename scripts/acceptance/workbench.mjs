@@ -8,9 +8,14 @@
 import process from 'node:process'
 import { Page } from './lib/page.mjs'
 import { StepFailure, fail, finish, parseInput, readInput, reportStep } from './lib/protocol.mjs'
+import { checkFilters, openConversations } from './steps/conversations.mjs'
 import { login } from './steps/login.mjs'
 
-const STEPS = new Map([['login', login]])
+const STEPS = new Map([
+  ['login', login],
+  ['open_conversations', openConversations],
+  ['check_filters', checkFilters],
+])
 
 // Under the command's 300 seconds, so a script that hangs still gives a verdict.
 const TIME_LIMIT_MS = 285_000
