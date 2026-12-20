@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en" data-wb-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>手机：分配的下半页</title>
+<link rel="stylesheet" href="../colors.css">
+<link rel="stylesheet" href="../inbox.css">
+<link rel="stylesheet" href="../assign.css">
+<link rel="stylesheet" href="../settings.css">
+<script>
+const names = { light: 'Switch to dark mode', dark: 'Switch to light mode' }
+function flip(button) {
+  const root = document.documentElement.dataset
+  root.wbTheme = root.wbTheme === 'light' ? 'dark' : 'light'
+  button.title = names[root.wbTheme]
+  button.setAttribute('aria-label', button.title)
+}
+if (location.hash === '#dark') document.documentElement.dataset.wbTheme = 'dark'
+addEventListener('load', () => { for (const el of document.querySelectorAll('.thread')) el.scrollTop = el.scrollHeight; for (const el of document.querySelectorAll('[data-at]')) el.scrollTop = el.dataset.at })
+</script>
+</head>
+<body>
+<div class="page phone"><header class="chathead"><button type="button" class="back" aria-label="Back to chats"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"></path></svg></button><div class="heads"><h1>Settings</h1></div></header>
+<div class="parts"><div class="tabs" role="group" aria-label="Settings"><button type="button" aria-pressed="true">Assignment</button><button type="button" aria-pressed="false">Groups</button><button type="button" aria-pressed="false">Topics</button></div></div><main class="right"><div class="pane" data-at="9999"><div class="inner"><div class="intro"><div><h2>Assignment</h2><p>When a customer asks for a person, this is how we choose who gets the chat.</p></div></div>
+<section class="card"><div class="set tall"><div><b>Who’s next</b><p>Customers who come back go to the person who helped them last, if they’re free.</p></div><fieldset class="ways"><label class="way on"><input type="radio" name="way" checked><span><b>Take turns</b><small>Goes to whoever has gone longest without a new chat.</small></span></label><label class="way"><input type="radio" name="way"><span><b>Fewest chats first</b><small>Goes to whoever has the fewest chats right now.</small></span></label></fieldset></div>
+<div class="set"><div><b>Chats per person</b><p>We stop assigning at this number. People can still take more themselves.</p></div><div class="much"><input class="input" inputmode="numeric" aria-label="Chats per person" value="5"><span>chats</span></div></div></section>
+<section class="card"><div class="set"><div><b>Time to reply</b><p>If there’s no reply by then, we take the chat back and set that person to away.</p></div><div class="much"><input class="input" inputmode="numeric" aria-label="Time to reply" value="5"><span>minutes</span></div></div><div class="set"><div><b>Set to away after</b><p>If someone does nothing in the inbox for this long, new chats stop coming to them.</p></div><div class="much"><input class="input" inputmode="numeric" aria-label="Set to away after" value="30"><span>minutes</span></div></div></section>
+<section class="card"><div class="set stack"><div><b>Default group</b><p>Gets every chat that doesn’t fit a topic.</p></div><button type="button" class="drop" aria-haspopup="listbox"><span>Bookings</span><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"></path></svg></button></div>
+<div class="set"><div><b>Wait for a topic</b><p>When AI can’t tell what a chat is about, it asks the customer to pick a topic. If they don’t answer in time, the chat goes to the default group.</p></div><div class="much"><input class="input" inputmode="numeric" aria-label="Wait for a topic" value="120"><span>seconds</span></div></div></section></div></div></main></div>
+</body>
+</html>

@@ -2,19 +2,22 @@
 
 - 登录页与改密码页：Kelvin 2026-12-18 确认深浅两套主题、英文文案、AI Chatbot 的新标记；同日定：第一次打开固定用白色。
 - 对话列表与详情（`inbox-*`、`chat-*`、`template-*`）：Kelvin 2026-12-20 确认。规则见「对话列表与详情」一节。
-- 工作台分配（`assign-*`、`transfer-*`、`alerts-*`）：Kelvin 2026-12-20 确认。规则见最后一节「工作台分配」。
+- 工作台分配（`assign-*`、`transfer-*`、`alerts-*`）：Kelvin 2026-12-20 确认。规则见「工作台分配」一节。
+- 主管的设置页（`settings-*`、`groups-*`、`topics-*`）：Kelvin 2026-12-20 确认。规则见最后一节「主管的设置页」。
 
 本目录只管外观与文案。流程、接口与安全规则以 [DESIGN_WORKBENCH.md](../../product/DESIGN_WORKBENCH.md) 和登记的任务为准。
 
 | 文件 | 内容 |
 | --- | --- |
-| `boards/*.html` | 85 张画板，断网也能用浏览器打开；点右上角的太阳或月亮切换主题，地址后加 `#dark` 直接看黑色 |
+| `boards/*.html` | 124 张画板，断网也能用浏览器打开；点右上角的太阳或月亮切换主题，地址后加 `#dark` 直接看黑色 |
 | `colors.css` | 两套主题的颜色，变量名 `--wb-*`；前端照抄变量名与取值。公司标记的四个渐变色不随主题变，留在标记的 SVG 里 |
 | `inbox.css` | 对话列表与详情的画板共用的样式，只用 `colors.css` 的变量，没有新颜色 |
 | `assign.css` | 工作台分配的画板另加的样式，接在 `inbox.css` 后面，没有新颜色 |
+| `settings.css` | 主管设置页的画板另加的样式，接在 `assign.css` 后面，没有新颜色 |
 | [COPY.md](COPY.md) | 登录、改密码与页头的文案，英文与中文 |
 | [COPY-INBOX.md](COPY-INBOX.md) | 对话列表、详情、回复与发模板的文案，英文与中文 |
 | [COPY-ASSIGN.md](COPY-ASSIGN.md) | 上线状态、排队、接手、转出与指定、分配记录、提醒的文案，英文与中文 |
+| [COPY-SETTINGS.md](COPY-SETTINGS.md) | 主管设置页的文案，英文与中文 |
 | `reference/*.png` | 登录页的四张截图（桌面、手机 × 白、黑） |
 
 ## 画板
@@ -174,3 +177,52 @@
   没读过的有圆点、底色深一点。点一条就标成已读，有对话的同时打开那段对话。有未读时标题旁有 `read_all`。更早的用上一节的 `more`。
 - **中文里填「你」**：两边不留空格。几个组的名字连着写时，英文用逗号加空格，中文用顿号。
 - **画板没画、只在文案表里的**：`timed_out_ai`（照 `assign-timed-out`）、`not_taken`、`move_lost`、`not_moved`（红，位置照 `transfer-refused`）、`assigning`、`moving`（主按钮上的字）、`to_queue_phone`、`e_menu`、`e_off`、`e_end`。
+
+## 主管的设置页
+
+### 画板
+
+| 画板 | 画的是什么 |
+| --- | --- |
+| `settings-desktop`、`settings-desktop-zh` | 桌面：「分配」平时的样子；后一张是中文 |
+| `settings-phone`、`settings-phone-end`、`settings-phone-zh` | 手机：「分配」的上半页、下半页；中文 |
+| `settings-menu-phone` | 手机：主管从账号菜单进设置 |
+| `settings-changed`、`settings-saving-phone`、`settings-saved`、`settings-failed` | 改了还没保存、保存中、保存好了、没保存成 |
+| `settings-wrong`、`settings-wrong-phone` | 数填得不对 |
+| `settings-no-default`、`settings-group-gone-phone` | 还没有默认组；选的默认组刚被删掉 |
+| `settings-leave-phone` | 没保存就要离开 |
+| `settings-loading`、`settings-load-failed` | 在读取、读不出（三块都照这两张） |
+| `settings-not-lead` | 要改的时候已经不是主管 |
+| `groups-desktop`、`groups-desktop-zh`、`groups-phone` | 组，有一个里面没有人 |
+| `groups-new`、`groups-new-phone` | 新建组：同名；手机上 |
+| `groups-people`、`groups-people-phone` | 选成员：新组建好后自动打开；有一位账号已停用 |
+| `groups-delete`、`groups-delete-default`、`groups-delete-topics-phone` | 删组；删不了：它是默认组、还有类别归它 |
+| `topics-desktop`、`topics-desktop-zh`、`topics-phone`、`topics-phone-zh` | 类别 |
+| `topics-new`、`topics-edit-phone`、`topics-wrong` | 新建、修改、名称只是一个数 |
+| `topics-empty`、`topics-full-phone` | 一个类别都没有、满 10 个 |
+| `topics-delete`、`topics-order-failed` | 删类别、次序没改成 |
+
+画板里的组、类别、用户名都是编的。
+
+### 照着做时的规则
+
+- **谁看得到**：只有主管。桌面页头把页名换成 `inbox` 与 `set` 两个按钮，现在那一页标 `aria-current`；手机在账号菜单里，语言与主题的下面、改密码的上面。同事的页头与菜单不变，后端允许同事读设置，页面不给入口。
+  多了这两个按钮，1180 像素及以下的桌面不显示角色，用户名放不下用省略号截短、完整的放在 `title` 里；这两条只管主管的桌面页头，同事的照「照着做时的规则」。
+- **版面**：1000 像素起左边一列（232 像素）选 `p_rules`、`p_groups`、`p_topics`，右边内容最宽 760 像素，只有右边滚动；底边那一条的内容与上面的卡片同宽。再窄是页头（返回键与 `set`）下面一排三个，返回回到对话。每次进来先在 `p_rules`。
+- **读取**：每次打开一块都重新读；读取中是骨架，读不出写 `set_bad`、`bad_sub` 与重试。
+- **分配**：改了任何一项，底边出现一条：`unsaved`、`discard`、`keep`；改回原样就消失。填得不对的在按保存时标红，写在那一项下面（`range`），底边写 `fix`；`discard` 回到刚读出的样子。
+  存好写 `saved`（绿），到下一次改动或离开为止；没成写 `not_kept`（红），改的都留着。
+  - 单位与上下限：每人最多几段 1～50 段，多久内要回复 1～60 分钟，多久没动算离开 5～120 分钟，等顾客选类别 30～600 秒。
+  - 还没有默认组时下拉写 `r_pick`，下面写 `r_need`（黄），不拦着保存别的；选过之后不能再换回没有。选的组刚被删掉写 `r_gone`（红），另选一个或 `discard` 才能存。
+- **没保存就离开**：换一块、回对话、改密码、退出都先问 `leave_h`。关掉标签页由浏览器自己问。
+- **组**：一张卡写组名、成员用户名（账号能用的，照接口的次序，英文逗号加空格、中文顿号）、三个按钮；默认组的名字后面有 `g_default`。没有能用的成员写 `g_none`（黄）。一个组都没有写 `g_empty_h`、`g_empty_sub`。没有默认组时，只要组里还有对话就删不了，写 `g_stuck_none`。
+  - 新建只填名称，建好后自动打开选成员的弹窗，关掉也行，组已经建好了。
+  - 选成员：全部能用的账号，加上已在组里而账号停用的（写 `g_off_acc`，能去掉）；按用户名排；我写 `me`，Acuven 的人有「Acuven」小标。
+  - 删除：是默认组、还有类别归它的，不问要不要删，直接说为什么不能（`g_stuck_*`）与去哪里改，两样都是的只说默认组；几个类别的名称之间也用英文逗号加空格、中文顿号；能删的先问 `g_del_h`。没有默认组时说明用 `g_del_sub_no`。
+- **类别**：按选单的次序，前面是第几个与上下两个箭头，第一个不能往上、最后一个不能往下。一张卡写名称、说明（没有就不写）、进哪个组。满 10 个写 `t_full`（黄），一个组都没有写 `t_need_group`（黄），这两种 `t_new` 都不能按。
+  一个类别都没有写 `t_none_h`，下面写 `t_none_sub`；没有默认组时写 `t_none_sub_no`。
+  弹窗里名称与说明右上角是字数（按码点，不算首尾空白），超过上限时字数变红。按下箭头立刻换位置，没存成的换回顾客现在看到的次序，写 `t_not_moved`（红）。
+- **弹窗**：桌面居中，手机贴底边；不成的写在弹窗里，填的字都留着。删除与离开的按钮用出错那一组颜色（`--wb-err-*`）。
+- **别人刚改过**：要改的那一项已经被删掉，弹窗关掉、重新读这一块，上面写 `gone`（红）。
+- **已经不是主管**：照 `settings-not-lead`，页头换成同事的，按钮 `back` 回到对话。
+- **画板没画、只在文案表里的**：`gone`（位置照 `topics-order-failed`）、`g_rename_h`（照 `groups-new`，按钮是 `keep`）、`g_bad`（照 `groups-new` 里 `g_taken` 的位置）、`g_mem_gone`（照 `transfer-refused` 的红提示）、`g_stuck_none`（照 `groups-delete-default`）、`g_del_sub_no`、`g_empty_h`、`g_empty_sub`（照 `topics-empty`）、`t_need_group`（照 `topics-full-phone`）、`t_taken`、`t_long`、`t_desc_long`（照 `topics-wrong`）。
