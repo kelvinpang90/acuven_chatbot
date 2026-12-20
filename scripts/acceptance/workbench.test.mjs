@@ -95,7 +95,8 @@ before(() => {
 after(() => files && rmSync(files, { recursive: true, force: true }))
 
 /**
- * One run against a made-up workbench: what the script printed, and the logins the page sent.
+ * One run against a made-up workbench: what the script printed, the logins the page sent, and how many times
+ * the page was opened. `page` may be a function: what to serve the nth time.
  * `lost`: how many times the page's first question goes unanswered, and `lostAfter`, how many times once
  * signed in; `cookie`: whether a login gives one; `elsewhere`: the page sends the browser on to another host.
  */
@@ -112,6 +113,7 @@ async function run({
   line,
 } = {}) {
   const logins = []
+  let opened = 0
   const answer = (response, status, headers) =>
     response
       .writeHead(status, { 'Content-Type': 'application/json', ...headers })
@@ -129,7 +131,9 @@ async function run({
     } else if (elsewhere && request.headers.host === HOST) {
       response.writeHead(302, { Location: `https://${OTHER_HOST}/workbench` }).end()
     } else if (request.url === '/workbench') {
-      response.writeHead(pageStatus, { 'Content-Type': 'text/html; charset=utf-8' }).end(page)
+      opened += 1
+      const html = typeof page === 'function' ? page(opened) : page
+      response.writeHead(pageStatus, { 'Content-Type': 'text/html; charset=utf-8' }).end(html)
     } else {
       response.writeHead(404).end()
     }
@@ -158,7 +162,7 @@ async function run({
     assert.equal(errors, '')
     const left = existsSync(profile) ? readdirSync(profile, { recursive: true }) : []
     assert.deepEqual(left.filter((name) => name.includes('Cookies')), [])
-    return { code, lines: output.trimEnd().split('\n'), logins }
+    return { code, lines: output.trimEnd().split('\n'), logins, opened }
   } finally {
     if (!away) await stop()
   }
@@ -262,7 +266,7 @@ describe('the acceptance script', { concurrency: 4 }, () => {
   })
 
   it('open_conversations and check_filters pass on the two chats with AI, gone under Mine and back under All', async () => {
-    const { code, lines, logins } = await run({ page: inbox(), steps: LIST_STEPS })
+    const { code, lines, logins, opened } = await run({ page: inbox(), steps: LIST_STEPS })
     assert.deepEqual(lines, [
       'ACCEPTANCE_STEP: login ok',
       'ACCEPTANCE_STEP: open_conversations ok',
@@ -271,6 +275,19 @@ describe('the acceptance script', { concurrency: 4 }, () => {
     ])
     assert.equal(code, 0)
     assert.equal(logins.length, 1)
+    // Both by the sign-in: one more, right after it, would cut off the Worker's screenshot of that step.
+    assert.equal(opened, 2)
+  })
+
+  it('open_conversations opens the page once more when the list does not show', async () => {
+    const page = (time) => (time < 3 ? HOME : inbox())
+    const { lines, opened } = await run({ page, steps: ['login', 'open_conversations'] })
+    assert.deepEqual(lines, [
+      'ACCEPTANCE_STEP: login ok',
+      'ACCEPTANCE_STEP: open_conversations ok',
+      'ACCEPTANCE_VERDICT: PASS',
+    ])
+    assert.equal(opened, 3)
   })
 
   it('open_conversations fails when one of the two chats is not with AI', async () => {
