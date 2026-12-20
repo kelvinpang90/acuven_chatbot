@@ -52,7 +52,8 @@ env:
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # With the production job's 10, what the control plane waits for a deploy: 30.
+    timeout-minutes: 20
     outputs:
       sha: ${{ steps.resolve.outputs.sha }}
     steps:
@@ -199,7 +200,7 @@ jobs:
             exit 1
           fi
           # About 6 minutes at most (24 x (5s curl + 10s sleep)), which with the
-          # build and the 13-minute SSH budget stays inside the 25-minute timeout.
+          # build and the 13-minute SSH budget stays inside the 20-minute timeout.
           for attempt in $(seq 1 24); do
             body="$(curl --silent --show-error --fail --max-time 5 "$HEALTHCHECK_URL" || true)"
             if [[ "$body" == *"\"commit\":\"$DEPLOY_SHA\""* ]]; then
@@ -220,7 +221,7 @@ jobs:
     needs: build-and-deploy
     if: vars.PRODUCTION_DEPLOY_PATH != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - name: Deploy the production instance
         uses: appleboy/ssh-action@v1.0.3
@@ -228,20 +229,23 @@ jobs:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
-          command_timeout: 13m
+          command_timeout: 8m
           script_stop: true
           # As the Demo's script above, whose comments give the reasons; only what
           # differs is explained. One complete command a line.
           script: |
             { command exec 9>>/run/lock/acuven-deploy.lock; } 2>/dev/null || { command exec 9</run/lock/acuven-deploy.lock; } 2>/dev/null || { echo "cannot open the host deploy lock; nothing has been changed"; exit 1; }
-            flock -n 9 || { echo "another deploy holds the host lock ($(head -1 /run/lock/acuven-deploy.lock 2>/dev/null)); waiting up to 300s"; flock -w 300 9; } || { echo "the host deploy lock was not free within 300s; nothing has been changed (re-run this job)"; exit 1; }
-            printf '%s %s pid=%s since=%s\n' acuven_chatbot "${{ needs.build-and-deploy.outputs.sha }}" "$$" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" 2>/dev/null >/run/lock/acuven-deploy.lock || true
+            flock -n 9 || { echo "another deploy holds the host lock ($(head -1 /run/lock/acuven-deploy.lock 2>/dev/null)); waiting up to 300s"; flock -w 300 9; } || { echo "the host deploy lock was not free within 300s; nothing has been changed (re-run this job, unless a later commit has been deployed since: that would take production back)"; exit 1; }
+            printf '%s %s pid=%s since=%s\n' 'acuven_chatbot production' "${{ needs.build-and-deploy.outputs.sha }}" "$$" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" 2>/dev/null >/run/lock/acuven-deploy.lock || true
             echo "holding the host deploy lock"
             # The Demo's directory named here by mistake would lose its checkout and .env.
             cd "${{ vars.PRODUCTION_DEPLOY_PATH }}"
             if [ "$(pwd -P)" = "$(cd ${{ env.VPS_DEPLOY_PATH }} && pwd -P)" ]; then echo "PRODUCTION_DEPLOY_PATH names the Demo's directory; nothing has been changed"; exit 1; fi
             if [ ! -f backend/.env ]; then echo "there is no backend/.env here; nothing has been changed (see deploy/production.env.example)"; exit 1; fi
             git fetch -q origin master
+            # The commit itself first: a directory that is not a full clone of this
+            # repository must fail here, not pass for the case below.
+            git cat-file -e "${{ needs.build-and-deploy.outputs.sha }}^{commit}" || { echo "this directory has no such commit: it is not a full clone of this repository; nothing has been changed"; exit 1; }
             # A rollback to a commit from before this instance existed rolls the Demo
             # back alone; production keeps the version it has.
             if ! git cat-file -e "${{ needs.build-and-deploy.outputs.sha }}:docker-compose.production.yml" 2>/dev/null; then echo "this commit has no docker-compose.production.yml; the production instance is left as it is"; exit 0; fi

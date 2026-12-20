@@ -74,7 +74,8 @@ done
 # The deploy directory, as the host has it: the compose file, the script, and a
 # backend/.env. A copy, so a developer's own backend/.env is never written over.
 STAGE="$(mktemp -d)"
-export COMPOSE_PROJECT_NAME=rehearsal
+DEMO_PROJECT=rehearsal
+export COMPOSE_PROJECT_NAME="$DEMO_PROJECT"
 
 cleanup() {
   status=$?
@@ -82,9 +83,9 @@ cleanup() {
   cd "$REPO"
   docker rm -f "$BACKEND" "$FRONTEND" "$MYSQL" "$UNMIGRATED" "$PRODUCTION" >/dev/null 2>&1 || true
   # A one-off migration container that outlived its run, if there is one.
-  docker ps -aq --filter label=com.docker.compose.project="$COMPOSE_PROJECT_NAME" | xargs -r docker rm -f >/dev/null 2>&1 || true
+  docker ps -aq --filter label=com.docker.compose.project="$DEMO_PROJECT" | xargs -r docker rm -f >/dev/null 2>&1 || true
   docker ps -aq --filter label=com.docker.compose.project="$PRODUCTION_PROJECT" | xargs -r docker rm -f >/dev/null 2>&1 || true
-  docker network rm "${NETWORKS[@]}" "${COMPOSE_PROJECT_NAME}_default" "${PRODUCTION_PROJECT}_default" >/dev/null 2>&1 || true
+  docker network rm "${NETWORKS[@]}" "${DEMO_PROJECT}_default" "${PRODUCTION_PROJECT}_default" >/dev/null 2>&1 || true
   docker volume rm "${PRODUCTION_PROJECT}_coexistence_data" >/dev/null 2>&1 || true
   rm -rf "$STAGE"
   exit "$status"
@@ -279,7 +280,6 @@ production_env() {
     "$REPO/deploy/production.env.example" >backend/.env
 }
 # The project's name comes from the compose file here, as on the host.
-demo_project="$COMPOSE_PROJECT_NAME"
 cd "$STAGE/production"
 unset COMPOSE_PROJECT_NAME
 export BACKEND_IMAGE="$NEW_IMAGE" CHATBOT_COMPOSE_FILE=docker-compose.production.yml CHATBOT_SERVICE=production_backend
@@ -328,7 +328,7 @@ rows="$(docker exec -e MYSQL_PWD=rehearsal "$MYSQL" mysql -uchatbot acuven_chatb
 [ "$(docker inspect -f '{{.State.Running}}' "$BACKEND")" = "true" ] || fail "the Demo's backend is no longer running"
 serves old || fail "the Demo no longer reports commit old (answer: $(health))"
 cd "$STAGE"
-export COMPOSE_PROJECT_NAME="$demo_project"
+export COMPOSE_PROJECT_NAME="$DEMO_PROJECT"
 echo "the production instance serves commit new; the Demo's container still serves commit old"
 
 step "rehearsal passed"
