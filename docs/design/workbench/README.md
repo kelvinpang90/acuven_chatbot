@@ -150,26 +150,27 @@
   - 同事：在线的在前，再按用户名。同事看到的名单没有自己；主管的有自己，写 `me`；现在名下的那位不列。每人写在线或离开、手上几段（`hand_0`、`hand_1`、`hand_n`）与所在的组；`platform_staff` 为真的名字后面有「Acuven」小标（名字，不翻译）。选了离开的写 `away_warn`，照样能转。
   - 组：写几个人在线（`g_on`、`g_off`），下面写 `to_queue`；`phone_touched` 为真的写 `to_queue_phone`。
   - 没选之前主按钮禁用。成了弹窗关掉，回复框那里写 `moved` 或 `moved_q`（绿）；不成的写在弹窗里。
-- **分配记录**：居中的小灰字，按时刻插在消息之间，后面接「 · 」与时刻，时刻不折行。只写下表这些，其余种类不写；同一轮里「开始」与「手机回复」时刻相同的，是手机先开始的一轮，不写 `e_ask`。
+- **分配记录**：居中的小灰字，按时刻插在消息之间，后面接「 · 」与时刻，时刻不折行。按下表从上往下取第一条合的，其余种类不写；同一轮里「开始」与「手机回复」时刻相同的，是手机先开始的一轮，不写 `e_ask`。
 
   | 接口的记录 | 写什么 |
   | --- | --- |
   | `round_started`，`actor_kind` 是 `system` | `e_ask` |
   | `menu_sent` | `e_menu` |
   | `group_set` | `e_group`，组取 `to_group` |
-  | `queued` | `e_queue`，组取 `to_group` |
+  | `queued` | `e_queue`，组取 `to_group`；同一轮、同一时刻刚写了 `e_move_q` 的不再写 |
   | `assigned`，`actor_kind` 是 `auto` | `e_auto` |
   | `assigned`，`reason` 是 `claim` 或 `takeover` | `e_take` |
+  | `assigned` 或 `transferred`，`actor_account` 与 `to_account` 是同一人（主管指定给自己） | `e_take` |
   | `assigned`，其它 | `e_assign` |
   | `transferred`，有 `to_account` | `e_move` |
   | `transferred`，有 `to_group` | `e_move_q` |
   | `reclaimed`，`reason` 是 `reply_timeout` | `e_late`，`{who}` 取 `from_account` |
   | 其它 `reclaimed`，与 `unassigned` | `e_off`，`{name}` 取 `from_account`；没有的不写 |
-  | `round_ended`，`reason` 是 `handback` 或 `bot_command` | `e_back` |
-  | `round_ended`，其它 | `e_end` |
+  | `round_ended`，`reason` 是 `handback`；或是 `bot_command` 而 `actor_kind` 是 `admin_number` | `e_back` |
+  | `round_ended`，其它（含手机上发 `#bot`，接口不给是谁） | `e_end` |
 
   `{who}` 取 `actor_account`；`actor_kind` 是 `admin_number` 的写 `admin`。是我的写 `you_s`（句首）或 `you_o`（句中）。填空要的名字接口没给的，这一条不写。
-- **提醒**：页头的铃铛，角上是未读数，没有未读就没有数字，超过 99 写 `99+`。桌面从右上弹出，手机贴着底边。一条写一句话与时刻：`queue_waiting` 写 `n_queue`，`reply_timeout` 写 `n_timeout`，`reclaimed_from_you` 写 `n_you`，`account_changed` 写 `n_account`。
+- **提醒**：页头的铃铛，角上是未读数，没有未读就没有数字，超过 99 写 `99+`。桌面从右上弹出，手机贴着底边。一条写一句话与时刻（照填进句子的 `{time}`，不是今天的带日期）：`queue_waiting` 写 `n_queue`，`reply_timeout` 写 `n_timeout`，`reclaimed_from_you` 写 `n_you`，`account_changed` 写 `n_account`。
   没读过的有圆点、底色深一点。点一条就标成已读，有对话的同时打开那段对话。有未读时标题旁有 `read_all`。更早的用上一节的 `more`。
 - **中文里填「你」**：两边不留空格。几个组的名字连着写时，英文用逗号加空格，中文用顿号。
 - **画板没画、只在文案表里的**：`not_taken`、`move_lost`、`not_moved`（红，位置照 `transfer-refused`）、`assigning`、`moving`（主按钮上的字）、`to_queue_phone`、`e_menu`、`e_off`、`e_end`。
