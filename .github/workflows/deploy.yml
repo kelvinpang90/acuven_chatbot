@@ -4,7 +4,7 @@ name: Deploy
 # D1 a push to master triggers it; D2 it deploys DEPLOY_SHA, the commit that
 # triggered it, by its own image tags, not whatever `latest` or a `git pull`
 # happens to be; D3 it is green only once /health reports that SHA; D4 a
-# running deploy is never cancelled; D5 it finishes within 25 minutes.
+# running deploy is never cancelled; D5 it finishes within 30 minutes, both jobs together.
 on:
   push:
     branches:
