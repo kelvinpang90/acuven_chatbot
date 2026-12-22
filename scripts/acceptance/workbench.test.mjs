@@ -2,8 +2,8 @@
 //
 //   node --test scripts/acceptance/workbench.test.mjs
 //
-// Needs Chrome and openssl. The made-up page follows what CHAT-TASK-092, 104 and 106
-// fix about the real one; that the real one is like that is only known from a run
+// Needs Chrome and openssl. The made-up page follows what CHAT-TASK-092, 104, 106 and
+// 107 fix about the real one; that the real one is like that is only known from a run
 // against the Demo (local.mjs).
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -14,6 +14,7 @@ import { join } from 'node:path'
 import process from 'node:process'
 import { after, before, describe, it } from 'node:test'
 import { runOnce } from './local.mjs'
+import { MESSAGES } from './steps/conversations.mjs'
 
 const CHROME = [
   process.env.CHROME_PATH,
@@ -53,28 +54,51 @@ const workbench = (signedIn) => `<!doctype html><title>made up</title>
 
 const HOME = workbench((username) => `<header><span title="${username}">${username}</span></header><h1>Inbox</h1>`)
 
-/** A row of the made-up list, as CHAT-TASK-106 fixes it: a list item with the number, the time and the tag. */
-const row = (number, tag) => `<li><span>${number}</span><span>2:09 pm</span><span>${tag}</span></li>`
+/**
+ * A row of the made-up list, as CHAT-TASK-106 and 107 fix it: a list item with the number, the time and the tag,
+ * on a button that opens the chat.
+ */
+const row = (number, tag) =>
+  `<li><button type="button" onclick="openChat()"><span>${number}</span><span>2:09 pm</span><span>${tag}</span></button></li>`
 const CHATS = `<ul>${row('+60100000003', 'With you')}${row('ZZ.ACCEPT0001', 'With AI')}${row('ZZ.ACCEPT0002', 'With AI')}</ul>`
 const NOTHING = '<h2>Nothing here right now</h2><p>New WhatsApp chats show up on their own.</p>'
 
+/** The chat opened: its number, and `texts` in a box too short to show them all at once. */
+const said = (texts) =>
+  `<section><h1>ZZ.ACCEPT0002</h1><div style="height: 120px; overflow: auto">${texts
+    .map((text) => `<p>${text}</p>`)
+    .join('')}</div></section>`
+
 /**
  * The page signed in, with the list under the filters All and Mine: `all` and `mine` are what each shows, after a
- * moment of reading. The shell reads them from the page, as it runs there.
+ * moment of reading, and `chat` what a row opens, the list taken off the page as a narrow window covers it. The
+ * shell reads them from the page, as it runs there.
  */
-function inbox({ all = CHATS, mine = NOTHING } = {}) {
+function inbox({ all = CHATS, mine = NOTHING, chat = said(MESSAGES) } = {}) {
   const shell = (username) =>
     `<header><span>${username}</span></header>` +
     `<button type="button" onclick="pick('All')">All</button><button type="button" onclick="pick('Mine')">Mine</button>` +
     `<main>${window.views.All}</main>`
   return `${workbench(shell)}<script>
   window.views = ${JSON.stringify({ All: all, Mine: mine })}
+  window.chat = ${JSON.stringify(chat)}
   window.pick = (name) => {
     const main = document.querySelector('main')
     main.innerHTML = '<ul aria-busy="true"><li></li></ul>'
     setTimeout(() => (main.innerHTML = window.views[name]), 300)
   }
+  window.openChat = () => {
+    document.querySelector('main').style.display = 'none'
+    setTimeout(() => document.querySelector('#root').insertAdjacentHTML('beforeend', window.chat), 300)
+  }
 </script>`
+}
+
+/** The texts of the messages of the second made-up conversation in the seed, oldest first. */
+function seeded() {
+  const seed = readFileSync(new URL('../../backend/app/tenancy/seed_acceptance.py', import.meta.url), 'utf8')
+  const second = seed.slice(seed.indexOf('"ZZ.ACCEPT0002",'))
+  return [...second.matchAll(/Line\((?:USER|ASSISTANT), "((?:[^"\\]|\\.)*)"/g)].slice(0, 6).map((match) => match[1])
 }
 
 const LIST_STEPS = ['login', 'open_conversations', 'check_filters']
@@ -299,6 +323,47 @@ describe('the acceptance script', { concurrency: 4 }, () => {
     const all = `<ul>${row('ZZ.ACCEPT0001', 'With AI')}${row('ZZ.ACCEPT0002', 'With you')}</ul>`
     const { lines } = await run({ page: inbox({ all }), steps: LIST_STEPS })
     assert.deepEqual(lines, ['ACCEPTANCE_STEP: login ok', ...failed('open_conversations', 'assertion_failed')])
+  })
+
+  it('open_conversation opens ZZ.ACCEPT0002 and finds its six messages in order, the list gone from sight', async () => {
+    const { code, lines, logins, opened } = await run({ page: inbox(), steps: [...LIST_STEPS, 'open_conversation'] })
+    assert.deepEqual(lines, [
+      'ACCEPTANCE_STEP: login ok',
+      'ACCEPTANCE_STEP: open_conversations ok',
+      'ACCEPTANCE_STEP: check_filters ok',
+      'ACCEPTANCE_STEP: open_conversation ok',
+      'ACCEPTANCE_VERDICT: PASS',
+    ])
+    assert.equal(code, 0)
+    assert.equal(logins.length, 1)
+    assert.equal(opened, 2)
+  })
+
+  it('open_conversation right after the sign-in passes too', async () => {
+    const { lines } = await run({ page: inbox(), steps: ['login', 'open_conversation'] })
+    assert.deepEqual(lines, ['ACCEPTANCE_STEP: login ok', 'ACCEPTANCE_STEP: open_conversation ok', 'ACCEPTANCE_VERDICT: PASS'])
+  })
+
+  it('open_conversation fails when one of the six messages is missing', async () => {
+    const { lines } = await run({ page: inbox({ chat: said(MESSAGES.slice(0, 5)) }), steps: ['login', 'open_conversation'] })
+    assert.deepEqual(lines, ['ACCEPTANCE_STEP: login ok', ...failed('open_conversation', 'assertion_failed')])
+  })
+
+  it('open_conversation fails when the messages are out of order', async () => {
+    const swapped = [MESSAGES[1], MESSAGES[0], ...MESSAGES.slice(2)]
+    const { lines } = await run({ page: inbox({ chat: said(swapped) }), steps: ['login', 'open_conversation'] })
+    assert.deepEqual(lines, ['ACCEPTANCE_STEP: login ok', ...failed('open_conversation', 'assertion_failed')])
+  })
+
+  it('open_conversation fails when a message is in the page but not laid out', async () => {
+    const chat = said(MESSAGES).replace(`<p>${MESSAGES[5]}</p>`, `<p hidden>${MESSAGES[5]}</p>`)
+    const { lines } = await run({ page: inbox({ chat }), steps: ['login', 'open_conversation'] })
+    assert.deepEqual(lines, ['ACCEPTANCE_STEP: login ok', ...failed('open_conversation', 'assertion_failed')])
+  })
+
+  it('open_conversation looks for the seed’s second conversation, letter for letter', () => {
+    assert.equal(MESSAGES.length, 6)
+    assert.deepEqual(seeded(), MESSAGES)
   })
 
   it('check_filters fails when Mine still shows the two chats', async () => {

@@ -2,12 +2,15 @@ import { readFileSync } from 'node:fs'
 import type { Page } from '@playwright/test'
 import { WORKBENCH_TEXT } from '../src/i18n/workbench'
 import { WORKBENCH_INBOX_TEXT } from '../src/i18n/workbenchInbox'
-import type { WorkbenchConversations, WorkbenchSummary } from '../src/workbenchApi'
+import type { WorkbenchConversations, WorkbenchMessage, WorkbenchSummary } from '../src/workbenchApi'
 import {
   WORKBENCH_CHANNELS,
   WORKBENCH_LIST,
+  WORKBENCH_MESSAGES,
   WORKBENCH_ROWS,
   WORKBENCH_SESSION,
+  workbenchDetail,
+  workbenchMessage,
   workbenchMoment,
   workbenchSummary,
 } from './data'
@@ -18,7 +21,10 @@ import { expect, test, type FakeBackend, type Reply } from './fixtures'
 // inbox-phone, inbox-phone-menu and inbox-lost, and the words to COPY-INBOX.md.
 // The list of conversations under it (CHAT-TASK-106), held to the boards
 // inbox-none, inbox-empty, inbox-loading, inbox-failed, inbox-phone,
-// inbox-phone-zh and inbox-filter-empty-phone, and to the README's rules.
+// inbox-phone-zh and inbox-filter-empty-phone, and to the README's rules. One
+// conversation opened from it (CHAT-TASK-107), held to the boards
+// inbox-desktop, inbox-desktop-zh, inbox-loading, chat-phone, chat-phone-zh,
+// chat-ai, chat-waiting, chat-other, chat-phone-app, chat-failed and chat-gone.
 
 const SESSION = '/api/workbench/session'
 const PASSWORD = '/api/workbench/password'
@@ -572,9 +578,10 @@ test.describe('the list', () => {
     await expect(each.nth(0).locator('.wb-badge')).toHaveCSS('background-color', rgb(LIGHT['--wb-chip']))
     await expect(each.nth(1).locator('.wb-badge')).toHaveCSS('background-color', rgb(LIGHT['--wb-warn-bg']))
     await expect(each.nth(2).locator('.wb-badge')).toHaveCSS('color', rgb(LIGHT['--wb-tool']))
-    // A row only shows until a chat can be opened.
-    await expect(each.first().getByRole('button')).toHaveCount(0)
+    // Each row is one button, which opens its chat (CHAT-TASK-107); none is open yet.
+    await expect(each.first().getByRole('button')).toHaveCount(1)
     await expect(each.first().getByRole('link')).toHaveCount(0)
+    await expect(page.locator('[aria-current]')).toHaveCount(0)
 
     await expect(numbersBox(page).locator('option')).toHaveText([IN_EN.numbers, '+60100000001', '+60100000002'])
     await expect(numbersBox(page)).toHaveCSS('appearance', 'none')
@@ -880,7 +887,7 @@ test.describe('the list', () => {
 
   // -- the layout -------------------------------------------------------------------
 
-  test('two columns from 1000 pixels, the right one empty but for the grid and the company; one at 999', async ({
+  test('two columns from 1000 pixels, the right one asking to pick a chat over the grid and the company; one at 999', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1000, height: 800 })
@@ -898,7 +905,9 @@ test.describe('the list', () => {
     expect(right.y).toBeLessThan(left.y + left.height)
     expect(right.x + right.width).toBeLessThanOrEqual(1000)
     await expect(pane.getByText('Acuven Technology', { exact: true })).toBeVisible()
-    await expect(page.getByText(IN_EN.none_h)).toHaveCount(0)
+    // inbox-none: nothing open yet.
+    await expect(pane.getByRole('heading', { name: IN_EN.none_h, exact: true })).toBeVisible()
+    await expect(pane.getByText(IN_EN.none_sub, { exact: true })).toBeVisible()
     // The page is the window's height; the list scrolls inside it.
     const whole = (await page.locator('.wb-page').boundingBox())!
     expect(whole.height).toBe(800)
@@ -906,6 +915,7 @@ test.describe('the list', () => {
     await page.setViewportSize({ width: 999, height: 800 })
     await expect(pane).toHaveCount(0)
     await expect(page.getByText('Acuven Technology', { exact: true })).toHaveCount(0)
+    await expect(page.getByText(IN_EN.none_h)).toHaveCount(0)
     const alone = (await column.boundingBox())!
     expect(alone.x).toBe(0)
     expect(alone.width).toBe(999)
@@ -1007,5 +1017,652 @@ test.describe('the list', () => {
       expect(kept).not.toContain(secret)
     }
     expect(page.url()).toMatch(/\/workbench$/)
+  })
+})
+
+// -- one conversation (CHAT-TASK-107) ------------------------------------------
+
+const NOT_FOUND: Reply = { status: 404, body: { detail: 'not_found' } }
+const UNREACHABLE: Reply = { status: 503, body: { detail: 'database_unreachable' } }
+
+function chatPath(id: number): string {
+  return `${CONVERSATIONS}/${id}`
+}
+
+/** The reads of one conversation, by their parameters. */
+function chatReads(backend: FakeBackend, id: number): Record<string, string>[] {
+  return backend.calls.filter((call) => call.method === 'GET' && call.path === chatPath(id)).map((call) => call.query)
+}
+
+/** A first page of a conversation, as the backend answers it. */
+function opened(summary: WorkbenchSummary, messages: WorkbenchMessage[] = [workbenchMessage(1)], hasOlder = false): Reply {
+  return { status: 200, body: workbenchDetail(summary, messages, hasOlder) }
+}
+
+function pagingBack(request: { url(): string }): boolean {
+  return new URL(request.url()).searchParams.has('before')
+}
+
+/** The button of the row that shows `number`. */
+function rowOf(page: Page, number: string) {
+  return rows(page)
+    .filter({ has: page.getByText(number, { exact: true }) })
+    .getByRole('button')
+}
+
+function chat(page: Page) {
+  return page.locator('.wb-conversation')
+}
+
+function heading(page: Page) {
+  return chat(page).locator('.wb-chat-heads h1')
+}
+
+function handledBy(page: Page) {
+  return chat(page).locator('.wb-chat-heads p')
+}
+
+function thread(page: Page) {
+  return chat(page).locator('.wb-thread')
+}
+
+function olderButton(page: Page, zh = false) {
+  return chat(page).getByRole('button', { name: (zh ? IN_ZH : IN_EN).older, exact: true })
+}
+
+function backButton(page: Page, zh = false) {
+  return chat(page).getByRole('button', { name: (zh ? IN_ZH : IN_EN).back, exact: true })
+}
+
+/** The messages as they read, top to bottom: `# day` where a day starts, else who sent each and when. */
+function threadLines(page: Page): Promise<string[]> {
+  return thread(page).evaluate((element) =>
+    [...element.querySelectorAll('.wb-day, .wb-msg')].map((child) =>
+      child.classList.contains('wb-day') ? `# ${child.textContent}` : (child.querySelector('.wb-by')?.textContent ?? ''),
+    ),
+  )
+}
+
+function atBottom(page: Page): Promise<boolean> {
+  return thread(page).evaluate((element) => Math.abs(element.scrollHeight - element.clientHeight - element.scrollTop) <= 1)
+}
+
+/** Waits for the answer to a conversation's read to reach the page, and the page to have had a turn at it. */
+async function chatAnswered(page: Page, id: number, release: () => void) {
+  const response = page.waitForResponse((each) => new URL(each.url()).pathname === chatPath(id))
+  release()
+  await response
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)))
+}
+
+/** None of `secrets` is in the browser's storage or the address. */
+async function nothingKept(page: Page, secrets: string[]) {
+  const kept = await page.evaluate(() =>
+    JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage), window.location.href]),
+  )
+  for (const secret of secrets) expect(kept).not.toContain(secret)
+  expect(page.url()).toMatch(/\/workbench$/)
+}
+
+test.describe('a conversation', () => {
+  test.use({ timezoneId: 'Asia/Kuala_Lumpur' })
+
+  test.beforeEach(async ({ page, backend }) => {
+    await page.clock.setFixedTime(new Date(NOW))
+    backend.on('GET', SESSION, () => SIGNED_IN)
+  })
+
+  test('from 1000 pixels a row opens its chat beside the list, marked, read as the person’s own, as the board', async ({
+    page,
+    backend,
+  }) => {
+    backend.on('GET', chatPath(101), () => opened(WORKBENCH_ROWS[0], WORKBENCH_MESSAGES))
+    await page.goto('/workbench')
+    await listed(page)
+    await rowOf(page, '+60100000101').click()
+
+    await expect(heading(page)).toHaveText('+60100000101')
+    await expect(handledBy(page)).toHaveText(IN_EN.s_you)
+    const bubbles = chat(page).locator('.wb-bubble')
+    await expect(bubbles).toHaveText(WORKBENCH_MESSAGES.map((message) => message.body))
+    expect(await threadLines(page)).toEqual(['# Today', '2:09 pm', 'AI · 2:09 pm', '2:14 pm', 'You · 2:19 pm', '2:21 pm'])
+    await expect(bubbles.nth(0)).toHaveCSS('background-color', rgb(LIGHT['--wb-ask']))
+    await expect(bubbles.nth(1)).toHaveCSS('background-color', rgb(LIGHT['--wb-reply']))
+    await expect(bubbles.nth(3)).toHaveCSS('background-color', rgb(LIGHT['--wb-chip']))
+    await expect(thread(page)).toHaveAttribute('tabindex', '0')
+
+    // The row open is marked, and only it.
+    await expect(rowOf(page, '+60100000101')).toHaveAttribute('aria-current', 'true')
+    await expect(page.locator('[aria-current]')).toHaveCount(1)
+
+    // Side by side: the list on the left, as wide as before, the chat to its right; no way back, nothing to pick.
+    const left = (await page.locator('.wb-list').boundingBox())!
+    const right = (await chat(page).boundingBox())!
+    expect(left.x).toBe(0)
+    expect(left.width).toBe(372)
+    expect(right.x).toBeGreaterThanOrEqual(left.x + left.width)
+    expect(right.x + right.width).toBeLessThanOrEqual(1440)
+    expect(right.y).toBeLessThan(left.y + left.height)
+    await expect(page.locator('.wb-list')).toBeVisible()
+    await expect(backButton(page)).toHaveCount(0)
+    await expect(page.getByText(IN_EN.none_h)).toHaveCount(0)
+    await expect(page.getByRole('button', { name: EN.out, exact: true })).toBeVisible()
+    expect(await missingPaths(page, 'inbox-desktop')).toEqual([])
+
+    await page.getByRole('button', { name: '中文', exact: true }).click()
+    await expect(handledBy(page)).toHaveText(IN_ZH.s_you)
+    expect(await threadLines(page)).toEqual(['# 今天', '下午 2:09', 'AI · 下午 2:09', '下午 2:14', '我 · 下午 2:19', '下午 2:21'])
+    expect(await missingPaths(page, 'inbox-desktop-zh')).toEqual([])
+
+    // Opened once, without `background` or anything else; switching language read nothing again.
+    expect(chatReads(backend, 101)).toEqual([{}])
+  })
+
+  test('the header is the number and who has the chat, by the README’s table, in English and in Chinese', async ({
+    page,
+    backend,
+  }) => {
+    const byApp = workbenchSummary(108, { state: 'human', via: 'phone_app' })
+    // Waiting since another day: the day goes before the time.
+    const sinceMonday = { ...WORKBENCH_ROWS[6], state: 'requested', since: workbenchMoment('09:00', '2026-12-16') }
+    const who = (words: typeof IN_EN) => words.s_who.replace('{name}', 'alex')
+    const cases: { number: string; summary: WorkbenchSummary; en: string; zh: string; board?: string }[] = [
+      { number: '+60100000103', summary: WORKBENCH_ROWS[2], en: IN_EN.s_ai, zh: IN_ZH.s_ai, board: 'chat-ai' },
+      { number: '+60100000101', summary: WORKBENCH_ROWS[0], en: IN_EN.s_you, zh: IN_ZH.s_you },
+      { number: '+60100000104', summary: WORKBENCH_ROWS[3], en: who(IN_EN), zh: who(IN_ZH), board: 'chat-other' },
+      {
+        number: '+60100000102',
+        summary: WORKBENCH_ROWS[1],
+        en: 'Asked for a person at 2:12 pm',
+        zh: '下午 2:12 要找真人',
+        board: 'chat-waiting',
+      },
+      {
+        number: 'MY.00000000000106',
+        summary: WORKBENCH_ROWS[4],
+        en: IN_EN.t_phone,
+        zh: IN_ZH.t_phone,
+        board: 'chat-phone-app',
+      },
+      { number: '+60100000108', summary: byApp, en: IN_EN.t_phone, zh: IN_ZH.t_phone },
+      { number: '+60100000107', summary: WORKBENCH_ROWS[5], en: IN_EN.t_team, zh: IN_ZH.t_team },
+      {
+        number: '+60100000105',
+        summary: sinceMonday,
+        en: 'Asked for a person at Dec 16, 9:00 am',
+        zh: '12月16日 上午 9:00 要找真人',
+      },
+    ]
+    backend.on('GET', CONVERSATIONS, () => only(...WORKBENCH_ROWS, byApp))
+    for (const { summary } of cases) backend.on('GET', chatPath(summary.id), () => opened(summary))
+    await page.goto('/workbench')
+    await listed(page)
+
+    for (const each of cases) {
+      await rowOf(page, each.number).click()
+      await expect(heading(page)).toHaveText(each.number)
+      await expect(handledBy(page)).toHaveText(each.en)
+      if (each.board) expect(await missingPaths(page, each.board)).toEqual([])
+    }
+    await page.getByRole('button', { name: '中文', exact: true }).click()
+    for (const each of cases) {
+      await rowOf(page, each.number).click()
+      await expect(heading(page)).toHaveText(each.number)
+      await expect(handledBy(page)).toHaveText(each.zh)
+    }
+  })
+
+  test('each kind of message is on its side, in its colour, saying who sent it, by day, and as written', async ({
+    page,
+    backend,
+  }) => {
+    const written = '<b>Bold?</b> <a href="https://example.com/">a link</a>\nsecond line\n\n  <img src=x onerror=alert(1)> *not bold*'
+    const messages = [
+      workbenchMessage(11, { body: written, created_at: workbenchMoment('09:00', '2026-12-16') }),
+      workbenchMessage(12, { role: 'assistant', created_at: workbenchMoment('09:01', '2026-12-16') }),
+      workbenchMessage(13, { created_at: workbenchMoment('18:30', '2026-12-19') }),
+      workbenchMessage(14, {
+        role: 'assistant',
+        source: 'workbench',
+        agent: { id: 7, name: USERNAME },
+        created_at: workbenchMoment('18:40', '2026-12-19'),
+      }),
+      workbenchMessage(15, {
+        role: 'assistant',
+        source: 'workbench',
+        agent: { id: 8, name: 'alex' },
+        created_at: workbenchMoment('14:00'),
+      }),
+      workbenchMessage(16, { role: 'assistant', source: 'human', created_at: workbenchMoment('14:05') }),
+      workbenchMessage(17, { role: 'assistant', source: 'crm_agent', created_at: workbenchMoment('14:06') }),
+      workbenchMessage(18, { created_at: workbenchMoment('14:10') }),
+    ]
+    // Given out of order: shown smallest id first.
+    const shuffled = [3, 0, 7, 1, 6, 2, 5, 4].map((index) => messages[index])
+    backend.on('GET', chatPath(101), () => opened(WORKBENCH_ROWS[0], shuffled))
+    await page.goto('/workbench')
+    await listed(page)
+    await rowOf(page, '+60100000101').click()
+
+    const each = chat(page).locator('.wb-msg')
+    await expect(each).toHaveCount(messages.length)
+    await expect(each.locator('.wb-bubble')).toHaveText(messages.map((message) => message.body))
+    expect(await threadLines(page)).toEqual([
+      '# Wednesday, Dec 16',
+      '9:00 am',
+      'AI · 9:01 am',
+      '# Saturday, Dec 19',
+      '6:30 pm',
+      'You · 6:40 pm',
+      '# Today',
+      'alex · 2:00 pm',
+      'Sent from phone · 2:05 pm',
+      '2:06 pm',
+      '2:10 pm',
+    ])
+
+    // The customer on the left in white; the AI on the right in dark blue; people on the right in light blue.
+    const sides = ['in', 'ai', 'in', 'person', 'person', 'person', 'person', 'in'] as const
+    const colour = { in: '--wb-ask', ai: '--wb-reply', person: '--wb-chip' }
+    const area = (await thread(page).boundingBox())!
+    for (const [index, side] of sides.entries()) {
+      await expect(each.nth(index).locator('.wb-bubble')).toHaveCSS('background-color', rgb(LIGHT[colour[side]]))
+      const box = (await each.nth(index).boundingBox())!
+      if (side === 'in') expect(box.x - area.x).toBeLessThan(60)
+      else expect(area.x + area.width - (box.x + box.width)).toBeLessThan(60)
+    }
+
+    // As written: every character, the line breaks kept, nothing made an element.
+    const first = each.nth(0).locator('.wb-bubble')
+    expect(await first.evaluate((element) => [element.textContent, element.childElementCount])).toEqual([written, 0])
+    expect(await first.innerText()).toBe(written)
+    await expect(first).toHaveCSS('white-space', 'pre-wrap')
+    await expect(chat(page).locator('b, a, img')).toHaveCount(0)
+
+    await page.getByRole('button', { name: '中文', exact: true }).click()
+    await expect(chat(page).locator('.wb-day').first()).toHaveText('12月16日 星期三')
+    expect(await threadLines(page)).toEqual([
+      '# 12月16日 星期三',
+      '上午 9:00',
+      'AI · 上午 9:01',
+      '# 12月19日 星期六',
+      '下午 6:30',
+      '我 · 下午 6:40',
+      '# 今天',
+      'alex · 下午 2:00',
+      '手机上发的 · 下午 2:05',
+      '下午 2:06',
+      '下午 2:10',
+    ])
+  })
+
+  test('it opens scrolled to the bottom, and the messages scroll from the keyboard', async ({ page, backend }) => {
+    const many = Array.from({ length: 30 }, (_, index) => workbenchMessage(index + 1))
+    backend.on('GET', chatPath(103), () => opened(WORKBENCH_ROWS[2], many, true))
+    await page.goto('/workbench')
+    await listed(page)
+    await rowOf(page, '+60100000103').click()
+
+    await expect(chat(page).locator('.wb-msg')).toHaveCount(30)
+    expect(await thread(page).evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true)
+    expect(await atBottom(page)).toBe(true)
+    await expect(chat(page).getByText('Message number 30', { exact: true })).toBeInViewport()
+
+    await thread(page).focus()
+    await page.keyboard.press('Home')
+    await expect.poll(() => thread(page).evaluate((element) => element.scrollTop)).toBe(0)
+    await expect(olderButton(page)).toBeInViewport()
+    await page.keyboard.press('End')
+    await expect.poll(() => atBottom(page)).toBe(true)
+  })
+
+  test('earlier messages: the page before the first shown, as the person’s own, put above it, the place kept', async ({
+    page,
+    backend,
+  }) => {
+    const latest = Array.from({ length: 30 }, (_, index) => workbenchMessage(index + 31))
+    const earlier = Array.from({ length: 30 }, (_, index) => workbenchMessage(index + 1))
+    let further: Reply = UNREACHABLE
+    backend.on('GET', chatPath(101), (request) =>
+      pagingBack(request) ? further : opened(WORKBENCH_ROWS[0], latest, true),
+    )
+    await page.goto('/workbench')
+    await listed(page)
+    await rowOf(page, '+60100000101').click()
+    await expect(chat(page).locator('.wb-msg')).toHaveCount(30)
+
+    // Up to where the button is, and the message under it.
+    await thread(page).evaluate((element) => {
+      element.scrollTop = 0
+    })
+    const place = async () => (await chat(page).getByText('Message number 31', { exact: true }).boundingBox())!.y
+    const before = await place()
+
+    // Not read: the button stays, with the reason beside it, and the messages as they were.
+    await olderButton(page).click()
+    await expect(chat(page).getByText(IN_EN.bad_sub, { exact: true })).toBeVisible()
+    await expect(olderButton(page)).toBeEnabled()
+    await expect(chat(page).locator('.wb-msg')).toHaveCount(30)
+    await expect(chat(page).getByRole('heading', { name: IN_EN.chat_bad })).toHaveCount(0)
+    expect(Math.abs((await place()) - before)).toBeLessThan(2)
+
+    // Read: above, in order, where the reading was still on the screen. Of that page only the messages count.
+    further = {
+      status: 200,
+      body: workbenchDetail({ ...WORKBENCH_ROWS[0], state: 'ai', assignee: null }, earlier, false, true),
+    }
+    await olderButton(page).click()
+    await expect(chat(page).locator('.wb-msg')).toHaveCount(60)
+    await expect(chat(page).locator('.wb-bubble')).toHaveText(
+      Array.from({ length: 60 }, (_, index) => `Message number ${index + 1}`),
+    )
+    expect(Math.abs((await place()) - before)).toBeLessThan(2)
+    await expect(olderButton(page)).toHaveCount(0)
+    await expect(chat(page).getByText(IN_EN.bad_sub)).toHaveCount(0)
+    await expect(handledBy(page)).toHaveText(IN_EN.s_you)
+    expect(await threadLines(page)).toEqual(['# Today', ...Array.from({ length: 60 }, () => '2:09 pm')])
+
+    expect(chatReads(backend, 101)).toEqual([{}, { before: '31' }, { before: '31' }])
+  })
+
+  test('while a chat is read its skeleton shows, and opening another drops the first one’s answer', async ({
+    page,
+    backend,
+  }) => {
+    const first = held()
+    backend.on('GET', chatPath(101), () => first.reply)
+    backend.on('GET', chatPath(103), () =>
+      opened(WORKBENCH_ROWS[2], [workbenchMessage(1, { body: 'The one opened last' })]),
+    )
+    await page.goto('/workbench')
+    await listed(page)
+    await rowOf(page, '+60100000101').click()
+
+    const skeleton = chat(page).locator('[aria-busy="true"]')
+    await expect(skeleton).toBeVisible()
+    await expect(skeleton.locator('.wb-bone')).toHaveCount(3)
+    await expect(chat(page).locator('.wb-chat-head .wb-bone')).toBeVisible()
+    await expect(heading(page)).toHaveCount(0)
+    await expect(rowOf(page, '+60100000101')).toHaveAttribute('aria-current', 'true')
+    expect(await missingPaths(page, 'inbox-loading')).toEqual([])
+
+    await rowOf(page, '+60100000103').click()
+    await expect(handledBy(page)).toHaveText(IN_EN.s_ai)
+    await chatAnswered(page, 101, () =>
+      first.release(opened(WORKBENCH_ROWS[0], [workbenchMessage(1, { body: 'Too late to be shown' })])),
+    )
+    await expect(heading(page)).toHaveText('+60100000103')
+    await expect(handledBy(page)).toHaveText(IN_EN.s_ai)
+    await expect(chat(page).locator('.wb-bubble')).toHaveText(['The one opened last'])
+    await expect(page.getByText('Too late to be shown')).toHaveCount(0)
+    await expect(rowOf(page, '+60100000103')).toHaveAttribute('aria-current', 'true')
+    await expect(page.locator('[aria-current]')).toHaveCount(1)
+  })
+
+  test('a 404, opening or paging back, says the chat is no longer to be seen, and its row leaves the list', async ({
+    page,
+    backend,
+  }) => {
+    backend.on('GET', chatPath(104), () => NOT_FOUND)
+    backend.on('GET', chatPath(101), (request) =>
+      pagingBack(request) ? NOT_FOUND : opened(WORKBENCH_ROWS[0], [workbenchMessage(2)], true),
+    )
+    await page.goto('/workbench')
+    await listed(page)
+
+    await rowOf(page, '+60100000104').click()
+    await expect(chat(page).getByRole('heading', { name: IN_EN.gone_h, exact: true })).toBeVisible()
+    await expect(chat(page).getByText(IN_EN.gone_sub, { exact: true })).toBeVisible()
+    await expect(chat(page).getByRole('button')).toHaveCount(0)
+    await expect(rows(page)).toHaveCount(NUMBERS.length - 1)
+    await expect(page.getByText('+60100000104', { exact: true })).toHaveCount(0)
+    await expect(page.locator('[aria-current]')).toHaveCount(0)
+    expect(await missingPaths(page, 'chat-gone')).toEqual([])
+
+    await rowOf(page, '+60100000101').click()
+    await olderButton(page).click()
+    await expect(chat(page).getByRole('heading', { name: IN_EN.gone_h, exact: true })).toBeVisible()
+    await expect(chat(page).locator('.wb-msg')).toHaveCount(0)
+    await expect(rows(page)).toHaveCount(NUMBERS.length - 2)
+    await expect(page.getByText('+60100000101', { exact: true })).toHaveCount(0)
+
+    await page.getByRole('button', { name: '中文', exact: true }).click()
+    await expect(chat(page).getByRole('heading', { name: IN_ZH.gone_h, exact: true })).toBeVisible()
+    await expect(chat(page).getByText(IN_ZH.gone_sub, { exact: true })).toBeVisible()
+    expect(chatReads(backend, 104)).toEqual([{}])
+    expect(chatReads(backend, 101)).toEqual([{}, { before: '2' }])
+  })
+
+  const UNOPENED: { name: string; reply: Reply }[] = [
+    { name: 'a 503', reply: UNREACHABLE },
+    { name: 'no network', reply: { offline: true } },
+    { name: 'a 200 that is not JSON', reply: { status: 200, text: '<!doctype html><title>Not the API</title>' } },
+    {
+      name: 'a 200 missing the messages',
+      reply: { status: 200, body: { ...workbenchDetail(WORKBENCH_ROWS[0], []), messages: undefined } },
+    },
+    {
+      name: 'a 200 with a message of the wrong type',
+      reply: opened(WORKBENCH_ROWS[0], [{ ...workbenchMessage(1), body: 7 } as unknown as WorkbenchMessage]),
+    },
+    { name: 'a 403 other than for the password', reply: { status: 403, body: { detail: 'csrf_failed' } } },
+  ]
+
+  for (const { name, reply } of UNOPENED) {
+    test(`a chat answered with ${name} is not opened, and trying again opens it`, async ({ page, backend }) => {
+      let answer = reply
+      backend.on('GET', chatPath(101), () => answer)
+      await page.goto('/workbench')
+      await listed(page)
+      await rowOf(page, '+60100000101').click()
+
+      await expect(chat(page).getByRole('heading', { name: IN_EN.chat_bad, exact: true })).toBeVisible()
+      await expect(chat(page).getByText(IN_EN.bad_sub, { exact: true })).toBeVisible()
+      await expect(rows(page)).toHaveCount(NUMBERS.length)
+      await expect(rowOf(page, '+60100000101')).toHaveAttribute('aria-current', 'true')
+      expect(await missingPaths(page, 'chat-failed')).toEqual([])
+
+      answer = opened(WORKBENCH_ROWS[0], WORKBENCH_MESSAGES)
+      await chat(page).getByRole('button', { name: EN.retry, exact: true }).click()
+      await expect(chat(page).locator('.wb-msg')).toHaveCount(WORKBENCH_MESSAGES.length)
+      await expect(chat(page).getByRole('heading', { name: IN_EN.chat_bad })).toHaveCount(0)
+      expect(chatReads(backend, 101)).toEqual([{}, {}])
+      expect(paths(backend)).toEqual([`GET ${SESSION}`, `GET ${chatPath(101)}`, `GET ${chatPath(101)}`])
+    })
+  }
+
+  for (const when of ['opening', 'paging back']) {
+    test(`a 401 ${when} goes to the sign-in, told the session has ended`, async ({ page, backend }) => {
+      backend.on('GET', chatPath(101), (request) =>
+        when === 'opening' || pagingBack(request) ? SIGNED_OUT : opened(WORKBENCH_ROWS[0], [workbenchMessage(2)], true),
+      )
+      await page.goto('/workbench')
+      await listed(page)
+      await rowOf(page, '+60100000101').click()
+      if (when === 'paging back') await olderButton(page).click()
+
+      await expect(page.getByRole('heading', { name: EN.in_h })).toBeVisible()
+      await expect(page.getByRole('alert')).toHaveText(EN.expired)
+      await expect(chat(page)).toHaveCount(0)
+    })
+  }
+
+  test('a 403 password_change_required opening a chat reads the session again and goes where it says', async ({
+    page,
+    backend,
+  }) => {
+    let reading: Reply = SIGNED_IN
+    backend.on('GET', SESSION, () => {
+      const now = reading
+      reading = TEMPORARY
+      return now
+    })
+    backend.on('GET', chatPath(101), () => ({ status: 403, body: { detail: 'password_change_required' } }))
+    await page.goto('/workbench')
+    await listed(page)
+    await rowOf(page, '+60100000101').click()
+
+    await expect(page.getByRole('heading', { name: EN.first_h })).toBeVisible()
+    await expect(chat(page)).toHaveCount(0)
+    expect(paths(backend)).toEqual([`GET ${SESSION}`, `GET ${chatPath(101)}`, `GET ${SESSION}`])
+  })
+
+  test('no number or message is kept in storage or the address, and no read of a chat says background', async ({
+    page,
+    backend,
+  }) => {
+    const secret = workbenchMessage(400, { body: 'An earlier line nobody should keep' })
+    backend.on('GET', chatPath(101), (request) =>
+      pagingBack(request)
+        ? { status: 200, body: workbenchDetail(WORKBENCH_ROWS[0], [secret], false, true) }
+        : opened(WORKBENCH_ROWS[0], WORKBENCH_MESSAGES, true),
+    )
+    backend.on('GET', chatPath(106), () =>
+      opened(WORKBENCH_ROWS[4], [workbenchMessage(600, { body: 'Could we get a cot for the baby?' })]),
+    )
+    await page.goto('/workbench')
+    await listed(page)
+    await rowOf(page, '+60100000101').click()
+    await olderButton(page).click()
+    await expect(chat(page).getByText(secret.body, { exact: true })).toBeVisible()
+    await rowOf(page, 'MY.00000000000106').click()
+    await expect(chat(page).getByText('Could we get a cot for the baby?', { exact: true })).toBeVisible()
+
+    await nothingKept(page, [
+      '60100000101',
+      '00000000000106',
+      secret.body,
+      'cot for the baby',
+      ...WORKBENCH_MESSAGES.map((message) => message.body),
+    ])
+    const chats = backend.calls.filter((call) => call.path.startsWith(`${CONVERSATIONS}/`))
+    expect(chats.map((call) => `${call.method} ${call.path}`)).toEqual([
+      `GET ${chatPath(101)}`,
+      `GET ${chatPath(101)}`,
+      `GET ${chatPath(106)}`,
+    ])
+    for (const call of chats) expect(Object.keys(call.query).every((key) => key === 'before')).toBe(true)
+  })
+
+  test.describe('on a 375-pixel phone', () => {
+    test.use({ viewport: { width: 375, height: 812 } })
+
+    test('a chat covers the list and its header, and Back finds the list where it was, the focus on the row', async ({
+      page,
+      backend,
+    }) => {
+      const many = Array.from({ length: 30 }, (_, index) => workbenchSummary(1101 + index))
+      backend.on('GET', CONVERSATIONS, () => only(...many))
+      backend.on('GET', chatPath(1115), () => opened(many[14], WORKBENCH_MESSAGES))
+      backend.on('GET', chatPath(1120), () => NOT_FOUND)
+      await page.goto('/workbench')
+      await expect(rows(page)).toHaveCount(30)
+      const scroller = page.locator('.wb-rows')
+      const scrolled = () => scroller.evaluate((element) => element.scrollTop)
+
+      const row = rowOf(page, '+601000001115')
+      await row.scrollIntoViewIfNeeded()
+      const there = await scrolled()
+      expect(there).toBeGreaterThan(0)
+      await row.click()
+
+      await expect(heading(page)).toHaveText('+601000001115')
+      await expect(handledBy(page)).toHaveText(IN_EN.s_ai)
+      await expect(chat(page).locator('.wb-msg')).toHaveCount(WORKBENCH_MESSAGES.length)
+      await expect(backButton(page)).toBeFocused()
+      // The chat's header and no other: the list and the product's header are under it, out of sight.
+      await expect(page.locator('.wb-list')).toBeHidden()
+      await expect(accountButton(page)).toBeHidden()
+      expect(await chat(page).boundingBox()).toEqual({ x: 0, y: 0, width: 375, height: 812 })
+      await fitsAcross(page)
+      expect(await missingPaths(page, 'chat-phone')).toEqual([])
+
+      await backButton(page).click()
+      await expect(chat(page)).toHaveCount(0)
+      await expect(page.locator('.wb-list')).toBeVisible()
+      await expect(accountButton(page)).toBeVisible()
+      await expect(row).toBeFocused()
+      expect(await scrolled()).toBe(there)
+      await expect(page.locator('[aria-current]')).toHaveCount(0)
+
+      // One no longer to be seen leaves the list: back, the scroll is where it was and the focus on the filter.
+      const gone = rowOf(page, '+601000001120')
+      await gone.scrollIntoViewIfNeeded()
+      const before = await scrolled()
+      await gone.click()
+      await expect(chat(page).getByRole('heading', { name: IN_EN.gone_h, exact: true })).toBeVisible()
+      await expect(backButton(page)).toBeFocused()
+      await backButton(page).click()
+      await expect(rows(page)).toHaveCount(29)
+      await expect(filterButton(page, 'all')).toBeFocused()
+      expect(await scrolled()).toBe(before)
+      expect(chatReads(backend, 1115)).toEqual([{}])
+    })
+
+    test('nothing scrolls sideways, long words and names and all, in either language, and nothing is kept', async ({
+      page,
+      backend,
+    }) => {
+      const colleague = 'a-colleague-whose-username-goes-on-and-on-and-on'
+      const hidden = `MY.${'0'.repeat(48)}`
+      const long = workbenchSummary(108, {
+        customer_ref: hidden,
+        state: 'human',
+        assignee: { id: 9, name: colleague },
+      })
+      const messages = [
+        workbenchMessage(1, { body: 'x'.repeat(600) }),
+        workbenchMessage(2, {
+          role: 'assistant',
+          source: 'workbench',
+          agent: { id: 9, name: colleague },
+          body: `https://example.com/${'a'.repeat(300)}`,
+        }),
+        workbenchMessage(3, { role: 'assistant', body: '长'.repeat(300) }),
+      ]
+      backend.on('GET', CONVERSATIONS, () => only(long, ...WORKBENCH_ROWS))
+      backend.on('GET', chatPath(108), () => opened(long, messages))
+      backend.on('GET', chatPath(101), () => opened(WORKBENCH_ROWS[0], WORKBENCH_MESSAGES))
+      await page.goto('/workbench')
+      await listed(page)
+
+      const across = async () => {
+        await fitsAcross(page)
+        for (const box of [thread(page), chat(page).locator('.wb-chat-head')]) {
+          expect(await box.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
+        }
+        for (const message of await chat(page).locator('.wb-msg').all()) {
+          const box = (await message.boundingBox())!
+          expect(box.x).toBeGreaterThanOrEqual(0)
+          expect(box.x + box.width).toBeLessThanOrEqual(375)
+        }
+      }
+
+      await rowOf(page, hidden).click()
+      await expect(chat(page).locator('.wb-msg')).toHaveCount(messages.length)
+      await expect(handledBy(page)).toHaveText(IN_EN.s_who.replace('{name}', colleague))
+      await expect(heading(page)).toHaveCSS('text-overflow', 'ellipsis')
+      await across()
+
+      await backButton(page).click()
+      const menu = await openMenu(page)
+      await menu.getByRole('button', { name: '中文', exact: true }).click()
+      await menuOf(page, true).getByRole('button', { name: IN_ZH.close, exact: true }).click()
+      await listed(page, true)
+
+      await rowOf(page, hidden).click()
+      await expect(handledBy(page)).toHaveText(IN_ZH.s_who.replace('{name}', colleague))
+      await expect(chat(page).locator('.wb-by').nth(1)).toHaveText(`${colleague} · 下午 2:09`)
+      await across()
+      await backButton(page, true).click()
+
+      await rowOf(page, '+60100000101').click()
+      await expect(handledBy(page)).toHaveText(IN_ZH.s_you)
+      await expect(chat(page).locator('.wb-day')).toHaveText([IN_ZH.today])
+      await across()
+      expect(await missingPaths(page, 'chat-phone-zh')).toEqual([])
+
+      await nothingKept(page, [hidden, '60100000101', 'x'.repeat(40), '长'.repeat(10), WORKBENCH_MESSAGES[0].body])
+    })
   })
 })

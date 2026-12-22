@@ -972,6 +972,29 @@
   border-bottom: 1px solid var(--wb-line);
 }
 
+/* A row is a button that opens its conversation (CHAT-TASK-107); the one open is marked. */
+button.wb-row {
+  width: 100%;
+  margin: 0;
+  border: 0;
+  border-bottom: 1px solid var(--wb-line);
+  background: transparent;
+  color: var(--wb-text);
+  font-family: inherit;
+  font-size: 16px;
+  text-align: left;
+}
+
+button.wb-row[aria-current='true'] {
+  background: var(--wb-control-on);
+  box-shadow: inset 4px 0 0 var(--wb-accent);
+}
+
+/* Inside, since the list cuts off anything wider than itself. */
+.wb-page button.wb-row:focus-visible {
+  outline-offset: -3px;
+}
+
 .wb-row-line {
   min-width: 0;
   display: flex;
@@ -1136,7 +1159,7 @@
   }
 }
 
-/* The right of the page, until a conversation opens there (inbox-empty). */
+/* The right of the page, until a conversation opens there (inbox-none). */
 .wb-pane {
   flex: 1;
   min-width: 0;
@@ -1152,6 +1175,185 @@
 .wb-pane-foot {
   flex: none;
   padding: 22px 20px;
+}
+
+/* -- one conversation (CHAT-TASK-107), after inbox.css ------------------------ */
+
+/* Below 1000 pixels first (chat-phone); the desktop's sizes are at the end. */
+.wb-conversation {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--wb-bg);
+}
+
+/* Narrower than 1000 pixels the chat covers the whole page; what is under it
+ * stays where it is, hidden. */
+.wb-covered .wb-desk {
+  position: static;
+}
+
+.wb-covered .wb-conversation {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+
+.wb-covered .wb-phone-bar,
+.wb-covered .wb-notice-strip,
+.wb-covered .wb-list {
+  visibility: hidden;
+}
+
+.wb-chat-head {
+  flex: none;
+  box-sizing: border-box;
+  min-height: 72px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--wb-panel);
+  border-bottom: 1px solid var(--wb-line);
+}
+
+.wb-chat-heads {
+  flex: 1;
+  min-width: 0;
+}
+
+.wb-chat-heads h1 {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: inherit;
+  font-size: 18px;
+  line-height: 1.35;
+  font-weight: 600;
+  color: var(--wb-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-chat-heads p {
+  margin: 1px 0 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  color: var(--wb-dim);
+}
+
+.wb-back {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--wb-text);
+}
+
+/* The messages, at the bottom while they are fewer than the room for them. */
+.wb-thread {
+  flex: 1;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 14px;
+}
+
+.wb-thread > :first-child {
+  margin-top: auto;
+}
+
+/* Focused to scroll from the keyboard: the ring inside, where nothing cuts it off. */
+.wb-page .wb-thread:focus-visible {
+  outline-offset: -3px;
+}
+
+.wb-thread .wb-more {
+  padding: 0;
+}
+
+.wb-bone-ours {
+  align-self: flex-end;
+}
+
+.wb-day {
+  align-self: center;
+  padding: 3px 12px;
+  border: 1px solid var(--wb-line);
+  border-radius: 999px;
+  background: var(--wb-panel);
+  font-size: 13px;
+  color: var(--wb-dim);
+}
+
+.wb-msg {
+  min-width: 0;
+  max-width: 84%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* As written: line breaks kept, and a word longer than the line broken anywhere. */
+.wb-bubble {
+  padding: 10px 14px;
+  font-size: 15px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.wb-by {
+  font-size: 13px;
+  color: var(--wb-dim);
+  overflow-wrap: anywhere;
+}
+
+.wb-msg-in {
+  align-self: flex-start;
+}
+
+.wb-msg-in .wb-bubble {
+  border: 1px solid var(--wb-ask-line);
+  border-radius: 4px 16px 16px 16px;
+  background: var(--wb-ask);
+  color: var(--wb-text);
+}
+
+.wb-msg-ai,
+.wb-msg-person {
+  align-self: flex-end;
+  align-items: flex-end;
+}
+
+.wb-msg-ai .wb-bubble,
+.wb-msg-person .wb-bubble {
+  border: 1px solid transparent;
+  border-radius: 16px 16px 4px 16px;
+}
+
+.wb-msg-ai .wb-bubble {
+  background: var(--wb-reply);
+  color: var(--wb-on-accent);
+}
+
+.wb-msg-person .wb-bubble {
+  border-color: var(--wb-ask-line);
+  background: var(--wb-chip);
+  color: var(--wb-text);
 }
 
 /* -- from 1000 pixels: the desktop boards ---------------------------------- */
@@ -1244,5 +1446,18 @@
     flex: none;
     width: 372px;
     border-right: 1px solid var(--wb-line);
+  }
+
+  .wb-chat-head {
+    gap: 14px;
+    padding: 12px 22px;
+  }
+
+  .wb-thread {
+    padding: 20px 26px;
+  }
+
+  .wb-msg {
+    max-width: min(74%, 560px);
   }
 }
