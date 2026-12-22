@@ -2,6 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import type { WorkbenchLang, WorkbenchText } from '../i18n/workbench'
 import { WORKBENCH_INBOX_TEXT, type WorkbenchInboxText } from '../i18n/workbenchInbox'
 import {
+  clockTime,
+  dayOf,
+  isToday,
+  phoneNumber,
   readConversations,
   type WorkbenchChannel,
   type WorkbenchSummary,
@@ -11,7 +15,9 @@ import {
 // The list of conversations (CHAT-TASK-106), after the boards inbox-none,
 // inbox-empty, inbox-loading, inbox-failed, inbox-phone, inbox-phone-zh and
 // inbox-filter-empty-phone, and the rules in docs/design/workbench/README.md.
-// A row only shows, for now: opening one is CHAT-TASK-107's.
+// Since CHAT-TASK-107 a row is a button that opens its conversation (`onOpen`);
+// the one open is marked aria-current, and one the page found gone (`gone`)
+// is taken out of the rows shown.
 //
 // Four filters, each a `view` of GET /api/workbench/conversations, and, when
 // the answer names more than one channel, the WhatsApp numbers in the
@@ -45,40 +51,6 @@ type Tone = 'ai' | 'you' | 'waiting' | 'other'
 
 const SKELETON = [150, 132, 160, 140, 150]
 
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-
-/** A number all of digits gets its `+`; anything else, a customer's hidden one say, is shown as it is. */
-function phoneNumber(text: string): string {
-  return /^\d+$/.test(text) ? `+${text}` : text
-}
-
-function twoDigits(value: number): string {
-  return String(value).padStart(2, '0')
-}
-
-/** In the browser's time zone, twelve hours: `2:05 pm`, `下午 2:05`. */
-function clockTime(moment: Date, lang: WorkbenchLang): string {
-  const hours = moment.getHours()
-  const time = `${hours % 12 || 12}:${twoDigits(moment.getMinutes())}`
-  if (lang === 'zh') return `${hours < 12 ? '上午' : '下午'} ${time}`
-  return `${time} ${hours < 12 ? 'am' : 'pm'}`
-}
-
-/** `Dec 16`, `12月16日`. */
-function dayOf(moment: Date, lang: WorkbenchLang): string {
-  if (lang === 'zh') return `${moment.getMonth() + 1}月${moment.getDate()}日`
-  return `${MONTHS[moment.getMonth()]} ${moment.getDate()}`
-}
-
-function isToday(moment: Date): boolean {
-  const now = new Date()
-  return (
-    moment.getFullYear() === now.getFullYear() &&
-    moment.getMonth() === now.getMonth() &&
-    moment.getDate() === now.getDate()
-  )
-}
-
 // The tag: the first that fits, in the README's order. "Me" is a colleague
 // named as the one signed in; another whose name is not given is the team.
 function tagOf(row: WorkbenchSummary, username: string, words: WorkbenchInboxText): { tone: Tone; text: string } {
@@ -107,11 +79,19 @@ export default function WorkbenchList({
   lang,
   t,
   username,
+  selected,
+  gone,
+  onOpen,
   onLost,
 }: {
   lang: WorkbenchLang
   t: WorkbenchText
   username: string
+  /** The conversation open, if any. */
+  selected: number | null
+  /** The last conversation found gone: a new object each time, its row taken out of those shown. */
+  gone: { id: number } | null
+  onOpen: (id: number) => void
   /** True when the page has taken the failure in hand and is moving on; the list then does nothing. */
   onLost: (failure: unknown) => boolean
 }) {
@@ -150,26 +130,35 @@ export default function WorkbenchList({
     }
   }, [query])
 
+  useEffect(() => {
+    if (gone === null) return
+    setShown((now) => (now.kind === 'ready' ? { ...now, rows: now.rows.filter((row) => row.id !== gone.id) } : now))
+  }, [gone])
+
   function reload(nextFilter: Filter, nextChannel: number | null) {
     setShown({ kind: 'loading' })
     setQuery({ filter: nextFilter, channel: nextChannel })
   }
 
+  // The rows as they are when the answer comes, a row taken out meanwhile included.
   function showMore() {
     if (shown.kind !== 'ready' || shown.next === null || shown.more === 'busy') return
     const mine = asked.current
-    const before = shown
-    setShown({ ...before, more: 'busy' })
-    readConversations({ view: VIEWS[filter], channel, cursor: before.next }).then(
+    const cursor = shown.next
+    setShown({ ...shown, more: 'busy' })
+    readConversations({ view: VIEWS[filter], channel, cursor }).then(
       (page) => {
         if (mine !== asked.current) return
         setChannels(page.channels)
-        const rows = unique([...before.rows, ...page.conversations])
-        setShown({ kind: 'ready', rows, next: page.next_page, more: 'idle' })
+        setShown((now) =>
+          now.kind === 'ready'
+            ? { kind: 'ready', rows: unique([...now.rows, ...page.conversations]), next: page.next_page, more: 'idle' }
+            : now,
+        )
       },
       (failure: unknown) => {
         if (mine !== asked.current || lost.current(failure)) return
-        setShown({ ...before, more: 'failed' })
+        setShown((now) => (now.kind === 'ready' ? { ...now, more: 'failed' } : now))
       },
     )
   }
@@ -234,7 +223,15 @@ export default function WorkbenchList({
         <div className="wb-rows">
           <ul>
             {shown.rows.map((row) => (
-              <Row key={row.id} row={row} lang={lang} username={username} words={words} />
+              <Row
+                key={row.id}
+                row={row}
+                lang={lang}
+                username={username}
+                words={words}
+                open={row.id === selected}
+                onOpen={onOpen}
+              />
             ))}
           </ul>
           {shown.next !== null && (
@@ -251,35 +248,49 @@ export default function WorkbenchList({
   )
 }
 
+// The button carries the conversation's id, for the page to give the focus
+// back to when the chat over the list is closed.
 function Row({
   row,
   lang,
   username,
   words,
+  open,
+  onOpen,
 }: {
   row: WorkbenchSummary
   lang: WorkbenchLang
   username: string
   words: WorkbenchInboxText
+  open: boolean
+  onOpen: (id: number) => void
 }) {
   // The order the list comes in: the latest message, else the last change.
   const at = row.last_message_at ?? row.updated_at
   const moment = new Date(at)
   const tag = tagOf(row, username, words)
   return (
-    <li className="wb-row">
-      <span className="wb-row-line">
-        <span className="wb-num">{phoneNumber(row.customer_ref)}</span>
-        <time className="wb-when" dateTime={at}>
-          {isToday(moment) ? clockTime(moment, lang) : dayOf(moment, lang)}
-        </time>
-      </span>
-      <span className="wb-row-line">
-        <span className={`wb-badge wb-badge-${tag.tone}`}>
-          <span className="wb-badge-text">{tag.text}</span>
+    <li>
+      <button
+        type="button"
+        className="wb-row"
+        data-conversation={row.id}
+        aria-current={open ? 'true' : undefined}
+        onClick={() => onOpen(row.id)}
+      >
+        <span className="wb-row-line">
+          <span className="wb-num">{phoneNumber(row.customer_ref)}</span>
+          <time className="wb-when" dateTime={at}>
+            {isToday(moment) ? clockTime(moment, lang) : dayOf(moment, lang)}
+          </time>
         </span>
-        {row.group?.name && <span className="wb-meta">{row.group.name}</span>}
-      </span>
+        <span className="wb-row-line">
+          <span className={`wb-badge wb-badge-${tag.tone}`}>
+            <span className="wb-badge-text">{tag.text}</span>
+          </span>
+          {row.group?.name && <span className="wb-meta">{row.group.name}</span>}
+        </span>
+      </button>
     </li>
   )
 }

@@ -1,9 +1,12 @@
 import { ApiError } from './api'
+import type { WorkbenchLang } from './i18n/workbench'
 
 // The workbench's requests (CHAT-TASK-092, CHAT-TASK-104): reading the session,
 // logging in and out, and changing one's password; fields, statuses and codes
 // are backend/app/routers/workbench.py's. Since CHAT-TASK-106 also the list of
-// conversations, whose are backend/app/routers/workbench_desk.py's.
+// conversations, and since CHAT-TASK-107 one conversation, whose are
+// backend/app/routers/workbench_desk.py's; with them, how the inbox writes the
+// numbers and moments they carry, which the list and the chat share.
 //
 // The session is a cookie the page cannot read, so nothing here holds it. No
 // console token either: the workbench signs people in itself, and the director's
@@ -258,6 +261,29 @@ function isListOf<T>(value: unknown, test: (item: unknown) => item is T): value 
   return Array.isArray(value) && value.every(test)
 }
 
+function summaryOf(item: WorkbenchSummary): WorkbenchSummary {
+  const named = (given: WorkbenchNamed | null) => given && { id: given.id, name: given.name }
+  return {
+    id: item.id,
+    channel_id: item.channel_id,
+    customer_ref: item.customer_ref,
+    state: item.state,
+    via: item.via,
+    since: item.since,
+    hold: item.hold,
+    last_message_at: item.last_message_at,
+    updated_at: item.updated_at,
+    assignee: named(item.assignee),
+    assigned_at: item.assigned_at,
+    group: named(item.group),
+    waiting_for_group: item.waiting_for_group,
+    queued_at: item.queued_at,
+    reply_due_at: item.reply_due_at,
+    phone_touched: item.phone_touched,
+    assigning: item.assigning,
+  }
+}
+
 // Only the fields named here are kept, so nothing the page was not meant to
 // have rides along. Null when anything is missing or of another type.
 function listed(body: unknown): WorkbenchConversations | null {
@@ -272,32 +298,30 @@ function listed(body: unknown): WorkbenchConversations | null {
   ) {
     return null
   }
-  const named = (item: WorkbenchNamed | null) => item && { id: item.id, name: item.name }
   return {
     read_at,
-    conversations: conversations.map((item) => ({
-      id: item.id,
-      channel_id: item.channel_id,
-      customer_ref: item.customer_ref,
-      state: item.state,
-      via: item.via,
-      since: item.since,
-      hold: item.hold,
-      last_message_at: item.last_message_at,
-      updated_at: item.updated_at,
-      assignee: named(item.assignee),
-      assigned_at: item.assigned_at,
-      group: named(item.group),
-      waiting_for_group: item.waiting_for_group,
-      queued_at: item.queued_at,
-      reply_due_at: item.reply_due_at,
-      phone_touched: item.phone_touched,
-      assigning: item.assigning,
-    })),
+    conversations: conversations.map(summaryOf),
     next_page: next_page as string | null,
     channels: channels.map(({ id, display_number, assignment_enabled }) => ({ id, display_number, assignment_enabled })),
     groups: groups.map(({ id, name }) => ({ id, name })),
   }
+}
+
+// A read of the workbench: the answer's body, or an ApiError as the session's,
+// the status and the `detail` code, status 0 when the network failed.
+async function readBody(path: string): Promise<{ status: number; body: unknown }> {
+  let response: Response
+  try {
+    response = await fetch(path, { method: 'GET', credentials: 'same-origin', cache: 'no-store' })
+  } catch {
+    throw new ApiError(NO_ANSWER, 'network_error')
+  }
+  const body: unknown = await response.json().catch(() => undefined)
+  if (!response.ok) {
+    const detail = (body as { detail?: unknown } | undefined)?.detail
+    throw new ApiError(response.status, typeof detail === 'string' ? detail : '')
+  }
+  return { status: response.status, body }
 }
 
 /**
@@ -309,22 +333,113 @@ export async function readConversations(query: ConversationsQuery): Promise<Work
   const params = new URLSearchParams({ view: query.view })
   if (query.channel !== null) params.set('channel', String(query.channel))
   if (query.cursor !== null) params.set('cursor', query.cursor)
-  let response: Response
-  try {
-    response = await fetch(`${CONVERSATIONS_PATH}?${params}`, {
-      method: 'GET',
-      credentials: 'same-origin',
-      cache: 'no-store',
-    })
-  } catch {
-    throw new ApiError(NO_ANSWER, 'network_error')
-  }
-  const body: unknown = await response.json().catch(() => undefined)
-  if (!response.ok) {
-    const detail = (body as { detail?: unknown } | undefined)?.detail
-    throw new ApiError(response.status, typeof detail === 'string' ? detail : '')
-  }
+  const { status, body } = await readBody(`${CONVERSATIONS_PATH}?${params}`)
   const page = listed(body)
-  if (page === null) throw new ApiError(response.status, UNREADABLE)
+  if (page === null) throw new ApiError(status, UNREADABLE)
   return page
+}
+
+// -- one conversation (CHAT-TASK-107) --------------------------------------------
+
+/** One message: `Message` in app/workbench/views.py. `agent` is the colleague who sent it from the workbench. */
+export interface WorkbenchMessage {
+  id: number
+  // `user` is the customer's; anything else is ours.
+  role: string
+  body: string
+  source: string
+  created_at: string
+  agent: WorkbenchNamed | null
+}
+
+/**
+ * A conversation and a page of its messages, oldest first: `ConversationDetail`
+ * in app/workbench/views.py, without what the page does not show yet (the
+ * assignment records, the window, the replies not sent).
+ */
+export interface WorkbenchDetail {
+  summary: WorkbenchSummary
+  messages: WorkbenchMessage[]
+  has_older: boolean
+}
+
+function isMessage(value: unknown): value is WorkbenchMessage {
+  return (
+    isObject(value) &&
+    isId(value.id) &&
+    isString(value.role) &&
+    isString(value.body) &&
+    isString(value.source) &&
+    isMoment(value.created_at) &&
+    isNullable(value.agent, isNamed)
+  )
+}
+
+function detailed(body: unknown): WorkbenchDetail | null {
+  if (!isObject(body)) return null
+  const { summary, messages, has_older } = body
+  if (!isSummary(summary) || !isListOf(messages, isMessage) || typeof has_older !== 'boolean') return null
+  return {
+    summary: summaryOf(summary),
+    messages: messages.map(({ id, role, body: text, source, created_at, agent }) => ({
+      id,
+      role,
+      body: text,
+      source,
+      created_at,
+      agent: agent && { id: agent.id, name: agent.name },
+    })),
+    has_older,
+  }
+}
+
+/**
+ * One conversation, read because the person opened it or paged back: never
+ * with `background`, so the backend counts it as something they did (D-32).
+ * `before`, a message's id, reads the page before it. A failure is as the
+ * list's: 404 not_found for one not there or no longer seen.
+ */
+export async function readConversation(id: number, before: number | null): Promise<WorkbenchDetail> {
+  const params = before === null ? '' : `?${new URLSearchParams({ before: String(before) })}`
+  const { status, body } = await readBody(`${CONVERSATIONS_PATH}/${id}${params}`)
+  const detail = detailed(body)
+  if (detail === null) throw new ApiError(status, UNREADABLE)
+  return detail
+}
+
+// -- what the inbox writes as the README says ------------------------------------
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+/** A number all of digits gets its `+`; anything else, a customer's hidden one say, is shown as it is. */
+export function phoneNumber(text: string): string {
+  return /^\d+$/.test(text) ? `+${text}` : text
+}
+
+function twoDigits(value: number): string {
+  return String(value).padStart(2, '0')
+}
+
+/** In the browser's time zone, twelve hours: `2:05 pm`, `下午 2:05`. */
+export function clockTime(moment: Date, lang: WorkbenchLang): string {
+  const hours = moment.getHours()
+  const time = `${hours % 12 || 12}:${twoDigits(moment.getMinutes())}`
+  if (lang === 'zh') return `${hours < 12 ? '上午' : '下午'} ${time}`
+  return `${time} ${hours < 12 ? 'am' : 'pm'}`
+}
+
+/** `Dec 16`, `12月16日`. */
+export function dayOf(moment: Date, lang: WorkbenchLang): string {
+  if (lang === 'zh') return `${moment.getMonth() + 1}月${moment.getDate()}日`
+  return `${MONTHS[moment.getMonth()]} ${moment.getDate()}`
+}
+
+export function sameDay(one: Date, other: Date): boolean {
+  return (
+    one.getFullYear() === other.getFullYear() && one.getMonth() === other.getMonth() && one.getDate() === other.getDate()
+  )
+}
+
+export function isToday(moment: Date): boolean {
+  return sameDay(moment, new Date())
 }

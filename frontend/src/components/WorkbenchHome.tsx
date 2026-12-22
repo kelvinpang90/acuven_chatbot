@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react'
 import { accountName, WORKBENCH_INBOX_TEXT } from '../i18n/workbenchInbox'
 import type { WorkbenchSession } from '../workbenchApi'
+import WorkbenchChat from './WorkbenchChat'
 import { Brand, Company, Controls, NoticeBox, type Look, type Notice } from './WorkbenchFrame'
 import WorkbenchList, { Chevron } from './WorkbenchList'
 
@@ -8,9 +9,14 @@ import WorkbenchList, { Chevron } from './WorkbenchList'
 // CHAT-TASK-104, the buttons to change the password and to sign out.
 //
 // Since CHAT-TASK-106 the body is the inbox: from 1000 pixels the list on the
-// left and, until a conversation can be opened (CHAT-TASK-107), only the grid
-// and the company's mark on the right (inbox-empty); narrower, the list alone.
-// The whole page is the window's height, and only the list scrolls.
+// left and, on the right, the conversation open (CHAT-TASK-107) or, with none,
+// a word to pick one over the grid and the company's mark (inbox-none);
+// narrower, the list alone, and a conversation opened covers it, header and
+// all, with a button back. The list stays drawn under it, hidden, so that going
+// back finds it scrolled where it was; the focus goes to the row that was open
+// or, when that row has left the list, to the filter picked. Opening another
+// conversation drops the one before, answers still to come included. The
+// whole page is the window's height; only the list and the messages scroll.
 //
 // Since CHAT-TASK-105 the header is the inbox's (inbox-desktop, inbox-phone):
 // from 1000 pixels wide it is as it was; narrower, only the mark and the
@@ -63,7 +69,14 @@ export default function WorkbenchHome({
   const sending = useRef(false)
   const account = useRef<HTMLButtonElement>(null)
   const refocus = useRef(false)
+  const [opened, setOpened] = useState<number | null>(null)
+  const [gone, setGone] = useState<{ id: number } | null>(null)
+  const desk = useRef<HTMLDivElement>(null)
+  // The conversation just closed with the back button, whose row gets the focus.
+  const closed = useRef<number | null>(null)
   const role = session.role === 'supervisor' ? t.lead : t.agent
+  const covered = !wide && opened !== null
+  const words = WORKBENCH_INBOX_TEXT[look.lang]
 
   // The menu belongs to the narrow header: widened, it goes with it, and does
   // not come back by itself when narrowed again.
@@ -78,9 +91,30 @@ export default function WorkbenchHome({
     account.current?.focus()
   }, [menu])
 
+  // Back from the chat, the list is where it was: the focus on its row, not
+  // scrolled to it, or on the filter picked when the row is no longer there.
+  useEffect(() => {
+    const id = closed.current
+    if (opened !== null || id === null) return
+    closed.current = null
+    const root = desk.current
+    const row = root?.querySelector<HTMLElement>(`[data-conversation="${id}"]`)
+    const target = row ?? root?.querySelector<HTMLElement>('.wb-tabs [aria-pressed="true"]')
+    target?.focus({ preventScroll: true })
+  }, [opened])
+
   function closeMenu() {
     refocus.current = true
     setMenu(false)
+  }
+
+  function openChat(id: number) {
+    if (id !== opened) setOpened(id)
+  }
+
+  function backToList() {
+    closed.current = opened
+    setOpened(null)
   }
 
   async function signOut() {
@@ -97,7 +131,7 @@ export default function WorkbenchHome({
   }
 
   return (
-    <div className="wb-page wb-home">
+    <div className={covered ? 'wb-page wb-home wb-covered' : 'wb-page wb-home'}>
       {wide ? (
         <header className="wb-home-bar">
           <Brand size={36} />
@@ -149,15 +183,39 @@ export default function WorkbenchHome({
           onSignOut={signOut}
         />
       )}
-      <div className="wb-desk">
-        <WorkbenchList lang={look.lang} t={t} username={session.username} onLost={onLost} />
-        {wide && (
-          <div className="wb-pane">
-            <div className="wb-pane-blank wb-grid" />
-            <footer className="wb-foot wb-pane-foot wb-grid">
-              <Company />
-            </footer>
-          </div>
+      <div ref={desk} className="wb-desk">
+        <WorkbenchList
+          lang={look.lang}
+          t={t}
+          username={session.username}
+          selected={opened}
+          gone={gone}
+          onOpen={openChat}
+          onLost={onLost}
+        />
+        {opened !== null ? (
+          <WorkbenchChat
+            key={opened}
+            id={opened}
+            lang={look.lang}
+            t={t}
+            username={session.username}
+            onBack={wide ? undefined : backToList}
+            onGone={(id) => setGone({ id })}
+            onLost={onLost}
+          />
+        ) : (
+          wide && (
+            <div className="wb-pane">
+              <div className="wb-pane-blank wb-blank wb-grid">
+                <h2>{words.none_h}</h2>
+                <p>{words.none_sub}</p>
+              </div>
+              <footer className="wb-foot wb-pane-foot wb-grid">
+                <Company />
+              </footer>
+            </div>
+          )
         )}
       </div>
     </div>

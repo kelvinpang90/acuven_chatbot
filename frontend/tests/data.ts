@@ -13,6 +13,8 @@ import type {
 import type {
   WorkbenchChannel,
   WorkbenchConversations,
+  WorkbenchDetail,
+  WorkbenchMessage,
   WorkbenchSession,
   WorkbenchSummary,
 } from '../src/workbenchApi'
@@ -231,4 +233,56 @@ export const WORKBENCH_LIST: WorkbenchConversations = {
   next_page: null,
   channels: WORKBENCH_CHANNELS,
   groups: [BOOKINGS, BILLING],
+}
+
+/** One message of a conversation: the customer's, a text, at 2:09 pm. */
+export function workbenchMessage(id: number, fields: Partial<WorkbenchMessage> = {}): WorkbenchMessage {
+  return {
+    id,
+    role: 'user',
+    body: `Message number ${id}`,
+    source: 'text',
+    created_at: workbenchMoment('14:09'),
+    agent: null,
+    ...fields,
+  }
+}
+
+/** The chat with +60100000101 on the boards inbox-desktop and chat-phone: the customer, the AI, and the one signed in. */
+export const WORKBENCH_MESSAGES: WorkbenchMessage[] = [
+  workbenchMessage(501, { body: 'Hi, do you have a room for two tomorrow night?' }),
+  workbenchMessage(502, {
+    role: 'assistant',
+    body: 'We do! There’s a sea-view double left at RM 320 a night. Shall I book it for you?',
+  }),
+  workbenchMessage(503, {
+    body: 'Could I talk to someone first? We’re bringing a wheelchair.',
+    created_at: workbenchMoment('14:14'),
+  }),
+  workbenchMessage(504, {
+    role: 'assistant',
+    source: 'workbench',
+    agent: { id: 7, name: WORKBENCH_SESSION.username },
+    body: 'Hi, this is Mei Ling. That room has step-free access and a wide bathroom door.',
+    created_at: workbenchMoment('14:19'),
+  }),
+  workbenchMessage(505, { body: 'Perfect. What time can we check in?', created_at: workbenchMoment('14:21') }),
+]
+
+/** GET /conversations/{id} as the backend answers it: on the first page the records, the window and the replies not sent too. */
+export type WorkbenchDetailAnswer = WorkbenchDetail & {
+  events: unknown[] | null
+  window_closes_at: string | null
+  unsent: unknown[] | null
+}
+
+/** A first page of a conversation; `older` for one further back, which has none of the first page's extras. */
+export function workbenchDetail(
+  summary: WorkbenchSummary,
+  messages: WorkbenchMessage[],
+  has_older = false,
+  older = false,
+): WorkbenchDetailAnswer {
+  if (older) return { summary, messages, has_older, events: null, window_closes_at: null, unsent: null }
+  return { summary, messages, has_older, events: [], window_closes_at: workbenchMoment('14:21', '2026-12-21'), unsent: [] }
 }
