@@ -2114,10 +2114,11 @@ test.describe('following the changes', () => {
     const band = page.getByRole('status')
 
     await untilAsked(page, backend, 1)
+    // One failure alone is not lost: seen before the second round is asked.
+    await settle()
+    await expect(band).toHaveCount(0)
     answer.now = { offline: true }
     await untilAsked(page, backend, 2)
-    // One failure alone is not lost.
-    await expect(band).toHaveCount(0)
     answer.now = changed({ read_at: readAt(1) })
     await isBand(page, IN_EN.lost)
     expect(await missingPaths(page, 'inbox-lost')).toEqual([])
