@@ -1443,6 +1443,136 @@ test.describe('a conversation', () => {
     expect(chatReads(backend, 101)).toEqual([{}, { before: '2' }])
   })
 
+  test('a chat no longer to be seen whose row comes back opens again when its row is clicked', async ({
+    page,
+    backend,
+  }) => {
+    let answer: Reply = NOT_FOUND
+    backend.on('GET', chatPath(104), () => answer)
+    await page.goto('/workbench')
+    await listed(page)
+    await rowOf(page, '+60100000104').click()
+    await expect(chat(page).getByRole('heading', { name: IN_EN.gone_h, exact: true })).toBeVisible()
+    await expect(rows(page)).toHaveCount(NUMBERS.length - 1)
+
+    // Asked for after it was found gone, the list has it again: the viewer's once more.
+    answer = opened(WORKBENCH_ROWS[3], WORKBENCH_MESSAGES)
+    await filterButton(page, 'waiting').click()
+    await expect(rows(page).locator('.wb-num')).toHaveText(NUMBERS)
+    await rowOf(page, '+60100000104').click()
+    await expect(chat(page).locator('.wb-msg')).toHaveCount(WORKBENCH_MESSAGES.length)
+    await expect(heading(page)).toHaveText('+60100000104')
+    // Open, a click on its row reads nothing.
+    await rowOf(page, '+60100000104').click()
+    await settle()
+    expect(chatReads(backend, 104)).toEqual([{}, {}])
+  })
+
+  test('a list asked for before a chat was found gone does not bring its row back', async ({ page, backend }) => {
+    const chatAnswer = held()
+    const listAnswer = held()
+    backend.on('GET', chatPath(104), () => chatAnswer.reply)
+    backend.on('GET', CONVERSATIONS, (request) =>
+      new URL(request.url()).searchParams.get('view') === 'requested' ? listAnswer.reply : list({}),
+    )
+    await page.goto('/workbench')
+    await listed(page)
+    await rowOf(page, '+60100000104').click()
+    await filterButton(page, 'waiting').click()
+    await expect(skeleton(page)).toBeVisible()
+    chatAnswer.release(NOT_FOUND)
+    await expect(chat(page).getByRole('heading', { name: IN_EN.gone_h, exact: true })).toBeVisible()
+    listAnswer.release(list({}))
+    await expect(rows(page).locator('.wb-num')).toHaveText(NUMBERS.filter((number) => number !== '+60100000104'))
+  })
+
+  test('from the keyboard, earlier messages and Show more keep the focus, and pass it on when they go', async ({
+    page,
+    backend,
+  }) => {
+    const waits = [held(), held()]
+    let asked = 0
+    backend.on('GET', chatPath(101), (request) =>
+      pagingBack(request)
+        ? waits[asked++].reply
+        : opened(WORKBENCH_ROWS[0], Array.from({ length: 30 }, (_, index) => workbenchMessage(index + 61)), true),
+    )
+    const more = held()
+    backend.on('GET', CONVERSATIONS, (request) =>
+      new URL(request.url()).searchParams.get('cursor') === 'page-2'
+        ? more.reply
+        : list({ conversations: WORKBENCH_ROWS.slice(0, 3), next_page: 'page-2' }),
+    )
+    await page.goto('/workbench')
+    await expect(rows(page)).toHaveCount(3)
+    await rowOf(page, '+60100000101').click()
+
+    await olderButton(page).focus()
+    await page.keyboard.press('Enter')
+    await expect(olderButton(page)).toBeDisabled()
+    await expect(olderButton(page)).toBeFocused()
+    // Pressed again while it waits: nothing more is asked.
+    await page.keyboard.press('Enter')
+    waits[0].release(opened(WORKBENCH_ROWS[0], Array.from({ length: 30 }, (_, index) => workbenchMessage(index + 31)), true))
+    await expect(chat(page).locator('.wb-msg')).toHaveCount(60)
+    await expect(olderButton(page)).toBeEnabled()
+    await expect(olderButton(page)).toBeFocused()
+    await page.keyboard.press('Enter')
+    waits[1].release(opened(WORKBENCH_ROWS[0], Array.from({ length: 30 }, (_, index) => workbenchMessage(index + 1)), false))
+    await expect(chat(page).locator('.wb-msg')).toHaveCount(90)
+    await expect(thread(page)).toBeFocused()
+    expect(asked).toBe(2)
+
+    const button = page.getByRole('button', { name: IN_EN.more, exact: true })
+    await button.focus()
+    await page.keyboard.press('Enter')
+    await expect(button).toBeDisabled()
+    await expect(button).toBeFocused()
+    more.release(list({ conversations: WORKBENCH_ROWS.slice(2, 5), next_page: null }))
+    await expect(rows(page)).toHaveCount(5)
+    await expect(rowOf(page, '+60100000104')).toBeFocused()
+  })
+
+  test.describe('in a window of 320 by 256', () => {
+    test.use({ viewport: { width: 320, height: 256 } })
+
+    test('with a notice up the page scrolls to the list, and a row can be clicked', async ({ page, backend }) => {
+      backend.on('DELETE', SESSION, () => UNREACHABLE)
+      backend.on('GET', chatPath(101), () => opened(WORKBENCH_ROWS[0], WORKBENCH_MESSAGES))
+      await page.goto('/workbench')
+      await listed(page)
+      await accountButton(page).click()
+      await menuOf(page).getByRole('button', { name: EN.out, exact: true }).click()
+      await expect(page.getByRole('alert')).toHaveText(EN.not_out)
+      expect((await page.locator('.wb-rows').boundingBox())!.height).toBeGreaterThan(80)
+      await rowOf(page, '+60100000101').click()
+      await expect(chat(page).locator('.wb-msg')).toHaveCount(WORKBENCH_MESSAGES.length)
+      await fitsAcross(page)
+    })
+  })
+
+  for (const size of [
+    { width: 667, height: 320 },
+    { width: 320, height: 256 },
+    { width: 1280, height: 300 },
+  ]) {
+    test.describe(`in a window of ${size.width} by ${size.height}`, () => {
+      test.use({ viewport: size })
+
+      test('a chat opened shows its header and its latest message whole', async ({ page, backend }) => {
+        const many = Array.from({ length: 30 }, (_, index) => workbenchMessage(index + 1))
+        backend.on('GET', chatPath(101), () => opened(WORKBENCH_ROWS[0], many))
+        await page.goto('/workbench')
+        await listed(page)
+        await rowOf(page, '+60100000101').click()
+        await expect(chat(page).locator('.wb-msg')).toHaveCount(30)
+        await expect(chat(page).locator('.wb-msg').last()).toBeInViewport({ ratio: 1 })
+        await expect(heading(page)).toBeInViewport({ ratio: 1 })
+        expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBe(size.height)
+      })
+    })
+  }
+
   const UNOPENED: { name: string; reply: Reply }[] = [
     { name: 'a 503', reply: UNREACHABLE },
     { name: 'no network', reply: { offline: true } },
@@ -2100,6 +2230,66 @@ test.describe('following the changes', () => {
     await settle()
     expect(reads(backend)).toHaveLength(4)
     for (const query of reads(backend)) expect(query).toEqual({ view: 'all' })
+  })
+
+  test('a next page, changes and a list read whole, asked for before a chat was found gone, do not bring its row back', async ({
+    page,
+    backend,
+  }) => {
+    const answer = answering(backend)
+    const chats = { 102: held(), 103: held(), 104: held() }
+    for (const id of [102, 103, 104] as const) backend.on('GET', chatPath(id), () => chats[id].reply)
+    const next = held()
+    let whole: Promise<Reply> | null = null
+    const first = list({ conversations: WORKBENCH_ROWS.slice(0, 5), next_page: 'page-2' })
+    const second = list({ conversations: WORKBENCH_ROWS.slice(3), next_page: null })
+    let asked = false
+    backend.on('GET', CONVERSATIONS, (request) => {
+      if (new URL(request.url()).searchParams.get('cursor') !== 'page-2') return whole ?? first
+      if (asked) return second
+      asked = true
+      return next.reply
+    })
+    const gone = async (id: 102 | 103 | 104) => {
+      chats[id].release(NOT_FOUND)
+      await expect(chat(page).getByRole('heading', { name: IN_EN.gone_h, exact: true })).toBeVisible()
+      await expect(rowOf(page, `+60100000${id}`)).toHaveCount(0)
+    }
+    await page.goto('/workbench')
+    await expect(rows(page)).toHaveCount(5)
+
+    await rowOf(page, '+60100000104').click()
+    await page.getByRole('button', { name: IN_EN.more, exact: true }).click()
+    await expect.poll(() => asked).toBe(true)
+    await gone(104)
+    next.release(second)
+    await expect(rows(page)).toHaveCount(NUMBERS.length - 1)
+    await expect(rowOf(page, '+60100000104')).toHaveCount(0)
+
+    await rowOf(page, '+60100000103').click()
+    const changes = held()
+    answer.now = changes.reply
+    await untilAsked(page, backend, 1)
+    await gone(103)
+    // With it, one that does move, to see the answer land.
+    changes.release(changed({ conversations: [moved(WORKBENCH_ROWS[2], '14:50'), moved(WORKBENCH_ROWS[4], '14:51')] }))
+    await expect(rows(page).locator('.wb-num').first()).toHaveText(NUMBERS[4])
+    await expect(rowOf(page, '+60100000103')).toHaveCount(0)
+
+    await rowOf(page, '+60100000102').click()
+    const again = held()
+    whole = again.reply
+    const before = reads(backend).length
+    answer.now = changed({ too_many: true })
+    await untilAsked(page, backend, 2)
+    answer.now = changed()
+    await expect.poll(() => reads(backend).length).toBe(before + 1)
+    await gone(102)
+    again.release(first)
+    // The two found gone before it was asked for are there again, being in it.
+    await expect(rowOf(page, '+60100000104')).toHaveCount(1)
+    await expect(rowOf(page, '+60100000103')).toHaveCount(1)
+    await expect(rowOf(page, '+60100000102')).toHaveCount(0)
   })
 
   // -- the connection -------------------------------------------------------------
