@@ -2,12 +2,17 @@ import { useEffect, useRef, useState } from 'react'
 import type { WorkbenchLang, WorkbenchText } from '../i18n/workbench'
 import { WORKBENCH_INBOX_TEXT, type WorkbenchInboxText } from '../i18n/workbenchInbox'
 import {
+  ANSWER_WAIT_MS,
   clockTime,
   dayOf,
   isToday,
   phoneNumber,
+  readChanges,
   readConversations,
+  type ChangesFeed,
   type WorkbenchChannel,
+  type WorkbenchChanges,
+  type WorkbenchConversations,
   type WorkbenchSummary,
   type WorkbenchView,
 } from '../workbenchApi'
@@ -28,8 +33,26 @@ import {
 // rows added after the ones shown, each id once; one that cannot be read
 // leaves the rows and the button where they are.
 //
+// Since CHAT-TASK-108 the list follows the changes (D-11). Once it is first
+// read, every 3 seconds after the last round ended it asks for what changed
+// since the `read_at` given last, one request at a time, each given up on after
+// 15 seconds; the answer goes to the chat open too (`feed`). Each summary given
+// is merged into the rows: one changed earlier than the row shown is left; one
+// as late or later replaces it where it now goes in the list's order, or leaves
+// the list when it no longer fits the filter and the number, or when it goes
+// past the last row read while there are pages to come (that row's place as it
+// was read, which is where the next page starts). `too_many`, or five minutes
+// since the list was last read whole, reads it whole again: as many pages as
+// had been read, put in place of the rows, the scroll where it was and Show
+// more disabled meanwhile; until that worked a `too_many` round does not move
+// `since` on. A round fails when it gets no answer, one it cannot read or any
+// refusal: two in a row put the "connection lost" band up (`onConnection`),
+// one that works takes it down. A change of filter or number drops a reading
+// whole and a page of Show more on their way, without counting as a failure.
+//
 // A request refused because the session ended or wants a new password is the
-// page's to handle (`onLost`); anything else is "couldn't load".
+// page's to handle (`onLost`), and stops the rounds; anything else is "couldn't
+// load".
 
 type Filter = 'all' | 'waiting' | 'team' | 'mine'
 
@@ -37,15 +60,38 @@ const FILTERS: Filter[] = ['all', 'waiting', 'team', 'mine']
 
 const VIEWS: Record<Filter, WorkbenchView> = { all: 'all', waiting: 'requested', team: 'human', mine: 'mine' }
 
+// D-11, and the list read whole again every five minutes for what the changes missed.
+const ROUND_EVERY_MS = 3_000
+const WHOLE_EVERY_MS = 5 * 60_000
+
 interface Query {
   filter: Filter
   channel: number | null
 }
 
+/** Where a row stands in the list's order: its latest message, else its last change, and its id. */
+interface Place {
+  at: number
+  id: number
+}
+
 type Shown =
   | { kind: 'loading' }
   | { kind: 'failed' }
-  | { kind: 'ready'; rows: WorkbenchSummary[]; next: string | null; more: 'idle' | 'busy' | 'failed' }
+  | {
+      kind: 'ready'
+      rows: WorkbenchSummary[]
+      next: string | null
+      more: 'idle' | 'busy' | 'failed'
+      // How many pages have been read, and the last row of the last one as it was read.
+      pages: number
+      last: Place | null
+      // Read whole again just now.
+      whole: boolean
+    }
+
+/** How a round went: `dropped` neither worked nor failed. */
+type Outcome = 'done' | 'failed' | 'dropped' | 'lost'
 
 type Tone = 'ai' | 'you' | 'waiting' | 'other'
 
@@ -75,13 +121,61 @@ function unique(rows: WorkbenchSummary[]): WorkbenchSummary[] {
   })
 }
 
+function placeOf(row: WorkbenchSummary): Place {
+  return { at: Date.parse(row.last_message_at ?? row.updated_at), id: row.id }
+}
+
+/** Whether `one` comes after `other` in the list: latest first, and at one moment the larger id first. */
+function after(one: Place, other: Place): boolean {
+  return one.at < other.at || (one.at === other.at && one.id < other.id)
+}
+
+/** The place of the last of `rows`, a page just read; `before` when it has none. */
+function lastOf(rows: WorkbenchSummary[], before: Place | null): Place | null {
+  const row = rows[rows.length - 1]
+  return row === undefined ? before : placeOf(row)
+}
+
+// Whether a row belongs under the filter and the number, judged as the backend
+// does: Waiting and With team by the state, Mine by the colleague's username.
+function fits(row: WorkbenchSummary, { filter, channel }: Query, username: string): boolean {
+  if (channel !== null && row.channel_id !== channel) return false
+  if (filter === 'waiting') return row.state === 'requested'
+  if (filter === 'team') return row.state === 'human'
+  if (filter === 'mine') return row.assignee !== null && row.assignee.name === username
+  return true
+}
+
+function same(one: WorkbenchSummary, other: WorkbenchSummary): boolean {
+  return JSON.stringify(one) === JSON.stringify(other)
+}
+
+/** The summaries of a round merged one by one into the rows shown, as the comment at the top says. */
+function merged(shown: Shown, given: WorkbenchSummary[], query: Query, username: string): Shown {
+  if (shown.kind !== 'ready') return shown
+  let { rows } = shown
+  for (const row of given) {
+    const held = rows.find((each) => each.id === row.id)
+    if (held !== undefined && (Date.parse(row.updated_at) < Date.parse(held.updated_at) || same(row, held))) continue
+    rows = rows.filter((each) => each.id !== row.id)
+    if (!fits(row, query, username)) continue
+    const place = placeOf(row)
+    if (shown.next !== null && shown.last !== null && after(place, shown.last)) continue
+    const index = rows.findIndex((each) => after(placeOf(each), place))
+    rows = index === -1 ? [...rows, row] : [...rows.slice(0, index), row, ...rows.slice(index)]
+  }
+  return rows === shown.rows ? shown : { ...shown, rows }
+}
+
 export default function WorkbenchList({
   lang,
   t,
   username,
   selected,
   gone,
+  feed,
   onOpen,
+  onConnection,
   onLost,
 }: {
   lang: WorkbenchLang
@@ -91,7 +185,11 @@ export default function WorkbenchList({
   selected: number | null
   /** The last conversation found gone: a new object each time, its row taken out of those shown. */
   gone: { id: number } | null
+  /** Where each answer to the changes, and each list read whole again, is told. */
+  feed: ChangesFeed
   onOpen: (id: number) => void
+  /** True while the rounds keep failing, two in a row and more; false once one works. */
+  onConnection: (lost: boolean) => void
   /** True when the page has taken the failure in hand and is moving on; the list then does nothing. */
   onLost: (failure: unknown) => boolean
 }) {
@@ -100,15 +198,26 @@ export default function WorkbenchList({
   const [query, setQuery] = useState<Query>({ filter: 'all', channel: null })
   const [channels, setChannels] = useState<WorkbenchChannel[]>([])
   const [shown, setShown] = useState<Shown>({ kind: 'loading' })
+  // The `read_at` of the first page first read: the rounds start from it.
+  const [firstRead, setFirstRead] = useState<string | null>(null)
   const { filter, channel } = query
   // Which first page the list is on: an answer to another one, or one that
   // comes after the page has gone, is dropped.
   const asked = useRef(0)
-  // Read through a ref, so that a new callback is not a new request.
+  // Which page of Show more is wanted: one on its way when the list is read whole is dropped.
+  const askedMore = useRef(0)
+  // When the list was last read whole, a first page included, by performance.now().
+  const wholeAt = useRef(0)
+  // Read through refs, so that a new callback is not a new request, and the
+  // rounds see the list as it is now.
   const lost = useRef(onLost)
+  const connection = useRef(onConnection)
+  const present = useRef({ shown, query, username })
 
   useEffect(() => {
     lost.current = onLost
+    connection.current = onConnection
+    present.current = { shown, query, username }
   })
 
   useEffect(() => {
@@ -117,8 +226,19 @@ export default function WorkbenchList({
     readConversations({ view: VIEWS[query.filter], channel: query.channel, cursor: null }).then(
       (page) => {
         if (mine !== asked.current) return
+        wholeAt.current = performance.now()
+        feed.readAt = page.read_at
         setChannels(page.channels)
-        setShown({ kind: 'ready', rows: unique(page.conversations), next: page.next_page, more: 'idle' })
+        setShown({
+          kind: 'ready',
+          rows: unique(page.conversations),
+          next: page.next_page,
+          more: 'idle',
+          pages: 1,
+          last: lastOf(page.conversations, null),
+          whole: false,
+        })
+        setFirstRead((first) => first ?? page.read_at)
       },
       (failure: unknown) => {
         if (mine !== asked.current || lost.current(failure)) return
@@ -128,12 +248,116 @@ export default function WorkbenchList({
     return () => {
       asked.current += 1
     }
-  }, [query])
+  }, [query, feed])
 
   useEffect(() => {
     if (gone === null) return
     setShown((now) => (now.kind === 'ready' ? { ...now, rows: now.rows.filter((row) => row.id !== gone.id) } : now))
   }, [gone])
+
+  // The rounds, from the first page first read until the page goes: the timer
+  // cleared and the request on its way dropped then, its answer with it.
+  useEffect(() => {
+    if (firstRead === null) return
+    const controller = new AbortController()
+    const waiting = { signal: controller.signal, wait: ANSWER_WAIT_MS }
+    let since = firstRead
+    let failures = 0
+    // A reading whole that failed, to try again next round.
+    let owed = false
+    let timer = 0
+    let stopped = false
+
+    function refused(failure: unknown): Outcome {
+      return lost.current(failure) ? 'lost' : 'failed'
+    }
+
+    // The list read whole again, page after page as far as it had been read.
+    // Null when there was nothing to read again, the list not being shown.
+    async function readWhole(): Promise<Outcome | null> {
+      const { shown: before, query: wanted } = present.current
+      if (before.kind !== 'ready') return null
+      const mine = asked.current
+      askedMore.current += 1
+      setShown((shown) =>
+        shown.kind === 'ready' ? { ...shown, whole: true, more: shown.more === 'busy' ? 'idle' : shown.more } : shown,
+      )
+      const pages: WorkbenchConversations[] = []
+      let cursor: string | null = null
+      try {
+        do {
+          const page: WorkbenchConversations = await readConversations(
+            { view: VIEWS[wanted.filter], channel: wanted.channel, cursor },
+            waiting,
+          )
+          if (stopped || mine !== asked.current) return 'dropped'
+          pages.push(page)
+          cursor = page.next_page
+        } while (cursor !== null && pages.length < before.pages)
+      } catch (failure) {
+        if (stopped || mine !== asked.current) return 'dropped'
+        setShown((shown) => (shown.kind === 'ready' ? { ...shown, whole: false } : shown))
+        return refused(failure)
+      }
+      const last = pages[pages.length - 1]
+      const rows = unique(pages.flatMap((page) => page.conversations))
+      wholeAt.current = performance.now()
+      setChannels(last.channels)
+      setShown({
+        kind: 'ready',
+        rows,
+        next: last.next_page,
+        more: 'idle',
+        pages: pages.length,
+        last: pages.reduce<Place | null>((place, page) => lastOf(page.conversations, place), null),
+        whole: false,
+      })
+      feed.tell({ summaries: rows, tooMany: false })
+      return 'done'
+    }
+
+    async function round(): Promise<Outcome> {
+      let changes: WorkbenchChanges
+      try {
+        changes = await readChanges(since, waiting)
+      } catch (failure) {
+        return stopped ? 'dropped' : refused(failure)
+      }
+      if (stopped) return 'dropped'
+      const { read_at: readAt, conversations, too_many: tooMany } = changes
+      feed.readAt = readAt
+      feed.tell({ summaries: conversations, tooMany })
+      const { query: wanted, username: me } = present.current
+      setShown((shown) => merged(shown, conversations, wanted, me))
+      if (!tooMany) since = readAt
+      if (!tooMany && !owed && performance.now() - wholeAt.current < WHOLE_EVERY_MS) return 'done'
+      const outcome = await readWhole()
+      if (outcome === null) return 'done'
+      if (outcome === 'done') {
+        owed = false
+        if (tooMany) since = readAt
+      } else if (outcome === 'failed') {
+        owed = true
+      }
+      return outcome
+    }
+
+    async function loop() {
+      const outcome = await round()
+      if (stopped || outcome === 'lost') return
+      if (outcome === 'failed') failures += 1
+      else if (outcome === 'done') failures = 0
+      connection.current(failures >= 2)
+      timer = window.setTimeout(loop, ROUND_EVERY_MS)
+    }
+
+    timer = window.setTimeout(loop, ROUND_EVERY_MS)
+    return () => {
+      stopped = true
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [firstRead, feed])
 
   function reload(nextFilter: Filter, nextChannel: number | null) {
     setShown({ kind: 'loading' })
@@ -142,22 +366,31 @@ export default function WorkbenchList({
 
   // The rows as they are when the answer comes, a row taken out meanwhile included.
   function showMore() {
-    if (shown.kind !== 'ready' || shown.next === null || shown.more === 'busy') return
+    if (shown.kind !== 'ready' || shown.next === null || shown.more === 'busy' || shown.whole) return
     const mine = asked.current
+    askedMore.current += 1
+    const wanted = askedMore.current
     const cursor = shown.next
     setShown({ ...shown, more: 'busy' })
     readConversations({ view: VIEWS[filter], channel, cursor }).then(
       (page) => {
-        if (mine !== asked.current) return
+        if (mine !== asked.current || wanted !== askedMore.current) return
         setChannels(page.channels)
         setShown((now) =>
           now.kind === 'ready'
-            ? { kind: 'ready', rows: unique([...now.rows, ...page.conversations]), next: page.next_page, more: 'idle' }
+            ? {
+                ...now,
+                rows: unique([...now.rows, ...page.conversations]),
+                next: page.next_page,
+                more: 'idle',
+                pages: now.pages + 1,
+                last: lastOf(page.conversations, now.last),
+              }
             : now,
         )
       },
       (failure: unknown) => {
-        if (mine !== asked.current || lost.current(failure)) return
+        if (mine !== asked.current || wanted !== askedMore.current || lost.current(failure)) return
         setShown((now) => (now.kind === 'ready' ? { ...now, more: 'failed' } : now))
       },
     )
@@ -236,7 +469,12 @@ export default function WorkbenchList({
           </ul>
           {shown.next !== null && (
             <div className="wb-more">
-              <button type="button" className="wb-secondary" disabled={shown.more === 'busy'} onClick={showMore}>
+              <button
+                type="button"
+                className="wb-secondary"
+                disabled={shown.more === 'busy' || shown.whole}
+                onClick={showMore}
+              >
                 {words.more}
               </button>
               {shown.more === 'failed' && <p>{words.bad_sub}</p>}

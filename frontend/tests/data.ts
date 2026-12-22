@@ -11,6 +11,7 @@ import type {
   Viewing,
 } from '../src/api'
 import type {
+  WorkbenchChanges,
   WorkbenchChannel,
   WorkbenchConversations,
   WorkbenchDetail,
@@ -274,6 +275,28 @@ export type WorkbenchDetailAnswer = WorkbenchDetail & {
   events: unknown[] | null
   window_closes_at: string | null
   unsent: unknown[] | null
+}
+
+/** GET /changes as the backend answers it: the team, the notices and `gone` too, which the inbox does not show yet. */
+export type WorkbenchChangesAnswer = WorkbenchChanges & {
+  colleagues: { id: number; username: string; presence: string; in_hand: number }[]
+  unread_notices: number
+  marked_seen: boolean
+  gone: number[]
+}
+
+/** The changes read at 3 pm on the list's day: by default nothing changed, and one colleague online. */
+export function workbenchChanges(fields: Partial<WorkbenchChangesAnswer> = {}): WorkbenchChangesAnswer {
+  return {
+    read_at: workbenchMoment('15:00'),
+    conversations: [],
+    too_many: false,
+    colleagues: [{ id: 7, username: WORKBENCH_SESSION.username, presence: 'online', in_hand: 1 }],
+    unread_notices: 0,
+    marked_seen: true,
+    gone: [],
+    ...fields,
+  }
 }
 
 /** A first page of a conversation; `older` for one further back, which has none of the first page's extras. */

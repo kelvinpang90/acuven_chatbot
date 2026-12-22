@@ -6,7 +6,9 @@ import type { WorkbenchLang } from './i18n/workbench'
 // are backend/app/routers/workbench.py's. Since CHAT-TASK-106 also the list of
 // conversations, and since CHAT-TASK-107 one conversation, whose are
 // backend/app/routers/workbench_desk.py's; with them, how the inbox writes the
-// numbers and moments they carry, which the list and the chat share.
+// numbers and moments they carry, which the list and the chat share. Since
+// CHAT-TASK-108 the changes too, and the reads the page makes by itself, which
+// wait 15 seconds for an answer and no longer.
 //
 // The session is a cookie the page cannot read, so nothing here holds it. No
 // console token either: the workbench signs people in itself, and the director's
@@ -18,6 +20,7 @@ import type { WorkbenchLang } from './i18n/workbench'
 const SESSION_PATH = '/api/workbench/session'
 const PASSWORD_PATH = '/api/workbench/password'
 const CONVERSATIONS_PATH = '/api/workbench/conversations'
+const CHANGES_PATH = '/api/workbench/changes'
 const CSRF_HEADER = 'X-CSRF-Token'
 
 export type WorkbenchRole = 'agent' | 'supervisor'
@@ -307,21 +310,51 @@ function listed(body: unknown): WorkbenchConversations | null {
   }
 }
 
+/** How long a read the page makes by itself waits for an answer (CHAT-TASK-108). */
+export const ANSWER_WAIT_MS = 15_000
+
+/**
+ * For a read the page makes by itself: dropped when `signal` aborts, the page
+ * having gone, and given up on after `wait` milliseconds without an answer.
+ * Either is a failure with status 0, as no network is.
+ */
+export interface Waiting {
+  signal?: AbortSignal
+  wait?: number
+}
+
 // A read of the workbench: the answer's body, or an ApiError as the session's,
-// the status and the `detail` code, status 0 when the network failed.
-async function readBody(path: string): Promise<{ status: number; body: unknown }> {
-  let response: Response
+// the status and the `detail` code, status 0 when the network failed. The wait
+// is a timer and not AbortSignal.timeout, which the page tests' clock cannot move.
+async function readBody(path: string, { signal, wait }: Waiting = {}): Promise<{ status: number; body: unknown }> {
+  const controller = new AbortController()
+  const abort = () => controller.abort()
+  signal?.addEventListener('abort', abort)
+  if (signal?.aborted) abort()
+  const timer = wait === undefined ? undefined : window.setTimeout(abort, wait)
   try {
-    response = await fetch(path, { method: 'GET', credentials: 'same-origin', cache: 'no-store' })
-  } catch {
-    throw new ApiError(NO_ANSWER, 'network_error')
+    let response: Response
+    try {
+      response = await fetch(path, {
+        method: 'GET',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        signal: controller.signal,
+      })
+    } catch {
+      throw new ApiError(NO_ANSWER, 'network_error')
+    }
+    const body: unknown = await response.json().catch(() => undefined)
+    if (controller.signal.aborted) throw new ApiError(NO_ANSWER, 'network_error')
+    if (!response.ok) {
+      const detail = (body as { detail?: unknown } | undefined)?.detail
+      throw new ApiError(response.status, typeof detail === 'string' ? detail : '')
+    }
+    return { status: response.status, body }
+  } finally {
+    window.clearTimeout(timer)
+    signal?.removeEventListener('abort', abort)
   }
-  const body: unknown = await response.json().catch(() => undefined)
-  if (!response.ok) {
-    const detail = (body as { detail?: unknown } | undefined)?.detail
-    throw new ApiError(response.status, typeof detail === 'string' ? detail : '')
-  }
-  return { status: response.status, body }
 }
 
 /**
@@ -329,11 +362,14 @@ async function readBody(path: string): Promise<{ status: number; body: unknown }
  * and the `detail` code, status 0 when the network failed, and UNREADABLE for
  * a 2xx that was not JSON or not a page of the list.
  */
-export async function readConversations(query: ConversationsQuery): Promise<WorkbenchConversations> {
+export async function readConversations(
+  query: ConversationsQuery,
+  waiting: Waiting = {},
+): Promise<WorkbenchConversations> {
   const params = new URLSearchParams({ view: query.view })
   if (query.channel !== null) params.set('channel', String(query.channel))
   if (query.cursor !== null) params.set('cursor', query.cursor)
-  const { status, body } = await readBody(`${CONVERSATIONS_PATH}?${params}`)
+  const { status, body } = await readBody(`${CONVERSATIONS_PATH}?${params}`, waiting)
   const page = listed(body)
   if (page === null) throw new ApiError(status, UNREADABLE)
   return page
@@ -394,17 +430,112 @@ function detailed(body: unknown): WorkbenchDetail | null {
 }
 
 /**
- * One conversation, read because the person opened it or paged back: never
- * with `background`, so the backend counts it as something they did (D-32).
+ * One conversation. Read because the person opened it or paged back, it goes
+ * without `background`, so the backend counts it as something they did; read
+ * again by the page itself, following a change, with `background` (D-32).
  * `before`, a message's id, reads the page before it. A failure is as the
  * list's: 404 not_found for one not there or no longer seen.
  */
-export async function readConversation(id: number, before: number | null): Promise<WorkbenchDetail> {
-  const params = before === null ? '' : `?${new URLSearchParams({ before: String(before) })}`
-  const { status, body } = await readBody(`${CONVERSATIONS_PATH}/${id}${params}`)
+export async function readConversation(
+  id: number,
+  before: number | null,
+  { background = false, ...waiting }: Waiting & { background?: boolean } = {},
+): Promise<WorkbenchDetail> {
+  const params = new URLSearchParams()
+  if (before !== null) params.set('before', String(before))
+  if (background) params.set('background', '1')
+  const query = params.toString()
+  const { status, body } = await readBody(`${CONVERSATIONS_PATH}/${id}${query === '' ? '' : `?${query}`}`, waiting)
   const detail = detailed(body)
   if (detail === null) throw new ApiError(status, UNREADABLE)
   return detail
+}
+
+// -- the changes (CHAT-TASK-108) -------------------------------------------------
+
+/**
+ * What changed since the moment given back: GET /changes, without `held`
+ * (that is L-T7's). Of the answer the page keeps what it follows now; the
+ * team and the notices are W-19's, though an answer without them is not read.
+ */
+export interface WorkbenchChanges {
+  // To give back as `since` next time, as it is.
+  read_at: string
+  // Empty when `too_many`.
+  conversations: WorkbenchSummary[]
+  too_many: boolean
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+function isColleague(value: unknown): value is Fields {
+  return (
+    isObject(value) &&
+    isId(value.id) &&
+    isString(value.username) &&
+    isString(value.presence) &&
+    isCount(value.in_hand)
+  )
+}
+
+function changed(body: unknown): WorkbenchChanges | null {
+  if (!isObject(body)) return null
+  const { read_at, conversations, too_many, colleagues, unread_notices, marked_seen, gone } = body
+  if (
+    !isMoment(read_at) ||
+    !isListOf(conversations, isSummary) ||
+    typeof too_many !== 'boolean' ||
+    !isListOf(colleagues, isColleague) ||
+    !isCount(unread_notices) ||
+    typeof marked_seen !== 'boolean' ||
+    !isListOf(gone, isId)
+  ) {
+    return null
+  }
+  return { read_at, conversations: conversations.map(summaryOf), too_many }
+}
+
+/** The changes since `since`, a `read_at` given before, sent encoded, its `+` included. A failure is as the list's. */
+export async function readChanges(since: string, waiting: Waiting = {}): Promise<WorkbenchChanges> {
+  const { status, body } = await readBody(`${CHANGES_PATH}?${new URLSearchParams({ since })}`, waiting)
+  const changes = changed(body)
+  if (changes === null) throw new ApiError(status, UNREADABLE)
+  return changes
+}
+
+/** What one answer told: the summaries it gave, and whether there were too many to give. */
+export interface Heard {
+  summaries: WorkbenchSummary[]
+  tooMany: boolean
+}
+
+/**
+ * The list asks for the changes and the chat open follows them: one round, one
+ * answer, told to each part of the page that listens, as it comes.
+ */
+export interface ChangesFeed {
+  listen: (hear: (heard: Heard) => void) => () => void
+  tell: (heard: Heard) => void
+  /** The server's `read_at` last given, by its clock and not this machine's; null before the list is read. */
+  readAt: string | null
+}
+
+export function changesFeed(): ChangesFeed {
+  const listeners = new Set<(heard: Heard) => void>()
+  return {
+    listen(hear) {
+      listeners.add(hear)
+      return () => {
+        listeners.delete(hear)
+      }
+    },
+    tell(heard) {
+      for (const hear of [...listeners]) hear(heard)
+    },
+    readAt: null,
+  }
 }
 
 // -- what the inbox writes as the README says ------------------------------------

@@ -129,6 +129,13 @@ export class Page {
     return [...this.#requests.values()].find((made) => made.method === method && made.path === path && made.status !== null)?.status
   }
 
+  /** How many requests of this kind have been answered with a 2xx so far: the statuses only, never a body. */
+  succeeded(method, path) {
+    return [...this.#requests.values()].filter(
+      (made) => made.method === method && made.path === path && made.status >= 200 && made.status < 300,
+    ).length
+  }
+
   /** Fail if any script on the page has thrown. */
   checkNothingThrew() {
     if (this.#threw) throw fail('page_error')

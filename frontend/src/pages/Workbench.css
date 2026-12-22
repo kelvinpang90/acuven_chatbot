@@ -756,8 +756,25 @@
   white-space: nowrap;
 }
 
+/* What a screen reader says of the messages that come (CHAT-TASK-108): on the
+ * page for it, out of sight. */
+.wb-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.wb-live p {
+  margin: 0;
+}
+
 /* Under the header, across the page: a password changed, a sign-out not
- * confirmed, a session changed in another tab (inbox-lost). */
+ * confirmed, a session changed in another tab, the connection lost (inbox-lost). */
 .wb-notice-strip {
   position: relative;
   flex: none;

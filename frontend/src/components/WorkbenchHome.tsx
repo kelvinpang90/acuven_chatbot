@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react'
 import { accountName, WORKBENCH_INBOX_TEXT } from '../i18n/workbenchInbox'
-import type { WorkbenchSession } from '../workbenchApi'
+import { changesFeed, type WorkbenchSession } from '../workbenchApi'
 import WorkbenchChat from './WorkbenchChat'
 import { Brand, Company, Controls, NoticeBox, type Look, type Notice } from './WorkbenchFrame'
 import WorkbenchList, { Chevron } from './WorkbenchList'
@@ -30,6 +30,11 @@ import WorkbenchList, { Chevron } from './WorkbenchList'
 // A username too long for its place is cut with an ellipsis and kept whole in
 // the title; the role beside it is never cut. On the wide header, when the
 // buttons do not fit on the line, they go to the next one; their words never wrap.
+//
+// Since CHAT-TASK-108 the list asks for the changes and tells each answer to
+// the chat open, through one feed for the page's life; while its rounds keep
+// failing, "connection lost" is a yellow band under the header (inbox-lost),
+// said politely, gone once a round works again.
 
 const WIDE = '(min-width: 1000px)'
 
@@ -71,6 +76,8 @@ export default function WorkbenchHome({
   const refocus = useRef(false)
   const [opened, setOpened] = useState<number | null>(null)
   const [gone, setGone] = useState<{ id: number } | null>(null)
+  const [feed] = useState(changesFeed)
+  const [disconnected, setDisconnected] = useState(false)
   const desk = useRef<HTMLDivElement>(null)
   // The conversation just closed with the back button, whose row gets the focus.
   const closed = useRef<number | null>(null)
@@ -172,6 +179,11 @@ export default function WorkbenchHome({
         </header>
       )}
       {notice && <NoticeBox t={t} notice={notice} strip />}
+      {disconnected && (
+        <div className="wb-notice wb-notice-warn wb-notice-strip" role="status">
+          {words.lost}
+        </div>
+      )}
       {menu && !wide && (
         <AccountMenu
           look={look}
@@ -190,7 +202,9 @@ export default function WorkbenchHome({
           username={session.username}
           selected={opened}
           gone={gone}
+          feed={feed}
           onOpen={openChat}
+          onConnection={setDisconnected}
           onLost={onLost}
         />
         {opened !== null ? (
@@ -200,6 +214,7 @@ export default function WorkbenchHome({
             lang={look.lang}
             t={t}
             username={session.username}
+            feed={feed}
             onBack={wide ? undefined : backToList}
             onGone={(id) => setGone({ id })}
             onLost={onLost}

@@ -2,9 +2,9 @@
 //
 //   node --test scripts/acceptance/workbench.test.mjs
 //
-// Needs Chrome and openssl. The made-up page follows what CHAT-TASK-092, 104, 106 and
-// 107 fix about the real one; that the real one is like that is only known from a run
-// against the Demo (local.mjs).
+// Needs Chrome and openssl. The made-up page follows what CHAT-TASK-092, 104, 106, 107
+// and 108 fix about the real one; that the real one is like that is only known from a
+// run against the Demo (local.mjs).
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
@@ -69,19 +69,30 @@ const said = (texts) =>
     .map((text) => `<p>${text}</p>`)
     .join('')}</div></section>`
 
+const LOST = 'Connection lost. New messages may be missing while we reconnect.'
+
 /**
  * The page signed in, with the list under the filters All and Mine: `all` and `mine` are what each shows, after a
  * moment of reading, and `chat` what a row opens, the list taken off the page as a narrow window covers it. The
- * shell reads them from the page, as it runs there.
+ * shell reads them from the page, as it runs there. As CHAT-TASK-108 fixes it, the shell asks for the changes 3
+ * seconds after each answer, and shows `LOST` under the header after two failures in a row until one works;
+ * `lost` shows it all along, and `forget` takes the chat's last message away with each answer that works once
+ * the chat has been open a second.
  */
-function inbox({ all = CHATS, mine = NOTHING, chat = said(MESSAGES) } = {}) {
-  const shell = (username) =>
-    `<header><span>${username}</span></header>` +
-    `<button type="button" onclick="pick('All')">All</button><button type="button" onclick="pick('Mine')">Mine</button>` +
-    `<main>${window.views.All}</main>`
+function inbox({ all = CHATS, mine = NOTHING, chat = said(MESSAGES), lost = false, forget = false } = {}) {
+  const shell = (username) => {
+    setTimeout(() => window.follow(), 3000)
+    return (
+      `<header><span>${username}</span></header>${window.band ? `<div role="status">${window.lostWords}</div>` : ''}` +
+      `<button type="button" onclick="pick('All')">All</button><button type="button" onclick="pick('Mine')">Mine</button>` +
+      `<main>${window.views.All}</main>`
+    )
+  }
   return `${workbench(shell)}<script>
   window.views = ${JSON.stringify({ All: all, Mine: mine })}
   window.chat = ${JSON.stringify(chat)}
+  window.band = ${JSON.stringify(lost)}
+  window.lostWords = ${JSON.stringify(LOST)}
   window.pick = (name) => {
     const main = document.querySelector('main')
     main.innerHTML = '<ul aria-busy="true"><li></li></ul>'
@@ -89,7 +100,24 @@ function inbox({ all = CHATS, mine = NOTHING, chat = said(MESSAGES) } = {}) {
   }
   window.openChat = () => {
     document.querySelector('main').style.display = 'none'
-    setTimeout(() => document.querySelector('#root').insertAdjacentHTML('beforeend', window.chat), 300)
+    setTimeout(() => {
+      document.querySelector('#root').insertAdjacentHTML('beforeend', window.chat)
+      window.chatAt = Date.now()
+    }, 300)
+  }
+  let failures = 0
+  window.follow = async () => {
+    const answer = await fetch('/api/workbench/changes?since=2026-12-20T15%3A00%3A00.000%2B08%3A00').catch(() => null)
+    failures = answer && answer.ok ? 0 : failures + 1
+    const header = document.querySelector('header')
+    const band = document.querySelector('#lost')
+    if (failures >= 2 && !band) header.insertAdjacentHTML('afterend', '<div id="lost" role="status">' + window.lostWords + '</div>')
+    if (failures === 0) band?.remove()
+    // Not in the moment open_conversation looks at the chat, which a second is more than enough for.
+    if (failures === 0 && ${JSON.stringify(forget)} && Date.now() - window.chatAt > 1000) {
+      document.querySelector('section div p:last-child')?.remove()
+    }
+    setTimeout(window.follow, 3000)
   }
 </script>`
 }
@@ -122,7 +150,8 @@ after(() => files && rmSync(files, { recursive: true, force: true }))
  * One run against a made-up workbench: what the script printed, the logins the page sent, and how many times
  * the page was opened. `page` may be a function: what to serve the nth time.
  * `lost`: how many times the page's first question goes unanswered, and `lostAfter`, how many times once
- * signed in; `cookie`: whether a login gives one; `elsewhere`: the page sends the browser on to another host.
+ * signed in; `cookie`: whether a login gives one; `elsewhere`: the page sends the browser on to another host;
+ * `changesStatus`: what the changes are answered with, and `changes`, how many times they were asked.
  */
 async function run({
   page = HOME,
@@ -134,10 +163,12 @@ async function run({
   lostAfter = 0,
   elsewhere = false,
   cookie = true,
+  changesStatus = 200,
   line,
 } = {}) {
   const logins = []
   let opened = 0
+  let changes = 0
   const answer = (response, status, headers) =>
     response
       .writeHead(status, { 'Content-Type': 'application/json', ...headers })
@@ -152,6 +183,9 @@ async function run({
       const signedIn = request.headers.cookie === '__Host-made-up=1'
       if (signedIn ? lostAfter-- > 0 : lost-- > 0) answer(response, 502)
       else answer(response, signedIn ? 200 : 401)
+    } else if (request.url.startsWith('/api/workbench/changes?')) {
+      changes += 1
+      response.writeHead(changesStatus, { 'Content-Type': 'application/json' }).end('{}')
     } else if (elsewhere && request.headers.host === HOST) {
       response.writeHead(302, { Location: `https://${OTHER_HOST}/workbench` }).end()
     } else if (request.url === '/workbench') {
@@ -186,7 +220,7 @@ async function run({
     assert.equal(errors, '')
     const left = existsSync(profile) ? readdirSync(profile, { recursive: true }) : []
     assert.deepEqual(left.filter((name) => name.includes('Cookies')), [])
-    return { code, lines: output.trimEnd().split('\n'), logins, opened }
+    return { code, lines: output.trimEnd().split('\n'), logins, opened, changes }
   } finally {
     if (!away) await stop()
   }
@@ -364,6 +398,52 @@ describe('the acceptance script', { concurrency: 4 }, () => {
   it('open_conversation looks for the seed’s second conversation, letter for letter', () => {
     assert.equal(MESSAGES.length, 6)
     assert.deepEqual(seeded(), MESSAGES)
+  })
+
+  it('check_follows passes once the chat opened has had two answers to the changes, its six messages there', async () => {
+    const steps = [...LIST_STEPS, 'open_conversation', 'check_follows']
+    const { code, lines, logins, opened, changes } = await run({ page: inbox(), steps })
+    assert.deepEqual(lines, [
+      'ACCEPTANCE_STEP: login ok',
+      'ACCEPTANCE_STEP: open_conversations ok',
+      'ACCEPTANCE_STEP: check_filters ok',
+      'ACCEPTANCE_STEP: open_conversation ok',
+      'ACCEPTANCE_STEP: check_follows ok',
+      'ACCEPTANCE_VERDICT: PASS',
+    ])
+    assert.equal(code, 0)
+    assert.equal(logins.length, 1)
+    assert.equal(opened, 2)
+    assert.ok(changes >= 2)
+  })
+
+  it('check_follows fails when the changes are answered 503', async () => {
+    const steps = ['login', 'open_conversation', 'check_follows']
+    const { lines, changes } = await run({ page: inbox(), steps, changesStatus: 503 })
+    assert.deepEqual(lines, [
+      'ACCEPTANCE_STEP: login ok',
+      'ACCEPTANCE_STEP: open_conversation ok',
+      ...failed('check_follows', 'assertion_failed'),
+    ])
+    assert.ok(changes >= 2)
+  })
+
+  it('check_follows fails when the page says the connection is lost', async () => {
+    const { lines } = await run({ page: inbox({ lost: true }), steps: ['login', 'open_conversation', 'check_follows'] })
+    assert.deepEqual(lines, [
+      'ACCEPTANCE_STEP: login ok',
+      'ACCEPTANCE_STEP: open_conversation ok',
+      ...failed('check_follows', 'assertion_failed'),
+    ])
+  })
+
+  it('check_follows fails when a message is gone once the changes are answered', async () => {
+    const { lines } = await run({ page: inbox({ forget: true }), steps: ['login', 'open_conversation', 'check_follows'] })
+    assert.deepEqual(lines, [
+      'ACCEPTANCE_STEP: login ok',
+      'ACCEPTANCE_STEP: open_conversation ok',
+      ...failed('check_follows', 'assertion_failed'),
+    ])
   })
 
   it('check_filters fails when Mine still shows the two chats', async () => {

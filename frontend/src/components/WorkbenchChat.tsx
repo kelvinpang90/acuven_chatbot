@@ -3,12 +3,15 @@ import { ApiError } from '../api'
 import type { WorkbenchLang, WorkbenchText } from '../i18n/workbench'
 import { WORKBENCH_INBOX_TEXT, type WorkbenchInboxText } from '../i18n/workbenchInbox'
 import {
+  ANSWER_WAIT_MS,
   clockTime,
   dayOf,
   isToday,
   phoneNumber,
   readConversation,
   sameDay,
+  type ChangesFeed,
+  type WorkbenchDetail,
   type WorkbenchMessage,
   type WorkbenchSummary,
 } from '../workbenchApi'
@@ -17,13 +20,13 @@ import {
 // inbox-desktop, inbox-loading, chat-phone, chat-ai, chat-waiting, chat-other,
 // chat-phone-app, chat-failed and chat-gone, and the rules in
 // docs/design/workbench/README.md: the header says whose number and who has it
-// now, and the messages follow, oldest first. Replying, handing back, the
-// assignment records and following changes are later tasks'.
+// now, and the messages follow, oldest first. Replying, handing back and the
+// assignment records are later tasks'.
 //
 // The page mounts one of these for each conversation opened, so an answer for
 // the one before never lands here; nor does one that comes once this has gone.
-// Every read is the person's own -- opening, trying again, paging back -- so
-// none carries `background` (D-32).
+// The person's own reads -- opening, trying again, paging back -- carry no
+// `background` (D-32).
 //
 // It opens scrolled to the bottom. Earlier messages are read on asking, put
 // before the ones shown, and the place being read stays where it is on the
@@ -31,6 +34,26 @@ import {
 // the page takes the row out of the list. A refusal because the session ended
 // or wants a new password is the page's (`onLost`); anything else on opening is
 // "couldn't open", with a retry, and on paging back leaves the button to try again.
+//
+// Since CHAT-TASK-108 it follows the changes the list hears (`feed`). Its
+// summary is kept apart, and one given that changed no earlier replaces it,
+// the header with it, whatever the list's filter. A change to it -- any field,
+// one changed earlier not counted -- or an answer with `too_many`, which may
+// hide one, reads the latest page again with `background` at once, and once
+// more 10 seconds after the last of them, as a customer's message is written
+// after the conversation's row. So a read that itself brings a change starts
+// those 10 seconds anew, and a chat opened just after it changed, by the
+// server's clock, is read once more 10 seconds later: the answers that follow
+// give it as it is already kept. One read at a time, and one more after it when
+// something changed meanwhile; one that fails leaves the chat as it is until
+// the next answer, and a 404 is "no longer yours to see". The latest page is
+// merged by id into the messages shown, earlier pages kept; when it has older
+// ones and none of its messages is shown, it does not join on, and is shown
+// alone, an earlier page on its way dropped. Messages that come follow to the
+// bottom one who was there, within 80 pixels, and leave one reading further up
+// where they were; the latest page shown alone is always at the bottom. Each
+// new one is said politely to a screen reader, as it shows, but not a latest
+// page shown alone, nor an earlier one.
 
 type Shown =
   | { kind: 'loading' }
@@ -53,6 +76,10 @@ const WEEKDAYS: Record<WorkbenchLang, string[]> = {
 
 // A colleague's from the workbench, the director's or a phone's, and the CRM's.
 const BY_PEOPLE = ['workbench', 'human', 'crm_agent']
+
+// The latest page read once more after the last change heard, and how near the bottom counts as there.
+const AGAIN_AFTER_MS = 10_000
+const NEAR_BOTTOM_PX = 80
 
 /** A moment put in a sentence: the time today, else the day before it. */
 function momentIn(moment: Date, lang: WorkbenchLang): string {
@@ -96,7 +123,7 @@ function authorOf(message: WorkbenchMessage, username: string, words: WorkbenchI
   return { side: 'ai', who: words.by_ai }
 }
 
-/** Each message once, smallest id first. */
+/** Each message once, smallest id first; of one given twice, the later. */
 function inOrder(messages: WorkbenchMessage[]): WorkbenchMessage[] {
   return [...new Map(messages.map((message) => [message.id, message])).values()].sort((one, other) => one.id - other.id)
 }
@@ -105,11 +132,32 @@ function isGone(failure: unknown): boolean {
   return failure instanceof ApiError && failure.status === 404
 }
 
+function isEarlier(one: WorkbenchSummary, other: WorkbenchSummary): boolean {
+  return Date.parse(one.updated_at) < Date.parse(other.updated_at)
+}
+
+function sameSummary(one: WorkbenchSummary, other: WorkbenchSummary): boolean {
+  return JSON.stringify(one) === JSON.stringify(other)
+}
+
+/** Whether it changed so shortly before the last answer, or after it, that what it changed for may not be written yet. */
+function justChanged(summary: WorkbenchSummary, readAt: string | null): boolean {
+  return readAt !== null && Date.parse(readAt) - Date.parse(summary.updated_at) < AGAIN_AFTER_MS
+}
+
+/** Under a message: who sent it, if anyone is named, and when. */
+function byLine(message: WorkbenchMessage, lang: WorkbenchLang, username: string, words: WorkbenchInboxText): string {
+  const { who } = authorOf(message, username, words)
+  const time = clockTime(new Date(message.created_at), lang)
+  return who ? `${who} · ${time}` : time
+}
+
 export default function WorkbenchChat({
   id,
   lang,
   t,
   username,
+  feed,
   onBack,
   onGone,
   onLost,
@@ -118,6 +166,8 @@ export default function WorkbenchChat({
   lang: WorkbenchLang
   t: WorkbenchText
   username: string
+  /** The changes the list hears, and the list read whole again. */
+  feed: ChangesFeed
   /** Below 1000 pixels, where the chat covers the list: back to it. */
   onBack?: () => void
   /** The conversation answered 404: no longer the viewer's to see. */
@@ -129,12 +179,25 @@ export default function WorkbenchChat({
   // One more for every retry, each read once.
   const [attempt, setAttempt] = useState(0)
   const [shown, setShown] = useState<Shown>({ kind: 'loading' })
+  // The messages last come, for a screen reader to say.
+  const [news, setNews] = useState<WorkbenchMessage[]>([])
   // Which read the chat is on: an answer to another one, or one that comes
   // after the chat has gone, is dropped.
   const asked = useRef(0)
-  // Read through refs, so that a new callback is not a new request.
+  // Which earlier page is wanted: one on its way when the latest is shown alone is dropped.
+  const askedOlder = useRef(0)
+  // Read through refs, so that a new callback is not a new request, and what
+  // follows the changes sees the chat as it is now.
   const lost = useRef(onLost)
   const gone = useRef(onGone)
+  const present = useRef(shown)
+  // The summary kept apart, while the chat is shown; null before and after.
+  const kept = useRef<WorkbenchSummary | null>(null)
+  // A change heard while the chat was opening, and what to do about it once open.
+  const heard = useRef(false)
+  const follow = useRef<() => void>(() => {})
+  // The latest page to be read once more, 10 seconds from now.
+  const later = useRef<() => void>(() => {})
   const thread = useRef<HTMLDivElement>(null)
   const back = useRef<HTMLButtonElement>(null)
   // How far from the bottom to scroll the messages once drawn: none on
@@ -145,6 +208,7 @@ export default function WorkbenchChat({
   useEffect(() => {
     lost.current = onLost
     gone.current = onGone
+    present.current = shown
   })
 
   // Covering the list, the chat takes the focus from the row that opened it.
@@ -159,6 +223,7 @@ export default function WorkbenchChat({
       (detail) => {
         if (mine !== asked.current) return
         fromBottom.current = 0
+        kept.current = detail.summary
         setShown({
           kind: 'ready',
           summary: detail.summary,
@@ -166,6 +231,12 @@ export default function WorkbenchChat({
           hasOlder: detail.has_older,
           older: 'idle',
         })
+        if (heard.current) {
+          heard.current = false
+          follow.current()
+        } else if (justChanged(detail.summary, feed.readAt)) {
+          later.current()
+        }
       },
       (failure: unknown) => {
         if (mine !== asked.current) return
@@ -175,7 +246,83 @@ export default function WorkbenchChat({
     return () => {
       asked.current += 1
     }
-  }, [id, attempt])
+  }, [id, attempt, feed])
+
+  // Following the changes, while the chat is mounted: the timer cleared and
+  // the read on its way dropped when it goes.
+  useEffect(() => {
+    const controller = new AbortController()
+    let stopped = false
+    let busy = false
+    // Changed while a read was on its way; a read failed, to do again on the next answer.
+    let again = false
+    let failed = false
+    let timer = 0
+
+    function readAgain() {
+      if (stopped || kept.current === null) return
+      if (busy) {
+        again = true
+        return
+      }
+      busy = true
+      again = false
+      failed = false
+      readConversation(id, null, { background: true, signal: controller.signal, wait: ANSWER_WAIT_MS }).then(
+        (detail) => {
+          busy = false
+          if (stopped || kept.current === null) return
+          const before = kept.current
+          joinLatest(detail)
+          if (!sameSummary(kept.current, before)) readLater()
+          if (again) readAgain()
+        },
+        (failure: unknown) => {
+          busy = false
+          if (stopped || kept.current === null) return
+          again = false
+          refused(failure, () => {
+            failed = true
+          })
+        },
+      )
+    }
+
+    function readLater() {
+      window.clearTimeout(timer)
+      timer = window.setTimeout(readAgain, AGAIN_AFTER_MS)
+    }
+
+    function changed() {
+      readAgain()
+      readLater()
+    }
+
+    follow.current = changed
+    later.current = readLater
+    const unlisten = feed.listen(({ summaries, tooMany }) => {
+      const given = summaries.find((summary) => summary.id === id)
+      const held = kept.current
+      if (held === null) {
+        if (given !== undefined || tooMany) heard.current = true
+        return
+      }
+      let moved = tooMany
+      if (given !== undefined && !isEarlier(given, held) && !sameSummary(given, held)) {
+        moved = true
+        kept.current = given
+        setShown((now) => (now.kind === 'ready' ? { ...now, summary: given } : now))
+      }
+      if (moved) changed()
+      else if (failed) readAgain()
+    })
+    return () => {
+      stopped = true
+      unlisten()
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [id, feed])
 
   useLayoutEffect(() => {
     const area = thread.current
@@ -188,11 +335,45 @@ export default function WorkbenchChat({
   function refused(failure: unknown, otherwise: () => void) {
     if (lost.current(failure)) return
     if (isGone(failure)) {
+      kept.current = null
       setShown({ kind: 'gone' })
       gone.current(id)
       return
     }
     otherwise()
+  }
+
+  // The latest page read again, merged into what is shown, as the comment at the top says.
+  function joinLatest(detail: WorkbenchDetail) {
+    const showing = present.current
+    const held = kept.current
+    if (showing.kind !== 'ready' || held === null) return
+    const summary = isEarlier(detail.summary, held) ? held : detail.summary
+    kept.current = summary
+    const known = new Set(showing.messages.map((message) => message.id))
+    const fresh = detail.messages.filter((message) => !known.has(message.id))
+    const area = thread.current
+    const near = area === null || area.scrollHeight - area.clientHeight - area.scrollTop < NEAR_BOTTOM_PX
+    if (detail.has_older && !detail.messages.some((message) => known.has(message.id))) {
+      askedOlder.current += 1
+      fromBottom.current = 0
+      setShown((now) =>
+        now.kind === 'ready' ? { ...now, summary, messages: inOrder(detail.messages), hasOlder: true, older: 'idle' } : now,
+      )
+      return
+    }
+    if (fresh.length > 0 && near) fromBottom.current = 0
+    setShown((now) =>
+      now.kind === 'ready'
+        ? {
+            ...now,
+            summary,
+            messages: inOrder([...now.messages, ...detail.messages]),
+            hasOlder: detail.has_older && now.hasOlder,
+          }
+        : now,
+    )
+    if (fresh.length > 0) setNews(inOrder(fresh))
   }
 
   // What is being read stays where it is, whatever comes above it.
@@ -202,6 +383,7 @@ export default function WorkbenchChat({
   }
 
   function retry() {
+    kept.current = null
     setShown({ kind: 'loading' })
     setAttempt((count) => count + 1)
   }
@@ -211,11 +393,13 @@ export default function WorkbenchChat({
     const first = shown.messages[0]
     if (first === undefined) return
     const mine = asked.current
+    askedOlder.current += 1
+    const wanted = askedOlder.current
     setShown({ ...shown, older: 'busy' })
     // Only the messages and whether there are more: the rest of a page further back is not the conversation's now.
     readConversation(id, first.id).then(
       (page) => {
-        if (mine !== asked.current) return
+        if (mine !== asked.current || wanted !== askedOlder.current) return
         keepPlace()
         setShown((now) =>
           now.kind === 'ready'
@@ -224,7 +408,7 @@ export default function WorkbenchChat({
         )
       },
       (failure: unknown) => {
-        if (mine !== asked.current) return
+        if (mine !== asked.current || wanted !== askedOlder.current) return
         refused(failure, () => {
           keepPlace()
           setShown((now) => (now.kind === 'ready' ? { ...now, older: 'failed' } : now))
@@ -304,6 +488,11 @@ export default function WorkbenchChat({
           })}
         </div>
       )}
+      <div className="wb-live" aria-live="polite">
+        {news.map((message) => (
+          <p key={message.id}>{`${message.body} ${byLine(message, lang, username, words)}`}</p>
+        ))}
+      </div>
     </section>
   )
 }

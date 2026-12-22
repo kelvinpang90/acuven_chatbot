@@ -1,5 +1,6 @@
 // `open_conversations` and `check_filters`: the list of conversations (CHAT-TASK-106).
 // `open_conversation`: one of them opened (CHAT-TASK-107).
+// `check_follows`: the chat opened follows the changes (CHAT-TASK-108).
 //
 // The acceptance tenant has two made-up chats, ZZ.ACCEPT0001 and ZZ.ACCEPT0002,
 // left with AI (DESIGN_BROWSER_ACCEPTANCE.md, step 2). There may be more, so
@@ -8,7 +9,8 @@
 // The words are English, which the page shows the first time it is opened.
 // Clicking a filter only reads; nothing is opened, picked up or sent. Opening a
 // chat only reads it too: the backend counts it as something the account did,
-// and nothing else.
+// and nothing else. Following it only watches: the page asks for the changes
+// itself, and the step counts the answers that worked by their status alone.
 import { fail } from '../lib/protocol.mjs'
 
 const PAGE = '/workbench'
@@ -32,6 +34,12 @@ export const MESSAGES = [
 
 const LIST_WAIT_MS = 30_000
 const CHAT_WAIT_MS = 30_000
+
+// The page asks every 3 seconds; two answers that worked take some 6, the rest is for a slow link.
+const CHANGES = '/api/workbench/changes'
+const FOLLOW_WAIT_MS = 30_000
+// The band the page shows while it cannot follow, word for word (`lost` in COPY-INBOX.md).
+const LOST = 'Connection lost. New messages may be missing while we reconnect.'
 
 export async function openConversations(page) {
   // The sign-in leaves the page open, and the Worker takes its screenshot of that step now: opening the
@@ -78,6 +86,19 @@ export async function openConversation(page) {
   const read = await page.until(() => page.run(messagesShown, MESSAGES), CHAT_WAIT_MS)
   page.checkNothingThrew()
   if (read !== 'in_order') throw fail('assertion_failed')
+}
+
+// On the chat open_conversation left open: wait for the page to have asked for the changes twice more and been
+// answered with a 2xx, then the six messages must still be there, in their order, and no "connection lost" shown.
+export async function checkFollows(page) {
+  const before = page.succeeded('GET', CHANGES)
+  const asked = await page.until(() => page.succeeded('GET', CHANGES) >= before + 2, FOLLOW_WAIT_MS)
+  page.checkNothingThrew()
+  if (!asked) throw fail('assertion_failed')
+
+  if ((await page.run(messagesShown, MESSAGES)) !== 'in_order') throw fail('assertion_failed')
+  if ((await page.run(isShown, LOST)) !== false) throw fail('assertion_failed')
+  page.checkNothingThrew()
 }
 
 async function openList(page) {
@@ -145,6 +166,13 @@ function messagesShown(texts) {
       index === 0 || Boolean(found[index - 1].compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING),
   )
   return inOrder ? 'in_order' : 'out_of_order'
+}
+
+/** Runs in the page. Whether `words` are the whole of an element laid out in the page. */
+function isShown(words) {
+  return [...document.body.querySelectorAll('*')].some(
+    (element) => element.childElementCount === 0 && element.textContent.trim() === words && element.getClientRects().length > 0,
+  )
 }
 
 /** Runs in the page. True once no number shows and `words` do. */
