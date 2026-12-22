@@ -76,6 +76,8 @@ export default function WorkbenchHome({
   const refocus = useRef(false)
   const [opened, setOpened] = useState<number | null>(null)
   const [gone, setGone] = useState<{ id: number } | null>(null)
+  // One more each time a conversation found gone is opened again, its row being back.
+  const [visit, setVisit] = useState(0)
   const [feed] = useState(changesFeed)
   const [disconnected, setDisconnected] = useState(false)
   const desk = useRef<HTMLDivElement>(null)
@@ -117,6 +119,8 @@ export default function WorkbenchHome({
 
   function openChat(id: number) {
     if (id !== opened) setOpened(id)
+    else if (gone?.id === id) setVisit((count) => count + 1)
+    if (gone?.id === id) setGone(null)
   }
 
   function backToList() {
@@ -209,7 +213,7 @@ export default function WorkbenchHome({
         />
         {opened !== null ? (
           <WorkbenchChat
-            key={opened}
+            key={`${opened}-${visit}`}
             id={opened}
             lang={look.lang}
             t={t}

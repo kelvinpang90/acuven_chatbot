@@ -458,7 +458,8 @@
   color: var(--wb-text);
 }
 
-.wb-secondary:disabled {
+.wb-secondary:disabled,
+.wb-secondary[aria-disabled='true'] {
   color: var(--wb-dim);
   cursor: default;
 }
@@ -872,10 +873,13 @@
 /* -- the inbox (CHAT-TASK-106), after inbox.css ------------------------------ */
 
 /* The window's height: only the list and the messages scroll, inside. Not
-   .wb-page's flex: 1, whose basis would win over the height and let the page grow. */
+   .wb-page's flex: 1, whose basis would win over the height and let the page grow.
+   In a window too short for the header, a notice and the filters the page itself
+   scrolls, so that some of the list is always there. */
 .wb-home {
   flex: none;
   height: 100svh;
+  min-height: max(100svh, 360px);
   overflow: hidden;
 }
 

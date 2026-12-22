@@ -208,6 +208,14 @@ export default function WorkbenchList({
   const askedMore = useRef(0)
   // When the list was last read whole, a first page included, by performance.now().
   const wholeAt = useRef(0)
+  // The requests and the conversations found gone, numbered as they come: an
+  // answer asked for before a conversation was found gone may still give it.
+  const turn = useRef(0)
+  const goneAt = useRef(new Map<number, number>())
+  // Show more, and the row to have its focus when it goes with the last page.
+  const moreButton = useRef<HTMLButtonElement>(null)
+  const nextFocus = useRef<number | null>(null)
+  const list = useRef<HTMLElement>(null)
   // Read through refs, so that a new callback is not a new request, and the
   // rounds see the list as it is now.
   const lost = useRef(onLost)
@@ -220,9 +228,16 @@ export default function WorkbenchList({
     present.current = { shown, query, username }
   })
 
+  /** The rows of an answer asked for at `began`, less those found gone since. */
+  function stillThere(rows: WorkbenchSummary[], began: number): WorkbenchSummary[] {
+    return rows.filter((row) => (goneAt.current.get(row.id) ?? 0) < began)
+  }
+
   useEffect(() => {
     asked.current += 1
     const mine = asked.current
+    turn.current += 1
+    const began = turn.current
     readConversations({ view: VIEWS[query.filter], channel: query.channel, cursor: null }).then(
       (page) => {
         if (mine !== asked.current) return
@@ -231,7 +246,7 @@ export default function WorkbenchList({
         setChannels(page.channels)
         setShown({
           kind: 'ready',
-          rows: unique(page.conversations),
+          rows: unique(stillThere(page.conversations, began)),
           next: page.next_page,
           more: 'idle',
           pages: 1,
@@ -252,6 +267,8 @@ export default function WorkbenchList({
 
   useEffect(() => {
     if (gone === null) return
+    turn.current += 1
+    goneAt.current.set(gone.id, turn.current)
     setShown((now) => (now.kind === 'ready' ? { ...now, rows: now.rows.filter((row) => row.id !== gone.id) } : now))
   }, [gone])
 
@@ -278,6 +295,8 @@ export default function WorkbenchList({
       const { shown: before, query: wanted } = present.current
       if (before.kind !== 'ready') return null
       const mine = asked.current
+      turn.current += 1
+      const began = turn.current
       askedMore.current += 1
       setShown((shown) =>
         shown.kind === 'ready' ? { ...shown, whole: true, more: shown.more === 'busy' ? 'idle' : shown.more } : shown,
@@ -300,7 +319,7 @@ export default function WorkbenchList({
         return refused(failure)
       }
       const last = pages[pages.length - 1]
-      const rows = unique(pages.flatMap((page) => page.conversations))
+      const rows = unique(stillThere(pages.flatMap((page) => page.conversations), began))
       wholeAt.current = performance.now()
       setChannels(last.channels)
       setShown({
@@ -318,6 +337,8 @@ export default function WorkbenchList({
 
     async function round(): Promise<Outcome> {
       let changes: WorkbenchChanges
+      turn.current += 1
+      const began = turn.current
       try {
         changes = await readChanges(since, waiting)
       } catch (failure) {
@@ -328,7 +349,8 @@ export default function WorkbenchList({
       feed.readAt = readAt
       feed.tell({ summaries: conversations, tooMany })
       const { query: wanted, username: me } = present.current
-      setShown((shown) => merged(shown, conversations, wanted, me))
+      const given = stillThere(conversations, began)
+      setShown((shown) => merged(shown, given, wanted, me))
       if (!tooMany) since = readAt
       if (!tooMany && !owed && performance.now() - wholeAt.current < WHOLE_EVERY_MS) return 'done'
       const outcome = await readWhole()
@@ -359,6 +381,13 @@ export default function WorkbenchList({
     }
   }, [firstRead, feed])
 
+  useEffect(() => {
+    const id = nextFocus.current
+    if (id === null) return
+    nextFocus.current = null
+    list.current?.querySelector<HTMLElement>(`[data-conversation="${id}"]`)?.focus({ preventScroll: true })
+  }, [shown])
+
   function reload(nextFilter: Filter, nextChannel: number | null) {
     setShown({ kind: 'loading' })
     setQuery({ filter: nextFilter, channel: nextChannel })
@@ -371,16 +400,25 @@ export default function WorkbenchList({
     askedMore.current += 1
     const wanted = askedMore.current
     const cursor = shown.next
+    turn.current += 1
+    const began = turn.current
     setShown({ ...shown, more: 'busy' })
     readConversations({ view: VIEWS[filter], channel, cursor }).then(
       (page) => {
         if (mine !== asked.current || wanted !== askedMore.current) return
+        const come = stillThere(page.conversations, began)
+        if (page.next_page === null && document.activeElement === moreButton.current) {
+          const { shown: before } = present.current
+          const held = before.kind === 'ready' ? before.rows : []
+          const first = come.find((row) => !held.some((each) => each.id === row.id)) ?? held[held.length - 1]
+          nextFocus.current = first?.id ?? null
+        }
         setChannels(page.channels)
         setShown((now) =>
           now.kind === 'ready'
             ? {
                 ...now,
-                rows: unique([...now.rows, ...page.conversations]),
+                rows: unique([...now.rows, ...come]),
                 next: page.next_page,
                 more: 'idle',
                 pages: now.pages + 1,
@@ -397,7 +435,7 @@ export default function WorkbenchList({
   }
 
   return (
-    <main className="wb-list">
+    <main ref={list} className="wb-list">
       <div className="wb-filters">
         <div className="wb-tabs" role="group" aria-label={t.inbox}>
           {FILTERS.map((each) => (
@@ -469,10 +507,12 @@ export default function WorkbenchList({
           </ul>
           {shown.next !== null && (
             <div className="wb-more">
+              {/* Not `disabled`, which would take the focus from whoever pressed it. */}
               <button
+                ref={moreButton}
                 type="button"
                 className="wb-secondary"
-                disabled={shown.more === 'busy' || shown.whole}
+                aria-disabled={shown.more === 'busy' || shown.whole}
                 onClick={showMore}
               >
                 {words.more}
