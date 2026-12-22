@@ -3558,7 +3558,7 @@ tasks:
       带浏览器验收，步骤加在 scripts/acceptance/steps/conversations.mjs：check_reply_closed，在 open_conversation 打开的那一段上，回复框看得见而且是禁用的，页面上没有能按的 Send；验收租户的顾客最后来信固定在几天前，窗口总是关着。只看，不往框里写字。沿用验收脚本已有的约束。
       页面测试加在 frontend/tests/workbenchInbox.spec.ts，时间用 page.clock 推进；fixtures.ts 的假后端加上：回复的 Content-Type 不是 application/json 就回 415。现有各测试的行为与严格程度不变。
       明确不碰：后端、nginx、依赖与锁文件、登录页与改密码页、文案、docs/、.platform/；不做认领、转、指定、交还、发模板。预计约 1000 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-108
       - CHAT-TASK-083
