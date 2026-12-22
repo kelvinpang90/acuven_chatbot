@@ -1551,6 +1551,28 @@ test.describe('a conversation', () => {
     })
   })
 
+  for (const size of [
+    { width: 667, height: 320 },
+    { width: 320, height: 256 },
+    { width: 1280, height: 300 },
+  ]) {
+    test.describe(`in a window of ${size.width} by ${size.height}`, () => {
+      test.use({ viewport: size })
+
+      test('a chat opened shows its header and its latest message whole', async ({ page, backend }) => {
+        const many = Array.from({ length: 30 }, (_, index) => workbenchMessage(index + 1))
+        backend.on('GET', chatPath(101), () => opened(WORKBENCH_ROWS[0], many))
+        await page.goto('/workbench')
+        await listed(page)
+        await rowOf(page, '+60100000101').click()
+        await expect(chat(page).locator('.wb-msg')).toHaveCount(30)
+        await expect(chat(page).locator('.wb-msg').last()).toBeInViewport({ ratio: 1 })
+        await expect(heading(page)).toBeInViewport({ ratio: 1 })
+        expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBe(size.height)
+      })
+    })
+  }
+
   const UNOPENED: { name: string; reply: Reply }[] = [
     { name: 'a 503', reply: UNREACHABLE },
     { name: 'no network', reply: { offline: true } },
@@ -2208,6 +2230,66 @@ test.describe('following the changes', () => {
     await settle()
     expect(reads(backend)).toHaveLength(4)
     for (const query of reads(backend)) expect(query).toEqual({ view: 'all' })
+  })
+
+  test('a next page, changes and a list read whole, asked for before a chat was found gone, do not bring its row back', async ({
+    page,
+    backend,
+  }) => {
+    const answer = answering(backend)
+    const chats = { 102: held(), 103: held(), 104: held() }
+    for (const id of [102, 103, 104] as const) backend.on('GET', chatPath(id), () => chats[id].reply)
+    const next = held()
+    let whole: Promise<Reply> | null = null
+    const first = list({ conversations: WORKBENCH_ROWS.slice(0, 5), next_page: 'page-2' })
+    const second = list({ conversations: WORKBENCH_ROWS.slice(3), next_page: null })
+    let asked = false
+    backend.on('GET', CONVERSATIONS, (request) => {
+      if (new URL(request.url()).searchParams.get('cursor') !== 'page-2') return whole ?? first
+      if (asked) return second
+      asked = true
+      return next.reply
+    })
+    const gone = async (id: 102 | 103 | 104) => {
+      chats[id].release(NOT_FOUND)
+      await expect(chat(page).getByRole('heading', { name: IN_EN.gone_h, exact: true })).toBeVisible()
+      await expect(rowOf(page, `+60100000${id}`)).toHaveCount(0)
+    }
+    await page.goto('/workbench')
+    await expect(rows(page)).toHaveCount(5)
+
+    await rowOf(page, '+60100000104').click()
+    await page.getByRole('button', { name: IN_EN.more, exact: true }).click()
+    await expect.poll(() => asked).toBe(true)
+    await gone(104)
+    next.release(second)
+    await expect(rows(page)).toHaveCount(NUMBERS.length - 1)
+    await expect(rowOf(page, '+60100000104')).toHaveCount(0)
+
+    await rowOf(page, '+60100000103').click()
+    const changes = held()
+    answer.now = changes.reply
+    await untilAsked(page, backend, 1)
+    await gone(103)
+    // With it, one that does move, to see the answer land.
+    changes.release(changed({ conversations: [moved(WORKBENCH_ROWS[2], '14:50'), moved(WORKBENCH_ROWS[4], '14:51')] }))
+    await expect(rows(page).locator('.wb-num').first()).toHaveText(NUMBERS[4])
+    await expect(rowOf(page, '+60100000103')).toHaveCount(0)
+
+    await rowOf(page, '+60100000102').click()
+    const again = held()
+    whole = again.reply
+    const before = reads(backend).length
+    answer.now = changed({ too_many: true })
+    await untilAsked(page, backend, 2)
+    answer.now = changed()
+    await expect.poll(() => reads(backend).length).toBe(before + 1)
+    await gone(102)
+    again.release(first)
+    // The two found gone before it was asked for are there again, being in it.
+    await expect(rowOf(page, '+60100000104')).toHaveCount(1)
+    await expect(rowOf(page, '+60100000103')).toHaveCount(1)
+    await expect(rowOf(page, '+60100000102')).toHaveCount(0)
   })
 
   // -- the connection -------------------------------------------------------------
