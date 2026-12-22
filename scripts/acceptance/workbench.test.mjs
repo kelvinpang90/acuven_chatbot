@@ -2,8 +2,8 @@
 //
 //   node --test scripts/acceptance/workbench.test.mjs
 //
-// Needs Chrome and openssl. The made-up page follows what CHAT-TASK-092, 104, 106, 107
-// and 108 fix about the real one; that the real one is like that is only known from a
+// Needs Chrome and openssl. The made-up page follows what CHAT-TASK-092, 104, 106, 107,
+// 108 and 109 fix about the real one; that the real one is like that is only known from a
 // run against the Demo (local.mjs).
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -63,11 +63,14 @@ const row = (number, tag) =>
 const CHATS = `<ul>${row('+60100000003', 'With you')}${row('ZZ.ACCEPT0001', 'With AI')}${row('ZZ.ACCEPT0002', 'With AI')}</ul>`
 const NOTHING = '<h2>Nothing here right now</h2><p>New WhatsApp chats show up on their own.</p>'
 
-/** The chat opened: its number, and `texts` in a box too short to show them all at once. */
-const said = (texts) =>
+/** The reply box of a chat whose 24-hour window has closed, as CHAT-TASK-109 fixes it: there, and disabled. */
+const CLOSED_BOX = '<textarea aria-label="Write a reply…" placeholder="Replies are closed" disabled></textarea>'
+
+/** The chat opened: its number, `texts` in a box too short to show them all at once, and `reply` under them. */
+const said = (texts, reply = CLOSED_BOX) =>
   `<section><h1>ZZ.ACCEPT0002</h1><div style="height: 120px; overflow: auto">${texts
     .map((text) => `<p>${text}</p>`)
-    .join('')}</div></section>`
+    .join('')}</div>${reply}</section>`
 
 const LOST = 'Connection lost. New messages may be missing while we reconnect.'
 
@@ -443,6 +446,56 @@ describe('the acceptance script', { concurrency: 4 }, () => {
       'ACCEPTANCE_STEP: login ok',
       'ACCEPTANCE_STEP: open_conversation ok',
       ...failed('check_follows', 'assertion_failed'),
+    ])
+  })
+
+  const REPLY_STEPS = ['login', 'open_conversation', 'check_reply_closed']
+
+  it('check_reply_closed passes on the chat opened, its reply box there and disabled, and no Send to press', async () => {
+    const { code, lines, logins } = await run({ page: inbox(), steps: REPLY_STEPS })
+    assert.deepEqual(lines, [
+      'ACCEPTANCE_STEP: login ok',
+      'ACCEPTANCE_STEP: open_conversation ok',
+      'ACCEPTANCE_STEP: check_reply_closed ok',
+      'ACCEPTANCE_VERDICT: PASS',
+    ])
+    assert.equal(code, 0)
+    assert.equal(logins.length, 1)
+  })
+
+  it('check_reply_closed fails when the reply box is not disabled', async () => {
+    const chat = said(MESSAGES, '<textarea aria-label="Write a reply…" placeholder="Write a reply…"></textarea>')
+    const { lines } = await run({ page: inbox({ chat }), steps: REPLY_STEPS })
+    assert.deepEqual(lines, [
+      'ACCEPTANCE_STEP: login ok',
+      'ACCEPTANCE_STEP: open_conversation ok',
+      ...failed('check_reply_closed', 'assertion_failed'),
+    ])
+  })
+
+  it('check_reply_closed fails when Send can be pressed, and not when it is off', async () => {
+    const pressable = await run({
+      page: inbox({ chat: said(MESSAGES, `${CLOSED_BOX}<button type="button">Send</button>`) }),
+      steps: REPLY_STEPS,
+    })
+    assert.deepEqual(pressable.lines, [
+      'ACCEPTANCE_STEP: login ok',
+      'ACCEPTANCE_STEP: open_conversation ok',
+      ...failed('check_reply_closed', 'assertion_failed'),
+    ])
+    const off = await run({
+      page: inbox({ chat: said(MESSAGES, `${CLOSED_BOX}<button type="button" aria-disabled="true">Send</button>`) }),
+      steps: REPLY_STEPS,
+    })
+    assert.equal(off.lines.at(-1), 'ACCEPTANCE_VERDICT: PASS')
+  })
+
+  it('check_reply_closed fails when the chat has no reply box', async () => {
+    const { lines } = await run({ page: inbox({ chat: said(MESSAGES, '') }), steps: REPLY_STEPS })
+    assert.deepEqual(lines, [
+      'ACCEPTANCE_STEP: login ok',
+      'ACCEPTANCE_STEP: open_conversation ok',
+      ...failed('check_reply_closed', 'element_missing'),
     ])
   })
 

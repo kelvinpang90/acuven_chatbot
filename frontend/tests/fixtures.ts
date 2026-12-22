@@ -80,6 +80,8 @@ const WORKBENCH = '/api/workbench/'
 const WORKBENCH_LOGIN = '/api/workbench/session'
 const WORKBENCH_PASSWORD = '/api/workbench/password'
 const TAKES_JSON = [WORKBENCH_LOGIN, WORKBENCH_PASSWORD]
+// A reply to a conversation (backend/app/routers/workbench_actions.py) takes JSON only too.
+const WORKBENCH_REPLY = /^\/api\/workbench\/conversations\/[^/]+\/reply$/
 
 // What reads and does not change anything.
 const READS = ['GET', 'HEAD', 'OPTIONS']
@@ -146,7 +148,7 @@ export const test = base.extend<{ backend: FakeBackend }>({
           }
           if (
             request.method() === 'POST' &&
-            TAKES_JSON.includes(url.pathname) &&
+            (TAKES_JSON.includes(url.pathname) || WORKBENCH_REPLY.test(url.pathname)) &&
             mediaType(headers) !== 'application/json'
           ) {
             return route.fulfill({ status: 415, json: { detail: 'unsupported_media_type' } })

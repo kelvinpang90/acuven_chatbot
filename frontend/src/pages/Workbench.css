@@ -1385,6 +1385,161 @@ button.wb-row[aria-current='true'] {
   color: var(--wb-text);
 }
 
+/* -- replying (CHAT-TASK-109), after inbox.css ------------------------------- */
+
+/* A reply on its way or not sent: dashed, red when refused (chat-unsent). */
+.wb-msg.wb-unsent .wb-bubble {
+  border: 1px dashed var(--wb-field-line);
+  background: transparent;
+}
+
+.wb-msg.wb-unsent-failed .wb-bubble {
+  border-color: var(--wb-error);
+}
+
+.wb-said {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 4px 10px;
+  font-size: 14px;
+  line-height: 1.5;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.wb-said-bad {
+  color: var(--wb-error);
+}
+
+.wb-said-unsure {
+  color: var(--wb-warn-text);
+}
+
+.wb-link {
+  min-height: 44px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--wb-chip-text);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.wb-link[aria-disabled='true'] {
+  color: var(--wb-dim);
+  cursor: default;
+}
+
+/* Some of the messages always show: in a window too short for both, the reply
+ * box gives way, and scrolls inside. */
+.wb-conversation .wb-thread {
+  min-height: 120px;
+}
+
+.wb-composer {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px 14px;
+  background: var(--wb-panel);
+  border-top: 1px solid var(--wb-line);
+}
+
+.wb-composer .wb-notice {
+  flex: none;
+  padding: 10px 14px;
+  line-height: 1.55;
+}
+
+.wb-compose-note {
+  flex: none;
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--wb-dim);
+  overflow-wrap: anywhere;
+}
+
+.wb-compose-box {
+  box-sizing: border-box;
+  flex: none;
+  width: 100%;
+  height: 76px;
+  padding: 10px 12px;
+  resize: none;
+  border: 1px solid var(--wb-field-line);
+  border-radius: 10px;
+  background: var(--wb-field);
+  color: var(--wb-text);
+  font-family: inherit;
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.wb-compose-box::placeholder {
+  color: var(--wb-dim);
+  opacity: 1;
+}
+
+.wb-compose-box:disabled {
+  background: var(--wb-bg);
+  color: var(--wb-dim);
+  border-color: var(--wb-control-line);
+}
+
+.wb-compose-acts {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 10px;
+}
+
+.wb-compose-until {
+  flex: 1 1 12em;
+  min-width: 0;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--wb-dim);
+}
+
+.wb-send {
+  box-sizing: border-box;
+  flex: none;
+  min-height: 44px;
+  padding: 0 20px;
+  border: 0;
+  border-radius: 10px;
+  white-space: nowrap;
+  font-family: inherit;
+  font-size: 16px;
+  font-weight: 600;
+  background: var(--wb-accent);
+  color: var(--wb-on-accent);
+}
+
+.wb-send[aria-disabled='true'] {
+  background: var(--wb-chip);
+  color: var(--wb-dim);
+  cursor: default;
+}
+
+@media (max-height: 520px) {
+  .wb-compose-box {
+    height: 48px;
+  }
+}
+
 /* -- from 1000 pixels: the desktop boards ---------------------------------- */
 
 @media (min-width: 1000px) {
@@ -1488,5 +1643,9 @@ button.wb-row[aria-current='true'] {
 
   .wb-msg {
     max-width: min(74%, 560px);
+  }
+
+  .wb-composer {
+    padding: 14px 22px 16px;
   }
 }

@@ -1,6 +1,7 @@
 // `open_conversations` and `check_filters`: the list of conversations (CHAT-TASK-106).
 // `open_conversation`: one of them opened (CHAT-TASK-107).
 // `check_follows`: the chat opened follows the changes (CHAT-TASK-108).
+// `check_reply_closed`: the chat opened cannot be replied to in words (CHAT-TASK-109).
 //
 // The acceptance tenant has two made-up chats, ZZ.ACCEPT0001 and ZZ.ACCEPT0002,
 // left with AI (DESIGN_BROWSER_ACCEPTANCE.md, step 2). There may be more, so
@@ -11,6 +12,7 @@
 // chat only reads it too: the backend counts it as something the account did,
 // and nothing else. Following it only watches: the page asks for the changes
 // itself, and the step counts the answers that worked by their status alone.
+// The reply box is only looked at: nothing is typed in it, and nothing pressed.
 import { fail } from '../lib/protocol.mjs'
 
 const PAGE = '/workbench'
@@ -40,6 +42,12 @@ const CHANGES = '/api/workbench/changes'
 const FOLLOW_WAIT_MS = 30_000
 // The band the page shows while it cannot follow, word for word (`lost` in COPY-INBOX.md).
 const LOST = 'Connection lost. New messages may be missing while we reconnect.'
+
+// The reply box by its name, and the button that sends, word for word (`write` and `send` in COPY-INBOX.md).
+// The customer of the acceptance tenant last wrote days ago, so the 24-hour window is always closed.
+const REPLY_BOX = 'Write a reply…'
+const SEND = 'Send'
+const REPLY_WAIT_MS = 30_000
 
 export async function openConversations(page) {
   // The sign-in leaves the page open, and the Worker takes its screenshot of that step now: opening the
@@ -98,6 +106,17 @@ export async function checkFollows(page) {
 
   if ((await page.run(messagesShown, MESSAGES)) !== 'in_order') throw fail('assertion_failed')
   if ((await page.run(isShown, LOST)) !== false) throw fail('assertion_failed')
+  page.checkNothingThrew()
+}
+
+// On the chat open_conversation left open: one reply box laid out, by its name, and it is disabled; and no button
+// that says Send can be pressed. Only looked at.
+export async function checkReplyClosed(page) {
+  const box = await page.until(() => page.run(replyBox, REPLY_BOX), REPLY_WAIT_MS)
+  page.checkNothingThrew()
+  if (box === undefined) throw fail('element_missing')
+  if (box !== 'disabled') throw fail('assertion_failed')
+  if ((await page.run(canPress, SEND)) !== false) throw fail('assertion_failed')
   page.checkNothingThrew()
 }
 
@@ -172,6 +191,31 @@ function messagesShown(texts) {
 function isShown(words) {
   return [...document.body.querySelectorAll('*')].some(
     (element) => element.childElementCount === 0 && element.textContent.trim() === words && element.getClientRects().length > 0,
+  )
+}
+
+/**
+ * Runs in the page. Null until a text field named `name` is laid out; then 'disabled' when there is one and it is,
+ * 'enabled' when it is not, 'many' when there is more than one.
+ */
+function replyBox(name) {
+  const boxes = [...document.querySelectorAll('textarea, input, [contenteditable]')].filter(
+    (element) => element.getAttribute('aria-label') === name && element.getClientRects().length > 0,
+  )
+  if (boxes.length === 0) return null
+  if (boxes.length > 1) return 'many'
+  const [box] = boxes
+  return box.disabled === true || box.getAttribute('aria-disabled') === 'true' ? 'disabled' : 'enabled'
+}
+
+/** Runs in the page. Whether a button laid out says exactly `words` and is neither disabled nor marked so. */
+function canPress(words) {
+  return [...document.querySelectorAll('button, [role="button"]')].some(
+    (button) =>
+      button.textContent.trim() === words &&
+      button.getClientRects().length > 0 &&
+      !button.disabled &&
+      button.getAttribute('aria-disabled') !== 'true',
   )
 }
 

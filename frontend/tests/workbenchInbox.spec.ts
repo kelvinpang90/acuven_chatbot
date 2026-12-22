@@ -28,7 +28,8 @@ import { expect, test, type FakeBackend, type Reply } from './fixtures'
 // inbox-desktop, inbox-desktop-zh, inbox-loading, chat-phone, chat-phone-zh,
 // chat-ai, chat-waiting, chat-other, chat-phone-app, chat-failed and chat-gone.
 // The list and the chat following the changes (CHAT-TASK-108), held to the
-// board inbox-lost, the time moved by Playwright's clock.
+// board inbox-lost, the time moved by Playwright's clock. Replying to the
+// customer (CHAT-TASK-109), at the end.
 
 const SESSION = '/api/workbench/session'
 const PASSWORD = '/api/workbench/password'
@@ -2729,5 +2730,791 @@ test.describe('following the changes', () => {
     await settle()
     await expect(chat(page).locator('.wb-bubble')).toHaveText(numbered(100, 30))
     await expect(olderButton(page)).toBeEnabled()
+  })
+})
+
+// -- replying (CHAT-TASK-109) -----------------------------------------------------
+
+// The reply box, sending and the 24-hour window, held to the boards
+// inbox-desktop, chat-phone, chat-ai, chat-waiting, chat-waiting-phone,
+// chat-other, chat-closed, chat-closed-phone and chat-unsent, the time moved by
+// Playwright's clock. The chats' window closes at 2:21 pm tomorrow unless a test says otherwise.
+
+const REPLY_WAIT = 30_000
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+const ALEX = { id: 8, name: 'alex' }
+const OTHERS = IN_EN.others.replaceAll('{name}', 'alex')
+
+interface ReplyBody {
+  text: string
+  key: string
+}
+
+function replyPath(id: number): string {
+  return `${chatPath(id)}/reply`
+}
+
+function replyCalls(backend: FakeBackend, id = 101) {
+  return backend.calls.filter((call) => call.method === 'POST' && call.path === replyPath(id))
+}
+
+function sentBodies(backend: FakeBackend, id = 101): ReplyBody[] {
+  return replyCalls(backend, id).map((call) => call.body as ReplyBody)
+}
+
+/** A 200 to a reply, as the backend gives it. */
+function replied(status: 'sent' | 'failed' | 'unknown', summary: WorkbenchSummary | null = null): Reply {
+  return { status: 200, body: { status, reply_id: 900, claimed: false, summary } }
+}
+
+function refusedAs(status: number, detail: string, summary: WorkbenchSummary | null = null): Reply {
+  return { status, body: { detail, summary } }
+}
+
+/** A first page whose window closes at `window`. */
+function closingAt(summary: WorkbenchSummary, window: string | null, messages = WORKBENCH_MESSAGES): Reply {
+  return { status: 200, body: { ...workbenchDetail(summary, messages), window_closes_at: window } }
+}
+
+/** Replies to a conversation answered with what `now` is when each comes. */
+function replying(backend: FakeBackend, first: Reply | Promise<Reply> = replied('sent'), id = 101) {
+  const answer = { now: first }
+  backend.on('POST', replyPath(id), () => answer.now)
+  return answer
+}
+
+/** The chat as the backend has it after: each reply sent so far written in it once, as the one signed in's, at 3 pm. */
+function withEchoes(backend: FakeBackend, summary = WORKBENCH_ROWS[0]): Reply {
+  const once = [...new Map(sentBodies(backend).map((body) => [body.key, body])).values()]
+  const echoes = once.map((body, index) =>
+    workbenchMessage(600 + index, {
+      role: 'assistant',
+      source: 'workbench',
+      agent: { id: 7, name: USERNAME },
+      body: body.text,
+      created_at: workbenchMoment('15:00'),
+    }),
+  )
+  return opened(summary, [...WORKBENCH_MESSAGES, ...echoes])
+}
+
+function replyBox(page: Page) {
+  return chat(page).getByRole('textbox', { name: IN_EN.write, exact: true })
+}
+
+function sendButton(page: Page) {
+  return chat(page).getByRole('button', { name: IN_EN.send, exact: true })
+}
+
+function noteOf(page: Page) {
+  return chat(page).locator('.wb-compose-note')
+}
+
+function untilLine(page: Page) {
+  return chat(page).locator('.wb-compose-until')
+}
+
+function unsent(page: Page) {
+  return chat(page).locator('.wb-unsent')
+}
+
+function resendButton(page: Page) {
+  return chat(page).getByRole('button', { name: IN_EN.resend, exact: true })
+}
+
+function reuseButton(page: Page) {
+  return chat(page).getByRole('button', { name: IN_EN.reuse, exact: true })
+}
+
+/** What a reply held says under it. */
+function saidOf(page: Page, index = 0) {
+  return unsent(page).nth(index).locator('.wb-said span')
+}
+
+/** How many bubbles say exactly `text`. */
+function bubblesSaying(page: Page, text: string): Promise<number> {
+  return chat(page)
+    .locator('.wb-bubble')
+    .evaluateAll((all, wanted) => all.filter((element) => element.textContent === wanted).length, text)
+}
+
+async function openChat(page: Page, number = '+60100000101') {
+  await page.goto('/workbench')
+  await listed(page)
+  await rowOf(page, number).click()
+  await expect(heading(page)).toHaveText(number)
+}
+
+/** Waits for the answer to a reply to reach the page. */
+async function replyAnswered(page: Page, release: () => void, id = 101) {
+  const response = page.waitForResponse((each) => new URL(each.url()).pathname === replyPath(id))
+  release()
+  await response
+  await settle()
+}
+
+test.describe('replying', () => {
+  test.use({ timezoneId: 'Asia/Kuala_Lumpur' })
+
+  // The clock stands at 3 pm, and moves only when a test moves it.
+  test.beforeEach(async ({ page, backend }) => {
+    await page.clock.install({ time: new Date(Date.parse(NOW) - 60_000) })
+    await page.clock.pauseAt(new Date(NOW))
+    backend.on('GET', SESSION, () => SIGNED_IN)
+    backend.on('GET', chatPath(101), () => opened(WORKBENCH_ROWS[0], WORKBENCH_MESSAGES))
+  })
+
+  // -- who may reply ----------------------------------------------------------------
+
+  test('who may reply: the box and what it says above it, by the summary, in English and in Chinese', async ({
+    page,
+    backend,
+  }) => {
+    const alexHas = { ...WORKBENCH_ROWS[3], assigning: true }
+    const roundOn = workbenchSummary(108, { state: 'human', assignee: ALEX, assigning: false })
+    const cases: { number: string; summary: WorkbenchSummary; note: string | null; box: boolean; board?: string }[] = [
+      { number: '+60100000103', summary: WORKBENCH_ROWS[2], note: IN_EN.take_ai, box: true, board: 'chat-ai' },
+      { number: '+60100000102', summary: WORKBENCH_ROWS[1], note: IN_EN.take_wait, box: true, board: 'chat-waiting' },
+      { number: '+60100000101', summary: WORKBENCH_ROWS[0], note: null, box: true, board: 'inbox-desktop' },
+      { number: '+60100000104', summary: alexHas, note: OTHERS, box: false, board: 'chat-other' },
+      // No one assigning on this channel: anyone replies, a round going on or not.
+      { number: '+60100000108', summary: roundOn, note: null, box: true },
+    ]
+    backend.on('GET', CONVERSATIONS, () => only(...WORKBENCH_ROWS.slice(0, 3), alexHas, roundOn))
+    for (const { summary } of cases) backend.on('GET', chatPath(summary.id), () => opened(summary, WORKBENCH_MESSAGES))
+    await page.goto('/workbench')
+    await listed(page)
+
+    for (const each of cases) {
+      await rowOf(page, each.number).click()
+      await expect(heading(page)).toHaveText(each.number)
+      if (each.note === null) await expect(noteOf(page)).toHaveCount(0)
+      else await expect(noteOf(page)).toHaveText([each.note])
+      if (each.box) {
+        await expect(replyBox(page)).toBeEnabled()
+        await expect(replyBox(page)).toHaveAttribute('placeholder', IN_EN.write)
+        await expect(untilLine(page)).toHaveText('You can reply until 2:21 pm tomorrow.')
+        // Nothing written yet: Send is there, and off.
+        await expect(sendButton(page)).toBeDisabled()
+      } else {
+        await expect(replyBox(page)).toHaveCount(0)
+        await expect(sendButton(page)).toHaveCount(0)
+        await expect(chat(page).locator('textarea')).toHaveCount(0)
+      }
+      if (each.board) expect(await missingPaths(page, each.board)).toEqual([])
+    }
+
+    await page.getByRole('button', { name: '中文', exact: true }).click()
+    await rowOf(page, '+60100000103').click()
+    await expect(noteOf(page)).toHaveText(IN_ZH.take_ai)
+    await expect(chat(page).getByRole('textbox', { name: IN_ZH.write, exact: true })).toHaveAttribute(
+      'placeholder',
+      IN_ZH.write,
+    )
+    await expect(untilLine(page)).toHaveText('明天下午 2:21 前都能回复。')
+    await rowOf(page, '+60100000104').click()
+    await expect(noteOf(page)).toHaveText(IN_ZH.others.replaceAll('{name}', 'alex'))
+    expect(replyCalls(backend)).toHaveLength(0)
+  })
+
+  test('a supervisor may reply to a colleague’s chat', async ({ page, backend }) => {
+    const alexHas = { ...WORKBENCH_ROWS[3], assigning: true }
+    backend.on('GET', SESSION, () => signedInAs(USERNAME, 'supervisor'))
+    backend.on('GET', CONVERSATIONS, () => only(...WORKBENCH_ROWS.slice(0, 3), alexHas))
+    backend.on('GET', chatPath(104), () => opened(alexHas, WORKBENCH_MESSAGES))
+    await openChat(page, '+60100000104')
+    await expect(handledBy(page)).toHaveText(IN_EN.s_who.replace('{name}', 'alex'))
+    await expect(replyBox(page)).toBeEnabled()
+    await expect(noteOf(page)).toHaveCount(0)
+    await expect(chat(page).getByText(OTHERS)).toHaveCount(0)
+  })
+
+  // -- the window -------------------------------------------------------------------
+
+  test('closing today, it says so, and closes by itself at its moment, the words kept and nothing sent', async ({
+    page,
+    backend,
+  }) => {
+    backend.on('GET', chatPath(101), () => closingAt(WORKBENCH_ROWS[0], workbenchMoment('15:30')))
+    replying(backend)
+    await openChat(page)
+    await expect(untilLine(page)).toHaveText('You can reply until 3:30 pm today.')
+    await replyBox(page).fill('Half a thought')
+    await expect(sendButton(page)).toBeEnabled()
+
+    await page.clock.runFor(30 * 60_000 - 1)
+    await settle()
+    await expect(replyBox(page)).toBeEnabled()
+    await page.clock.runFor(1)
+    await expect(replyBox(page)).toBeDisabled()
+    await expect(replyBox(page)).toHaveValue('Half a thought')
+    await expect(replyBox(page)).toHaveAttribute('placeholder', IN_EN.shut)
+    await expect(noteOf(page)).toHaveText(IN_EN.shut_sub)
+    await expect(sendButton(page)).toHaveCount(0)
+    await expect(untilLine(page)).toHaveCount(0)
+    await settle()
+    expect(replyCalls(backend)).toHaveLength(0)
+  })
+
+  test('with no window, or one that has passed, the box is there but closed, as the board', async ({ page, backend }) => {
+    backend.on('GET', chatPath(101), () => closingAt(WORKBENCH_ROWS[0], null))
+    backend.on('GET', chatPath(103), () => closingAt(WORKBENCH_ROWS[2], workbenchMoment('14:00')))
+    await openChat(page)
+    for (const number of ['+60100000101', '+60100000103']) {
+      await rowOf(page, number).click()
+      await expect(heading(page)).toHaveText(number)
+      await expect(replyBox(page)).toBeVisible()
+      await expect(replyBox(page)).toBeDisabled()
+      await expect(replyBox(page)).toHaveAttribute('placeholder', IN_EN.shut)
+      // What closed means, and not what replying would do.
+      await expect(noteOf(page)).toHaveText([IN_EN.shut_sub])
+      await expect(sendButton(page)).toHaveCount(0)
+      await expect(chat(page).getByRole('button', { name: IN_EN.use_tpl })).toHaveCount(0)
+    }
+    expect(await missingPaths(page, 'chat-closed')).toEqual([])
+  })
+
+  test('the words today and tomorrow follow midnight, at the next answer to the changes', async ({ page, backend }) => {
+    // Set apart from the clock at 3 pm: a page of its own, moved to just before midnight.
+    backend.on('GET', chatPath(101), () => opened(WORKBENCH_ROWS[0], WORKBENCH_MESSAGES))
+    await page.clock.setSystemTime(new Date('2026-12-20T23:59:58.000+08:00'))
+    await openChat(page)
+    await expect(untilLine(page)).toHaveText('You can reply until 2:21 pm tomorrow.')
+    await untilAsked(page, backend, 1)
+    await expect(untilLine(page)).toHaveText('You can reply until 2:21 pm today.')
+  })
+
+  test('refused as closed the first time: the words go back, closed until the chat gives a later window', async ({
+    page,
+    backend,
+  }) => {
+    const answer = answering(backend)
+    let latest: Reply = opened(moved(WORKBENCH_ROWS[0], '14:30'), WORKBENCH_MESSAGES)
+    backend.on('GET', chatPath(101), (request) =>
+      inBackground(request) ? latest : opened(WORKBENCH_ROWS[0], WORKBENCH_MESSAGES),
+    )
+    replying(backend, refusedAs(409, 'window_closed', WORKBENCH_ROWS[0]))
+    await openChat(page)
+    await replyBox(page).fill('Are you still there?')
+    await sendButton(page).click()
+    await expect(replyBox(page)).toBeDisabled()
+    await expect(replyBox(page)).toHaveValue('Are you still there?')
+    await expect(unsent(page)).toHaveCount(0)
+    await expect(noteOf(page)).toHaveText(IN_EN.shut_sub)
+    await expect(sendButton(page)).toHaveCount(0)
+
+    // Read again, the same window: still closed.
+    answer.now = changed({ conversations: [moved(WORKBENCH_ROWS[0], '14:30')] })
+    await untilAsked(page, backend, 1)
+    answer.now = changed()
+    await expect.poll(() => chatReads(backend, 101).length).toBe(2)
+    await settle()
+    await expect(replyBox(page)).toBeDisabled()
+
+    // The customer writes again: a later window, and the box opens with the words in it.
+    const wrote = workbenchMessage(506, { body: 'Hello?', created_at: workbenchMoment('15:00') })
+    const now101 = moved(WORKBENCH_ROWS[0], '15:00')
+    latest = closingAt(now101, workbenchMoment('15:00', '2026-12-21'), [...WORKBENCH_MESSAGES, wrote])
+    answer.now = changed({ conversations: [now101] })
+    await nextAsk(page, backend)
+    answer.now = changed()
+    await expect(replyBox(page)).toBeEnabled()
+    await expect(replyBox(page)).toHaveValue('Are you still there?')
+    await expect(untilLine(page)).toHaveText('You can reply until 3:00 pm tomorrow.')
+    await expect(sendButton(page)).toBeEnabled()
+    expect(replyCalls(backend)).toHaveLength(1)
+  })
+
+  test('refused as closed after no answer: kept as not sent, its words not back; closed, only no_answer goes again', async ({
+    page,
+    backend,
+  }) => {
+    const answer = replying(backend, { offline: true })
+    await openChat(page)
+    await replyBox(page).fill('First try')
+    await sendButton(page).click()
+    await expect(saidOf(page, 0)).toHaveText(`3:00 pm · ${IN_EN.no_answer}`)
+    await replyBox(page).fill('Second try')
+    await sendButton(page).click()
+    await expect(saidOf(page, 1)).toHaveText(`3:00 pm · ${IN_EN.no_answer}`)
+
+    const slow = held()
+    answer.now = slow.reply
+    await unsent(page).nth(1).getByRole('button', { name: IN_EN.resend, exact: true }).click()
+    await expect(unsent(page).nth(1).locator('.wb-said')).toHaveText(IN_EN.sending)
+    // Only one on its way: every Send again is off meanwhile.
+    await expect(resendButton(page)).toBeDisabled()
+    await replyBox(page).fill('Half written')
+    await replyAnswered(page, () => slow.release(refusedAs(409, 'window_closed')))
+
+    await expect(replyBox(page)).toBeDisabled()
+    await expect(replyBox(page)).toHaveValue('Half written')
+    await expect(unsent(page)).toHaveCount(2)
+    await expect(saidOf(page, 1)).toHaveText(`3:00 pm · ${IN_EN.failed}`)
+    await expect(unsent(page).nth(1).getByRole('button')).toHaveCount(0)
+    await expect(resendButton(page)).toHaveCount(1)
+    await expect(unsent(page).nth(0).getByRole('button', { name: IN_EN.resend, exact: true })).toBeEnabled()
+
+    answer.now = replied('sent')
+    await resendButton(page).click()
+    await expect.poll(() => replyCalls(backend).length).toBe(4)
+    const bodies = sentBodies(backend)
+    expect(bodies[2]).toEqual(bodies[1])
+    expect(bodies[3]).toEqual(bodies[0])
+    expect(bodies[0].key).not.toBe(bodies[1].key)
+    await expect(replyBox(page)).toHaveValue('Half written')
+  })
+
+  // -- writing and sending ------------------------------------------------------------
+
+  test('what is sent is the words trimmed and a key, as JSON with the anti-forgery header, once however pressed', async ({
+    page,
+    backend,
+  }) => {
+    const first = held()
+    const answer = replying(backend, first.reply)
+    backend.on('GET', chatPath(101), (request) =>
+      inBackground(request) ? withEchoes(backend) : opened(WORKBENCH_ROWS[0], WORKBENCH_MESSAGES),
+    )
+    await openChat(page)
+    await replyBox(page).fill('  \n Hello there \u001f\u0085 ')
+    await sendButton(page).dblclick()
+    await expect(unsent(page)).toHaveCount(1)
+    await expect(unsent(page).locator('.wb-bubble')).toHaveText('Hello there')
+    await expect(unsent(page).locator('.wb-said')).toHaveText(IN_EN.sending)
+    await expect(replyBox(page)).toHaveValue('')
+
+    // Writing goes on meanwhile; nothing more goes, from the button or the keyboard.
+    await replyBox(page).fill('More to say')
+    await expect(sendButton(page)).toBeDisabled()
+    await sendButton(page).click({ force: true })
+    await replyBox(page).press('Control+Enter')
+    await replyBox(page).press('Meta+Enter')
+    await settle()
+    const calls = replyCalls(backend)
+    expect(calls).toHaveLength(1)
+    expect(calls[0].body).toEqual({ text: 'Hello there', key: expect.stringMatching(UUID) })
+    expect(calls[0].headers['content-type']).toBe('application/json')
+    expect(calls[0].headers['x-csrf-token']).toBe(WORKBENCH_SESSION.csrf_token)
+    expect(calls[0].query).toEqual({})
+
+    answer.now = replied('sent')
+    first.release(replied('sent'))
+    // Read again once answered, the chat has it: one message, not two.
+    await expect.poll(() => chatReads(backend, 101)).toEqual([{}, { background: '1' }])
+    await settle()
+    expect(await bubblesSaying(page, 'Hello there')).toBe(1)
+    await expect(unsent(page)).toHaveCount(0)
+    await expect(chat(page).locator('.wb-msg')).toHaveCount(WORKBENCH_MESSAGES.length + 1)
+    await expect(replyBox(page)).toHaveValue('More to say')
+
+    // Enter alone is a new line; Ctrl or Cmd with Enter sends, each a reply of its own.
+    await replyBox(page).press('Enter')
+    await expect(replyBox(page)).toHaveValue('More to say\n')
+    await replyBox(page).press('Control+Enter')
+    await expect.poll(() => replyCalls(backend).length).toBe(2)
+    await expect(replyBox(page)).toHaveValue('')
+    await expect.poll(() => chatReads(backend, 101).length).toBe(3)
+    await settle()
+    expect(await bubblesSaying(page, 'More to say')).toBe(1)
+    await replyBox(page).fill('And one more')
+    await replyBox(page).press('Meta+Enter')
+    await expect.poll(() => replyCalls(backend).length).toBe(3)
+    const bodies = sentBodies(backend)
+    expect(bodies.map((body) => body.text)).toEqual(['Hello there', 'More to say', 'And one more'])
+    expect(new Set(bodies.map((body) => body.key)).size).toBe(3)
+  })
+
+  test('nothing but white space is not sent, nor 4097 emoji; 4096 are, whole', async ({ page, backend }) => {
+    replying(backend)
+    await openChat(page)
+    for (const blank of [' \n\t ', '\u001c\u001d\u001e\u001f\u0085', ' 　  \u0085\n']) {
+      await replyBox(page).fill(blank)
+      await expect(sendButton(page)).toBeDisabled()
+      await sendButton(page).click({ force: true })
+      await replyBox(page).press('Control+Enter')
+    }
+    const tooMany = '😀'.repeat(4097)
+    await replyBox(page).fill(tooMany)
+    await expect(chat(page).getByRole('alert')).toHaveText(IN_EN.too_long)
+    await expect(chat(page).getByRole('alert')).toHaveCSS('background-color', rgb(LIGHT['--wb-err-bg']))
+    await expect(sendButton(page)).toBeDisabled()
+    await sendButton(page).click({ force: true })
+    await replyBox(page).press('Control+Enter')
+    await settle()
+    expect(replyCalls(backend)).toHaveLength(0)
+    // Not cut short.
+    await expect(replyBox(page)).toHaveValue(tooMany)
+
+    // The white space around them does not count.
+    const most = '😀'.repeat(4096)
+    await replyBox(page).fill(` ${most}\n\u0085`)
+    await expect(chat(page).getByRole('alert')).toHaveCount(0)
+    await sendButton(page).click()
+    await expect.poll(() => replyCalls(backend).length).toBe(1)
+    expect(sentBodies(backend)[0].text).toBe(most)
+  })
+
+  test('sent: shown as sent until a read begun after the answer has it, then once; the same words twice are two', async ({
+    page,
+    backend,
+  }) => {
+    const answer = answering(backend)
+    const now101 = moved(WORKBENCH_ROWS[0], '14:30')
+    const before = held()
+    const afterward = held()
+    let latest = before.reply
+    backend.on('GET', chatPath(101), (request) =>
+      inBackground(request) ? latest : opened(WORKBENCH_ROWS[0], WORKBENCH_MESSAGES),
+    )
+    replying(backend, replied('sent'))
+    await openChat(page)
+    const start = ['# Today', '2:09 pm', 'AI · 2:09 pm', '2:14 pm', 'You · 2:19 pm', '2:21 pm']
+
+    // A read of the chat on its way before the reply is answered.
+    answer.now = changed({ conversations: [now101] })
+    await untilAsked(page, backend, 1)
+    answer.now = changed()
+    await expect.poll(() => chatReads(backend, 101).length).toBe(2)
+    latest = afterward.reply
+
+    // The words of a message already in the chat.
+    const words = WORKBENCH_MESSAGES[3].body
+    await replyBox(page).fill(words)
+    await sendButton(page).click()
+    await expect.poll(() => threadLines(page)).toEqual([...start, 'You · 3:00 pm'])
+    expect(await bubblesSaying(page, words)).toBe(2)
+
+    // The read begun before does not have it, and the reply stays; the one after it does.
+    before.release(opened(now101, WORKBENCH_MESSAGES))
+    await expect.poll(() => chatReads(backend, 101).length).toBe(3)
+    await settle()
+    expect(await threadLines(page)).toEqual([...start, 'You · 3:00 pm'])
+    const echo = workbenchMessage(506, {
+      role: 'assistant',
+      source: 'workbench',
+      agent: { id: 7, name: USERNAME },
+      body: words,
+      created_at: workbenchMoment('15:01'),
+    })
+    afterward.release(opened(now101, [...WORKBENCH_MESSAGES, echo]))
+    await expect.poll(() => threadLines(page)).toEqual([...start, 'You · 3:01 pm'])
+    expect(await bubblesSaying(page, words)).toBe(2)
+    await expect(unsent(page)).toHaveCount(0)
+    for (const query of chatReads(backend, 101).slice(1)) expect(query).toEqual({ background: '1' })
+  })
+
+  // -- not sent -----------------------------------------------------------------------
+
+  // No answer in 30 seconds is the test after these.
+  const NOT_SENT: { name: string; reply: () => Reply; said: string; again: 'resend' | 'reuse' }[] = [
+    { name: 'a 200 failed', reply: () => replied('failed'), said: IN_EN.failed, again: 'resend' },
+    { name: 'a 200 unknown', reply: () => replied('unknown'), said: IN_EN.maybe, again: 'reuse' },
+    { name: 'no network', reply: () => ({ offline: true }), said: IN_EN.no_answer, again: 'resend' },
+    { name: 'a 503', reply: () => UNREACHABLE, said: IN_EN.no_answer, again: 'resend' },
+    {
+      name: 'a 200 that is not JSON',
+      reply: () => ({ status: 200, text: '<!doctype html><title>Not the API</title>' }),
+      said: IN_EN.no_answer,
+      again: 'resend',
+    },
+    { name: 'a 409 reply_pending', reply: () => refusedAs(409, 'reply_pending'), said: IN_EN.no_answer, again: 'resend' },
+    { name: 'a 409 reply_unknown', reply: () => refusedAs(409, 'reply_unknown'), said: IN_EN.maybe, again: 'reuse' },
+  ]
+
+  for (const { name, reply, said, again } of NOT_SENT) {
+    test(`a reply answered with ${name} says so, is not sent again by itself, and offers ${again}`, async ({
+      page,
+      backend,
+    }) => {
+      const answer = replying(backend, reply())
+      await openChat(page)
+      await replyBox(page).fill('Check-in starts at 3 pm.')
+      await sendButton(page).click()
+      await expect(saidOf(page)).toHaveText(`3:00 pm · ${said}`)
+      await expect(unsent(page).locator('.wb-bubble')).toHaveText('Check-in starts at 3 pm.')
+      await expect(unsent(page).locator('.wb-bubble')).toHaveCSS('border-top-style', 'dashed')
+      if (said === IN_EN.failed) {
+        await expect(saidOf(page)).toHaveCSS('color', rgb(LIGHT['--wb-error']))
+        await expect(unsent(page).locator('.wb-bubble')).toHaveCSS('border-top-color', rgb(LIGHT['--wb-error']))
+        expect(await missingPaths(page, 'chat-unsent')).toEqual([])
+      } else {
+        await expect(saidOf(page)).toHaveCSS('color', rgb(LIGHT['--wb-warn-text']))
+      }
+      await expect(replyBox(page)).toHaveValue('')
+      await page.clock.runFor(60_000)
+      await settle()
+      expect(replyCalls(backend)).toHaveLength(1)
+
+      answer.now = replied('sent')
+      if (again === 'resend') {
+        await expect(reuseButton(page)).toHaveCount(0)
+        await resendButton(page).click()
+        await expect.poll(() => replyCalls(backend).length).toBe(2)
+        // The same key and the same words: one that went is not sent twice.
+        expect(sentBodies(backend)[1]).toEqual(sentBodies(backend)[0])
+        await expect(unsent(page)).toHaveCount(0)
+      } else {
+        await expect(resendButton(page)).toHaveCount(0)
+        await reuseButton(page).click()
+        await expect(replyBox(page)).toHaveValue('Check-in starts at 3 pm.')
+        await expect(unsent(page)).toHaveCount(1)
+        await sendButton(page).click()
+        await expect.poll(() => replyCalls(backend).length).toBe(2)
+        // Checked and sent again, it is a new reply, with a key of its own.
+        const [one, other] = sentBodies(backend)
+        expect(other.text).toBe(one.text)
+        expect(other.key).not.toBe(one.key)
+        await expect(unsent(page)).toHaveCount(1)
+        await expect(saidOf(page)).toHaveText(`3:00 pm · ${said}`)
+      }
+    })
+  }
+
+  test('a reply with no answer in 30 seconds is taken as not answered, and sent again under its key', async ({
+    page,
+    backend,
+  }) => {
+    const answer = replying(backend, new Promise<Reply>(() => {}))
+    await openChat(page)
+    await replyBox(page).fill('Check-in starts at 3 pm.')
+    await sendButton(page).click()
+    await page.clock.runFor(REPLY_WAIT - 1)
+    await settle()
+    await expect(unsent(page).locator('.wb-said')).toHaveText(IN_EN.sending)
+    await expect(sendButton(page)).toBeDisabled()
+    await page.clock.runFor(1)
+    await expect(saidOf(page)).toHaveText(`3:00 pm · ${IN_EN.no_answer}`)
+
+    // It went after all: sent again, the backend says so, and one message is left.
+    answer.now = replied('sent')
+    backend.on('GET', chatPath(101), (request) =>
+      inBackground(request) ? withEchoes(backend) : opened(WORKBENCH_ROWS[0], WORKBENCH_MESSAGES),
+    )
+    await resendButton(page).click()
+    await expect.poll(() => replyCalls(backend).length).toBe(2)
+    expect(sentBodies(backend)[1]).toEqual(sentBodies(backend)[0])
+    await expect.poll(() => bubblesSaying(page, 'Check-in starts at 3 pm.')).toBe(1)
+    await expect(unsent(page)).toHaveCount(0)
+    await expect.poll(() => chatReads(backend, 101).length).toBe(2)
+    await settle()
+    expect(await bubblesSaying(page, 'Check-in starts at 3 pm.')).toBe(1)
+    await expect(chat(page).locator('.wb-msg')).toHaveCount(WORKBENCH_MESSAGES.length + 1)
+  })
+
+  test('words going back, and Copy to reply box, go before what was written meanwhile', async ({ page, backend }) => {
+    const slow = held()
+    const answer = replying(backend, slow.reply)
+    await openChat(page)
+    await replyBox(page).fill('Check-in starts at 3 pm.')
+    await sendButton(page).click()
+    await replyBox(page).fill('Written meanwhile')
+    await replyAnswered(page, () => slow.release(refusedAs(422, 'text_too_long')))
+    await expect(replyBox(page)).toHaveValue('Check-in starts at 3 pm.\nWritten meanwhile')
+    await expect(unsent(page)).toHaveCount(0)
+    await expect(chat(page).getByRole('alert')).toHaveText(IN_EN.too_long)
+    await expect(sendButton(page)).toBeDisabled()
+    await replyBox(page).fill('Check-in starts at 3 pm.')
+    await expect(chat(page).getByRole('alert')).toHaveCount(0)
+
+    // Empty by the backend's count: back too, and nothing said.
+    answer.now = refusedAs(422, 'text_empty')
+    await sendButton(page).click()
+    await expect.poll(() => replyCalls(backend).length).toBe(2)
+    await expect(replyBox(page)).toHaveValue('Check-in starts at 3 pm.')
+    await expect(unsent(page)).toHaveCount(0)
+    await expect(chat(page).getByRole('alert')).toHaveCount(0)
+
+    // Can't tell: copied into the box before what is there, and it stays.
+    answer.now = replied('unknown')
+    await sendButton(page).click()
+    await expect(reuseButton(page)).toBeVisible()
+    await replyBox(page).fill('Also, breakfast is at 7.')
+    await reuseButton(page).click()
+    await expect(replyBox(page)).toHaveValue('Check-in starts at 3 pm.\nAlso, breakfast is at 7.')
+    await expect(unsent(page)).toHaveCount(1)
+
+    answer.now = replied('failed')
+    await sendButton(page).click()
+    await expect(unsent(page)).toHaveCount(2)
+    const bodies = sentBodies(backend)
+    expect(bodies.map((body) => body.text)).toEqual([
+      'Check-in starts at 3 pm.',
+      'Check-in starts at 3 pm.',
+      'Check-in starts at 3 pm.',
+      'Check-in starts at 3 pm.\nAlso, breakfast is at 7.',
+    ])
+    expect(new Set(bodies.map((body) => body.key)).size).toBe(4)
+  })
+
+  test('a key taken: not sent, and Send again takes a new key with the same words', async ({ page, backend }) => {
+    const answer = replying(backend, refusedAs(409, 'key_taken'))
+    await openChat(page)
+    await replyBox(page).fill('Check-in starts at 3 pm.')
+    await sendButton(page).click()
+    await expect(saidOf(page)).toHaveText(`3:00 pm · ${IN_EN.failed}`)
+    answer.now = replied('failed')
+    await resendButton(page).click()
+    await expect.poll(() => replyCalls(backend).length).toBe(2)
+    const [one, other] = sentBodies(backend)
+    expect(other.text).toBe(one.text)
+    expect(other.key).toMatch(UUID)
+    expect(other.key).not.toBe(one.key)
+    // Not taken this time: sent again, it keeps the new one.
+    answer.now = replied('sent')
+    await resendButton(page).click()
+    await expect.poll(() => replyCalls(backend).length).toBe(3)
+    expect(sentBodies(backend)[2]).toEqual(other)
+  })
+
+  test('not the holder: the reply and its words stay, the chat is read again, and the box gives way to others', async ({
+    page,
+    backend,
+  }) => {
+    const alexHas = { ...WORKBENCH_ROWS[0], assignee: ALEX, assigning: true, updated_at: workbenchMoment('14:50') }
+    backend.on('GET', chatPath(101), (request) =>
+      inBackground(request) ? opened(alexHas, WORKBENCH_MESSAGES) : opened(WORKBENCH_ROWS[0], WORKBENCH_MESSAGES),
+    )
+    replying(backend, refusedAs(409, 'not_holder', alexHas))
+    await openChat(page)
+    await replyBox(page).fill('Let me check that for you.')
+    await sendButton(page).click()
+
+    await expect(chat(page).getByText(OTHERS, { exact: true })).toBeVisible()
+    await expect(replyBox(page)).toHaveCount(0)
+    await expect(unsent(page)).toHaveCount(1)
+    await expect(unsent(page).locator('.wb-bubble')).toHaveText('Let me check that for you.')
+    await expect(saidOf(page)).toHaveText(`3:00 pm · ${IN_EN.failed}`)
+    // Not one's own to reply to now: nothing to send it again with.
+    await expect(unsent(page).getByRole('button')).toHaveCount(0)
+    // The summary given goes to the header and the list.
+    await expect(handledBy(page)).toHaveText(IN_EN.s_who.replace('{name}', 'alex'))
+    await expect(rowOf(page, '+60100000101').locator('.wb-badge')).toHaveText(IN_EN.t_who.replace('{name}', 'alex'))
+    await expect.poll(() => chatReads(backend, 101)).toContainEqual({ background: '1' })
+  })
+
+  test('taken while writing: the box gives way to others, and comes back with the words when it is one’s own again', async ({
+    page,
+    backend,
+  }) => {
+    const answer = answering(backend)
+    backend.on('GET', chatPath(101), () => opened(WORKBENCH_ROWS[0], WORKBENCH_MESSAGES))
+    await openChat(page)
+    await replyBox(page).fill('Half a reply')
+
+    const alexHas = { ...WORKBENCH_ROWS[0], assignee: ALEX, assigning: true, updated_at: workbenchMoment('14:50') }
+    answer.now = changed({ conversations: [alexHas] })
+    await untilAsked(page, backend, 1)
+    answer.now = changed()
+    await expect(chat(page).getByText(OTHERS, { exact: true })).toBeVisible()
+    await expect(replyBox(page)).toHaveCount(0)
+
+    const back = { ...WORKBENCH_ROWS[0], updated_at: workbenchMoment('14:55') }
+    answer.now = changed({ conversations: [back] })
+    await nextAsk(page, backend)
+    answer.now = changed()
+    await expect(replyBox(page)).toHaveValue('Half a reply')
+    await expect(chat(page).getByText(OTHERS)).toHaveCount(0)
+  })
+
+  test('the words and the replies are each conversation’s, kept going from one to another, and nowhere but memory', async ({
+    page,
+    backend,
+  }) => {
+    backend.on('GET', chatPath(101), () => opened(WORKBENCH_ROWS[0], WORKBENCH_MESSAGES))
+    backend.on('GET', chatPath(103), () => opened(WORKBENCH_ROWS[2], [workbenchMessage(1)]))
+    const slow = held()
+    replying(backend, slow.reply)
+    await openChat(page)
+    await replyBox(page).fill('For the first one')
+    await sendButton(page).click()
+    await replyBox(page).fill('Still writing to the first')
+
+    // Its answer comes while another chat is open.
+    await rowOf(page, '+60100000103').click()
+    await expect(heading(page)).toHaveText('+60100000103')
+    await expect(replyBox(page)).toHaveValue('')
+    await expect(unsent(page)).toHaveCount(0)
+    await replyBox(page).fill('For the third one')
+    await replyAnswered(page, () => slow.release(replied('failed')))
+
+    await rowOf(page, '+60100000101').click()
+    await expect(heading(page)).toHaveText('+60100000101')
+    await expect(replyBox(page)).toHaveValue('Still writing to the first')
+    await expect(unsent(page).locator('.wb-bubble')).toHaveText('For the first one')
+    await expect(saidOf(page)).toHaveText(`3:00 pm · ${IN_EN.failed}`)
+    await expect(resendButton(page)).toBeEnabled()
+    await rowOf(page, '+60100000103').click()
+    await expect(replyBox(page)).toHaveValue('For the third one')
+
+    const [{ key }] = sentBodies(backend)
+    await nothingKept(page, [
+      'For the first one',
+      'Still writing',
+      'For the third one',
+      key,
+      WORKBENCH_SESSION.csrf_token,
+    ])
+  })
+
+  test('a reply answered 404 says the chat is no longer to be seen, and its row leaves the list', async ({
+    page,
+    backend,
+  }) => {
+    backend.on('GET', chatPath(101), () => opened(WORKBENCH_ROWS[0], WORKBENCH_MESSAGES))
+    replying(backend, NOT_FOUND)
+    await openChat(page)
+    await replyBox(page).fill('Hello?')
+    await sendButton(page).click()
+    await expect(chat(page).getByRole('heading', { name: IN_EN.gone_h, exact: true })).toBeVisible()
+    await expect(replyBox(page)).toHaveCount(0)
+    await expect(page.getByText('+60100000101', { exact: true })).toHaveCount(0)
+  })
+
+  test('a reply answered 401 goes to the sign-in, told the session has ended', async ({ page, backend }) => {
+    backend.on('GET', chatPath(101), () => opened(WORKBENCH_ROWS[0], WORKBENCH_MESSAGES))
+    replying(backend, SIGNED_OUT)
+    await openChat(page)
+    await replyBox(page).fill('Hello?')
+    await sendButton(page).click()
+    await expect(page.getByRole('heading', { name: EN.in_h })).toBeVisible()
+    await expect(page.getByRole('alert')).toHaveText(EN.expired)
+  })
+
+  test.describe('on a 375-pixel phone', () => {
+    test.use({ viewport: { width: 375, height: 812 } })
+
+    test('the box and the replies not sent fit across, open or closed, as the boards', async ({ page, backend }) => {
+      const long = `${'w'.repeat(300)} ${'长'.repeat(200)}`
+      backend.on('GET', chatPath(102), () => opened(WORKBENCH_ROWS[1], WORKBENCH_MESSAGES))
+      backend.on('GET', chatPath(101), () => closingAt(WORKBENCH_ROWS[0], null))
+      replying(backend, replied('unknown'), 102)
+
+      const across = async () => {
+        await fitsAcross(page)
+        for (const part of [thread(page), chat(page).locator('.wb-composer')]) {
+          expect(await part.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
+        }
+        const box = (await replyBox(page).boundingBox())!
+        expect(box.x).toBeGreaterThanOrEqual(0)
+        expect(box.x + box.width).toBeLessThanOrEqual(375)
+      }
+
+      await openChat(page, '+60100000102')
+      await expect(noteOf(page)).toHaveText(IN_EN.take_wait)
+      await replyBox(page).fill(long)
+      await sendButton(page).click()
+      await expect(reuseButton(page)).toBeVisible()
+      await replyBox(page).fill(long)
+      await across()
+      expect(await missingPaths(page, 'chat-waiting-phone')).toEqual([])
+
+      await backButton(page).click()
+      await rowOf(page, '+60100000101').click()
+      await expect(replyBox(page)).toBeDisabled()
+      await expect(noteOf(page)).toHaveText(IN_EN.shut_sub)
+      await across()
+      expect(await missingPaths(page, 'chat-closed-phone')).toEqual([])
+    })
   })
 })
