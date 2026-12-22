@@ -8,7 +8,9 @@ import type { WorkbenchLang } from './i18n/workbench'
 // backend/app/routers/workbench_desk.py's; with them, how the inbox writes the
 // numbers and moments they carry, which the list and the chat share. Since
 // CHAT-TASK-108 the changes too, and the reads the page makes by itself, which
-// wait 15 seconds for an answer and no longer.
+// wait 15 seconds for an answer and no longer. Since CHAT-TASK-109 a reply,
+// whose rules are backend/app/routers/workbench_actions.py's, and the moment
+// the conversation's 24-hour window closes.
 //
 // The session is a cookie the page cannot read, so nothing here holds it. No
 // console token either: the workbench signs people in itself, and the director's
@@ -391,12 +393,15 @@ export interface WorkbenchMessage {
 /**
  * A conversation and a page of its messages, oldest first: `ConversationDetail`
  * in app/workbench/views.py, without what the page does not show yet (the
- * assignment records, the window, the replies not sent).
+ * assignment records, the replies not sent).
  */
 export interface WorkbenchDetail {
   summary: WorkbenchSummary
   messages: WorkbenchMessage[]
   has_older: boolean
+  // When the 24-hour window closes (D-30); null when the customer has not
+  // written, and on a page further back, where it means nothing.
+  window_closes_at: string | null
 }
 
 function isMessage(value: unknown): value is WorkbenchMessage {
@@ -413,8 +418,15 @@ function isMessage(value: unknown): value is WorkbenchMessage {
 
 function detailed(body: unknown): WorkbenchDetail | null {
   if (!isObject(body)) return null
-  const { summary, messages, has_older } = body
-  if (!isSummary(summary) || !isListOf(messages, isMessage) || typeof has_older !== 'boolean') return null
+  const { summary, messages, has_older, window_closes_at } = body
+  if (
+    !isSummary(summary) ||
+    !isListOf(messages, isMessage) ||
+    typeof has_older !== 'boolean' ||
+    !isNullable(window_closes_at, isMoment)
+  ) {
+    return null
+  }
   return {
     summary: summaryOf(summary),
     messages: messages.map(({ id, role, body: text, source, created_at, agent }) => ({
@@ -426,6 +438,7 @@ function detailed(body: unknown): WorkbenchDetail | null {
       agent: agent && { id: agent.id, name: agent.name },
     })),
     has_older,
+    window_closes_at: window_closes_at as string | null,
   }
 }
 
@@ -509,6 +522,9 @@ export async function readChanges(since: string, waiting: Waiting = {}): Promise
 export interface Heard {
   summaries: WorkbenchSummary[]
   tooMany: boolean
+  // Given by the answer to something the person did, a reply say, and not by
+  // the list's own reads: the list merges these too (CHAT-TASK-109).
+  answered?: boolean
 }
 
 /**
@@ -535,6 +551,71 @@ export function changesFeed(): ChangesFeed {
       for (const hear of [...listeners]) hear(heard)
     },
     readAt: null,
+  }
+}
+
+// -- a reply (CHAT-TASK-109) -----------------------------------------------------
+
+/** How long a reply waits for its answer: past it, it is taken as none. */
+export const REPLY_WAIT_MS = 30_000
+
+/** What came of a reply kept: `status` in the answer. */
+export type ReplyStatus = 'sent' | 'failed' | 'unknown'
+
+export interface ReplyDone {
+  status: ReplyStatus
+  // The conversation as it is after; null when the backend could not read it.
+  summary: WorkbenchSummary | null
+}
+
+/** An operation refused, with the `detail` code and the summary the refusal gave, if any. */
+export class Refusal extends ApiError {
+  summary: WorkbenchSummary | null
+  constructor(status: number, code: string, summary: WorkbenchSummary | null) {
+    super(status, code)
+    this.summary = summary
+  }
+}
+
+function givenSummary(body: unknown): WorkbenchSummary | null {
+  return isObject(body) && isSummary(body.summary) ? summaryOf(body.summary) : null
+}
+
+/**
+ * Reply `text`, under the idempotency key `key` (D-18): the same key sent
+ * again sends nothing twice. A 200 is what came of it; a refusal is a Refusal,
+ * its status and code, a 5xx included; no answer within REPLY_WAIT_MS, or none
+ * at all, is an ApiError with status 0, and a 200 that is not a reply's answer
+ * one with UNREADABLE. Nothing is sent again here.
+ */
+export async function sendReply(csrfToken: string, id: number, text: string, key: string): Promise<ReplyDone> {
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), REPLY_WAIT_MS)
+  try {
+    let response: Response
+    try {
+      response = await fetch(`${CONVERSATIONS_PATH}/${id}/reply`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json', [CSRF_HEADER]: csrfToken },
+        body: JSON.stringify({ text, key }),
+        signal: controller.signal,
+      })
+    } catch {
+      throw new ApiError(NO_ANSWER, 'network_error')
+    }
+    const body: unknown = await response.json().catch(() => undefined)
+    if (controller.signal.aborted) throw new ApiError(NO_ANSWER, 'network_error')
+    if (!response.ok) {
+      const detail = isObject(body) ? body.detail : undefined
+      throw new Refusal(response.status, typeof detail === 'string' ? detail : '', givenSummary(body))
+    }
+    const status = isObject(body) ? body.status : undefined
+    if (status !== 'sent' && status !== 'failed' && status !== 'unknown') throw new ApiError(response.status, UNREADABLE)
+    return { status: status as ReplyStatus, summary: givenSummary(body) }
+  } finally {
+    window.clearTimeout(timer)
   }
 }
 

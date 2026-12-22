@@ -50,6 +50,9 @@ import {
 // one that works takes it down. A change of filter or number drops a reading
 // whole and a page of Show more on their way, without counting as a failure.
 //
+// Since CHAT-TASK-109 a summary given by the answer to a reply is merged too,
+// as a round's is (the feed's `answered`).
+//
 // A request refused because the session ended or wants a new password is the
 // page's to handle (`onLost`), and stops the rounds; anything else is "couldn't
 // load".
@@ -264,6 +267,17 @@ export default function WorkbenchList({
       asked.current += 1
     }
   }, [query, feed])
+
+  // A summary an answer to a reply gave (CHAT-TASK-109) is merged as a round's is.
+  useEffect(
+    () =>
+      feed.listen(({ summaries, answered }) => {
+        if (!answered) return
+        const { query: wanted, username: me } = present.current
+        setShown((shown) => merged(shown, summaries, wanted, me))
+      }),
+    [feed],
+  )
 
   useEffect(() => {
     if (gone === null) return

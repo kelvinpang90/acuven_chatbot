@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ApiError } from '../api'
 import type { WorkbenchLang, WorkbenchText } from '../i18n/workbench'
 import { WORKBENCH_INBOX_TEXT, type WorkbenchInboxText } from '../i18n/workbenchInbox'
@@ -15,13 +15,14 @@ import {
   type WorkbenchMessage,
   type WorkbenchSummary,
 } from '../workbenchApi'
+import { ReplyBox, Unsent, canReply, windowOpen, type Pending, type ReplyDesk } from './WorkbenchReply'
 
 // One conversation, opened from the list (CHAT-TASK-107), after the boards
 // inbox-desktop, inbox-loading, chat-phone, chat-ai, chat-waiting, chat-other,
 // chat-phone-app, chat-failed and chat-gone, and the rules in
 // docs/design/workbench/README.md: the header says whose number and who has it
-// now, and the messages follow, oldest first. Replying, handing back and the
-// assignment records are later tasks'.
+// now, and the messages follow, oldest first. Replying is CHAT-TASK-109's, at
+// the end of this comment; handing back and the assignment records are later tasks'.
 //
 // The page mounts one of these for each conversation opened, so an answer for
 // the one before never lands here; nor does one that comes once this has gone.
@@ -54,6 +55,16 @@ import {
 // where they were; the latest page shown alone is always at the bottom. Each
 // new one is said politely to a screen reader, as it shows, but not a latest
 // page shown alone, nor an earlier one.
+//
+// Since CHAT-TASK-109 the reply box is under the messages, and the replies the
+// page holds on to among them, where their moment puts them (WorkbenchReply.tsx,
+// whose `desk` keeps them while the chat comes and goes). Who may reply goes by
+// the summary kept, and changes with it. The window is the one the latest page
+// last read gave, a page further back counting for nothing: closed when there
+// is none or its moment has come, which the chat sees by itself, then and
+// after every answer to the changes, so that "today" and "tomorrow" follow
+// midnight. Every read of the latest page is numbered, for the desk to know
+// which began after a reply was answered.
 
 type Shown =
   | { kind: 'loading' }
@@ -80,6 +91,22 @@ const BY_PEOPLE = ['workbench', 'human', 'crm_agent']
 // The latest page read once more after the last change heard, and how near the bottom counts as there.
 const AGAIN_AFTER_MS = 10_000
 const NEAR_BOTTOM_PX = 80
+
+// The longest a browser timer waits.
+const LONGEST_TIMER_MS = 2 ** 31 - 1
+
+type Item = { message: WorkbenchMessage; at: string } | { pending: Pending; at: string }
+
+/** The messages, and each reply held where its moment puts it: after the last message not later than it. */
+function withPending(messages: WorkbenchMessage[], pending: Pending[]): Item[] {
+  const items: Item[] = messages.map((message) => ({ message, at: message.created_at }))
+  for (const each of pending) {
+    let index = items.length
+    while (index > 0 && Date.parse(items[index - 1].at) > Date.parse(each.at)) index -= 1
+    items.splice(index, 0, { pending: each, at: each.at })
+  }
+  return items
+}
 
 /** A moment put in a sentence: the time today, else the day before it. */
 function momentIn(moment: Date, lang: WorkbenchLang): string {
@@ -157,7 +184,9 @@ export default function WorkbenchChat({
   lang,
   t,
   username,
+  supervisor,
   feed,
+  desk,
   onBack,
   onGone,
   onLost,
@@ -166,8 +195,12 @@ export default function WorkbenchChat({
   lang: WorkbenchLang
   t: WorkbenchText
   username: string
+  /** The one signed in is a supervisor, who may reply to anyone's. */
+  supervisor: boolean
   /** The changes the list hears, and the list read whole again. */
   feed: ChangesFeed
+  /** The replies, and what is written, of every conversation. */
+  desk: ReplyDesk
   /** Below 1000 pixels, where the chat covers the list: back to it. */
   onBack?: () => void
   /** The conversation answered 404: no longer the viewer's to see. */
@@ -207,12 +240,26 @@ export default function WorkbenchChat({
   const olderButton = useRef<HTMLButtonElement>(null)
   const toThread = useRef(false)
   const title = useId()
+  const reply = useSyncExternalStore(desk.subscribe, () => desk.of(id))
+  // One more when the window may have closed, or the day turned: after every answer to the changes, and at the moment.
+  const [tick, setTick] = useState(0)
+  // How many replies were held when last drawn: one more scrolls to the bottom.
+  const counted = useRef(reply.pending.length)
 
   useEffect(() => {
     lost.current = onLost
     gone.current = onGone
     present.current = shown
   })
+
+  const closes = reply.window
+  useEffect(() => {
+    if (typeof closes !== 'string') return
+    const left = Date.parse(closes) - Date.now()
+    if (left <= 0) return
+    const timer = window.setTimeout(() => setTick((count) => count + 1), Math.min(left, LONGEST_TIMER_MS))
+    return () => window.clearTimeout(timer)
+  }, [closes, tick])
 
   // Covering the list, the chat takes the focus from the row that opened it.
   useEffect(() => {
@@ -222,9 +269,11 @@ export default function WorkbenchChat({
   useEffect(() => {
     asked.current += 1
     const mine = asked.current
+    const ticket = desk.ticket()
     readConversation(id, null).then(
       (detail) => {
         if (mine !== asked.current) return
+        desk.seen(id, ticket, detail.window_closes_at)
         fromBottom.current = 0
         kept.current = detail.summary
         setShown({
@@ -249,7 +298,7 @@ export default function WorkbenchChat({
     return () => {
       asked.current += 1
     }
-  }, [id, attempt, feed])
+  }, [id, attempt, feed, desk])
 
   // Following the changes, while the chat is mounted: the timer cleared and
   // the read on its way dropped when it goes.
@@ -271,10 +320,12 @@ export default function WorkbenchChat({
       busy = true
       again = false
       failed = false
+      const ticket = desk.ticket()
       readConversation(id, null, { background: true, signal: controller.signal, wait: ANSWER_WAIT_MS }).then(
         (detail) => {
           busy = false
           if (stopped || kept.current === null) return
+          desk.seen(id, ticket, detail.window_closes_at)
           const before = kept.current
           joinLatest(detail)
           if (!sameSummary(kept.current, before)) readLater()
@@ -303,7 +354,17 @@ export default function WorkbenchChat({
 
     follow.current = changed
     later.current = readLater
+    const detach = desk.attach(id, {
+      refresh() {
+        if (kept.current === null) heard.current = true
+        else changed()
+      },
+      gone() {
+        refused(new ApiError(404, 'not_found'), () => {})
+      },
+    })
     const unlisten = feed.listen(({ summaries, tooMany }) => {
+      setTick((count) => count + 1)
       const given = summaries.find((summary) => summary.id === id)
       const held = kept.current
       if (held === null) {
@@ -322,10 +383,11 @@ export default function WorkbenchChat({
     return () => {
       stopped = true
       unlisten()
+      detach()
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [id, feed])
+  }, [id, feed, desk])
 
   useLayoutEffect(() => {
     const area = thread.current
@@ -338,6 +400,14 @@ export default function WorkbenchChat({
     fromBottom.current = null
     area.scrollTop = area.scrollHeight - area.clientHeight - wanted
   }, [shown])
+
+  // A reply just sent shows at the bottom.
+  const holding = reply.pending.length
+  useLayoutEffect(() => {
+    const area = thread.current
+    if (holding > counted.current && area !== null) area.scrollTop = area.scrollHeight
+    counted.current = holding
+  }, [holding])
 
   function refused(failure: unknown, otherwise: () => void) {
     if (lost.current(failure)) return
@@ -426,6 +496,9 @@ export default function WorkbenchChat({
   }
 
   const ready = shown.kind === 'ready' ? shown : null
+  const able = ready !== null && canReply(ready.summary, username, supervisor)
+  const open = windowOpen(reply, Date.now())
+  const items = ready ? withPending(ready.messages, reply.pending) : []
   return (
     <section className="wb-conversation">
       {(onBack || shown.kind === 'loading' || ready) && (
@@ -490,18 +563,51 @@ export default function WorkbenchChat({
               {ready.older === 'failed' && <p>{words.bad_sub}</p>}
             </div>
           )}
-          {ready.messages.map((message, index) => {
-            const moment = new Date(message.created_at)
-            const previous = ready.messages[index - 1]
-            const newDay = previous === undefined || !sameDay(new Date(previous.created_at), moment)
+          {items.map((item, index) => {
+            const moment = new Date(item.at)
+            const previous = items[index - 1]
+            const newDay = previous === undefined || !sameDay(new Date(previous.at), moment)
+            const day = newDay && <span className="wb-day">{dayHeading(moment, lang, words)}</span>
+            if ('message' in item) {
+              return (
+                <Fragment key={item.message.id}>
+                  {day}
+                  <Message message={item.message} moment={moment} lang={lang} username={username} words={words} />
+                </Fragment>
+              )
+            }
+            const { pending } = item
+            // Not with the window closed, save one that may have gone: its key asks whether it did.
+            const resend = able && (open || pending.state === 'no_answer')
             return (
-              <Fragment key={message.id}>
-                {newDay && <span className="wb-day">{dayHeading(moment, lang, words)}</span>}
-                <Message message={message} moment={moment} lang={lang} username={username} words={words} />
+              <Fragment key={`reply-${pending.id}`}>
+                {day}
+                <Unsent
+                  pending={pending}
+                  lang={lang}
+                  words={words}
+                  busy={reply.busy}
+                  resend={resend}
+                  reuse={able}
+                  onResend={() => desk.resend(id, pending.id)}
+                  onReuse={() => desk.reuse(id, pending.id)}
+                />
               </Fragment>
             )
           })}
         </div>
+      )}
+      {ready && (
+        <ReplyBox
+          id={id}
+          desk={desk}
+          reply={reply}
+          summary={ready.summary}
+          able={able}
+          open={open}
+          lang={lang}
+          words={words}
+        />
       )}
       <div className="wb-live" aria-live="polite">
         {news.map((message) => (

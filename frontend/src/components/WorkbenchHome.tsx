@@ -4,6 +4,7 @@ import { changesFeed, type WorkbenchSession } from '../workbenchApi'
 import WorkbenchChat from './WorkbenchChat'
 import { Brand, Company, Controls, NoticeBox, type Look, type Notice } from './WorkbenchFrame'
 import WorkbenchList, { Chevron } from './WorkbenchList'
+import { replyDesk, type DeskHooks } from './WorkbenchReply'
 
 // What a signed-in person sees (CHAT-TASK-092): who they are and, since
 // CHAT-TASK-104, the buttons to change the password and to sign out.
@@ -35,6 +36,10 @@ import WorkbenchList, { Chevron } from './WorkbenchList'
 // the chat open, through one feed for the page's life; while its rounds keep
 // failing, "connection lost" is a yellow band under the header (inbox-lost),
 // said politely, gone once a round works again.
+//
+// Since CHAT-TASK-109 the replies too, and what is written in each reply box,
+// in one desk for the page's life (WorkbenchReply.tsx): in memory only, and
+// gone with the page.
 
 const WIDE = '(min-width: 1000px)'
 
@@ -79,13 +84,25 @@ export default function WorkbenchHome({
   // One more each time a conversation found gone is opened again, its row being back.
   const [visit, setVisit] = useState(0)
   const [feed] = useState(changesFeed)
+  // What the desk needs of the page, as the page is when an answer comes.
+  const hooks = useRef<DeskHooks>({
+    csrfToken: session.csrf_token,
+    feed,
+    lost: onLost,
+    gone: (id) => setGone({ id }),
+  })
+  const [desk] = useState(() => replyDesk(() => hooks.current))
   const [disconnected, setDisconnected] = useState(false)
-  const desk = useRef<HTMLDivElement>(null)
+  const pane = useRef<HTMLDivElement>(null)
   // The conversation just closed with the back button, whose row gets the focus.
   const closed = useRef<number | null>(null)
   const role = session.role === 'supervisor' ? t.lead : t.agent
   const covered = !wide && opened !== null
   const words = WORKBENCH_INBOX_TEXT[look.lang]
+
+  useEffect(() => {
+    hooks.current = { csrfToken: session.csrf_token, feed, lost: onLost, gone: (id) => setGone({ id }) }
+  })
 
   // The menu belongs to the narrow header: widened, it goes with it, and does
   // not come back by itself when narrowed again.
@@ -106,7 +123,7 @@ export default function WorkbenchHome({
     const id = closed.current
     if (opened !== null || id === null) return
     closed.current = null
-    const root = desk.current
+    const root = pane.current
     const row = root?.querySelector<HTMLElement>(`[data-conversation="${id}"]`)
     const target = row ?? root?.querySelector<HTMLElement>('.wb-tabs [aria-pressed="true"]')
     target?.focus({ preventScroll: true })
@@ -199,7 +216,7 @@ export default function WorkbenchHome({
           onSignOut={signOut}
         />
       )}
-      <div ref={desk} className="wb-desk">
+      <div ref={pane} className="wb-desk">
         <WorkbenchList
           lang={look.lang}
           t={t}
@@ -218,7 +235,9 @@ export default function WorkbenchHome({
             lang={look.lang}
             t={t}
             username={session.username}
+            supervisor={session.role === 'supervisor'}
             feed={feed}
+            desk={desk}
             onBack={wide ? undefined : backToList}
             onGone={(id) => setGone({ id })}
             onLost={onLost}
