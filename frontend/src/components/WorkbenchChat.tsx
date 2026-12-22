@@ -203,6 +203,9 @@ export default function WorkbenchChat({
   // How far from the bottom to scroll the messages once drawn: none on
   // opening, and after an earlier page as far as before it came.
   const fromBottom = useRef<number | null>(null)
+  // The button for earlier messages, and whether it had the focus when the last of them came.
+  const olderButton = useRef<HTMLButtonElement>(null)
+  const toThread = useRef(false)
   const title = useId()
 
   useEffect(() => {
@@ -326,6 +329,10 @@ export default function WorkbenchChat({
 
   useLayoutEffect(() => {
     const area = thread.current
+    if (toThread.current) {
+      toThread.current = false
+      area?.focus({ preventScroll: true })
+    }
     const wanted = fromBottom.current
     if (area === null || wanted === null) return
     fromBottom.current = null
@@ -401,6 +408,7 @@ export default function WorkbenchChat({
       (page) => {
         if (mine !== asked.current || wanted !== askedOlder.current) return
         keepPlace()
+        toThread.current = !page.has_older && document.activeElement === olderButton.current
         setShown((now) =>
           now.kind === 'ready'
             ? { ...now, messages: inOrder([...page.messages, ...now.messages]), hasOlder: page.has_older, older: 'idle' }
@@ -469,7 +477,14 @@ export default function WorkbenchChat({
         <div ref={thread} className="wb-thread wb-grid" tabIndex={0} role="region" aria-labelledby={title}>
           {ready.hasOlder && ready.messages.length > 0 && (
             <div className="wb-more">
-              <button type="button" className="wb-secondary" disabled={ready.older === 'busy'} onClick={showOlder}>
+              {/* Not `disabled`, which would take the focus from whoever pressed it. */}
+              <button
+                ref={olderButton}
+                type="button"
+                className="wb-secondary"
+                aria-disabled={ready.older === 'busy'}
+                onClick={showOlder}
+              >
                 {words.older}
               </button>
               {ready.older === 'failed' && <p>{words.bad_sub}</p>}

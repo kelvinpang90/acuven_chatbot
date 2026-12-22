@@ -458,7 +458,8 @@
   color: var(--wb-text);
 }
 
-.wb-secondary:disabled {
+.wb-secondary:disabled,
+.wb-secondary[aria-disabled='true'] {
   color: var(--wb-dim);
   cursor: default;
 }
@@ -877,6 +878,15 @@
   flex: none;
   height: 100svh;
   overflow: hidden;
+}
+
+/* The list alone, in a window too short for the header, a notice and the filters:
+   the page itself scrolls, so that some of the list is always there. Not with a
+   chat over it, whose latest message would then be under the window's edge. */
+@media (max-width: 999px) {
+  .wb-home:not(.wb-covered) {
+    min-height: max(100svh, 360px);
+  }
 }
 
 .wb-desk {
