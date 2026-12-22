@@ -93,7 +93,7 @@ export default function WorkbenchHome({
   })
   const [desk] = useState(() => replyDesk(() => hooks.current))
   const [disconnected, setDisconnected] = useState(false)
-  const desk = useRef<HTMLDivElement>(null)
+  const pane = useRef<HTMLDivElement>(null)
   // The conversation just closed with the back button, whose row gets the focus.
   const closed = useRef<number | null>(null)
   const role = session.role === 'supervisor' ? t.lead : t.agent
@@ -123,7 +123,7 @@ export default function WorkbenchHome({
     const id = closed.current
     if (opened !== null || id === null) return
     closed.current = null
-    const root = desk.current
+    const root = pane.current
     const row = root?.querySelector<HTMLElement>(`[data-conversation="${id}"]`)
     const target = row ?? root?.querySelector<HTMLElement>('.wb-tabs [aria-pressed="true"]')
     target?.focus({ preventScroll: true })
@@ -216,7 +216,7 @@ export default function WorkbenchHome({
           onSignOut={signOut}
         />
       )}
-      <div ref={desk} className="wb-desk">
+      <div ref={pane} className="wb-desk">
         <WorkbenchList
           lang={look.lang}
           t={t}
