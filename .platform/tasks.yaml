@@ -3503,7 +3503,7 @@ tasks:
       后台标签页里浏览器会把定时放慢，这里不处理：since 接得上，切回来的下一轮就补齐；设计 7.3 说的 70 秒实测归会调上线心跳的 W-19。
       预计约 1300 行，不再拆：列表与对话用的是同一个定时与同一份应答，拆开要写两遍。
       明确不碰：后端、nginx、依赖与锁文件、登录页与改密码页、文案、docs/、.platform/。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-107
     acceptance_criteria:
