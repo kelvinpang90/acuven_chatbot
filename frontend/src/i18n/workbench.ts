@@ -58,8 +58,6 @@ const en = {
   agent: 'Agent',
   lead: 'Supervisor',
   out: 'Sign out',
-  home_h: 'Your inbox is coming soon',
-  home_sub: 'Chats assigned to you will show up here.',
   not_out: 'You may still be signed in. Check your connection, then try signing out again.',
   out_tab: 'Your session changed, possibly in another tab, so you weren’t signed out.',
   load_h: 'Opening your inbox…',
@@ -71,7 +69,6 @@ const en = {
   retry: 'Try again',
   to_light: 'Switch to light mode',
   to_dark: 'Switch to dark mode',
-  ch_short: 'Password',
   lang_label: 'Language',
   empty: 'This field is required.',
 }
@@ -123,8 +120,6 @@ const zh: WorkbenchText = {
   agent: '同事',
   lead: '主管',
   out: '退出',
-  home_h: '对话列表还没做好',
-  home_sub: '做好之后，分给你的对话会显示在这里。',
   not_out: '没能确认退出，你可能还在登录状态。请再点一次退出。',
   out_tab: '登录状态变了（可能是在别的标签页），没有退出。',
   load_h: '正在打开…',
@@ -135,7 +130,6 @@ const zh: WorkbenchText = {
   retry: '重试',
   to_light: '换成浅色',
   to_dark: '换成深色',
-  ch_short: '改密码',
   lang_label: '语言',
   empty: '这一项不能空着。',
 }
