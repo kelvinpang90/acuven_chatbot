@@ -227,6 +227,7 @@ export default function WorkbenchList({
       (page) => {
         if (mine !== asked.current) return
         wholeAt.current = performance.now()
+        feed.readAt = page.read_at
         setChannels(page.channels)
         setShown({
           kind: 'ready',
@@ -247,7 +248,7 @@ export default function WorkbenchList({
     return () => {
       asked.current += 1
     }
-  }, [query])
+  }, [query, feed])
 
   useEffect(() => {
     if (gone === null) return
@@ -324,6 +325,7 @@ export default function WorkbenchList({
       }
       if (stopped) return 'dropped'
       const { read_at: readAt, conversations, too_many: tooMany } = changes
+      feed.readAt = readAt
       feed.tell({ summaries: conversations, tooMany })
       const { query: wanted, username: me } = present.current
       setShown((shown) => merged(shown, conversations, wanted, me))

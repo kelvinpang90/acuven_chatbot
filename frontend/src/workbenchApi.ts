@@ -518,6 +518,8 @@ export interface Heard {
 export interface ChangesFeed {
   listen: (hear: (heard: Heard) => void) => () => void
   tell: (heard: Heard) => void
+  /** The server's `read_at` last given, by its clock and not this machine's; null before the list is read. */
+  readAt: string | null
 }
 
 export function changesFeed(): ChangesFeed {
@@ -532,6 +534,7 @@ export function changesFeed(): ChangesFeed {
     tell(heard) {
       for (const hear of [...listeners]) hear(heard)
     },
+    readAt: null,
   }
 }
 

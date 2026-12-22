@@ -2316,6 +2316,78 @@ test.describe('following the changes', () => {
     for (const query of chatReads(backend, 101).slice(1)) expect(query).toEqual({ background: '1' })
   })
 
+  test('a message written after a read that already had its change is read 10 seconds after that read', async ({
+    page,
+    backend,
+  }) => {
+    const answer = answering(backend)
+    const first = moved(WORKBENCH_ROWS[0], '14:30')
+    const second = moved(WORKBENCH_ROWS[0], '14:31')
+    const came = workbenchMessage(506, { body: 'Is breakfast included?', created_at: workbenchMoment('14:31') })
+    let latest: Reply = opened(first, WORKBENCH_MESSAGES)
+    backend.on('GET', chatPath(101), (request) =>
+      inBackground(request) ? latest : opened(WORKBENCH_ROWS[0], WORKBENCH_MESSAGES),
+    )
+    await page.goto('/workbench')
+    await listed(page)
+    await rowOf(page, '+60100000101').click()
+    await expect(chat(page).locator('.wb-msg')).toHaveCount(WORKBENCH_MESSAGES.length)
+    answer.now = changed({ conversations: [first] })
+    await untilAsked(page, backend, 1)
+    await expect.poll(() => chatReads(backend, 101).length).toBe(2)
+
+    // The read 10 seconds after finds it changed again, the message for that not written yet;
+    // from then on the changes give it as that read did.
+    answer.now = changed()
+    latest = opened(second, WORKBENCH_MESSAGES)
+    await page.clock.runFor(10_000)
+    await expect.poll(() => chatReads(backend, 101).length).toBe(3)
+    answer.now = changed({ conversations: [second] })
+    await nextAsk(page, backend)
+    await settle()
+    latest = opened(second, [...WORKBENCH_MESSAGES, came])
+    await page.clock.runFor(10_000)
+    await expect(chat(page).locator('.wb-bubble').last()).toHaveText(came.body)
+    await page.clock.runFor(30_000)
+    await settle()
+    expect(chatReads(backend, 101)).toEqual([{}, ...Array.from({ length: 3 }, () => ({ background: '1' }))])
+  })
+
+  test('a chat opened just after it changed is read once more 10 seconds later; one that had not, is not', async ({
+    page,
+    backend,
+  }) => {
+    const answer = answering(backend)
+    // By the server's clock: the list was read at 3 pm.
+    const just = { ...WORKBENCH_ROWS[0], ...at('15:00') }
+    const quiet = { ...WORKBENCH_ROWS[2], updated_at: '2026-12-20T14:59:50+08:00' }
+    const came = workbenchMessage(506, { body: 'Is breakfast included?', created_at: workbenchMoment('15:00') })
+    backend.on('GET', chatPath(103), () => opened(quiet, WORKBENCH_MESSAGES))
+    backend.on('GET', chatPath(101), (request) =>
+      opened(just, inBackground(request) ? [...WORKBENCH_MESSAGES, came] : WORKBENCH_MESSAGES),
+    )
+    await page.goto('/workbench')
+    await listed(page)
+    await rowOf(page, '+60100000103').click()
+    await expect(chat(page).locator('.wb-msg')).toHaveCount(WORKBENCH_MESSAGES.length)
+    await page.clock.runFor(20_000)
+    await settle()
+    expect(chatReads(backend, 103)).toEqual([{}])
+
+    // The changes give it as it was opened, so only the opening tells.
+    answer.now = changed({ conversations: [just] })
+    await rowOf(page, '+60100000101').click()
+    await expect(chat(page).locator('.wb-msg')).toHaveCount(WORKBENCH_MESSAGES.length)
+    await page.clock.runFor(9_000)
+    await settle()
+    expect(chatReads(backend, 101)).toEqual([{}])
+    await page.clock.runFor(1_000)
+    await expect(chat(page).locator('.wb-bubble').last()).toHaveText(came.body)
+    await page.clock.runFor(30_000)
+    await settle()
+    expect(chatReads(backend, 101)).toEqual([{}, { background: '1' }])
+  })
+
   test('a chat not read again stays as it was and is read after the next answer; a 404 says it can no longer be seen', async ({
     page,
     backend,

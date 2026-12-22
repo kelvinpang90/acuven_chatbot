@@ -41,7 +41,10 @@ import {
 // one changed earlier not counted -- or an answer with `too_many`, which may
 // hide one, reads the latest page again with `background` at once, and once
 // more 10 seconds after the last of them, as a customer's message is written
-// after the conversation's row. One read at a time, and one more after it when
+// after the conversation's row. So a read that itself brings a change starts
+// those 10 seconds anew, and a chat opened just after it changed, by the
+// server's clock, is read once more 10 seconds later: the answers that follow
+// give it as it is already kept. One read at a time, and one more after it when
 // something changed meanwhile; one that fails leaves the chat as it is until
 // the next answer, and a 404 is "no longer yours to see". The latest page is
 // merged by id into the messages shown, earlier pages kept; when it has older
@@ -137,6 +140,11 @@ function sameSummary(one: WorkbenchSummary, other: WorkbenchSummary): boolean {
   return JSON.stringify(one) === JSON.stringify(other)
 }
 
+/** Whether it changed so shortly before the last answer, or after it, that what it changed for may not be written yet. */
+function justChanged(summary: WorkbenchSummary, readAt: string | null): boolean {
+  return readAt !== null && Date.parse(readAt) - Date.parse(summary.updated_at) < AGAIN_AFTER_MS
+}
+
 /** Under a message: who sent it, if anyone is named, and when. */
 function byLine(message: WorkbenchMessage, lang: WorkbenchLang, username: string, words: WorkbenchInboxText): string {
   const { who } = authorOf(message, username, words)
@@ -188,6 +196,8 @@ export default function WorkbenchChat({
   // A change heard while the chat was opening, and what to do about it once open.
   const heard = useRef(false)
   const follow = useRef<() => void>(() => {})
+  // The latest page to be read once more, 10 seconds from now.
+  const later = useRef<() => void>(() => {})
   const thread = useRef<HTMLDivElement>(null)
   const back = useRef<HTMLButtonElement>(null)
   // How far from the bottom to scroll the messages once drawn: none on
@@ -224,6 +234,8 @@ export default function WorkbenchChat({
         if (heard.current) {
           heard.current = false
           follow.current()
+        } else if (justChanged(detail.summary, feed.readAt)) {
+          later.current()
         }
       },
       (failure: unknown) => {
@@ -234,7 +246,7 @@ export default function WorkbenchChat({
     return () => {
       asked.current += 1
     }
-  }, [id, attempt])
+  }, [id, attempt, feed])
 
   // Following the changes, while the chat is mounted: the timer cleared and
   // the read on its way dropped when it goes.
@@ -245,7 +257,7 @@ export default function WorkbenchChat({
     // Changed while a read was on its way; a read failed, to do again on the next answer.
     let again = false
     let failed = false
-    let later = 0
+    let timer = 0
 
     function readAgain() {
       if (stopped || kept.current === null) return
@@ -260,7 +272,9 @@ export default function WorkbenchChat({
         (detail) => {
           busy = false
           if (stopped || kept.current === null) return
+          const before = kept.current
           joinLatest(detail)
+          if (!sameSummary(kept.current, before)) readLater()
           if (again) readAgain()
         },
         (failure: unknown) => {
@@ -274,13 +288,18 @@ export default function WorkbenchChat({
       )
     }
 
+    function readLater() {
+      window.clearTimeout(timer)
+      timer = window.setTimeout(readAgain, AGAIN_AFTER_MS)
+    }
+
     function changed() {
       readAgain()
-      window.clearTimeout(later)
-      later = window.setTimeout(readAgain, AGAIN_AFTER_MS)
+      readLater()
     }
 
     follow.current = changed
+    later.current = readLater
     const unlisten = feed.listen(({ summaries, tooMany }) => {
       const given = summaries.find((summary) => summary.id === id)
       const held = kept.current
@@ -300,7 +319,7 @@ export default function WorkbenchChat({
     return () => {
       stopped = true
       unlisten()
-      window.clearTimeout(later)
+      window.clearTimeout(timer)
       controller.abort()
     }
   }, [id, feed])
