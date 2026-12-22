@@ -2,26 +2,29 @@ import { readFileSync } from 'node:fs'
 import type { Page } from '@playwright/test'
 import { WORKBENCH_TEXT, type WorkbenchKey } from '../src/i18n/workbench'
 import { WORKBENCH_INBOX_TEXT } from '../src/i18n/workbenchInbox'
-import { WORKBENCH_LIST, WORKBENCH_SESSION } from './data'
+import { WORKBENCH_LIST, WORKBENCH_SESSION, workbenchChanges } from './data'
 import { expect, test, type FakeBackend, type Reply } from './fixtures'
 
 // The workbench's sign-in and the shell behind it (CHAT-TASK-092), the change of
 // password and signing out (CHAT-TASK-104), held to the boards, colours and
 // words in docs/design/workbench/. Since CHAT-TASK-106 the shell is the list of
-// conversations, which workbenchInbox.spec.ts tests; here it is only there.
+// conversations, which workbenchInbox.spec.ts tests; here it is only there,
+// and since CHAT-TASK-108 it asks for the changes every 3 seconds, nothing changed.
 
 const SESSION = '/api/workbench/session'
 const PASSWORD = '/api/workbench/password'
 const CONVERSATIONS = '/api/workbench/conversations'
+const CHANGES = '/api/workbench/changes'
 const EN = WORKBENCH_TEXT.en
 const ZH = WORKBENCH_TEXT.zh
 
 const SIGNED_OUT: Reply = { status: 401, body: { detail: 'not_authenticated' } }
 const SIGNED_IN: Reply = { status: 200, body: WORKBENCH_SESSION }
 
-// The shell reads the list as it opens: an answer for it, over two numbers, in every test.
+// The shell reads the list as it opens, and then the changes: an answer for each, in every test.
 test.beforeEach(({ backend }) => {
   backend.on('GET', CONVERSATIONS, WORKBENCH_LIST)
+  backend.on('GET', CHANGES, workbenchChanges())
 })
 
 /** The shell is up: the inbox's filters, in the language given, and a row of the list. */
@@ -37,9 +40,9 @@ async function notListed(page: Page) {
   await expect(page.getByRole('group', { name: EN.inbox, exact: true })).toHaveCount(0)
 }
 
-/** The requests made, the list's reads not counted. */
+/** The requests made, the list's reads and the changes not counted. */
 function counted(backend: FakeBackend) {
-  return backend.calls.filter((call) => !(call.method === 'GET' && call.path === CONVERSATIONS))
+  return backend.calls.filter((call) => !(call.method === 'GET' && [CONVERSATIONS, CHANGES].includes(call.path)))
 }
 
 /** A file in the repository, by its path from the root. */
@@ -645,7 +648,7 @@ async function openChange(page: Page, name: string = EN.ch_h) {
   await expect(page.getByRole('heading', { name: EN.ch_h })).toBeVisible()
 }
 
-/** The requests made, in order, the list's reads not counted. */
+/** The requests made, in order, the list's reads and the changes not counted. */
 function paths(backend: FakeBackend): string[] {
   return counted(backend).map((call) => `${call.method} ${call.path}`)
 }

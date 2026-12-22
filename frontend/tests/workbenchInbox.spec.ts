@@ -9,10 +9,12 @@ import {
   WORKBENCH_MESSAGES,
   WORKBENCH_ROWS,
   WORKBENCH_SESSION,
+  workbenchChanges,
   workbenchDetail,
   workbenchMessage,
   workbenchMoment,
   workbenchSummary,
+  type WorkbenchChangesAnswer,
 } from './data'
 import { expect, test, type FakeBackend, type Reply } from './fixtures'
 
@@ -25,10 +27,13 @@ import { expect, test, type FakeBackend, type Reply } from './fixtures'
 // conversation opened from it (CHAT-TASK-107), held to the boards
 // inbox-desktop, inbox-desktop-zh, inbox-loading, chat-phone, chat-phone-zh,
 // chat-ai, chat-waiting, chat-other, chat-phone-app, chat-failed and chat-gone.
+// The list and the chat following the changes (CHAT-TASK-108), held to the
+// board inbox-lost, the time moved by Playwright's clock.
 
 const SESSION = '/api/workbench/session'
 const PASSWORD = '/api/workbench/password'
 const CONVERSATIONS = '/api/workbench/conversations'
+const CHANGES = '/api/workbench/changes'
 const EN = WORKBENCH_TEXT.en
 const ZH = WORKBENCH_TEXT.zh
 const IN_EN = WORKBENCH_INBOX_TEXT.en
@@ -100,10 +105,10 @@ async function fitsAcross(page: Page) {
   expect(widths.root![0]).toBeLessThanOrEqual(widths.root![1])
 }
 
-/** The requests made, in order, the list's reads not counted. */
+/** The requests made, in order, the list's reads and the changes not counted. */
 function paths(backend: FakeBackend): string[] {
   return backend.calls
-    .filter((call) => !(call.method === 'GET' && call.path === CONVERSATIONS))
+    .filter((call) => !(call.method === 'GET' && [CONVERSATIONS, CHANGES].includes(call.path)))
     .map((call) => `${call.method} ${call.path}`)
 }
 
@@ -112,9 +117,11 @@ function reads(backend: FakeBackend): Record<string, string>[] {
   return backend.calls.filter((call) => call.method === 'GET' && call.path === CONVERSATIONS).map((call) => call.query)
 }
 
-// The shell reads the list as it opens: an answer for it, over two numbers, in every test.
+// The shell reads the list as it opens, over two numbers, and then the changes,
+// by default none: an answer for each, in every test.
 test.beforeEach(({ backend }) => {
   backend.on('GET', CONVERSATIONS, WORKBENCH_LIST)
+  backend.on('GET', CHANGES, workbenchChanges())
 })
 
 /** The list is up: the inbox's filters, in the language given, and a row of the list. */
@@ -1000,8 +1007,11 @@ test.describe('the list', () => {
     await page.getByRole('button', { name: EN.out, exact: true }).click()
     await expect(page.getByRole('heading', { name: EN.in_h })).toBeVisible()
 
+    // The changes not counted: CHAT-TASK-108's tests below hold them to their own rules.
     const allowed = [`GET ${SESSION}`, `POST ${SESSION}`, `POST ${PASSWORD}`, `DELETE ${SESSION}`, `GET ${CONVERSATIONS}`]
-    for (const call of backend.calls) expect(allowed).toContain(`${call.method} ${call.path}`)
+    for (const call of backend.calls.filter((each) => each.path !== CHANGES)) {
+      expect(allowed).toContain(`${call.method} ${call.path}`)
+    }
     const changing = backend.calls.filter((call) => call.method !== 'GET').map((call) => `${call.method} ${call.path}`)
     expect(changing).toEqual([`POST ${SESSION}`, `POST ${PASSWORD}`, `DELETE ${SESSION}`])
     for (const query of reads(backend)) {
@@ -1664,5 +1674,797 @@ test.describe('a conversation', () => {
 
       await nothingKept(page, [hidden, '60100000101', 'x'.repeat(40), '长'.repeat(10), WORKBENCH_MESSAGES[0].body])
     })
+  })
+})
+
+// -- following the changes (CHAT-TASK-108) --------------------------------------
+
+const ROUND = 3_000
+const WHOLE = 5 * 60_000
+const ANSWER_WAIT = 15_000
+
+/** A moment the changes were read at, `minute` minutes past 3 pm, to the millisecond and with its offset. */
+function readAt(minute: number): string {
+  return `2026-12-20T15:${String(minute).padStart(2, '0')}:00.250+08:00`
+}
+
+/** A conversation's last message and last change, both at `time` today. */
+function at(time: string): Pick<WorkbenchSummary, 'last_message_at' | 'updated_at'> {
+  return { last_message_at: workbenchMoment(time), updated_at: workbenchMoment(time) }
+}
+
+function moved(row: WorkbenchSummary, time: string): WorkbenchSummary {
+  return { ...row, ...at(time) }
+}
+
+function changed(fields: Partial<WorkbenchChangesAnswer> = {}): Reply {
+  return { status: 200, body: workbenchChanges(fields) }
+}
+
+/** The changes asked, by their parameters. */
+function asks(backend: FakeBackend): Record<string, string>[] {
+  return backend.calls.filter((call) => call.method === 'GET' && call.path === CHANGES).map((call) => call.query)
+}
+
+/** The changes answered with what `now` is when each is asked; `sent`, the query of each as it was written. */
+function answering(backend: FakeBackend, first: Reply | Promise<Reply> = changed()) {
+  const answer = { now: first, sent: [] as string[] }
+  backend.on('GET', CHANGES, (request) => {
+    answer.sent.push(new URL(request.url()).search)
+    return answer.now
+  })
+  return answer
+}
+
+function inBackground(request: { url(): string }): boolean {
+  return new URL(request.url()).searchParams.get('background') === '1'
+}
+
+/** Real time enough for a request the page might have made to reach the test. */
+function settle(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 300))
+}
+
+/** The page's clock moved on half a second at a time until the changes have been asked `count` times. */
+async function untilAsked(page: Page, backend: FakeBackend, count: number) {
+  await expect
+    .poll(
+      async () => {
+        if (asks(backend).length < count) await page.clock.runFor(500)
+        return asks(backend).length
+      },
+      { timeout: 20_000, intervals: [50] },
+    )
+    .toBe(count)
+}
+
+async function nextAsk(page: Page, backend: FakeBackend) {
+  await untilAsked(page, backend, asks(backend).length + 1)
+}
+
+/** The connection-lost band: said politely, yellow, one band across the page right under the header. */
+async function isBand(page: Page, text: string) {
+  const band = page.getByRole('status')
+  await expect(band).toHaveText(text)
+  await expect(band).toHaveCSS('background-color', rgb(LIGHT['--wb-warn-bg']))
+  const header = (await page.locator('header').first().boundingBox())!
+  const box = (await band.boundingBox())!
+  expect(box.x).toBe(header.x)
+  expect(box.width).toBe(header.width)
+  expect(Math.abs(box.y - (header.y + header.height))).toBeLessThan(1)
+}
+
+/** `count` messages of the customer's, from id `from` on. */
+function messagesFrom(from: number, count = 30): WorkbenchMessage[] {
+  return Array.from({ length: count }, (_, index) => workbenchMessage(from + index))
+}
+
+function numbered(from: number, count: number): string[] {
+  return Array.from({ length: count }, (_, index) => `Message number ${from + index}`)
+}
+
+test.describe('following the changes', () => {
+  test.use({ timezoneId: 'Asia/Kuala_Lumpur' })
+
+  // The clock stands at 3 pm, and moves only when a test moves it.
+  test.beforeEach(async ({ page, backend }) => {
+    await page.clock.install({ time: new Date(Date.parse(NOW) - 60_000) })
+    await page.clock.pauseAt(new Date(NOW))
+    backend.on('GET', SESSION, () => SIGNED_IN)
+  })
+
+  // -- asking ---------------------------------------------------------------------
+
+  test('asked once the list is read, since as last given, 3 seconds after each answer, one at a time', async ({
+    page,
+    backend,
+  }) => {
+    const first = held()
+    backend.on('GET', CONVERSATIONS, () => first.reply)
+    const waiting = held()
+    const answer = answering(backend, waiting.reply)
+    await page.goto('/workbench')
+    await expect(skeleton(page)).toBeVisible()
+    await page.clock.runFor(10_000)
+    await settle()
+    expect(asks(backend)).toEqual([])
+
+    first.release(list({}))
+    await listed(page)
+    await page.clock.runFor(ROUND - 1)
+    await settle()
+    expect(asks(backend)).toEqual([])
+    await page.clock.runFor(1)
+    await expect.poll(() => asks(backend)).toEqual([{ since: WORKBENCH_LIST.read_at }])
+
+    // No other while it has no answer, short of the 15 seconds it is given.
+    await page.clock.runFor(ANSWER_WAIT - 1_000)
+    await settle()
+    expect(asks(backend)).toHaveLength(1)
+
+    // Its answer moves +60100000103 to the top; 3 seconds after it the next, since its read_at to the letter.
+    answer.now = changed({ read_at: readAt(2) })
+    waiting.release(changed({ read_at: readAt(1), conversations: [moved(WORKBENCH_ROWS[2], '14:40')] }))
+    await expect(rows(page).locator('.wb-num').first()).toHaveText('+60100000103')
+    await page.clock.runFor(ROUND - 1)
+    await settle()
+    expect(asks(backend)).toHaveLength(1)
+    await page.clock.runFor(1)
+    await expect.poll(() => asks(backend).length).toBe(2)
+    expect(asks(backend)[1]).toEqual({ since: readAt(1) })
+    // The + encoded, so that it is not taken for a space.
+    expect(answer.sent[0]).toBe(`?since=${encodeURIComponent(WORKBENCH_LIST.read_at)}`)
+    expect(answer.sent[1]).toBe('?since=2026-12-20T15%3A01%3A00.250%2B08%3A00')
+
+    // A failure leaves since where it was; the next answer moves it on.
+    answer.now = UNREACHABLE
+    await untilAsked(page, backend, 3)
+    answer.now = changed({ read_at: readAt(3) })
+    await untilAsked(page, backend, 4)
+    answer.now = changed()
+    await untilAsked(page, backend, 5)
+    expect(asks(backend).map((query) => query.since)).toEqual([
+      WORKBENCH_LIST.read_at,
+      readAt(1),
+      readAt(2),
+      readAt(2),
+      readAt(3),
+    ])
+    for (const query of asks(backend)) expect(Object.keys(query)).toEqual(['since'])
+    await expect(page.getByRole('status')).toHaveCount(0)
+  })
+
+  // -- the list -------------------------------------------------------------------
+
+  test('what changed goes into the rows: in its place, moved, replaced, or out of the filter and the number', async ({
+    page,
+    backend,
+  }) => {
+    const alex = { id: 8, name: 'alex' }
+    const mine = (id: number, time: string, fields: Partial<WorkbenchSummary> = {}) =>
+      workbenchSummary(id, { state: 'human', assignee: { id: 7, name: USERNAME }, ...at(time), ...fields })
+    backend.on('GET', CONVERSATIONS, (request) => {
+      const params = new URL(request.url()).searchParams
+      if (params.get('view') === 'mine') return params.get('channel') === '1' ? only(mine(112, '14:50')) : only(WORKBENCH_ROWS[0])
+      if (params.get('view') === 'requested') return only(WORKBENCH_ROWS[1])
+      return list({})
+    })
+    const answer = answering(backend)
+    await page.goto('/workbench')
+    await listed(page)
+
+    // New ones in their places (at one moment the larger id first), one moved, one repeated as it was, one
+    // changed earlier than the row shown left as it is, and one changed at the same moment taken as given.
+    answer.now = changed({
+      conversations: [
+        workbenchSummary(110, { state: 'human', assignee: alex, ...at('14:30') }),
+        workbenchSummary(111, at('14:21')),
+        moved(WORKBENCH_ROWS[2], '14:15'),
+        WORKBENCH_ROWS[3],
+        { ...WORKBENCH_ROWS[4], state: 'ai', updated_at: workbenchMoment('13:00') },
+        { ...WORKBENCH_ROWS[1], state: 'human', assignee: alex },
+      ],
+    })
+    await untilAsked(page, backend, 1)
+    const merged = [
+      '+60100000110',
+      '+60100000111',
+      '+60100000101',
+      '+60100000103',
+      '+60100000102',
+      '+60100000104',
+      'MY.00000000000106',
+      '+60100000107',
+      '+60100000105',
+    ]
+    const who = IN_EN.t_who.replace('{name}', 'alex')
+    await expect(rows(page).locator('.wb-num')).toHaveText(merged)
+    await expect(rows(page).locator('.wb-badge')).toHaveText([
+      who,
+      IN_EN.t_ai,
+      IN_EN.t_you,
+      IN_EN.t_ai,
+      who,
+      who,
+      IN_EN.t_phone,
+      IN_EN.t_team,
+      IN_EN.t_ai,
+    ])
+    await expect(rows(page).locator('.wb-when').nth(3)).toHaveText('2:15 pm')
+
+    // The same again, as the backend gives the last five minutes again: nothing shown changes, nor is drawn anew.
+    await rows(page).first().evaluate((element) => element.setAttribute('data-seen', 'yes'))
+    await untilAsked(page, backend, 3)
+    await expect(rows(page).locator('.wb-num')).toHaveText(merged)
+    await expect(rows(page).first()).toHaveAttribute('data-seen', 'yes')
+
+    // Mine: one given to me comes in, one given to someone else goes, whatever the number.
+    answer.now = changed()
+    await filterButton(page, 'mine').click()
+    await expect(rows(page).locator('.wb-num')).toHaveText(['+60100000101'])
+    answer.now = changed({
+      conversations: [
+        mine(112, '14:50'),
+        { ...WORKBENCH_ROWS[0], assignee: alex, updated_at: workbenchMoment('14:25') },
+        workbenchSummary(113, { state: 'human', assignee: alex, ...at('14:55') }),
+        mine(114, '14:00', { channel_id: 2 }),
+      ],
+    })
+    await untilAsked(page, backend, 4)
+    answer.now = changed()
+    await expect(rows(page).locator('.wb-num')).toHaveText(['+60100000112', '+60100000114'])
+
+    // A number picked: one of another number does not come in.
+    await numbersBox(page).selectOption({ label: '+60100000001' })
+    await expect(rows(page).locator('.wb-num')).toHaveText(['+60100000112'])
+    answer.now = changed({ conversations: [mine(115, '14:58', { channel_id: 2 }), mine(116, '14:55')] })
+    await untilAsked(page, backend, 5)
+    answer.now = changed()
+    await expect(rows(page).locator('.wb-num')).toHaveText(['+60100000116', '+60100000112'])
+
+    // Waiting, by the state: one no longer waiting goes, one now waiting comes, one with the team does not.
+    await filterButton(page, 'waiting').click()
+    await expect(rows(page).locator('.wb-num')).toHaveText(['+60100000102'])
+    answer.now = changed({
+      conversations: [
+        { ...WORKBENCH_ROWS[1], state: 'human', updated_at: workbenchMoment('14:30') },
+        workbenchSummary(117, { state: 'requested', since: workbenchMoment('14:40'), ...at('14:40') }),
+        workbenchSummary(118, { state: 'human', ...at('14:45') }),
+      ],
+    })
+    await untilAsked(page, backend, 6)
+    await expect(rows(page).locator('.wb-num')).toHaveText(['+60100000117'])
+    await expect(rows(page).locator('.wb-badge')).toHaveText([IN_EN.waiting])
+  })
+
+  test('with pages to come, one that goes past the last row read waits for its page, that row’s place kept', async ({
+    page,
+    backend,
+  }) => {
+    const pastIt = { ...WORKBENCH_ROWS[0], last_message_at: workbenchMoment('13:00'), updated_at: workbenchMoment('14:25') }
+    backend.on('GET', CONVERSATIONS, (request) =>
+      new URL(request.url()).searchParams.get('cursor') === 'page-2'
+        ? list({ conversations: [WORKBENCH_ROWS[3], pastIt, ...WORKBENCH_ROWS.slice(4)], next_page: null })
+        : list({ conversations: WORKBENCH_ROWS.slice(0, 3), next_page: 'page-2' }),
+    )
+    const answer = answering(backend)
+    await page.goto('/workbench')
+    await expect(rows(page).locator('.wb-num')).toHaveText(NUMBERS.slice(0, 3))
+
+    // The last row read is +60100000103, at 2:09 pm: before it, in; after it, not in, and out if it was.
+    answer.now = changed({
+      conversations: [
+        workbenchSummary(120, at('14:30')),
+        workbenchSummary(121, at('14:09')),
+        { ...WORKBENCH_ROWS[3], updated_at: workbenchMoment('14:20'), last_message_at: workbenchMoment('13:50') },
+        pastIt,
+        moved(WORKBENCH_ROWS[2], '14:45'),
+      ],
+    })
+    await untilAsked(page, backend, 1)
+    answer.now = changed()
+    const before = ['+60100000103', '+60100000120', '+60100000102', '+60100000121']
+    await expect(rows(page).locator('.wb-num')).toHaveText(before)
+
+    // +60100000103 has moved, but the place it was read at stays the end: at 2:09 pm a larger id than
+    // 103 is in, a smaller one not, whatever row is now the last.
+    answer.now = changed({ conversations: [workbenchSummary(119, at('14:09')), workbenchSummary(99, at('14:09'))] })
+    await untilAsked(page, backend, 2)
+    answer.now = changed()
+    await expect(rows(page).locator('.wb-num')).toHaveText([...before, '+60100000119'])
+
+    // Its page shows what waited; with nothing more to come, one goes in wherever it falls.
+    await page.getByRole('button', { name: IN_EN.more, exact: true }).click()
+    const all = [...before, '+60100000119', '+60100000104', '+60100000101', 'MY.00000000000106', '+60100000107', '+60100000105']
+    await expect(rows(page).locator('.wb-num')).toHaveText(all)
+    answer.now = changed({
+      conversations: [
+        workbenchSummary(124, at('12:00')),
+        workbenchSummary(125, { last_message_at: workbenchMoment('09:00', '2026-12-15'), updated_at: workbenchMoment('14:50') }),
+      ],
+    })
+    await untilAsked(page, backend, 3)
+    await expect(rows(page).locator('.wb-num')).toHaveText([...all.slice(0, 7), '+60100000124', ...all.slice(7), '+60100000125'])
+  })
+
+  test('too_many reads the list whole, as far as it was read, the scroll kept; since waits for it to work', async ({
+    page,
+    backend,
+  }) => {
+    const early = Array.from({ length: 20 }, (_, index) => workbenchSummary(1201 + index, at(`14:${40 - index}`)))
+    const late = Array.from({ length: 20 }, (_, index) => workbenchSummary(1221 + index, at(`13:${40 - index}`)))
+    const taken = { ...early[0], state: 'human', assignee: { id: 8, name: 'alex' } }
+    let first: () => Reply | Promise<Reply> = () => list({ conversations: early, next_page: 'page-2' })
+    let second: () => Reply | Promise<Reply> = () => list({ conversations: late, next_page: 'page-3' })
+    backend.on('GET', CONVERSATIONS, (request) =>
+      new URL(request.url()).searchParams.get('cursor') === 'page-2' ? second() : first(),
+    )
+    const answer = answering(backend)
+    await page.goto('/workbench')
+    await expect(rows(page)).toHaveCount(20)
+    const more = page.getByRole('button', { name: IN_EN.more, exact: true })
+    await more.click()
+    await expect(rows(page)).toHaveCount(40)
+    const scroller = page.locator('.wb-rows')
+    await scroller.evaluate((element) => {
+      element.scrollTop = 600
+    })
+    const scrolled = () => scroller.evaluate((element) => element.scrollTop)
+    const there = await scrolled()
+    expect(there).toBeGreaterThan(0)
+
+    // Read whole: the first page, then the second, held. Show more is disabled, and the changes are not asked.
+    const rest = held()
+    first = () => list({ conversations: [taken, ...early.slice(1)], next_page: 'page-2' })
+    second = () => rest.reply
+    answer.now = changed({ read_at: readAt(1), too_many: true })
+    await untilAsked(page, backend, 1)
+    answer.now = changed({ read_at: readAt(2) })
+    await expect
+      .poll(() => reads(backend))
+      .toEqual([{ view: 'all' }, { view: 'all', cursor: 'page-2' }, { view: 'all' }, { view: 'all', cursor: 'page-2' }])
+    await expect(more).toBeDisabled()
+    await page.clock.runFor(ANSWER_WAIT - 5_000)
+    await settle()
+    expect(asks(backend)).toHaveLength(1)
+
+    rest.release(list({ conversations: late, next_page: 'page-3' }))
+    await expect(rows(page).first().locator('.wb-badge')).toHaveText(IN_EN.t_who.replace('{name}', 'alex'))
+    await expect(more).toBeEnabled()
+    await expect(rows(page)).toHaveCount(40)
+    expect(await scrolled()).toBe(there)
+    await untilAsked(page, backend, 2)
+    expect(asks(backend)[1]).toEqual({ since: readAt(1) })
+
+    // Not read whole: the rows stay, and since stays where it was.
+    first = () => UNREACHABLE
+    answer.now = changed({ read_at: readAt(3), too_many: true })
+    await untilAsked(page, backend, 3)
+    answer.now = changed({ read_at: readAt(4) })
+    await expect.poll(() => reads(backend).length).toBe(5)
+    await expect(more).toBeEnabled()
+    await expect(rows(page)).toHaveCount(40)
+    expect(await scrolled()).toBe(there)
+
+    // The next round asks first, then reads whole again, its answer not too many; all of it in place of the rows.
+    first = () => list({ conversations: early, next_page: 'page-2' })
+    second = () => list({ conversations: late.slice(0, 10), next_page: null })
+    await untilAsked(page, backend, 4)
+    await expect.poll(() => reads(backend).length).toBe(7)
+    await expect(rows(page)).toHaveCount(30)
+    await expect(more).toHaveCount(0)
+    answer.now = changed()
+    await untilAsked(page, backend, 5)
+    expect(asks(backend).map((query) => query.since)).toEqual([
+      WORKBENCH_LIST.read_at,
+      readAt(1),
+      readAt(2),
+      readAt(2),
+      readAt(4),
+    ])
+  })
+
+  test('five minutes after it was last read whole the list is read whole again; one not read, the next round', async ({
+    page,
+    backend,
+  }) => {
+    let first: Reply = list({})
+    backend.on('GET', CONVERSATIONS, () => first)
+    answering(backend)
+    await page.goto('/workbench')
+    await listed(page)
+
+    await page.clock.fastForward(WHOLE - ROUND)
+    await expect.poll(() => asks(backend).length).toBe(1)
+    await settle()
+    expect(reads(backend)).toHaveLength(1)
+
+    first = only(WORKBENCH_ROWS[3], WORKBENCH_ROWS[6])
+    await untilAsked(page, backend, 2)
+    await expect.poll(() => reads(backend).length).toBe(2)
+    await expect(rows(page).locator('.wb-num')).toHaveText(['+60100000104', '+60100000105'])
+    // Counted again from there.
+    await untilAsked(page, backend, 3)
+    await settle()
+    expect(reads(backend)).toHaveLength(2)
+
+    first = UNREACHABLE
+    await page.clock.fastForward(WHOLE)
+    await expect.poll(() => reads(backend).length).toBe(3)
+    await expect(rows(page).locator('.wb-num')).toHaveText(['+60100000104', '+60100000105'])
+    first = list({})
+    await untilAsked(page, backend, 5)
+    await expect.poll(() => reads(backend).length).toBe(4)
+    await expect(rows(page).locator('.wb-num')).toHaveText(NUMBERS)
+    await untilAsked(page, backend, 6)
+    await settle()
+    expect(reads(backend)).toHaveLength(4)
+    for (const query of reads(backend)) expect(query).toEqual({ view: 'all' })
+  })
+
+  // -- the connection -------------------------------------------------------------
+
+  test('two failed rounds in a row put up the connection-lost band, and a round that works takes it down', async ({
+    page,
+    backend,
+  }) => {
+    const answer = answering(backend, UNREACHABLE)
+    await page.goto('/workbench')
+    await listed(page)
+    const band = page.getByRole('status')
+
+    await untilAsked(page, backend, 1)
+    answer.now = { offline: true }
+    await untilAsked(page, backend, 2)
+    // One failure alone is not lost.
+    await expect(band).toHaveCount(0)
+    answer.now = changed({ read_at: readAt(1) })
+    await isBand(page, IN_EN.lost)
+    expect(await missingPaths(page, 'inbox-lost')).toEqual([])
+    await page.getByRole('button', { name: '中文', exact: true }).click()
+    await expect(band).toHaveText(IN_ZH.lost)
+    await untilAsked(page, backend, 3)
+    await expect(band).toHaveCount(0)
+    await page.getByRole('button', { name: 'English', exact: true }).click()
+
+    // Answers that cannot be read: a field missing, a colleague of the wrong type.
+    answer.now = { status: 200, body: { ...workbenchChanges(), too_many: undefined } }
+    await untilAsked(page, backend, 4)
+    answer.now = {
+      status: 200,
+      body: { ...workbenchChanges(), colleagues: [{ id: 7, username: USERNAME, presence: 'online', in_hand: '1' }] },
+    }
+    await untilAsked(page, backend, 5)
+    await expect(band).toHaveText(IN_EN.lost)
+    answer.now = changed()
+    await untilAsked(page, backend, 6)
+    await expect(band).toHaveCount(0)
+
+    // No answer in 15 seconds, then a 403 other than for the password.
+    answer.now = new Promise<Reply>(() => {})
+    await untilAsked(page, backend, 7)
+    answer.now = { status: 403, body: { detail: 'csrf_failed' } }
+    await page.clock.runFor(ANSWER_WAIT)
+    await untilAsked(page, backend, 8)
+    await expect(band).toHaveText(IN_EN.lost)
+    await expect(rows(page).locator('.wb-num')).toHaveText(NUMBERS)
+    expect(asks(backend).slice(0, 6).map((query) => query.since)).toEqual([
+      WORKBENCH_LIST.read_at,
+      WORKBENCH_LIST.read_at,
+      WORKBENCH_LIST.read_at,
+      readAt(1),
+      readAt(1),
+      readAt(1),
+    ])
+    expect(paths(backend)).toEqual([`GET ${SESSION}`])
+  })
+
+  test('a reading whole that keeps failing puts the band up too, the changes answered all along', async ({
+    page,
+    backend,
+  }) => {
+    let reading = 0
+    backend.on('GET', CONVERSATIONS, () => {
+      reading += 1
+      return reading === 1 ? list({}) : UNREACHABLE
+    })
+    answering(backend, changed({ read_at: readAt(1), too_many: true }))
+    await page.goto('/workbench')
+    await listed(page)
+
+    await untilAsked(page, backend, 2)
+    await expect(page.getByRole('status')).toHaveText(IN_EN.lost)
+    await expect(rows(page).locator('.wb-num')).toHaveText(NUMBERS)
+    expect(asks(backend).map((query) => query.since)).toEqual([WORKBENCH_LIST.read_at, WORKBENCH_LIST.read_at])
+  })
+
+  for (const { name, reply, whole } of [
+    { name: 'a 401 to the changes', reply: SIGNED_OUT, whole: false },
+    { name: 'a 401 to a reading whole', reply: SIGNED_OUT, whole: true },
+  ]) {
+    test(`${name} goes to the sign-in, told the session has ended, and nothing is asked after`, async ({
+      page,
+      backend,
+    }) => {
+      let reading = 0
+      backend.on('GET', CONVERSATIONS, () => {
+        reading += 1
+        return reading === 1 ? list({}) : reply
+      })
+      answering(backend, whole ? changed({ too_many: true }) : reply)
+      await page.goto('/workbench')
+      await listed(page)
+
+      await untilAsked(page, backend, 1)
+      await expect(page.getByRole('heading', { name: EN.in_h })).toBeVisible()
+      await expect(page.getByRole('alert')).toHaveText(EN.expired)
+      await page.clock.runFor(60_000)
+      await settle()
+      expect(asks(backend)).toHaveLength(1)
+      expect(reads(backend)).toHaveLength(whole ? 2 : 1)
+      expect(paths(backend)).toEqual([`GET ${SESSION}`])
+    })
+  }
+
+  test('a 403 password_change_required to the changes reads the session again, and nothing is asked after', async ({
+    page,
+    backend,
+  }) => {
+    let reading: Reply = SIGNED_IN
+    backend.on('GET', SESSION, () => {
+      const now = reading
+      reading = TEMPORARY
+      return now
+    })
+    answering(backend, { status: 403, body: { detail: 'password_change_required' } })
+    await page.goto('/workbench')
+    await listed(page)
+
+    await untilAsked(page, backend, 1)
+    await expect(page.getByRole('heading', { name: EN.first_h })).toBeVisible()
+    await page.clock.runFor(60_000)
+    await settle()
+    expect(asks(backend)).toHaveLength(1)
+    expect(paths(backend)).toEqual([`GET ${SESSION}`, `GET ${SESSION}`])
+  })
+
+  for (const { leave, button, heading: there } of [
+    { leave: 'changing the password', button: EN.ch_h, heading: EN.ch_h },
+    { leave: 'signing out', button: EN.out, heading: EN.in_h },
+  ]) {
+    test(`${leave} stops the rounds, the one on its way included`, async ({ page, backend }) => {
+      backend.on('DELETE', SESSION, () => DONE)
+      const answer = answering(backend)
+      await page.goto('/workbench')
+      await listed(page)
+      await untilAsked(page, backend, 1)
+      answer.now = new Promise<Reply>(() => {})
+      await untilAsked(page, backend, 2)
+
+      await page.getByRole('button', { name: button, exact: true }).click()
+      await expect(page.getByRole('heading', { name: there })).toBeVisible()
+      await page.clock.runFor(60_000)
+      await settle()
+      expect(asks(backend)).toHaveLength(2)
+      expect(reads(backend)).toHaveLength(1)
+    })
+  }
+
+  // -- the chat open --------------------------------------------------------------
+
+  test('the chat open is read again in the background when it changes, and 10 seconds after; not when it does not', async ({
+    page,
+    backend,
+  }) => {
+    const answer = answering(backend)
+    const now101 = { ...WORKBENCH_ROWS[0], state: 'ai', assignee: null, ...at('14:30') }
+    const came = workbenchMessage(506, { body: 'Is breakfast included?', created_at: workbenchMoment('14:30') })
+    let latest: Reply | Promise<Reply> = opened(now101, [...WORKBENCH_MESSAGES, came])
+    backend.on('GET', chatPath(101), (request) =>
+      inBackground(request) ? latest : opened(WORKBENCH_ROWS[0], WORKBENCH_MESSAGES),
+    )
+    await page.goto('/workbench')
+    await listed(page)
+    await rowOf(page, '+60100000101').click()
+    await expect(chat(page).locator('.wb-msg')).toHaveCount(WORKBENCH_MESSAGES.length)
+
+    // Not in the answer, then given as it was: nothing read.
+    await untilAsked(page, backend, 1)
+    answer.now = changed({ conversations: [WORKBENCH_ROWS[0]] })
+    await untilAsked(page, backend, 3)
+    await settle()
+    expect(chatReads(backend, 101)).toEqual([{}])
+
+    // Changed: read at once, in the background, and the header follows the summary.
+    answer.now = changed({ conversations: [now101] })
+    await untilAsked(page, backend, 4)
+    answer.now = changed()
+    await expect(handledBy(page)).toHaveText(IN_EN.s_ai)
+    await expect(chat(page).locator('.wb-bubble').last()).toHaveText(came.body)
+    expect(chatReads(backend, 101)).toEqual([{}, { background: '1' }])
+    await page.clock.runFor(9_000)
+    await settle()
+    expect(chatReads(backend, 101)).toHaveLength(2)
+    await page.clock.runFor(1_000)
+    await expect.poll(() => chatReads(backend, 101)).toEqual([{}, { background: '1' }, { background: '1' }])
+    await expect(chat(page).locator('.wb-msg')).toHaveCount(WORKBENCH_MESSAGES.length + 1)
+
+    // In a filter it does not fit, the header still follows; one read at a time, then one more for what changed meanwhile.
+    await filterButton(page, 'waiting').click()
+    await expect(rows(page).locator('.wb-num')).toHaveText(NUMBERS)
+    const slow = held()
+    latest = slow.reply
+    const again = { ...now101, ...at('14:35') }
+    answer.now = changed({ conversations: [again] })
+    await nextAsk(page, backend)
+    await expect.poll(() => chatReads(backend, 101).length).toBe(4)
+    const alex = { ...now101, state: 'human', assignee: { id: 8, name: 'alex' }, ...at('14:40') }
+    answer.now = changed({ conversations: [alex] })
+    await nextAsk(page, backend)
+    answer.now = changed()
+    await expect(handledBy(page)).toHaveText(IN_EN.s_who.replace('{name}', 'alex'))
+    await settle()
+    expect(chatReads(backend, 101)).toHaveLength(4)
+    latest = opened(alex, [...WORKBENCH_MESSAGES, came])
+    // The slow one's summary changed earlier than the one kept: the header stays.
+    slow.release(opened(again, [...WORKBENCH_MESSAGES, came]))
+    await expect.poll(() => chatReads(backend, 101).length).toBe(5)
+    await settle()
+    await expect(handledBy(page)).toHaveText(IN_EN.s_who.replace('{name}', 'alex'))
+    await expect(rowOf(page, '+60100000101')).toHaveCount(0)
+    for (const query of chatReads(backend, 101).slice(1)) expect(query).toEqual({ background: '1' })
+  })
+
+  test('a chat not read again stays as it was and is read after the next answer; a 404 says it can no longer be seen', async ({
+    page,
+    backend,
+  }) => {
+    const answer = answering(backend)
+    let latest: Reply = UNREACHABLE
+    backend.on('GET', chatPath(101), (request) =>
+      inBackground(request) ? latest : opened(WORKBENCH_ROWS[0], WORKBENCH_MESSAGES),
+    )
+    await page.goto('/workbench')
+    await listed(page)
+    await rowOf(page, '+60100000101').click()
+    await expect(chat(page).locator('.wb-msg')).toHaveCount(WORKBENCH_MESSAGES.length)
+
+    answer.now = changed({ conversations: [moved(WORKBENCH_ROWS[0], '14:30')] })
+    await untilAsked(page, backend, 1)
+    answer.now = changed()
+    await expect.poll(() => chatReads(backend, 101).length).toBe(2)
+    await settle()
+    await expect(chat(page).locator('.wb-msg')).toHaveCount(WORKBENCH_MESSAGES.length)
+    await expect(chat(page).getByRole('heading', { name: IN_EN.chat_bad })).toHaveCount(0)
+    await expect(handledBy(page)).toHaveText(IN_EN.s_you)
+
+    latest = NOT_FOUND
+    await untilAsked(page, backend, 2)
+    await expect(chat(page).getByRole('heading', { name: IN_EN.gone_h, exact: true })).toBeVisible()
+    await expect(rows(page)).toHaveCount(NUMBERS.length - 1)
+    await expect(page.getByText('+60100000101', { exact: true })).toHaveCount(0)
+    await page.clock.runFor(20_000)
+    await settle()
+    expect(chatReads(backend, 101)).toEqual([{}, { background: '1' }, { background: '1' }])
+  })
+
+  test('too_many reads the chat open again, though it is not in the filter and the list read whole cannot show it', async ({
+    page,
+    backend,
+  }) => {
+    backend.on('GET', CONVERSATIONS, (request) => (viewOf(request) === 'requested' ? only(WORKBENCH_ROWS[1]) : list({})))
+    const answer = answering(backend)
+    const taken = { ...WORKBENCH_ROWS[2], state: 'human', assignee: { id: 7, name: USERNAME }, ...at('14:30') }
+    backend.on('GET', chatPath(103), (request) =>
+      inBackground(request) ? opened(taken, [workbenchMessage(1)]) : opened(WORKBENCH_ROWS[2], [workbenchMessage(1)]),
+    )
+    await page.goto('/workbench')
+    await listed(page)
+    await rowOf(page, '+60100000103').click()
+    await expect(handledBy(page)).toHaveText(IN_EN.s_ai)
+    await filterButton(page, 'waiting').click()
+    await expect(rows(page).locator('.wb-num')).toHaveText(['+60100000102'])
+
+    answer.now = changed({ read_at: readAt(1), too_many: true })
+    await untilAsked(page, backend, 1)
+    answer.now = changed()
+    await expect(handledBy(page)).toHaveText(IN_EN.s_you)
+    expect(chatReads(backend, 103)).toEqual([{}, { background: '1' }])
+    await expect.poll(() => reads(backend).at(-1)).toEqual({ view: 'requested' })
+    await expect(rows(page).locator('.wb-num')).toHaveText(['+60100000102'])
+  })
+
+  test('the latest page joins what is shown: the bottom followed, a place further up kept, each new message said', async ({
+    page,
+    backend,
+  }) => {
+    const answer = answering(backend)
+    let latest: Reply = opened(WORKBENCH_ROWS[2], messagesFrom(32), true)
+    backend.on('GET', chatPath(103), (request) => {
+      if (inBackground(request)) return latest
+      if (pagingBack(request)) return { status: 200, body: workbenchDetail(WORKBENCH_ROWS[2], messagesFrom(1), false, true) }
+      return opened(WORKBENCH_ROWS[2], messagesFrom(31), true)
+    })
+    await page.goto('/workbench')
+    await listed(page)
+    await rowOf(page, '+60100000103').click()
+    await expect(chat(page).locator('.wb-msg')).toHaveCount(30)
+    const said = chat(page).locator('[aria-live="polite"]')
+    await expect(said).toHaveCount(1)
+    await expect(said.locator('p')).toHaveCount(0)
+
+    // Reading at the top: the new one comes below, and the place stays.
+    await thread(page).evaluate((element) => {
+      element.scrollTop = 0
+    })
+    answer.now = changed({ conversations: [moved(WORKBENCH_ROWS[2], '14:30')] })
+    await untilAsked(page, backend, 1)
+    answer.now = changed()
+    await expect(chat(page).locator('.wb-bubble')).toHaveText(numbered(31, 31))
+    expect(await thread(page).evaluate((element) => element.scrollTop)).toBe(0)
+    await expect(said.locator('p')).toHaveText(['Message number 61 2:09 pm'])
+
+    // Within 80 pixels of the bottom: taken to it.
+    await thread(page).evaluate((element) => {
+      element.scrollTop = element.scrollHeight - element.clientHeight - 50
+    })
+    latest = opened(WORKBENCH_ROWS[2], [...messagesFrom(33), workbenchMessage(63, { role: 'assistant' })], true)
+    answer.now = changed({ conversations: [moved(WORKBENCH_ROWS[2], '14:31')] })
+    await nextAsk(page, backend)
+    answer.now = changed()
+    await expect(chat(page).locator('.wb-bubble')).toHaveText(numbered(31, 33))
+    await expect.poll(() => atBottom(page)).toBe(true)
+    await expect(said.locator('p')).toHaveText(['Message number 62 2:09 pm', 'Message number 63 AI · 2:09 pm'])
+
+    // Earlier pages stay, and are not said.
+    await olderButton(page).click()
+    await expect(chat(page).locator('.wb-msg')).toHaveCount(63)
+    await expect(olderButton(page)).toHaveCount(0)
+    await expect(said.locator('p')).toHaveText(['Message number 62 2:09 pm', 'Message number 63 AI · 2:09 pm'])
+    latest = opened(WORKBENCH_ROWS[2], messagesFrom(35, 30), true)
+    answer.now = changed({ conversations: [moved(WORKBENCH_ROWS[2], '14:32')] })
+    await nextAsk(page, backend)
+    answer.now = changed()
+    await expect(chat(page).locator('.wb-bubble')).toHaveText(numbered(1, 64))
+    await expect(olderButton(page)).toHaveCount(0)
+    await expect(said.locator('p')).toHaveText(['Message number 64 2:09 pm'])
+    expect(chatReads(backend, 103).filter((query) => 'before' in query)).toEqual([{ before: '31' }])
+  })
+
+  test('a latest page that does not join on is shown alone, at the bottom and unsaid; an earlier page on its way is dropped', async ({
+    page,
+    backend,
+  }) => {
+    const answer = answering(backend)
+    const earlier = held()
+    backend.on('GET', chatPath(103), (request) => {
+      if (inBackground(request)) return opened(WORKBENCH_ROWS[2], messagesFrom(100), true)
+      if (pagingBack(request)) return earlier.reply
+      return opened(WORKBENCH_ROWS[2], messagesFrom(31), true)
+    })
+    await page.goto('/workbench')
+    await listed(page)
+    await rowOf(page, '+60100000103').click()
+    await expect(chat(page).locator('.wb-msg')).toHaveCount(30)
+    await thread(page).evaluate((element) => {
+      element.scrollTop = 0
+    })
+    await olderButton(page).click()
+    await expect(olderButton(page)).toBeDisabled()
+
+    answer.now = changed({ conversations: [moved(WORKBENCH_ROWS[2], '14:30')] })
+    await untilAsked(page, backend, 1)
+    answer.now = changed()
+    await expect(chat(page).locator('.wb-bubble')).toHaveText(numbered(100, 30))
+    await expect.poll(() => atBottom(page)).toBe(true)
+    await expect(olderButton(page)).toBeEnabled()
+    await expect(chat(page).locator('[aria-live="polite"] p')).toHaveCount(0)
+
+    const response = page.waitForResponse((each) => new URL(each.url()).searchParams.get('before') === '31')
+    earlier.release({ status: 200, body: workbenchDetail(WORKBENCH_ROWS[2], messagesFrom(1), false, true) })
+    await response
+    await settle()
+    await expect(chat(page).locator('.wb-bubble')).toHaveText(numbered(100, 30))
+    await expect(olderButton(page)).toBeEnabled()
   })
 })
