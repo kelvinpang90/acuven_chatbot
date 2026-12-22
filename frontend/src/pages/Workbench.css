@@ -854,8 +854,10 @@
 
 /* -- the inbox (CHAT-TASK-106), after inbox.css ------------------------------ */
 
-/* The window's height: only the list scrolls, inside. */
+/* The window's height: only the list and the messages scroll, inside. Not
+   .wb-page's flex: 1, whose basis would win over the height and let the page grow. */
 .wb-home {
+  flex: none;
   height: 100svh;
   overflow: hidden;
 }
