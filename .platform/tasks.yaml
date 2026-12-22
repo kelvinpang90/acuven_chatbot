@@ -3607,7 +3607,7 @@ tasks:
       对上结果：没有应答、409 reply_pending（改成照 sending）、409 reply_unknown 之后，立刻带 background 等于 1 重读一次，之后每次问变化之后再读，直到详情的 unsent 给出这个键，最多读满 1 分钟：对话本来就在我名下时，后端记下这些不动对话行，问变化不会报。后端说过有这个键的（reply_pending，或 unsent 里出现过），之后开始的重读成功而 unsent 里没有它了：提交之后不到 24 小时的就是已经发出，这一条拿掉；已满 24 小时的是后端不再给了，也拿掉。后端从没说过有它的不能这样推断，留着等人按 resend，得到 sent 才拿掉；读满 1 分钟还照 sending 的，改写 no_answer 与 resend。unsent 里有 pending 时，每次问变化之后都带 background 等于 1 重读，因为它变成 unknown 时问变化不会报。
       被先接了：409 not_holder，以及别的 409 而 summary 说明我不能回了的，而且 summary 说得出在谁名下的，照 chat-taken：框只读、里面是刚才的字（连同框里新写的，次序照 109），上面 taken，按钮 copy 把框里全部的字放进剪贴板，页面记着的这一条拿掉，换一段对话后不留；这个键以前提交过的，这一条留着、字不放进框里，这时框里有新写的字才照 chat-taken，没有就照 others。说不出在谁名下的照 failed，并重读这段对话。写着写着被别人接了（问变化的应答说我不能回了）：框里有字的照 chat-taken，没有字的照 others。
       403 csrf_failed 多半是别的标签页重新登录了：重新读会话，用户名变了的，按打开页面时的规则整页重来，内存里的对话与字都清掉。用户名没变的还不能算同一个人，用户名只在一家公司里不重复：换上新的令牌，再带 background 等于 1 读打开的这段对话，读得到才算同一个人，这一条写 failed 与 resend，什么都不丢；404 的照换了人处理，整页重来；别的失败先写 failed 与 resend，下一次重发还从这里开始核对，核对过之前不拿新令牌提交。重新读会话并核对写成一个函数，放在 WorkbenchHome.tsx，用哪段对话来核对由调用的地方给，也可以没有（没有时整页重来）；怎么认人、换了人就整页重来，都在这个函数里判、在这个函数里做，调用的地方只看结果，以后改认人的办法只改这一处。后面的任务都用它。
-      带浏览器验收，只跑已有的四步，确认没有弄坏；不加新步骤，不改验收脚本。
+      带浏览器验收，只跑已有的五步，确认没有弄坏（check_follows 是 CHAT-TASK-108 写好的，那项任务由会话合并，它的验收没有在线上跑过，这里补上）；不加新步骤，不改验收脚本。
       页面测试加在 frontend/tests/workbenchInbox.spec.ts，时间用 page.clock 推进；109 里 not_holder、csrf_failed、reply_pending 照 failed 或 no_answer 的断言照本任务改，别的不放松。
       明确不碰：后端、nginx、依赖与锁文件、登录页与改密码页、文案、验收脚本、docs/、.platform/；不做认领、转、指定、交还、发模板。预计约 1000 行。
     status: ready
@@ -3642,6 +3642,7 @@ tasks:
         - login
         - open_conversations
         - open_conversation
+        - check_follows
         - check_reply_closed
       timeout_seconds: 300
   - id: CHAT-TASK-111
