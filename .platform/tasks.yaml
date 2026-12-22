@@ -3452,7 +3452,7 @@ tasks:
       带浏览器验收，步骤加在 106 建的 scripts/acceptance/steps/conversations.mjs：open_conversation 点开 ZZ.ACCEPT0002，等到它的六条消息都画在页面上、次序对（有排版位置就算，不要求同时落在滚动区能看到的那一段里）。六条的原文照抄 backend/app/tenancy/seed_acceptance.py 里第二段对话，写成步骤文件里的常量，并注明出处；线上那两段就是它造的。窄窗口下打开后列表会被盖住，步骤不能依赖列表还看得见。沿用验收脚本已有的约束。
       页面测试加在 frontend/tests/workbenchInbox.spec.ts；106 里说列表的行不能点的断言照本任务改。
       明确不碰：后端、nginx、依赖与锁文件、登录页与改密码页、文案、docs/、.platform/。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-106
     acceptance_criteria:
