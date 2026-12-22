@@ -49,8 +49,6 @@ Kelvin 2026-12-18 确认。最后三行是确认之后整理时补的：前两�
 | `agent` | 登录之后：角色，同事 | Agent | 同事 |
 | `lead` | 登录之后：角色，主管 | Supervisor | 主管 |
 | `out` | 退出 | Sign out | 退出 |
-| `home_h` | 登录之后：标题 | Your inbox is coming soon | 对话列表还没做好 |
-| `home_sub` | 登录之后：说明 | Chats assigned to you will show up here. | 做好之后，分给你的对话会显示在这里。 |
 | `not_out` | 退出：没能确认 | You may still be signed in. Check your connection, then try signing out again. | 没能确认退出，你可能还在登录状态。请再点一次退出。 |
 | `out_tab` | 退出：登录换了人 | Your session changed, possibly in another tab, so you weren’t signed out. | 登录状态变了（可能是在别的标签页），没有退出。 |
 | `load_h` | 正在打开 | Opening your inbox… | 正在打开… |
@@ -61,6 +59,5 @@ Kelvin 2026-12-18 确认。最后三行是确认之后整理时补的：前两�
 | `retry` | 连不上：按钮 | Try again | 重试 |
 | `to_light` | 右上角：换成白色（读屏与悬停提示） | Switch to light mode | 换成浅色 |
 | `to_dark` | 右上角：换成黑色（读屏与悬停提示） | Switch to dark mode | 换成深色 |
-| `ch_short` | 登录之后：手机上的改密码按钮 | Password | 改密码 |
 | `lang_label` | 右上角：语言按钮组（只给读屏） | Language | 语言 |
 | `empty` | 登录、改密码：有一项空着 | This field is required. | 这一项不能空着。 |

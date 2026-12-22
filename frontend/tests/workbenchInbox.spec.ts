@@ -184,7 +184,7 @@ for (const width of [375, 999]) {
     await expect(header.getByRole('button')).toHaveCount(1)
     await expect(accountButton(page, LONG)).toBeVisible()
     await expect(accountButton(page, LONG)).toHaveAttribute('aria-haspopup', 'dialog')
-    for (const hidden of [EN.ch_h, EN.ch_short, EN.out, 'English', '中文', EN.to_dark]) {
+    for (const hidden of [EN.ch_h, 'Password', EN.out, 'English', '中文', EN.to_dark]) {
       await expect(page.getByRole('button', { name: hidden, exact: true })).toHaveCount(0)
     }
     await expect(page.getByText(EN.lead, { exact: true })).toHaveCount(0)
