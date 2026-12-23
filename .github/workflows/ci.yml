@@ -108,11 +108,14 @@ jobs:
       # The integration tests run in four processes, each in a database of its own
       # (conftest's mysql_url); the service container grants the account only `ci`.
       # At its default 100 MB the redo log fills up and the writers wait for it.
+      # And nobody needs this database after a crash, so a commit waits for no log
+      # to be flushed; what is committed, locked and rolled back stays the same.
       - name: Prepare MySQL for the parallel tests
         if: steps.changes.outputs.docs_only != 'true'
         run: >-
           mysql -h 127.0.0.1 -uroot -pci -e
-          'GRANT ALL ON `ci\_gw%`.* TO ci; SET GLOBAL innodb_redo_log_capacity = 2147483648'
+          'GRANT ALL ON `ci\_gw%`.* TO ci; SET GLOBAL innodb_redo_log_capacity = 2147483648;
+          SET GLOBAL innodb_flush_log_at_trx_commit = 0; SET GLOBAL sync_binlog = 0'
 
       # Only the tests marked integration. The URL points at the service
       # container above and nowhere else; without it these tests fail under CI
@@ -172,8 +175,8 @@ jobs:
           [ "$TESTS" = success ] && [ "$REHEARSAL" = success ]
 
   # Every page test runs, in one of three shards side by side: in one job they
-  # had grown to more than half of its time. On a PR of documents too: they read
-  # Markdown, the workbench's words in docs/design/workbench/COPY*.md.
+  # had grown to more than half of its time. On a PR of documents too if one is
+  # under docs/design/: they read the workbench's words, in COPY*.md there.
   # The names start with `frontend (`: a failure under a name OpenClaw's Worker
   # does not know ends its run, and it takes these for parts of `frontend`.
   page-tests:
@@ -191,8 +194,17 @@ jobs:
         working-directory: frontend
     steps:
       - uses: actions/checkout@v4
+        with:
+          # As in integration-tests.
+          fetch-depth: 2
+
+      - name: Only documents changed?
+        id: changes
+        working-directory: .
+        run: bash .github/only-documents.sh
 
       - uses: actions/setup-node@v4
+        if: steps.changes.outputs.no_page_words != 'true'
         with:
           # Same as frontend/Dockerfile's build stage.
           node-version: "22"
@@ -200,21 +212,24 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
 
       - name: Install
+        if: steps.changes.outputs.no_page_words != 'true'
         run: npm ci
 
       # The same build the image runs (tsc -b && vite build).
       - name: Build
+        if: steps.changes.outputs.no_page_words != 'true'
         run: npm run build
 
       # The pages just built, in the runner's own Chrome, against a made-up backend
       # (docs/product/DESIGN_BROWSER_ACCEPTANCE.md, B-7).
       - name: Page tests
+        if: steps.changes.outputs.no_page_words != 'true'
         run: npm run test:pages -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}
 
   acceptance-tests:
     name: frontend (acceptance)
     runs-on: ubuntu-latest
-    # About 4 minutes; as above.
+    # About 2 minutes; as above.
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4

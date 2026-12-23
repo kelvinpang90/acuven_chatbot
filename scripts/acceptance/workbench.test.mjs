@@ -308,8 +308,8 @@ async function run({
 
 const failed = (step, code) => [`ACCEPTANCE_VERDICT: FAIL ${step} ${code}`]
 
-// Side by side: the first few wait out the script's own 30 to 60 seconds.
-describe('the acceptance script', { concurrency: 4 }, () => {
+// Side by side, more than there are cores: most of them only wait out the script's own 30 to 60 seconds.
+describe('the acceptance script', { concurrency: 8 }, () => {
   it('a workbench that is switched off, or a blank page, has no form', async () => {
     const { lines, logins } = await run({ page: '<!doctype html><h1>Nothing to sign in to yet</h1>' })
     assert.deepEqual(lines, failed('login', 'element_missing'))
