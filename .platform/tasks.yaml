@@ -3752,7 +3752,7 @@ tasks:
       带浏览器验收。验收租户的渠道不开分配，验收账号也不许点上线（DESIGN_BROWSER_ACCEPTANCE.md 的 B-4），所以方案里写的看见「离开」做不到，改成核对不开分配时什么都没多出来：步骤 check_unassigned 写在新文件 scripts/acceptance/steps/assignment.mjs，等页面问成功至少两次变化（108 给 Page 加的方法；第二次成功时第一次的结果早已画出来）之后，整份文档里没有按钮（button 元素或 role 为 button 的）的字恰好是 Go online、Set as away、Queue、Take this chat、Transfer 或 Assign。只看不点。后面各条不改这个步骤。沿用验收脚本已有的约束。
       页面测试写在新文件 frontend/tests/workbenchAssign.spec.ts，时间用 page.clock 推进；fixtures.ts 的假后端加上：上线状态的 Content-Type 不是 application/json 就回 415。现有各测试的行为与严格程度不变。
       明确不碰：后端、nginx、依赖与锁文件、登录页与改密码页、COPY 开头的三张文案表与画板、docs/、.platform/；不做排队、接手、转、分配记录与提醒。预计约 800 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-112
     acceptance_criteria:
