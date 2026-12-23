@@ -1489,7 +1489,9 @@ button.wb-row[aria-current='true'] {
   opacity: 1;
 }
 
-.wb-compose-box:disabled {
+/* Closed, or read-only once someone else got there first (chat-taken, CHAT-TASK-110). */
+.wb-compose-box:disabled,
+.wb-compose-box[readonly] {
   background: var(--wb-bg);
   color: var(--wb-dim);
   border-color: var(--wb-control-line);

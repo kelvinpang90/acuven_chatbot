@@ -44,14 +44,32 @@ import './Workbench.css'
 // keeps its own rules. An answer that comes after the page it was asked from
 // has gone -- signed out, gone to change the password -- does nothing: the
 // view a request was made from is compared with the one shown when it answers.
+//
+// Since CHAT-TASK-110 the inbox may find, after a 403 csrf_failed, that the
+// same person signed in again elsewhere: its session is swapped for the one
+// read, the inbox staying as it is and counting as the same view; or someone
+// else did, and the page starts over as on opening.
 
 type View =
   | { kind: 'loading' }
   | { kind: 'off' }
   | { kind: 'down'; carried: Carried | null }
   | { kind: 'login'; brought: Notice | null }
-  | { kind: 'home'; session: WorkbenchSession; carried: Carried | null }
+  // `visit`: one number for as long as the inbox stays up, its session swapped or not.
+  | { kind: 'home'; session: WorkbenchSession; carried: Carried | null; visit: number }
   | { kind: 'password'; session: WorkbenchSession; forced: boolean; carried: Carried | null }
+
+let visits = 0
+
+function home(session: WorkbenchSession, carried: Carried | null): View {
+  visits += 1
+  return { kind: 'home', session, carried, visit: visits }
+}
+
+/** Whether `now` is the page `here` was, an inbox whose session was swapped since included. */
+function samePage(now: View, here: View): boolean {
+  return now === here || (now.kind === 'home' && here.kind === 'home' && now.visit === here.visit)
+}
 
 // Not the back office's keys: a language picked there is not one picked here.
 const THEME_STORAGE_KEY = 'workbench_theme'
@@ -83,7 +101,7 @@ function storedLang(): WorkbenchLang {
 
 function arrived(session: WorkbenchSession, carried: Carried | null): View {
   if (session.must_change_password) return { kind: 'password', session, forced: true, carried }
-  return { kind: 'home', session, carried }
+  return home(session, carried)
 }
 
 function openingFailed(failure: unknown, carried: Carried | null): View {
@@ -147,7 +165,7 @@ export default function Workbench() {
   // A read from the inbox refused (`here` is the view it was asked from):
   // true when it is this page's to handle, and handled.
   function lost(failure: unknown, here: View): boolean {
-    if (current.current !== here) return true
+    if (!samePage(current.current, here)) return true
     if (!(failure instanceof ApiError)) return false
     if (failure.status === 401) {
       toLogin('expired')
@@ -168,7 +186,7 @@ export default function Workbench() {
       await logOut(session.csrf_token)
     } catch (failure) {
       // Moved on meanwhile, by an answer to another request.
-      if (current.current !== here) return true
+      if (!samePage(current.current, here)) return true
       if (failure instanceof ApiError && failure.status === 401) {
         toLogin(null)
         return true
@@ -179,7 +197,7 @@ export default function Workbench() {
       }
       return false
     }
-    if (current.current === here) toLogin(null)
+    if (samePage(current.current, here)) toLogin(null)
     return true
   }
 
@@ -211,6 +229,13 @@ export default function Workbench() {
           onPassword={() => go({ kind: 'password', session, forced: false, carried: null })}
           onSignOut={() => signOut(session)}
           onLost={(failure) => lost(failure, here)}
+          onRestart={() => {
+            if (samePage(current.current, here)) reopen(null)
+          }}
+          onSession={(fresh) => {
+            const now = current.current
+            if (now.kind === 'home' && samePage(now, here)) go({ ...now, session: fresh })
+          }}
         />
       )
     }
@@ -225,7 +250,7 @@ export default function Workbench() {
           onChanged={() => reopen('changed')}
           onExpired={() => toLogin('expired')}
           onSessionChanged={() => reopen('other_tab')}
-          onCancel={() => go({ kind: 'home', session, carried: null })}
+          onCancel={() => go(home(session, null))}
           onSignOut={() => signOut(session)}
         />
       )

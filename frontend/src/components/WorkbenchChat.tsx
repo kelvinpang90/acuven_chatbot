@@ -15,7 +15,7 @@ import {
   type WorkbenchMessage,
   type WorkbenchSummary,
 } from '../workbenchApi'
-import { ReplyBox, Unsent, canReply, windowOpen, type Pending, type ReplyDesk } from './WorkbenchReply'
+import { ReplyBox, Unsent, canReply, takenBy, trimmed, windowOpen, type Pending, type ReplyDesk } from './WorkbenchReply'
 
 // One conversation, opened from the list (CHAT-TASK-107), after the boards
 // inbox-desktop, inbox-loading, chat-phone, chat-ai, chat-waiting, chat-other,
@@ -65,6 +65,11 @@ import { ReplyBox, Unsent, canReply, windowOpen, type Pending, type ReplyDesk } 
 // after every answer to the changes, so that "today" and "tomorrow" follow
 // midnight. Every read of the latest page is numbered, for the desk to know
 // which began after a reply was answered.
+//
+// Since CHAT-TASK-110 each read of the latest page gives the desk the replies
+// not sent with it, and the chat is read again after an answer to the changes
+// that changed nothing too, while the desk follows a reply's result. Words
+// shown read-only because someone else got there first go when the chat does.
 
 type Shown =
   | { kind: 'loading' }
@@ -100,7 +105,8 @@ type Item = { message: WorkbenchMessage; at: string } | { pending: Pending; at: 
 /** The messages, and each reply held where its moment puts it: after the last message not later than it. */
 function withPending(messages: WorkbenchMessage[], pending: Pending[]): Item[] {
   const items: Item[] = messages.map((message) => ({ message, at: message.created_at }))
-  for (const each of pending) {
+  const byMoment = [...pending].sort((one, other) => Date.parse(one.at) - Date.parse(other.at))
+  for (const each of byMoment) {
     let index = items.length
     while (index > 0 && Date.parse(items[index - 1].at) > Date.parse(each.at)) index -= 1
     items.splice(index, 0, { pending: each, at: each.at })
@@ -245,12 +251,24 @@ export default function WorkbenchChat({
   const [tick, setTick] = useState(0)
   // How many replies were held when last drawn: one more scrolls to the bottom.
   const counted = useRef(reply.pending.length)
+  // The box shown read-only, someone else having got there first: its words go with the chat.
+  const taken =
+    shown.kind === 'ready' && takenBy(shown.summary, username, supervisor) !== null && trimmed(reply.draft) !== ''
+  const showingTaken = useRef(taken)
 
   useEffect(() => {
     lost.current = onLost
     gone.current = onGone
     present.current = shown
+    showingTaken.current = taken
   })
+
+  useEffect(
+    () => () => {
+      if (showingTaken.current) desk.write(id, '')
+    },
+    [id, desk],
+  )
 
   const closes = reply.window
   useEffect(() => {
@@ -273,7 +291,7 @@ export default function WorkbenchChat({
     readConversation(id, null).then(
       (detail) => {
         if (mine !== asked.current) return
-        desk.seen(id, ticket, detail.window_closes_at)
+        desk.seen(id, ticket, detail.window_closes_at, detail.unsent)
         fromBottom.current = 0
         kept.current = detail.summary
         setShown({
@@ -325,7 +343,7 @@ export default function WorkbenchChat({
         (detail) => {
           busy = false
           if (stopped || kept.current === null) return
-          desk.seen(id, ticket, detail.window_closes_at)
+          desk.seen(id, ticket, detail.window_closes_at, detail.unsent)
           const before = kept.current
           joinLatest(detail)
           if (!sameSummary(kept.current, before)) readLater()
@@ -359,6 +377,8 @@ export default function WorkbenchChat({
         if (kept.current === null) heard.current = true
         else changed()
       },
+      // Before the chat is shown, its first read will tell.
+      check: readAgain,
       gone() {
         refused(new ApiError(404, 'not_found'), () => {})
       },
@@ -378,7 +398,7 @@ export default function WorkbenchChat({
         setShown((now) => (now.kind === 'ready' ? { ...now, summary: given } : now))
       }
       if (moved) changed()
-      else if (failed) readAgain()
+      else if (failed || desk.wants(id)) readAgain()
     })
     return () => {
       stopped = true

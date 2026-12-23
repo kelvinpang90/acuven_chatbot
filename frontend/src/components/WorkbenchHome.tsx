@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react'
+import { ApiError } from '../api'
 import { accountName, WORKBENCH_INBOX_TEXT } from '../i18n/workbenchInbox'
-import { changesFeed, type WorkbenchSession } from '../workbenchApi'
+import { ANSWER_WAIT_MS, changesFeed, readConversation, readSession, type WorkbenchSession } from '../workbenchApi'
 import WorkbenchChat from './WorkbenchChat'
 import { Brand, Company, Controls, NoticeBox, type Look, type Notice } from './WorkbenchFrame'
 import WorkbenchList, { Chevron } from './WorkbenchList'
@@ -40,6 +41,22 @@ import { replyDesk, type DeskHooks } from './WorkbenchReply'
 // Since CHAT-TASK-109 the replies too, and what is written in each reply box,
 // in one desk for the page's life (WorkbenchReply.tsx): in memory only, and
 // gone with the page.
+//
+// Since CHAT-TASK-110, `recheck`: a request refused for its anti-forgery
+// token (403 csrf_failed) most likely means someone signed in again in another
+// tab. The session is read again. Another username, a password to change, or
+// no conversation given to check by: the page starts over as on opening
+// (`onRestart`), and the conversations and words held in memory go with it.
+// The same username is not yet the same person, a username being unique only
+// within one company: the conversation given is read, with `background`, and
+// only one that reads is the same person, whose new token is taken from then
+// on, nothing else changed (`same`); a 404 there is someone else, and the page
+// starts over. Any other failure changes nothing, the old token kept
+// (`unsure`). How the person is told apart, and starting over, are decided
+// and done here alone; whoever calls only reads the result.
+
+/** What `recheck` found: the same person, the new token in use; the page started over or moved on; not known. */
+export type SessionCheck = 'same' | 'moved' | 'unsure'
 
 const WIDE = '(min-width: 1000px)'
 
@@ -60,6 +77,8 @@ export default function WorkbenchHome({
   onPassword,
   onSignOut,
   onLost,
+  onRestart,
+  onSession,
 }: {
   look: Look
   session: WorkbenchSession
@@ -69,6 +88,10 @@ export default function WorkbenchHome({
   onSignOut: () => Promise<boolean>
   /** A read refused: true when the page takes it in hand, the session having ended or wanting a new password. */
   onLost: (failure: unknown) => boolean
+  /** Start over as on opening: the session read and the page picked by it, nothing of this one kept. */
+  onRestart: () => void
+  /** The same person's session, read again: its token is the one to send from now on. */
+  onSession: (session: WorkbenchSession) => void
 }) {
   const { t } = look
   const wide = useSyncExternalStore(followWidth, isWide)
@@ -84,14 +107,23 @@ export default function WorkbenchHome({
   // One more each time a conversation found gone is opened again, its row being back.
   const [visit, setVisit] = useState(0)
   const [feed] = useState(changesFeed)
+  // The anti-forgery token to send: the session's, or the one `recheck` found, at once.
+  const token = useRef(session.csrf_token)
+  const signedIn = useRef(session)
+  const restart = useRef(onRestart)
+  const renewed = useRef(onSession)
+  const lostRef = useRef(onLost)
   // What the desk needs of the page, as the page is when an answer comes.
   const hooks = useRef<DeskHooks>({
     csrfToken: session.csrf_token,
     feed,
     lost: onLost,
     gone: (id) => setGone({ id }),
+    username: session.username,
+    supervisor: session.role === 'supervisor',
+    recheck,
   })
-  const [desk] = useState(() => replyDesk(() => hooks.current))
+  const [desk] = useState(() => replyDesk(() => ({ ...hooks.current, csrfToken: token.current })))
   const [disconnected, setDisconnected] = useState(false)
   const pane = useRef<HTMLDivElement>(null)
   // The conversation just closed with the back button, whose row gets the focus.
@@ -101,8 +133,50 @@ export default function WorkbenchHome({
   const words = WORKBENCH_INBOX_TEXT[look.lang]
 
   useEffect(() => {
-    hooks.current = { csrfToken: session.csrf_token, feed, lost: onLost, gone: (id) => setGone({ id }) }
+    signedIn.current = session
+    restart.current = onRestart
+    renewed.current = onSession
+    lostRef.current = onLost
+    hooks.current = {
+      csrfToken: session.csrf_token,
+      feed,
+      lost: onLost,
+      gone: (id) => setGone({ id }),
+      username: session.username,
+      supervisor: session.role === 'supervisor',
+      recheck,
+    }
   })
+
+  useEffect(() => {
+    token.current = session.csrf_token
+  }, [session.csrf_token])
+
+  // The session read again and the person checked, as the comment at the top says.
+  async function recheck(conversation: number | null): Promise<SessionCheck> {
+    const before = signedIn.current
+    let fresh: WorkbenchSession
+    try {
+      fresh = await readSession()
+    } catch (failure) {
+      return lostRef.current(failure) ? 'moved' : 'unsure'
+    }
+    if (fresh.username !== before.username || fresh.must_change_password || conversation === null) {
+      restart.current()
+      return 'moved'
+    }
+    try {
+      await readConversation(conversation, null, { background: true, wait: ANSWER_WAIT_MS })
+    } catch (failure) {
+      if (lostRef.current(failure)) return 'moved'
+      if (!(failure instanceof ApiError && failure.status === 404)) return 'unsure'
+      restart.current()
+      return 'moved'
+    }
+    token.current = fresh.csrf_token
+    renewed.current(fresh)
+    return 'same'
+  }
 
   // The menu belongs to the narrow header: widened, it goes with it, and does
   // not come back by itself when narrowed again.

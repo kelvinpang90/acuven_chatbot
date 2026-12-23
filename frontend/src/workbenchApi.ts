@@ -10,7 +10,8 @@ import type { WorkbenchLang } from './i18n/workbench'
 // CHAT-TASK-108 the changes too, and the reads the page makes by itself, which
 // wait 15 seconds for an answer and no longer. Since CHAT-TASK-109 a reply,
 // whose rules are backend/app/routers/workbench_actions.py's, and the moment
-// the conversation's 24-hour window closes.
+// the conversation's 24-hour window closes. Since CHAT-TASK-110 the replies
+// not sent that the conversation gives.
 //
 // The session is a cookie the page cannot read, so nothing here holds it. No
 // console token either: the workbench signs people in itself, and the director's
@@ -390,10 +391,19 @@ export interface WorkbenchMessage {
   agent: WorkbenchNamed | null
 }
 
+/** One of the viewer's own replies not sent, of the last 24 hours (D-31): `UnsentReply` in app/workbench/views.py. */
+export interface WorkbenchUnsent {
+  id: number
+  idempotency_key: string
+  body: string | null
+  status: 'pending' | 'failed' | 'unknown'
+  created_at: string
+}
+
 /**
  * A conversation and a page of its messages, oldest first: `ConversationDetail`
  * in app/workbench/views.py, without what the page does not show yet (the
- * assignment records, the replies not sent).
+ * assignment records).
  */
 export interface WorkbenchDetail {
   summary: WorkbenchSummary
@@ -402,6 +412,8 @@ export interface WorkbenchDetail {
   // When the 24-hour window closes (D-30); null when the customer has not
   // written, and on a page further back, where it means nothing.
   window_closes_at: string | null
+  // The viewer's replies not sent (CHAT-TASK-110), oldest first; null on a page further back.
+  unsent: WorkbenchUnsent[] | null
 }
 
 function isMessage(value: unknown): value is WorkbenchMessage {
@@ -416,17 +428,32 @@ function isMessage(value: unknown): value is WorkbenchMessage {
   )
 }
 
+const UNSENT_STATUSES = ['pending', 'failed', 'unknown']
+
+function isUnsent(value: unknown): value is WorkbenchUnsent {
+  return (
+    isObject(value) &&
+    isId(value.id) &&
+    isString(value.idempotency_key) &&
+    isNullable(value.body, isString) &&
+    UNSENT_STATUSES.includes(value.status as string) &&
+    isMoment(value.created_at)
+  )
+}
+
 function detailed(body: unknown): WorkbenchDetail | null {
   if (!isObject(body)) return null
-  const { summary, messages, has_older, window_closes_at } = body
+  const { summary, messages, has_older, window_closes_at, unsent } = body
   if (
     !isSummary(summary) ||
     !isListOf(messages, isMessage) ||
     typeof has_older !== 'boolean' ||
-    !isNullable(window_closes_at, isMoment)
+    !isNullable(window_closes_at, isMoment) ||
+    !isNullable(unsent, (value) => isListOf(value, isUnsent))
   ) {
     return null
   }
+  const replies = unsent as WorkbenchUnsent[] | null
   return {
     summary: summaryOf(summary),
     messages: messages.map(({ id, role, body: text, source, created_at, agent }) => ({
@@ -439,6 +466,15 @@ function detailed(body: unknown): WorkbenchDetail | null {
     })),
     has_older,
     window_closes_at: window_closes_at as string | null,
+    unsent:
+      replies &&
+      replies.map(({ id, idempotency_key, body: text, status, created_at }) => ({
+        id,
+        idempotency_key,
+        body: text,
+        status,
+        created_at,
+      })),
   }
 }
 
