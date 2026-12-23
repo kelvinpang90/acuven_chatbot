@@ -3308,8 +3308,9 @@ test.describe('replying', () => {
     await expect.poll(() => bubblesSaying(page, 'Check-in starts at 3 pm.')).toBe(1)
     await expect(unsent(page)).toHaveCount(0)
     // Opened, read at once after no answer (CHAT-TASK-110), and read once it went.
-    await expect.poll(() => chatReads(backend, 101).length).toBeGreaterThanOrEqual(3)
+    await expect.poll(() => chatReads(backend, 101).length).toBe(3)
     await settle()
+    expect(chatReads(backend, 101)).toHaveLength(3)
     expect(await bubblesSaying(page, 'Check-in starts at 3 pm.')).toBe(1)
     await expect(chat(page).locator('.wb-msg')).toHaveCount(WORKBENCH_MESSAGES.length + 1)
   })
@@ -4015,7 +4016,7 @@ test.describe('what came of a reply', () => {
     page,
     backend,
   }) => {
-    let reading = SIGNED_IN
+    let reading: Reply = SIGNED_IN
     backend.on('GET', SESSION, () => reading)
     backend.on('DELETE', SESSION, () => DONE)
     replying(backend, replied('sent'))
@@ -4063,7 +4064,7 @@ test.describe('what came of a reply', () => {
 
   for (const { name, session, check } of SOMEONE_ELSE) {
     test(`403 csrf_failed, ${name}: the page starts over, nothing of the one before left`, async ({ page, backend }) => {
-      let reading = SIGNED_IN
+      let reading: Reply = SIGNED_IN
       backend.on('GET', SESSION, () => reading)
       backend.on('GET', chatPath(101), (request) =>
         inBackground(request) && check !== null ? check : opened(WORKBENCH_ROWS[0], WORKBENCH_MESSAGES),
@@ -4108,7 +4109,7 @@ test.describe('what came of a reply', () => {
     page,
     backend,
   }) => {
-    let reading = SIGNED_IN
+    let reading: Reply = SIGNED_IN
     let check: Reply = UNREACHABLE
     backend.on('GET', SESSION, () => reading)
     backend.on('GET', chatPath(101), (request) => (inBackground(request) ? check : opened(WORKBENCH_ROWS[0], WORKBENCH_MESSAGES)))
