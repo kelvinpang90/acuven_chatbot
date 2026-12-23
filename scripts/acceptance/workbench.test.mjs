@@ -3,8 +3,8 @@
 //   node --test scripts/acceptance/workbench.test.mjs
 //
 // Needs Chrome and openssl. The made-up page follows what CHAT-TASK-092, 104, 106, 107,
-// 108 and 109 fix about the real one; that the real one is like that is only known from a
-// run against the Demo (local.mjs).
+// 108, 109 and 112 fix about the real one; that the real one is like that is only known
+// from a run against the Demo (local.mjs).
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
@@ -65,6 +65,23 @@ const NOTHING = '<h2>Nothing here right now</h2><p>New WhatsApp chats show up on
 
 /** The reply box of a chat whose 24-hour window has closed, as CHAT-TASK-109 fixes it: there, and disabled. */
 const CLOSED_BOX = '<textarea aria-label="Write a reply…" placeholder="Replies are closed" disabled></textarea>'
+
+const CROSS = '<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"></path></svg>'
+
+/**
+ * Use a template under a closed reply box, as CHAT-TASK-112 fixes it for a tenant with no template: pressed, the
+ * browser's dialog, which says so after a moment of reading, with a cross named Close and a Close under the words.
+ * `closes`: whether the two close it; `words`: what it says.
+ */
+const templates = ({ closes = true, words = 'No templates yet' } = {}) => {
+  const close = closes ? "document.querySelector('#tpl').close()" : ''
+  return (
+    `${CLOSED_BOX}<button type="button" onclick="setTimeout(() => document.querySelector('#tpl').showModal(), 300)">` +
+    'Use a template</button><dialog id="tpl" aria-label="Send a template"><h2>Send a template</h2>' +
+    `<button type="button" aria-label="Close" onclick="${close}">${CROSS}</button><h2>${words}</h2>` +
+    `<p>This number has no approved templates.</p><button type="button" onclick="${close}">Close</button></dialog>`
+  )
+}
 
 /** The chat opened: its number, `texts` in a box too short to show them all at once, and `reply` under them. */
 const said = (texts, reply = CLOSED_BOX) =>
@@ -496,6 +513,49 @@ describe('the acceptance script', { concurrency: 4 }, () => {
       'ACCEPTANCE_STEP: login ok',
       'ACCEPTANCE_STEP: open_conversation ok',
       ...failed('check_reply_closed', 'element_missing'),
+    ])
+  })
+
+  const TEMPLATE_STEPS = ['login', 'open_conversation', 'check_templates']
+
+  it('check_templates passes once Use a template shows No templates yet, and Close takes the dialog away', async () => {
+    const { code, lines, logins } = await run({ page: inbox({ chat: said(MESSAGES, templates()) }), steps: TEMPLATE_STEPS })
+    assert.deepEqual(lines, [
+      'ACCEPTANCE_STEP: login ok',
+      'ACCEPTANCE_STEP: open_conversation ok',
+      'ACCEPTANCE_STEP: check_templates ok',
+      'ACCEPTANCE_VERDICT: PASS',
+    ])
+    assert.equal(code, 0)
+    assert.equal(logins.length, 1)
+  })
+
+  it('check_templates fails when Close does not take the dialog away', async () => {
+    const chat = said(MESSAGES, templates({ closes: false }))
+    const { lines } = await run({ page: inbox({ chat }), steps: TEMPLATE_STEPS })
+    assert.deepEqual(lines, [
+      'ACCEPTANCE_STEP: login ok',
+      'ACCEPTANCE_STEP: open_conversation ok',
+      ...failed('check_templates', 'assertion_failed'),
+    ])
+  })
+
+  it('check_templates fails when the dialog does not say No templates yet', async () => {
+    const chat = said(MESSAGES, templates({ words: 'We couldn’t load the templates' }))
+    const { lines } = await run({ page: inbox({ chat }), steps: TEMPLATE_STEPS })
+    assert.deepEqual(lines, [
+      'ACCEPTANCE_STEP: login ok',
+      'ACCEPTANCE_STEP: open_conversation ok',
+      ...failed('check_templates', 'assertion_failed'),
+    ])
+  })
+
+  it('check_templates fails when the chat has no Use a template', async () => {
+    const { lines } = await run({ page: inbox(), steps: TEMPLATE_STEPS })
+    assert.deepEqual(lines, [
+      'ACCEPTANCE_STEP: login ok',
+      'ACCEPTANCE_STEP: open_conversation ok',
+      ...failed('check_templates', 'element_missing'),
     ])
   })
 

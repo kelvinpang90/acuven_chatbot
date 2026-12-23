@@ -12,6 +12,7 @@ import {
   checkFilters,
   checkFollows,
   checkReplyClosed,
+  checkTemplates,
   openConversation,
   openConversations,
 } from './steps/conversations.mjs'
@@ -24,6 +25,7 @@ const STEPS = new Map([
   ['open_conversation', openConversation],
   ['check_follows', checkFollows],
   ['check_reply_closed', checkReplyClosed],
+  ['check_templates', checkTemplates],
 ])
 
 // Under the command's 300 seconds, so a script that hangs still gives a verdict.

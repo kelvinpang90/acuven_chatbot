@@ -8,6 +8,8 @@ import {
   NO_ROUND,
   PASSWORD_CHANGE_REQUIRED,
   Refusal,
+  TEMPLATE_NOT_AVAILABLE,
+  TEMPLATE_PARAMS_INVALID,
   UNREADABLE,
   clockTime,
   dayOf,
@@ -15,6 +17,7 @@ import {
   isToday,
   sameDay,
   sendReply,
+  sendTemplate,
   type ChangesFeed,
   type WorkbenchSummary,
   type WorkbenchUnsent,
@@ -100,19 +103,40 @@ import type { SessionCheck } from './WorkbenchHome'
 // session as a reply's does: the same person, or not checked, is not given
 // back. Anything else, no answer included, is not given back. Nothing is sent
 // again unasked, and the words in the box are left as they are.
+//
+// Since CHAT-TASK-112 (D-29, D-31) a reply may be a template, chosen and filled
+// in (WorkbenchTemplate.tsx), the window open or not. It is held as a reply is,
+// its words the template filled in, and keeps the template and the blanks with
+// its key, so that Send again sends the same three again, whatever the chat
+// later gives for it; the replies the chat gives, the page opened again, have
+// no template, and go by D-31's rule (WorkbenchChat.tsx). Its answers are a
+// reply's, but for these: 409 template_not_available and
+// template_params_invalid, and a 422, would come again as it is, and it is Not
+// sent, Send again choosing the template anew (`pick`), under the same key;
+// nothing goes back in the box, the template being no words written there, and
+// taken first it stays Not sent, never sent or not. A reply not sent in words
+// may go again as a template too, under its own key (D-31): it is then the
+// template, in its place.
 
-/** The most a reply takes once trimmed, in code points, as the backend counts them. */
+/** The most a reply takes once trimmed, in code points, as the backend counts them; a template filled in too. */
 export const REPLY_MAX = 4096
 
 // What the backend's strip() takes off: trim()'s, and these five besides.
 const EDGES = /^[\s\u001c-\u001f\u0085]+|[\s\u001c-\u001f\u0085]+$/g
+const RUNS = /[\s\u001c-\u001f\u0085]+/g
 
 /** The words as they are sent: without the white space around them. */
 export function trimmed(text: string): string {
   return text.replace(EDGES, '')
 }
 
-function tooLong(text: string): boolean {
+/** A template's blank as it is sent: trimmed, and each run of white space inside one space. */
+export function squeezed(text: string): string {
+  return trimmed(text).replace(RUNS, ' ')
+}
+
+/** Longer than a reply takes, in code points. */
+export function tooLong(text: string): boolean {
   return [...text].length > REPLY_MAX
 }
 
@@ -152,6 +176,16 @@ export interface Pending {
   overdue: boolean
   // Refused as csrf_failed, the session not checked since: checked before it goes again.
   recheck: boolean
+  // The template it is, and its blanks as sent; null for one in words, or one only the chat gave.
+  template: TemplateChoice | null
+  // Its template refused as chosen: Send again chooses one anew.
+  pick: boolean
+}
+
+/** A template and its blanks, in order, as they are sent. */
+export interface TemplateChoice {
+  id: number
+  params: string[]
 }
 
 /** One conversation's reply box and replies, as the page holds them. */
@@ -215,6 +249,12 @@ export interface ReplyDesk {
   /** Send what is in the box, when there is something to send and nothing on its way. */
   send: (id: number) => void
   resend: (id: number, pendingId: number) => void
+  /**
+   * Send a template filled in as `text`: a new reply, or, given `pendingId`,
+   * that one not sent, under its key. False when nothing went, one being on its
+   * way or that one no longer to be sent again.
+   */
+  sendTemplate: (id: number, template: TemplateChoice, text: string, pendingId: number | null) => boolean
   /** The reply's words into the box, before what is there. */
   reuse: (id: number, pendingId: number) => void
   /** A number for a read of the latest page about to begin. */
@@ -287,6 +327,8 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
       following: 0,
       overdue: false,
       recheck: false,
+      template: null,
+      pick: false,
       ...fields,
     }
   }
@@ -336,14 +378,20 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
     const first = !given.tried
     const fresh = { chasing: false, following: 0, overdue: false }
     edit(id, pendingId, { state: 'sending', tried: true, flying: true, ...fresh }, { busy: true })
-    sendReply(hooks().csrfToken, id, given.text, given.key).then(
+    const { csrfToken } = hooks()
+    const { template } = given
+    const sending =
+      template === null
+        ? sendReply(csrfToken, id, given.text, given.key)
+        : sendTemplate(csrfToken, id, template.id, template.params, given.key)
+    sending.then(
       ({ status, summary }) => {
         answered(id, pendingId, { state: status === 'sent' ? 'sent' : status === 'failed' ? 'failed' : 'maybe' })
         tell(summary)
         if (status === 'sent') chats.get(id)?.refresh()
       },
       (failure: unknown) => {
-        refused(id, pendingId, first, failure)
+        refused(id, pendingId, first, failure, template !== null)
         if (failure instanceof Refusal) tell(failure.summary)
       },
     )
@@ -381,7 +429,7 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
       })
   }
 
-  function refused(id: number, pendingId: number, first: boolean, failure: unknown) {
+  function refused(id: number, pendingId: number, first: boolean, failure: unknown, template: boolean) {
     const status = failure instanceof ApiError ? failure.status : NO_ANSWER
     const code = failure instanceof ApiError ? failure.message : ''
     const summary = failure instanceof Refusal ? failure.summary : null
@@ -402,7 +450,12 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
       follow(id, pendingId)
       return
     }
-    if (status === 409 && code === 'window_closed') {
+    const unfit = code === TEMPLATE_NOT_AVAILABLE || code === TEMPLATE_PARAMS_INVALID
+    if (template && (status === 422 || (status === 409 && unfit))) {
+      failed({ pick: true })
+      return
+    }
+    if (!template && status === 409 && code === 'window_closed') {
       const shut = { after: of(id).window ?? null }
       if (first) putBack(id, pendingId, { busy: false, shut })
       else failed({}, { shut })
@@ -412,7 +465,7 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
       failed({ renew: true })
       return
     }
-    if (status === 422 && (code === 'text_too_long' || code === 'text_empty')) {
+    if (!template && status === 422 && (code === 'text_too_long' || code === 'text_empty')) {
       putBack(id, pendingId, { busy: false, refusedLong: code === 'text_too_long' })
       return
     }
@@ -420,8 +473,8 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
       const { username, supervisor } = hooks()
       const who = code === 'not_holder' ? (summary.assignee?.name ?? null) : takenBy(summary, username, supervisor)
       if (who) {
-        // Never sent under its key: nothing was kept, and its words go back.
-        if (first) putBack(id, pendingId, { busy: false })
+        // Never sent under its key: nothing was kept, and its words go back; a template has none in the box.
+        if (first && !template) putBack(id, pendingId, { busy: false })
         else failed()
         return
       }
@@ -443,6 +496,18 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
     }
     failed()
     chats.get(id)?.refresh()
+  }
+
+  // A reply not sent, sent again under its key as `fields` make it: a new key
+  // once its own was taken, and the session checked first when it is to be.
+  function again(id: number, given: Pending, fields: Partial<Pending>) {
+    const renewed: Partial<Pending> = given.renew
+      ? { key: crypto.randomUUID(), renew: false, tried: false, known: null, listed: null }
+      : {}
+    const changed = { ...fields, ...renewed }
+    if (Object.keys(changed).length > 0) edit(id, given.id, changed)
+    if (given.recheck) confirm(id, given.id, true)
+    else submit(id, given.id)
   }
 
   // Handing back, as the comment at the top says; never rejects.
@@ -539,11 +604,23 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
       const desk = of(id)
       const given = desk.pending.find((each) => each.id === pendingId)
       if (desk.busy || given === undefined || (given.state !== 'failed' && given.state !== 'no_answer')) return
-      if (given.renew) {
-        edit(id, pendingId, { key: crypto.randomUUID(), renew: false, tried: false, known: null, listed: null })
+      // Its template to be chosen anew, which the chat does.
+      if (given.pick) return
+      again(id, given, {})
+    },
+    sendTemplate(id, template, text, pendingId) {
+      const desk = of(id)
+      if (desk.busy) return false
+      if (pendingId === null) {
+        const pending = held({ key: crypto.randomUUID(), text, at: new Date().toISOString(), state: 'sending', template })
+        change(id, (now) => ({ ...now, pending: [...now.pending, pending] }))
+        submit(id, pending.id)
+        return true
       }
-      if (given.recheck) confirm(id, pendingId, true)
-      else submit(id, pendingId)
+      const given = desk.pending.find((each) => each.id === pendingId)
+      if (given === undefined || (given.state !== 'failed' && given.state !== 'no_answer')) return false
+      again(id, given, { text, template, pick: false })
+      return true
     },
     reuse(id, pendingId) {
       const given = of(id).pending.find((each) => each.id === pendingId)
@@ -610,6 +687,8 @@ export function windowOpen(desk: Desk, now: number): boolean {
  * in the box and someone named, the box read-only under `taken` (chat-taken).
  * Above all of it what came of handing back, when it is to be said
  * (chat-handed-back, chat-handback-failed); given back, it stands for take_ai.
+ * With the box, Use a template (CHAT-TASK-112): beside Send while the window is
+ * open, and in its place, the main button, once closed (chat-closed).
  */
 export function ReplyBox({
   id,
@@ -621,6 +700,7 @@ export function ReplyBox({
   said = null,
   lang,
   words,
+  onTemplate,
 }: {
   id: number
   desk: ReplyDesk
@@ -631,6 +711,8 @@ export function ReplyBox({
   said?: HandBackSaid | null
   lang: WorkbenchLang
   words: WorkbenchInboxText
+  /** Choose a template to send. */
+  onTemplate?: () => void
 }) {
   const handed = said && (
     <div className={said === 'given' ? 'wb-notice wb-notice-ok' : 'wb-notice wb-notice-err'} role="alert">
@@ -692,9 +774,21 @@ export function ReplyBox({
       {open && (
         <div className="wb-compose-acts">
           <p className="wb-compose-until">{until}</p>
+          {onTemplate && (
+            <button type="button" className="wb-secondary" aria-haspopup="dialog" onClick={onTemplate}>
+              {words.use_tpl}
+            </button>
+          )}
           {/* Not `disabled`, which would take the focus from whoever pressed it. */}
           <button type="button" className="wb-send" aria-disabled={!ready} onClick={send}>
             {words.send}
+          </button>
+        </div>
+      )}
+      {!open && onTemplate && (
+        <div className="wb-compose-acts">
+          <button type="button" className="wb-send" aria-haspopup="dialog" onClick={onTemplate}>
+            {words.use_tpl}
           </button>
         </div>
       )}
