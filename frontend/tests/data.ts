@@ -180,8 +180,12 @@ export function workbenchSummary(id: number, fields: Partial<WorkbenchSummary> =
   }
 }
 
+/**
+ * Two numbers, neither assigning chats by itself, so the inbox is as the
+ * boards inbox-* draw it; workbenchAssign.spec.ts turns one on (CHAT-TASK-113).
+ */
 export const WORKBENCH_CHANNELS: WorkbenchChannel[] = [
-  { id: 1, display_number: '60100000001', assignment_enabled: true },
+  { id: 1, display_number: '60100000001', assignment_enabled: false },
   { id: 2, display_number: '60100000002', assignment_enabled: false },
 ]
 
@@ -288,7 +292,7 @@ export function workbenchUnsent(id: number, fields: Partial<WorkbenchUnsent> = {
   }
 }
 
-/** GET /changes as the backend answers it: the team, the notices and `gone` too, which the inbox does not show yet. */
+/** GET /changes as the backend answers it: the notices and `gone` too, which the inbox does not show yet. */
 export type WorkbenchChangesAnswer = WorkbenchChanges & {
   colleagues: { id: number; username: string; presence: string; in_hand: number }[]
   unread_notices: number

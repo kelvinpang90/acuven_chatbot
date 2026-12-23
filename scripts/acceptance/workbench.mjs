@@ -8,6 +8,7 @@
 import process from 'node:process'
 import { Page } from './lib/page.mjs'
 import { StepFailure, fail, finish, parseInput, readInput, reportStep } from './lib/protocol.mjs'
+import { checkUnassigned } from './steps/assignment.mjs'
 import {
   checkFilters,
   checkFollows,
@@ -26,6 +27,7 @@ const STEPS = new Map([
   ['check_follows', checkFollows],
   ['check_reply_closed', checkReplyClosed],
   ['check_templates', checkTemplates],
+  ['check_unassigned', checkUnassigned],
 ])
 
 // Under the command's 300 seconds, so a script that hangs still gives a verdict.

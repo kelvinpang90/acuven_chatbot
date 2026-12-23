@@ -907,6 +907,77 @@
   background: var(--wb-panel);
 }
 
+/* Online or away (CHAT-TASK-113), after assign.css: the row at the top of the
+   list, yellow when set to away by someone else, `not_set` under it. */
+.wb-status {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--wb-line);
+}
+
+.wb-status > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.wb-status b {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.wb-status p {
+  margin: 1px 0 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--wb-dim);
+}
+
+.wb-status .wb-primary {
+  flex: none;
+  width: auto;
+  padding: 0 20px;
+  box-shadow: none;
+}
+
+.wb-dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 2px solid var(--wb-dim);
+}
+
+.wb-dot-on {
+  border-color: var(--wb-passed);
+  background: var(--wb-passed);
+}
+
+.wb-status-auto {
+  background: var(--wb-warn-bg);
+  border-color: var(--wb-warn-line);
+}
+
+.wb-status-auto b,
+.wb-status-auto p {
+  color: var(--wb-warn-text);
+}
+
+.wb-status-auto .wb-dot {
+  border-color: currentColor;
+}
+
+.wb-status-bad {
+  flex: none;
+  margin: 10px 16px 0;
+}
+
 .wb-filters {
   flex: none;
   display: flex;

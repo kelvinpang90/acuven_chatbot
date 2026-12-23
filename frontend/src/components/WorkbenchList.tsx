@@ -16,6 +16,7 @@ import {
   type WorkbenchSummary,
   type WorkbenchView,
 } from '../workbenchApi'
+import WorkbenchPresence, { type PresenceHooks } from './WorkbenchPresence'
 
 // The list of conversations (CHAT-TASK-106), after the boards inbox-none,
 // inbox-empty, inbox-loading, inbox-failed, inbox-phone, inbox-phone-zh and
@@ -56,6 +57,11 @@ import {
 // A request refused because the session ended or wants a new password is the
 // page's to handle (`onLost`), and stops the rounds; anything else is "couldn't
 // load".
+//
+// Since CHAT-TASK-113 the row online or away is at the top (WorkbenchPresence.tsx),
+// told the team each round gives with the moment it was asked (the feed's
+// `mark`), and whether a number the last answer that worked gave assigns chats
+// by itself; with none, the list is as it was.
 
 type Filter = 'all' | 'waiting' | 'team' | 'mine'
 
@@ -180,6 +186,7 @@ export default function WorkbenchList({
   onOpen,
   onConnection,
   onLost,
+  presence,
 }: {
   lang: WorkbenchLang
   t: WorkbenchText
@@ -195,6 +202,8 @@ export default function WorkbenchList({
   onConnection: (lost: boolean) => void
   /** True when the page has taken the failure in hand and is moving on; the list then does nothing. */
   onLost: (failure: unknown) => boolean
+  /** What the row online or away needs of the page. */
+  presence: PresenceHooks
 }) {
   const words = WORKBENCH_INBOX_TEXT[lang]
   // A new object for every pick and every retry, each read once.
@@ -223,13 +232,20 @@ export default function WorkbenchList({
   // rounds see the list as it is now.
   const lost = useRef(onLost)
   const connection = useRef(onConnection)
-  const present = useRef({ shown, query, username })
+  const present = useRef({ shown, query, username, selected })
 
   useEffect(() => {
     lost.current = onLost
     connection.current = onConnection
-    present.current = { shown, query, username }
+    present.current = { shown, query, username, selected }
   })
+
+  /** The conversation open, else the first row shown, else none: what the session is checked by. */
+  function checkBy(): number | null {
+    const { shown: now, selected: open } = present.current
+    if (open !== null) return open
+    return now.kind === 'ready' ? (now.rows[0]?.id ?? null) : null
+  }
 
   /** The rows of an answer asked for at `began`, less those found gone since. */
   function stillThere(rows: WorkbenchSummary[], began: number): WorkbenchSummary[] {
@@ -353,15 +369,16 @@ export default function WorkbenchList({
       let changes: WorkbenchChanges
       turn.current += 1
       const began = turn.current
+      const asked = feed.mark()
       try {
         changes = await readChanges(since, waiting)
       } catch (failure) {
         return stopped ? 'dropped' : refused(failure)
       }
       if (stopped) return 'dropped'
-      const { read_at: readAt, conversations, too_many: tooMany } = changes
+      const { read_at: readAt, conversations, too_many: tooMany, colleagues } = changes
       feed.readAt = readAt
-      feed.tell({ summaries: conversations, tooMany })
+      feed.tell({ summaries: conversations, tooMany, colleagues, asked })
       const { query: wanted, username: me } = present.current
       const given = stillThere(conversations, began)
       setShown((shown) => merged(shown, given, wanted, me))
@@ -450,6 +467,15 @@ export default function WorkbenchList({
 
   return (
     <main ref={list} className="wb-list">
+      <WorkbenchPresence
+        lang={lang}
+        username={username}
+        shown={channels.some((each) => each.assignment_enabled)}
+        feed={feed}
+        hooks={presence}
+        checkBy={checkBy}
+        onLost={onLost}
+      />
       <div className="wb-filters">
         <div className="wb-tabs" role="group" aria-label={t.inbox}>
           {FILTERS.map((each) => (
