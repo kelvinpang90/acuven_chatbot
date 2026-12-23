@@ -308,7 +308,7 @@ async function run({
 
 const failed = (step, code) => [`ACCEPTANCE_VERDICT: FAIL ${step} ${code}`]
 
-// Side by side, more than there are cores: most of them only wait out the script's own 30 to 60 seconds.
+// Side by side, more than there are cores: most of the time goes to some twenty that wait out the script's own 30 to 60 seconds.
 describe('the acceptance script', { concurrency: 8 }, () => {
   it('a workbench that is switched off, or a blank page, has no form', async () => {
     const { lines, logins } = await run({ page: '<!doctype html><h1>Nothing to sign in to yet</h1>' })

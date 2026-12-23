@@ -453,7 +453,8 @@ def mysql_url(monkeypatch):
 
     Without TLS: the server is on this machine, and PyMySQL otherwise reads every
     CA certificate and shakes hands at each of the suite's many thousand
-    connections, which was about 10 ms each and a quarter of the job.
+    connections, which was about 10 ms each and a quarter of the job. The app's own
+    way of connecting, TLS where the server has it, is held by the deploy rehearsal.
     """
     url = os.environ.get("CHATBOT_TEST_MYSQL_URL", "")
     if url:
