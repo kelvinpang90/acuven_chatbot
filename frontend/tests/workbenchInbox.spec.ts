@@ -3360,6 +3360,8 @@ test.describe('replying', () => {
     answer.now = replied('failed')
     await sendButton(page).click()
     await expect(unsent(page)).toHaveCount(2)
+    // Two are shown as soon as it is pressed, which is before the backend has it.
+    await expect.poll(() => replyCalls(backend).length).toBe(4)
     const bodies = sentBodies(backend)
     expect(bodies.map((body) => body.text)).toEqual([
       'Check-in starts at 3 pm.',

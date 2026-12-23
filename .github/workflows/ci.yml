@@ -171,10 +171,19 @@ jobs:
           echo "integration tests: $TESTS; deploy rehearsal: $REHEARSAL"
           [ "$TESTS" = success ] && [ "$REHEARSAL" = success ]
 
-  frontend:
-    name: frontend
+  # Every page test runs, in one of three shards side by side: in one job they
+  # had grown to more than half of its time. On a PR of documents too: they read
+  # Markdown, the workbench's words in docs/design/workbench/COPY*.md.
+  page-tests:
+    name: page tests (${{ matrix.shard }})
     runs-on: ubuntu-latest
+    # About 2 minutes; the limit is only for a job that hangs.
     timeout-minutes: 10
+    strategy:
+      # One shard's failure leaves the others to finish, so that all are shown.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     defaults:
       run:
         working-directory: frontend
@@ -198,10 +207,48 @@ jobs:
       # The pages just built, in the runner's own Chrome, against a made-up backend
       # (docs/product/DESIGN_BROWSER_ACCEPTANCE.md, B-7).
       - name: Page tests
-        run: npm run test:pages
+        run: npm run test:pages -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+
+  acceptance-tests:
+    name: acceptance script tests
+    runs-on: ubuntu-latest
+    # About 4 minutes; as above.
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # As in integration-tests.
+          fetch-depth: 2
+
+      - name: Only documents changed?
+        id: changes
+        run: bash .github/only-documents.sh
+
+      - uses: actions/setup-node@v4
+        if: steps.changes.outputs.docs_only != 'true'
+        with:
+          node-version: "22"
 
       # The acceptance script the Worker runs after a deploy, against a made-up
-      # workbench (the same document, section 4). It uses only Node itself.
+      # workbench (docs/product/DESIGN_BROWSER_ACCEPTANCE.md, section 4). It uses
+      # only Node itself.
       - name: Acceptance script tests
-        working-directory: .
+        if: steps.changes.outputs.docs_only != 'true'
         run: node --test scripts/acceptance/workbench.test.mjs
+
+  # The required check: green only if every job above it is, as for integration.
+  # For the shards the result is success only if all of them succeeded.
+  frontend:
+    name: frontend
+    needs: [page-tests, acceptance-tests]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Both jobs passed?
+        env:
+          PAGES: ${{ needs.page-tests.result }}
+          ACCEPTANCE: ${{ needs.acceptance-tests.result }}
+        run: |
+          echo "page tests: $PAGES; acceptance script tests: $ACCEPTANCE"
+          [ "$PAGES" = success ] && [ "$ACCEPTANCE" = success ]
