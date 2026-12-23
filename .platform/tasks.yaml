@@ -3700,7 +3700,7 @@ tasks:
       带浏览器验收，步骤加在 scripts/acceptance/steps/conversations.mjs：check_templates，在已打开的那一段上按 Use a template，看得见 No templates yet（验收租户没有登记模板），按 Close 后弹窗不见了。不按别的。沿用验收脚本已有的约束。
       页面测试加在 frontend/tests/workbenchInbox.spec.ts；fixtures.ts 的假后端加上：发模板的 Content-Type 不是 application/json 就回 415。现有各测试的行为与严格程度不变；109 里「窗口关着没有 resend」的断言照本任务改。
       明确不碰：后端、nginx、依赖与锁文件、登录页与改密码页、文案、docs/、.platform/；不做认领、转、指定。预计约 1200 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-111
     acceptance_criteria:
