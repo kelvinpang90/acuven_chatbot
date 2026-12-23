@@ -83,8 +83,9 @@ const TAKES_JSON = [WORKBENCH_LOGIN, WORKBENCH_PASSWORD]
 // A reply to a conversation (backend/app/routers/workbench_actions.py) takes JSON only too, and so,
 // since CHAT-TASK-112, does a template sent in one, and since CHAT-TASK-116 a transfer and an assignment.
 const WORKBENCH_REPLY = /^\/api\/workbench\/conversations\/[^/]+\/(reply|template|transfer|assign)$/
-// Going online or away (backend/app/routers/workbench_desk.py) too, since CHAT-TASK-113.
-const WORKBENCH_PRESENCE = '/api/workbench/presence'
+// Going online or away (backend/app/routers/workbench_desk.py) too, since CHAT-TASK-113; and,
+// since CHAT-TASK-121, every PUT and PATCH of the workbench, the supervisor's settings among them.
+const TAKES_JSON_ALWAYS = ['PUT', 'PATCH']
 
 // What reads and does not change anything.
 const READS = ['GET', 'HEAD', 'OPTIONS']
@@ -151,7 +152,7 @@ export const test = base.extend<{ backend: FakeBackend }>({
           }
           const takesJson =
             (request.method() === 'POST' && (TAKES_JSON.includes(url.pathname) || WORKBENCH_REPLY.test(url.pathname))) ||
-            (request.method() === 'PUT' && url.pathname === WORKBENCH_PRESENCE)
+            TAKES_JSON_ALWAYS.includes(request.method())
           if (takesJson && mediaType(headers) !== 'application/json') {
             return route.fulfill({ status: 415, json: { detail: 'unsupported_media_type' } })
           }

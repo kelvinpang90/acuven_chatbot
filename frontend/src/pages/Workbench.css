@@ -2568,3 +2568,254 @@ li:last-child > .wb-alert,
 .wb-thing p.wb-thing-none {
   color: var(--wb-warn-text);
 }
+
+/* -- the settings' assignment (CHAT-TASK-121), after settings.css -------------- */
+
+.wb-set-row b {
+  display: block;
+  font-size: 16px;
+  line-height: 1.5;
+  font-weight: 600;
+  color: var(--wb-text);
+}
+
+.wb-set-row p {
+  margin: 2px 0 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--wb-dim);
+}
+
+/* Under the one written badly, red; no default group yet, yellow. */
+.wb-set-row p.wb-set-wrong {
+  margin-top: 6px;
+  color: var(--wb-error);
+}
+
+.wb-set-row p.wb-set-need {
+  margin-top: 6px;
+  color: var(--wb-warn-text);
+}
+
+.wb-set-row.wb-set-tall {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+}
+
+.wb-settings-phone .wb-set-row.wb-set-stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+
+/* A number and its unit. */
+.wb-much {
+  flex: none;
+  width: 168px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 15px;
+  color: var(--wb-dim);
+}
+
+.wb-much .wb-input {
+  flex: none;
+  width: 84px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-settings-phone .wb-much {
+  width: 134px;
+  gap: 8px;
+  font-size: 14px;
+}
+
+.wb-settings-phone .wb-much .wb-input {
+  width: 68px;
+}
+
+.wb-much .wb-input[aria-invalid='true'],
+.wb-drop select[aria-invalid='true'] {
+  border-color: var(--wb-error);
+  box-shadow: 0 0 0 1px var(--wb-error);
+}
+
+.wb-much .wb-input:disabled,
+.wb-drop select:disabled {
+  color: var(--wb-dim);
+}
+
+/* The two ways, side by side; narrow, one under the other. */
+.wb-ways {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.wb-settings-phone .wb-ways {
+  grid-template-columns: 1fr;
+}
+
+.wb-way {
+  box-sizing: border-box;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--wb-control-line);
+  border-radius: 10px;
+  color: var(--wb-text);
+}
+
+.wb-way-on {
+  border-color: var(--wb-accent);
+  background: var(--wb-control-on);
+}
+
+.wb-way input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 3px 0 0;
+  accent-color: var(--wb-accent);
+}
+
+.wb-way span {
+  min-width: 0;
+}
+
+.wb-way b {
+  font-size: 15px;
+}
+
+.wb-way small {
+  display: block;
+  margin-top: 2px;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--wb-dim);
+}
+
+/* The default group: the browser's own drop-down, as the board's. */
+.wb-drop {
+  flex: none;
+  width: 240px;
+}
+
+.wb-settings-phone .wb-drop {
+  width: 100%;
+}
+
+.wb-drop select {
+  overflow: hidden;
+  border-color: var(--wb-field-line);
+  background: var(--wb-field);
+  font-size: 16px;
+  white-space: nowrap;
+}
+
+/* While something is changed, against the bottom edge, as wide as the cards. */
+.wb-set-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px max(32px, calc(100% - 792px)) 12px 32px;
+  background: var(--wb-panel);
+  border-top: 1px solid var(--wb-line);
+}
+
+.wb-set-bar p {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--wb-dim);
+}
+
+.wb-set-bar p.wb-set-bad {
+  color: var(--wb-error);
+}
+
+.wb-set-bar .wb-notice {
+  flex: 1;
+  min-width: 0;
+}
+
+.wb-set-bar .wb-primary {
+  flex: none;
+  width: auto;
+  padding: 0 20px;
+}
+
+.wb-settings-phone .wb-set-bar {
+  flex-wrap: wrap;
+  padding: 12px 14px 14px;
+}
+
+.wb-settings-phone .wb-set-bar p {
+  flex: 0 0 100%;
+}
+
+.wb-settings-phone .wb-set-bar button {
+  flex: 1;
+}
+
+/* Leaving, and deleting later: the error's colours. */
+.wb-danger {
+  box-sizing: border-box;
+  flex: none;
+  min-height: 44px;
+  padding: 0 20px;
+  border: 1px solid var(--wb-err-line);
+  border-radius: 10px;
+  background: var(--wb-err-bg);
+  color: var(--wb-err-text);
+  font-family: inherit;
+  font-size: 16px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Leave without saving? Against the bottom edge; in the middle from 1000 pixels. */
+.wb-leave .wb-sheet {
+  min-width: 0;
+}
+
+.wb-leave .wb-secondary {
+  width: auto;
+}
+
+.wb-leave-sub {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.6;
+  color: var(--wb-dim);
+}
+
+@media (min-width: 1000px) {
+  .wb-leave {
+    max-width: 480px;
+    margin: auto;
+  }
+
+  .wb-leave .wb-sheet {
+    padding: 24px;
+    border-bottom: 1px solid var(--wb-line);
+    border-radius: 16px;
+  }
+}
+
+/* No longer a supervisor (settings-not-lead): over the inbox, under a colleague's header. */
+.wb-set-lost {
+  flex-direction: column;
+}

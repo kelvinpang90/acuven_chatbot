@@ -22,7 +22,8 @@ import type { WorkbenchLang } from './i18n/workbench'
 // record the chat writes among the messages. Since CHAT-TASK-119 the notices:
 // how many are unread, as the changes give it, a page of them, and one marked read.
 // Since CHAT-TASK-120 the supervisor's groups, whose are
-// backend/app/routers/workbench_manage.py's.
+// backend/app/routers/workbench_manage.py's. Since CHAT-TASK-121 the
+// assignment's settings, read and saved.
 //
 // The session is a cookie the page cannot read, so nothing here holds it. No
 // console token either: the workbench signs people in itself, and the director's
@@ -1146,6 +1147,123 @@ export async function readGroups(waiting: Waiting = {}): Promise<WorkbenchGroup[
     default: group.default,
     members: group.members.map(({ id, username, enabled }) => ({ id, username, enabled })),
   }))
+}
+
+// -- the assignment's settings (CHAT-TASK-121) ------------------------------------
+
+const SETTINGS_PATH = '/api/workbench/settings'
+
+/** The codes of a change of the settings refused that the page tells apart. */
+export const SUPERVISOR_ONLY = 'supervisor_only'
+export const DEFAULT_GROUP_REQUIRED = 'default_group_required'
+
+/** The base way of choosing who gets a chat. */
+export type WorkbenchStrategy = 'round_robin' | 'least_busy'
+
+/** What a supervisor sets, as PUT /settings takes it: all six at once. */
+export interface WorkbenchSettingsFields {
+  strategy: WorkbenchStrategy
+  // Null only while there is no default group.
+  default_group_id: number | null
+  menu_wait_seconds: number
+  idle_away_seconds: number
+  reply_timeout_seconds: number
+  max_auto_assigned: number
+}
+
+/** The settings as GET /settings gives them, and PUT answers. */
+export interface WorkbenchSettings {
+  strategy: WorkbenchStrategy
+  default_group: { id: number; name: string } | null
+  menu_wait_seconds: number
+  idle_away_seconds: number
+  reply_timeout_seconds: number
+  max_auto_assigned: number
+  updated_at: string
+}
+
+function settingsOf(body: unknown): WorkbenchSettings | null {
+  if (!isObject(body)) return null
+  const { strategy, default_group, menu_wait_seconds, idle_away_seconds, reply_timeout_seconds, max_auto_assigned, updated_at } =
+    body
+  if (
+    (strategy !== 'round_robin' && strategy !== 'least_busy') ||
+    !isNullable(default_group, (value) => isObject(value) && isId(value.id) && isString(value.name)) ||
+    !isCount(menu_wait_seconds) ||
+    !isCount(idle_away_seconds) ||
+    !isCount(reply_timeout_seconds) ||
+    !isCount(max_auto_assigned) ||
+    !isString(updated_at)
+  ) {
+    return null
+  }
+  const group = default_group as { id: number; name: string } | null
+  return {
+    strategy: strategy as WorkbenchStrategy,
+    default_group: group && { id: group.id, name: group.name },
+    menu_wait_seconds,
+    idle_away_seconds,
+    reply_timeout_seconds,
+    max_auto_assigned,
+    updated_at,
+  }
+}
+
+/**
+ * The settings, read each time the supervisor opens them, which is no
+ * operation. A failure is as the list's; 404 when the company has none, and
+ * UNREADABLE for an answer with a field missing or of another type.
+ */
+export async function readSettings(waiting: Waiting = {}): Promise<WorkbenchSettings> {
+  const { status, body } = await readBody(SETTINGS_PATH, waiting)
+  const settings = settingsOf(body)
+  if (settings === null) throw new ApiError(status, UNREADABLE)
+  return settings
+}
+
+/**
+ * Save the settings: PUT /settings with all six, as JSON. A 200 is the
+ * settings as they now are; a refusal is an ApiError with its status and code,
+ * a 5xx included; no answer within ANSWER_WAIT_MS, or none at all, one with
+ * status 0, and a 2xx that is not the settings one with UNREADABLE. Nothing is
+ * sent again here.
+ */
+export async function saveSettings(csrfToken: string, fields: WorkbenchSettingsFields): Promise<WorkbenchSettings> {
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), ANSWER_WAIT_MS)
+  try {
+    let response: Response
+    try {
+      response = await fetch(SETTINGS_PATH, {
+        method: 'PUT',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json', [CSRF_HEADER]: csrfToken },
+        body: JSON.stringify({
+          strategy: fields.strategy,
+          default_group_id: fields.default_group_id,
+          menu_wait_seconds: fields.menu_wait_seconds,
+          idle_away_seconds: fields.idle_away_seconds,
+          reply_timeout_seconds: fields.reply_timeout_seconds,
+          max_auto_assigned: fields.max_auto_assigned,
+        }),
+        signal: controller.signal,
+      })
+    } catch {
+      throw new ApiError(NO_ANSWER, 'network_error')
+    }
+    const body: unknown = await response.json().catch(() => undefined)
+    if (controller.signal.aborted) throw new ApiError(NO_ANSWER, 'network_error')
+    if (!response.ok) {
+      const detail = isObject(body) ? body.detail : undefined
+      throw new ApiError(response.status, typeof detail === 'string' ? detail : '')
+    }
+    const settings = settingsOf(body)
+    if (settings === null) throw new ApiError(response.status, UNREADABLE)
+    return settings
+  } finally {
+    window.clearTimeout(timer)
+  }
 }
 
 // -- what the inbox writes as the README says ------------------------------------

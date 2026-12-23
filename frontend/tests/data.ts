@@ -20,6 +20,7 @@ import type {
   WorkbenchMessage,
   WorkbenchNotice,
   WorkbenchSession,
+  WorkbenchSettings,
   WorkbenchSummary,
   WorkbenchUnsent,
 } from '../src/workbenchApi'
@@ -398,6 +399,24 @@ export const WORKBENCH_GROUPS: WorkbenchGroup[] = [
   workbenchGroup(3, 'Events', { members: [workbenchGroupMember(11, 'sam')] }),
   workbenchGroup(4, 'Weekend team', { members: [workbenchGroupMember(13, 'left-in-june', false)] }),
 ]
+
+/**
+ * The settings as GET /settings gives them, those of the board settings-desktop
+ * unless said: take turns, 5 chats, 5 minutes to reply, away after 30 minutes,
+ * Bookings the default group, 120 seconds to wait for a topic.
+ */
+export function workbenchSettings(fields: Partial<WorkbenchSettings> = {}): WorkbenchSettings {
+  return {
+    strategy: 'round_robin',
+    default_group: { id: 1, name: 'Bookings' },
+    menu_wait_seconds: 120,
+    idle_away_seconds: 1800,
+    reply_timeout_seconds: 300,
+    max_auto_assigned: 5,
+    updated_at: '2026-12-21T10:00:00.000',
+    ...fields,
+  }
+}
 
 /** A first page of a conversation; `older` for one further back, which has none of the first page's extras. */
 export function workbenchDetail(

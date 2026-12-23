@@ -16,7 +16,7 @@ import WorkbenchList, { Chevron } from './WorkbenchList'
 import { AlertsBell, AlertsPopup, useAlerts } from './WorkbenchNotices'
 import type { PresenceHooks } from './WorkbenchPresence'
 import { replyDesk, type DeskHooks } from './WorkbenchReply'
-import WorkbenchSettings from './WorkbenchSettings'
+import WorkbenchSettings, { LeaveAsk, NotLead, type SettingsHooks } from './WorkbenchSettings'
 
 // What a signed-in person sees (CHAT-TASK-092): who they are and, since
 // CHAT-TASK-104, the buttons to change the password and to sign out.
@@ -89,6 +89,17 @@ import WorkbenchSettings from './WorkbenchSettings'
 // back to `set`, narrow to the account button. Narrow, the settings have a header
 // of their own, without the bell. An alert with a conversation, pressed there,
 // leaves the settings and opens it.
+//
+// Since CHAT-TASK-121 the settings change things (WorkbenchSettings.tsx). While
+// a change is on its way `inbox` is off, as the settings' own parts and back
+// are. With changes not saved, going back to the chats, changing the password,
+// signing out and an alert's conversation first ask `leave_h`: leave drops them
+// and goes where it was going; keep editing, Esc and the close button stay.
+// Asked while saving, the question closes itself and goes on once they are
+// saved, and stays when they are not. A change refused as supervisor_only reads
+// the session again (`demoted`): no longer a supervisor, or the session not
+// read, the settings and the question go, the header is a colleague's from then
+// on, and the page says so (settings-not-lead), with a button back to the chats.
 
 /** What `recheck` found: the same person, the new token in use; the page started over or moved on; not known. */
 export type SessionCheck = 'same' | 'moved' | 'unsure'
@@ -166,11 +177,19 @@ export default function WorkbenchHome({
   const pane = useRef<HTMLDivElement>(null)
   // The conversation just closed with the back button, whose row gets the focus.
   const closed = useRef<number | null>(null)
-  const role = session.role === 'supervisor' ? t.lead : t.agent
-  const supervisor = session.role === 'supervisor'
+  // Found no longer a supervisor by a change of the settings refused: a colleague's header from then on.
+  const [demoted, setDemoted] = useState(false)
+  const [notLead, setNotLead] = useState(false)
+  const supervisor = session.role === 'supervisor' && !demoted
+  const role = supervisor ? t.lead : t.agent
   // The settings over the inbox; a supervisor's only.
   const [settings, setSettings] = useState(false)
   const inSettings = settings && supervisor
+  // The settings' changes not saved, at once; a change of them on its way; the way out asked about.
+  const unsaved = useRef(false)
+  const [changed, setChanged] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [leaving, setLeaving] = useState<{ go: () => void } | null>(null)
   const setButton = useRef<HTMLButtonElement>(null)
   // Back from the settings by their own buttons: the focus goes back to where they were opened.
   const backFocus = useRef(false)
@@ -186,8 +205,15 @@ export default function WorkbenchHome({
     recheck,
     checkBy: () => checker.current(),
     lost: (failure) => lostRef.current(failure),
-    openChat,
+    openChat: (id) => guard(() => openChat(id)),
   })
+  // What the settings' changes need of the page: the token as it is now, and the session checked.
+  const [settingsHooks] = useState<SettingsHooks>(() => ({
+    csrfToken: () => token.current,
+    recheck,
+    checkBy: () => checker.current(),
+    demoted: demote,
+  }))
 
   useEffect(() => {
     signedIn.current = session
@@ -235,6 +261,59 @@ export default function WorkbenchHome({
     return 'same'
   }
 
+  // A change of the settings refused as supervisor_only: the session read again,
+  // its role and token taken. Still a supervisor, `lead`; else, or not read, the
+  // settings make way for settings-not-lead. Only refs and setters, as `recheck`.
+  async function demote(): Promise<'lead' | 'moved'> {
+    const before = signedIn.current
+    let fresh: WorkbenchSession | null = null
+    try {
+      fresh = await readSession()
+    } catch (failure) {
+      if (lostRef.current(failure)) return 'moved'
+    }
+    if (fresh !== null) {
+      if (fresh.username !== before.username || fresh.must_change_password) {
+        restart.current()
+        return 'moved'
+      }
+      token.current = fresh.csrf_token
+      renewed.current(fresh)
+      if (fresh.role === 'supervisor') return 'lead'
+    }
+    setDemoted(true)
+    setNotLead(true)
+    setSettings(false)
+    setLeaving(null)
+    noteChanged(false)
+    setSaving(false)
+    return 'moved'
+  }
+
+  function noteChanged(on: boolean) {
+    unsaved.current = on
+    setChanged(on)
+  }
+
+  /** Go, or first ask leave_h while the settings have changes not saved. */
+  function guard(go: () => void) {
+    if (inSettings && unsaved.current) setLeaving({ go })
+    else go()
+  }
+
+  // Asked while saving and saved meanwhile: the question closes itself, and on it goes.
+  useEffect(() => {
+    if (leaving === null || changed) return
+    setLeaving(null)
+    leaving.go()
+  }, [leaving, changed])
+
+  function leaveNow() {
+    if (leaving === null) return
+    setLeaving(null)
+    leaving.go()
+  }
+
   // The menu belongs to the narrow header: widened, it goes with it, and does
   // not come back by itself when narrowed again.
   useEffect(() => {
@@ -248,10 +327,10 @@ export default function WorkbenchHome({
 
   // Back from the settings, the focus on the button that opened them: `set`, narrow the account button.
   useEffect(() => {
-    if (inSettings || !backFocus.current) return
+    if (inSettings || notLead || !backFocus.current) return
     backFocus.current = false
     ;(wide ? setButton.current : account.current)?.focus()
-  }, [inSettings, wide])
+  }, [inSettings, notLead, wide])
 
   // Closed, the focus goes back to the button that opened it.
   useEffect(() => {
@@ -288,9 +367,16 @@ export default function WorkbenchHome({
     setSettings(false)
   }
 
+  // Back from settings-not-lead.
+  function leaveNotLead() {
+    backFocus.current = true
+    setNotLead(false)
+  }
+
   // From a row, or from an alert, which leaves the settings.
   function openChat(id: number) {
     setSettings(false)
+    setNotLead(false)
     if (id !== opened) setOpened(id)
     else if (gone?.id === id) setVisit((count) => count + 1)
     if (gone?.id === id) setGone(null)
@@ -321,7 +407,12 @@ export default function WorkbenchHome({
           <Brand size={36} />
           {supervisor ? (
             <nav className="wb-pages">
-              <button type="button" aria-current={inSettings ? undefined : 'page'} onClick={leaveSettings}>
+              <button
+                type="button"
+                aria-current={inSettings ? undefined : 'page'}
+                disabled={inSettings && saving}
+                onClick={() => guard(leaveSettings)}
+              >
                 {t.inbox}
               </button>
               <button
@@ -345,10 +436,10 @@ export default function WorkbenchHome({
           <AlertsBell alerts={alerts} lang={look.lang} />
           <Controls look={look} />
           <div className="wb-home-actions">
-            <button type="button" className="wb-secondary" disabled={busy} onClick={onPassword}>
+            <button type="button" className="wb-secondary" disabled={busy} onClick={() => guard(onPassword)}>
               {t.ch_h}
             </button>
-            <button type="button" className="wb-secondary" disabled={busy} onClick={signOut}>
+            <button type="button" className="wb-secondary" disabled={busy} onClick={() => guard(() => void signOut())}>
               {t.out}
             </button>
           </div>
@@ -389,14 +480,19 @@ export default function WorkbenchHome({
           busy={busy}
           onClose={closeMenu}
           onSettings={supervisor ? openSettings : undefined}
-          onPassword={onPassword}
-          onSignOut={signOut}
+          onPassword={() => guard(onPassword)}
+          onSignOut={() => guard(() => void signOut())}
         />
       )}
+      {leaving && <LeaveAsk lang={look.lang} onStay={() => setLeaving(null)} onLeave={leaveNow} />}
       {alerts.open && !covered && !settingsCover && <AlertsPopup alerts={alerts} lang={look.lang} t={t} wide={wide} />}
       {/* The settings over the inbox, which stays laid out under them, so that it keeps where it was scrolled. */}
       <div className="wb-main">
-        <div ref={pane} className={inSettings ? 'wb-desk wb-desk-away' : 'wb-desk'} inert={inSettings}>
+        <div
+          ref={pane}
+          className={inSettings || notLead ? 'wb-desk wb-desk-away' : 'wb-desk'}
+          inert={inSettings || notLead}
+        >
           <WorkbenchList
             lang={look.lang}
             t={t}
@@ -440,7 +536,21 @@ export default function WorkbenchHome({
             )
           )}
         </div>
-        {inSettings && <WorkbenchSettings lang={look.lang} t={t} wide={wide} onBack={leaveSettings} onLost={onLost} />}
+        {inSettings && (
+          <WorkbenchSettings
+            lang={look.lang}
+            t={t}
+            wide={wide}
+            busy={saving}
+            hooks={settingsHooks}
+            onBack={() => guard(leaveSettings)}
+            onLost={onLost}
+            onBusy={setSaving}
+            onChanged={noteChanged}
+            ask={guard}
+          />
+        )}
+        {notLead && <NotLead lang={look.lang} onBack={leaveNotLead} />}
       </div>
     </div>
   )
