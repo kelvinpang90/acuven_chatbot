@@ -2378,6 +2378,7 @@ li:last-child > .wb-alert,
   font-size: 16px;
   font-weight: 400;
   text-align: left;
+  white-space: nowrap;
 }
 
 .wb-set-side button[aria-current='true'] {

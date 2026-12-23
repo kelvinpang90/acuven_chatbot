@@ -393,7 +393,7 @@ export default function WorkbenchHome({
           onSignOut={signOut}
         />
       )}
-      {alerts.open && !covered && !settingsCover &&<AlertsPopup alerts={alerts} lang={look.lang} t={t} wide={wide} />}
+      {alerts.open && !covered && !settingsCover && <AlertsPopup alerts={alerts} lang={look.lang} t={t} wide={wide} />}
       {/* The settings over the inbox, which stays laid out under them, so that it keeps where it was scrolled. */}
       <div className="wb-main">
         <div ref={pane} className={inSettings ? 'wb-desk wb-desk-away' : 'wb-desk'} inert={inSettings}>

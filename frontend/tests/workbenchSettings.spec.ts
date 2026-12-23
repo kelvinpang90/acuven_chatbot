@@ -727,7 +727,7 @@ test.describe('the settings', () => {
         page,
         backend,
       }) => {
-        const long = 'Weekend-and-public-holiday-bookings-team-for-the-east-coast-xyz'
+        const long = 'Weekend-and-public-holiday-bookings-team-for-the-east-coast-'.padEnd(64, 'x')
         expect(long.length).toBe(64)
         backend.on('GET', SESSION, () => signedIn('supervisor', LONG))
         groups.now = groupsOf([
@@ -735,7 +735,7 @@ test.describe('the settings', () => {
             default: true,
             members: [workbenchGroupMember(7, LONG), workbenchGroupMember(8, 'x'.repeat(64)), workbenchGroupMember(9, 'alex')],
           }),
-          workbenchGroup(2, `${long} two`),
+          workbenchGroup(2, `${long.slice(0, 60)} two`),
         ])
         await opened(page, backend)
         if (zh) {
