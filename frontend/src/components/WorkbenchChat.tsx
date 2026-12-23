@@ -25,6 +25,7 @@ import {
   takenBy,
   trimmed,
   windowOpen,
+  type AssignSaid,
   type HandBackSaid,
   type Pending,
   type ReplyDesk,
@@ -114,6 +115,29 @@ import WorkbenchTemplate from './WorkbenchTemplate'
 // assign-take) the header says by when a chat assigned to the one signed in is
 // to be replied to, in the warning's colour, and since when one nobody has is
 // in its group's queue.
+//
+// Since CHAT-TASK-115 (assign-take, assign-take-phone, assign-take-lost,
+// assign-timed-out, assign-moved-off, and assign-chat-phone's reply box) a chat
+// nobody has, assigning, can be taken without replying (WorkbenchReply.tsx's
+// desk sends it). Taken, the chat goes by the answer's summary; when it gave
+// none, it is taken as the one signed in's, told as an answer's to the list
+// too, until the changes give a later one. The words in the box stay, and
+// nothing is said of it. Lost to someone else, `claim_lost`; not taken,
+// `not_taken`. The summary kept changing from the one signed in's, by the
+// changes or a read of the chat but not by an answer to something done here:
+//
+// - To nobody's: once a read of the latest page begun after that has worked (a
+//   failed one leaving it to the next), its records tell whether it was taken
+//   back for want of a reply -- `reclaimed`, `reply_timeout`, from the one
+//   signed in, no earlier than the `assigned_at` of the summary kept before.
+//   Taken back so, and words in the box: `timed_out` when it is queued,
+//   `timed_out_ai` when it is with the AI. Nothing else is said: the moments are
+//   the server's, never this machine's clock.
+// - To someone else's, and words in the box: `moved_off`, in place of `taken`
+//   when the box is read-only; above it, the box as it is, for a supervisor.
+//
+// Whatever is said goes with the next reply sent or press of Take, with the
+// chat, and once who has it changes again.
 
 type Shown =
   | { kind: 'loading' }
@@ -234,6 +258,37 @@ function ownerOf(summary: WorkbenchSummary): number | null {
   return summary.assignee?.id ?? null
 }
 
+/** The colleague who has it, by name, as the one signed in is known; null for nobody. */
+function holderOf(summary: WorkbenchSummary): string | null {
+  const { assignee } = summary
+  return assignee === null ? null : (assignee.name ?? `#${assignee.id}`)
+}
+
+// Taken with no summary given: the one signed in's, changed a millisecond after
+// the one kept, as withTheAi is; their id is not known here, and is told apart by name.
+function withMe(held: WorkbenchSummary, username: string): WorkbenchSummary {
+  const updated = new Date(Date.parse(held.updated_at) + 1).toISOString()
+  return {
+    ...held,
+    state: held.state === 'ai' ? 'human' : held.state,
+    assignee: { id: 0, name: username },
+    queued_at: null,
+    waiting_for_group: false,
+    updated_at: updated,
+  }
+}
+
+/** Whether the records say the one signed in was taken back for want of a reply, no earlier than `since`. */
+function timedOut(detail: WorkbenchDetail, username: string, since: string): boolean {
+  return (detail.events ?? []).some(
+    (event) =>
+      event.kind === 'reclaimed' &&
+      event.reason === 'reply_timeout' &&
+      event.from_account?.name === username &&
+      Date.parse(event.created_at) >= Date.parse(since),
+  )
+}
+
 // Handed back with no summary given: with the AI and nobody's, changed a
 // millisecond after the one kept, so that this one, given again late, is earlier
 // and dropped, and any the changes give after the handing back is not.
@@ -332,12 +387,20 @@ export default function WorkbenchChat({
   // Choosing a template: for a new reply, or for the one not sent given; null when not.
   const [picking, setPicking] = useState<{ resend: number | null } | null>(null)
   const opener = useRef<HTMLElement | null>(null)
+  // What is said of taking it, or of losing it while writing (CHAT-TASK-115).
+  const [assigned, setAssigned] = useState<AssignSaid | null>(null)
+  // Its reads of the latest page with `background`, numbered; and, lost to
+  // nobody, the reads up to which tell nothing, and the `assigned_at` it had.
+  const reading = useRef(0)
+  const judging = useRef<{ after: number; since: string | null } | null>(null)
+  const me = useRef(username)
 
   useEffect(() => {
     lost.current = onLost
     gone.current = onGone
     present.current = shown
     showingTaken.current = taken
+    me.current = username
   })
 
   useEffect(() => {
@@ -347,12 +410,13 @@ export default function WorkbenchChat({
     }
   }, [])
 
-  // A reply sent, or sent again, takes away what was said of handing back.
+  // A reply sent, or sent again, takes away what was said of handing back, and of taking it.
   const sendingReply = reply.busy
   useEffect(() => {
     if (!sendingReply) return
     saidOwner.current = undefined
     setSaid(null)
+    setAssigned(null)
   }, [sendingReply])
 
   useEffect(
@@ -439,13 +503,15 @@ export default function WorkbenchChat({
       again = false
       failed = false
       const ticket = desk.ticket()
+      reading.current += 1
+      const readNo = reading.current
       readConversation(id, null, { background: true, signal: controller.signal, wait: ANSWER_WAIT_MS }).then(
         (detail) => {
           busy = false
           if (stopped || kept.current === null) return
           desk.seen(id, ticket, detail.window_closes_at, detail.unsent)
           const before = kept.current
-          joinLatest(detail)
+          joinLatest(detail, readNo)
           if (!sameSummary(kept.current, before)) readLater()
           if (again) readAgain()
         },
@@ -483,7 +549,7 @@ export default function WorkbenchChat({
         refused(new ApiError(404, 'not_found'), () => {})
       },
     })
-    const unlisten = feed.listen(({ summaries, tooMany }) => {
+    const unlisten = feed.listen(({ summaries, tooMany, answered }) => {
       setTick((count) => count + 1)
       const given = summaries.find((summary) => summary.id === id)
       const held = kept.current
@@ -495,6 +561,7 @@ export default function WorkbenchChat({
       if (given !== undefined && !isEarlier(given, held) && !sameSummary(given, held)) {
         moved = true
         kept.current = given
+        holderChanged(held, given, answered === true, reading.current)
         setShown((now) => (now.kind === 'ready' ? { ...now, summary: given } : now))
         if (saidOwner.current !== undefined && ownerOf(given) !== saidOwner.current) {
           saidOwner.current = undefined
@@ -544,13 +611,40 @@ export default function WorkbenchChat({
     otherwise()
   }
 
+  // The summary kept changed from `before` to `after`, as the comment at the
+  // top says: by an answer to something done here when `answered`; the reads
+  // numbered up to `readsBefore` had begun before.
+  function holderChanged(before: WorkbenchSummary, after: WorkbenchSummary, answered: boolean, readsBefore: number) {
+    if (holderOf(before) === holderOf(after)) return
+    judging.current = null
+    setAssigned(null)
+    if (answered || before.assignee?.name !== me.current) return
+    const name = after.assignee?.name
+    if (after.assignee === null) judging.current = { after: readsBefore, since: before.assigned_at }
+    else if (name && trimmed(desk.of(id).draft) !== '') setAssigned({ kind: 'moved_off', name })
+  }
+
+  // Lost to nobody: whether the read numbered `readNo` tells it was for want of a reply.
+  function judge(detail: WorkbenchDetail, readNo: number) {
+    const waiting = judging.current
+    const held = kept.current
+    if (waiting === null || held === null || readNo <= waiting.after || detail.events === null) return
+    judging.current = null
+    if (waiting.since === null || !timedOut(detail, me.current, waiting.since)) return
+    if (held.assignee !== null || trimmed(desk.of(id).draft) === '') return
+    if (held.state === 'ai') setAssigned({ kind: 'timed_out_ai' })
+    else if (held.queued_at !== null) setAssigned({ kind: 'timed_out' })
+  }
+
   // The latest page read again, merged into what is shown, as the comment at the top says.
-  function joinLatest(detail: WorkbenchDetail) {
+  function joinLatest(detail: WorkbenchDetail, readNo: number) {
     const showing = present.current
     const held = kept.current
     if (showing.kind !== 'ready' || held === null) return
     const summary = isEarlier(detail.summary, held) ? held : detail.summary
     kept.current = summary
+    holderChanged(held, summary, false, readNo - 1)
+    judge(detail, readNo)
     const known = new Set(showing.messages.map((message) => message.id))
     const fresh = detail.messages.filter((message) => !known.has(message.id))
     const area = thread.current
@@ -598,6 +692,23 @@ export default function WorkbenchChat({
       if (held === null) return
       saidOwner.current = ownerOf(held)
       setSaid(result.given ? 'given' : 'not_given')
+    })
+  }
+
+  // Taking it, as the comment at the top says: the desk sends it once.
+  function take() {
+    const asking = desk.claim(id)
+    if (asking === null) return
+    setAssigned(null)
+    asking.then((result) => {
+      if (!mounted.current || result === null) return
+      if (!result.taken) {
+        setAssigned(result.by === null ? { kind: 'not_taken' } : { kind: 'claim_lost', name: result.by })
+        return
+      }
+      if (result.summary === null && kept.current !== null) {
+        feed.tell({ summaries: [withMe(kept.current, username)], tooMany: false, answered: true })
+      }
     })
   }
 
@@ -759,11 +870,11 @@ export default function WorkbenchChat({
                   pending={pending}
                   lang={lang}
                   words={words}
-                  busy={reply.busy}
+                  busy={reply.busy || reply.claiming}
                   resend={able}
                   reuse={able}
                   onResend={() => {
-                    if (!reply.busy) resendOf(pending, open)
+                    if (!reply.busy && !reply.claiming) resendOf(pending, open)
                   }}
                   onReuse={() => desk.reuse(id, pending.id)}
                 />
@@ -781,16 +892,18 @@ export default function WorkbenchChat({
           able={able}
           open={open}
           said={said}
+          assigned={assigned}
           lang={lang}
           words={words}
           onTemplate={() => pick(null)}
+          onTake={take}
         />
       )}
       {able && picking && (
         <WorkbenchTemplate
           id={id}
           desk={desk}
-          busy={reply.busy}
+          busy={reply.busy || reply.claiming}
           resend={picking.resend}
           t={t}
           words={words}

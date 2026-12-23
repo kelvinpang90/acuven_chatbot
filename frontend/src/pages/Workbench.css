@@ -1626,6 +1626,25 @@ button.wb-row[aria-current='true'] {
   }
 }
 
+/* Nobody's yet (assign-take, CHAT-TASK-115): what replying does, and Take this
+ * chat beside it, on one line; the words wrap, the button's never do. */
+.wb-offer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.wb-offer .wb-compose-note {
+  flex: 1;
+  min-width: 0;
+}
+
+.wb-offer .wb-secondary {
+  flex: none;
+  margin-left: auto;
+}
+
 /* -- templates (CHAT-TASK-112), after inbox.css ------------------------------ */
 
 /* Narrower than 1000 pixels, until when on a line of its own, and the buttons under it (chat-phone). */

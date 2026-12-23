@@ -275,9 +275,46 @@ export const WORKBENCH_MESSAGES: WorkbenchMessage[] = [
   workbenchMessage(505, { body: 'Perfect. What time can we check in?', created_at: workbenchMoment('14:21') }),
 ]
 
-/** GET /conversations/{id} as the backend answers it: on the first page the records too. */
-export type WorkbenchDetailAnswer = WorkbenchDetail & {
-  events: unknown[] | null
+/** GET /conversations/{id} as the backend answers it: on the first page the records too, every field of them. */
+export type WorkbenchDetailAnswer = Omit<WorkbenchDetail, 'events'> & {
+  events: WorkbenchEventAnswer[] | null
+}
+
+type Named = { id: number; name: string | null } | null
+
+/** One assignment record as the backend gives it (`Event` in app/workbench/views.py). */
+export interface WorkbenchEventAnswer {
+  id: number
+  round_no: number
+  kind: string
+  from_account: Named
+  to_account: Named
+  from_group: Named
+  to_group: Named
+  actor_kind: string
+  actor_account: Named
+  reason: string | null
+  category: Named
+  created_at: string
+}
+
+/** One record of a conversation: by default the one signed in taken back for want of a reply, at 2:30 pm. */
+export function workbenchEvent(id: number, fields: Partial<WorkbenchEventAnswer> = {}): WorkbenchEventAnswer {
+  return {
+    id,
+    round_no: 1,
+    kind: 'reclaimed',
+    from_account: { id: 7, name: WORKBENCH_SESSION.username },
+    to_account: null,
+    from_group: null,
+    to_group: null,
+    actor_kind: 'timeout',
+    actor_account: null,
+    reason: 'reply_timeout',
+    category: null,
+    created_at: workbenchMoment('14:30'),
+    ...fields,
+  }
 }
 
 /** One of the replies not sent a first page gives: the one signed in's, failed, written at 2:30 pm. */

@@ -14,7 +14,9 @@ import type { WorkbenchLang } from './i18n/workbench'
 // not sent that the conversation gives. Since CHAT-TASK-111 handing a
 // conversation back to the AI. Since CHAT-TASK-112 the templates a conversation
 // may send, and sending one. Since CHAT-TASK-113 the team the changes give, and
-// going online or away. Since CHAT-TASK-114 the list's queue, by group.
+// going online or away. Since CHAT-TASK-114 the list's queue, by group. Since
+// CHAT-TASK-115 taking a chat, and of a conversation's records the fields the
+// chat reads to tell a chat taken back for want of a reply.
 //
 // The session is a cookie the page cannot read, so nothing here holds it. No
 // console token either: the workbench signs people in itself, and the director's
@@ -412,14 +414,23 @@ export interface WorkbenchUnsent {
 }
 
 /**
- * A conversation and a page of its messages, oldest first: `ConversationDetail`
- * in app/workbench/views.py, without what the page does not show yet (the
- * assignment records).
+ * One assignment record: `Event` in app/workbench/views.py, with only the
+ * fields the chat reads so far (CHAT-TASK-115); showing them all is CHAT-TASK-118's.
  */
+export interface WorkbenchEvent {
+  kind: string
+  reason: string | null
+  from_account: WorkbenchNamed | null
+  created_at: string
+}
+
+/** A conversation and a page of its messages, oldest first: `ConversationDetail` in app/workbench/views.py. */
 export interface WorkbenchDetail {
   summary: WorkbenchSummary
   messages: WorkbenchMessage[]
   has_older: boolean
+  // The assignment records, oldest first; null on a page further back.
+  events: WorkbenchEvent[] | null
   // When the 24-hour window closes (D-30); null when the customer has not
   // written, and on a page further back, where it means nothing.
   window_closes_at: string | null
@@ -452,19 +463,31 @@ function isUnsent(value: unknown): value is WorkbenchUnsent {
   )
 }
 
+function isEvent(value: unknown): value is WorkbenchEvent {
+  return (
+    isObject(value) &&
+    isString(value.kind) &&
+    isNullable(value.reason, isString) &&
+    isNullable(value.from_account, isNamed) &&
+    isMoment(value.created_at)
+  )
+}
+
 function detailed(body: unknown): WorkbenchDetail | null {
   if (!isObject(body)) return null
-  const { summary, messages, has_older, window_closes_at, unsent } = body
+  const { summary, messages, has_older, events, window_closes_at, unsent } = body
   if (
     !isSummary(summary) ||
     !isListOf(messages, isMessage) ||
     typeof has_older !== 'boolean' ||
+    !isNullable(events, (value) => isListOf(value, isEvent)) ||
     !isNullable(window_closes_at, isMoment) ||
     !isNullable(unsent, (value) => isListOf(value, isUnsent))
   ) {
     return null
   }
   const replies = unsent as WorkbenchUnsent[] | null
+  const records = events as WorkbenchEvent[] | null
   return {
     summary: summaryOf(summary),
     messages: messages.map(({ id, role, body: text, source, created_at, agent }) => ({
@@ -476,6 +499,14 @@ function detailed(body: unknown): WorkbenchDetail | null {
       agent: agent && { id: agent.id, name: agent.name },
     })),
     has_older,
+    events:
+      records &&
+      records.map(({ kind, reason, from_account, created_at }) => ({
+        kind,
+        reason,
+        from_account: from_account && { id: from_account.id, name: from_account.name },
+        created_at,
+      })),
     window_closes_at: window_closes_at as string | null,
     unsent:
       replies &&
@@ -658,10 +689,16 @@ function givenSummary(body: unknown): WorkbenchSummary | null {
 // An operation on a conversation, POST /conversations/{id}/<name>: `json` as
 // its body, or none at all, and then no media type either. The answer's status
 // and body when it is a 2xx; else a Refusal, a 5xx included; no answer within
-// REPLY_WAIT_MS, or none at all, is an ApiError with status 0.
-async function act(csrfToken: string, id: number, name: string, json?: object): Promise<{ status: number; body: unknown }> {
+// `wait`, REPLY_WAIT_MS unless said, or none at all, is an ApiError with status 0.
+async function act(
+  csrfToken: string,
+  id: number,
+  name: string,
+  json?: object,
+  wait = REPLY_WAIT_MS,
+): Promise<{ status: number; body: unknown }> {
   const controller = new AbortController()
-  const timer = window.setTimeout(() => controller.abort(), REPLY_WAIT_MS)
+  const timer = window.setTimeout(() => controller.abort(), wait)
   try {
     let response: Response
     try {
@@ -720,6 +757,26 @@ export const NO_ROUND = 'no_round'
  */
 export async function handBack(csrfToken: string, id: number): Promise<WorkbenchSummary | null> {
   const { body } = await act(csrfToken, id, 'handback')
+  return givenSummary(body)
+}
+
+// -- taking a chat (CHAT-TASK-115) -----------------------------------------------
+
+/** The code of a claim refused because someone has the chat: who, the refusal's summary says. */
+export const ALREADY_ASSIGNED = 'already_assigned'
+
+/**
+ * Take the conversation, without a body. A 200 is done, with the summary as it
+ * is after, null when the backend could not read it; one that gives no summary
+ * field, or one not a summary, is an ApiError with UNREADABLE. A refusal is a
+ * Refusal; no answer within ANSWER_WAIT_MS, or none at all, an ApiError with
+ * status 0. Nothing is sent again here.
+ */
+export async function claim(csrfToken: string, id: number): Promise<WorkbenchSummary | null> {
+  const { status, body } = await act(csrfToken, id, 'claim', undefined, ANSWER_WAIT_MS)
+  if (!isObject(body) || !('summary' in body) || !isNullable(body.summary, isSummary)) {
+    throw new ApiError(status, UNREADABLE)
+  }
   return givenSummary(body)
 }
 
