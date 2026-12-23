@@ -84,6 +84,7 @@ def _described(token: str, session: sessions.CurrentSession) -> dict:
         "must_change_password": session.temporary_password,
         "expires_at": session.expires_at.astimezone().isoformat(timespec="milliseconds"),
         "csrf_token": auth.csrf_token(token),
+        "crm_user_ref": session.crm_user_ref,
     }
 
 
@@ -100,7 +101,7 @@ class FakeCrmLogin:
         self.calls: list[dict] = []
         self.on_loop: list[bool] = []
         self.outcome = sessions.LOGGED_IN
-        self.session = _session(username="carl")
+        self.session = _session(username="carl", crm_user_ref=SUB)
         self.conversation_id: int | None = SEEN
         self.unavailable = False
         self.issued = 0
@@ -322,6 +323,7 @@ def test_a_login_answers_the_session_and_the_conversation_and_sets_the_cookie(cl
     assert isinstance(call["unix_now"], float)
     assert response.json() == {**_described("crm-token-1", fake.session), "open_conversation": SEEN}
     assert response.json()["expires_at"] == EXPIRES.astimezone().isoformat(timespec="milliseconds")
+    assert response.json()["crm_user_ref"] == SUB
     assert response.headers.get_list("set-cookie") == [_set_cookie("crm-token-1")]
     assert "domain" not in response.headers["set-cookie"].lower()
 
@@ -331,6 +333,28 @@ def test_the_answer_is_get_sessions_and_the_conversation(client, fake, one):
     client.cookies.clear()
     current = client.get(SESSION_PATH, headers={"Cookie": f"{COOKIE}=crm-token-1"}).json()
     assert logged_in == {**current, "open_conversation": SEEN}
+
+
+@pytest.mark.parametrize("temporary", [False, True])
+def test_the_answer_gives_the_accounts_own_crm_user_and_nothing_else_changes(client, fake, one, temporary):
+    fake.session = _session(username="carl", temporary=temporary, crm_user_ref=SUB)
+    response = _crm(client)
+    assert response.json() == {
+        "username": "carl",
+        "role": "supervisor",
+        "must_change_password": temporary,
+        "expires_at": EXPIRES.astimezone().isoformat(timespec="milliseconds"),
+        "csrf_token": auth.csrf_token("crm-token-1"),
+        "crm_user_ref": SUB,
+        "open_conversation": SEEN,
+    }
+
+
+def test_the_crm_user_goes_into_no_log(client, fake, one, caplog):
+    caplog.set_level(logging.DEBUG)
+    one.error = RuntimeError("anything")
+    assert _crm(client, cookie="gone").status_code == 200
+    assert SUB not in caplog.text
 
 
 def test_the_source_is_the_logins(client, fake, one):
@@ -587,10 +611,12 @@ def test_logging_in_from_the_crm_then_reading_the_session_and_the_list(world, cl
     assert logged_in.json()["csrf_token"] == auth.csrf_token(token)
     assert (logged_in.json()["username"], logged_in.json()["role"]) == ("carl", "agent")
     assert logged_in.json()["must_change_password"] is False
+    assert logged_in.json()["crm_user_ref"] == SUB
 
     current = _get(client, SESSION_PATH, token)
     assert current.status_code == 200
     assert {**current.json(), "open_conversation": world.owned} == logged_in.json()
+    assert current.json()["crm_user_ref"] == SUB
     listed = _get(client, LIST_PATH, token)
     assert listed.status_code == 200
     assert [summary["id"] for summary in listed.json()["conversations"]] == [world.owned]
@@ -642,6 +668,31 @@ def test_the_browsers_earlier_session_is_revoked(world, client):
     assert response.status_code == 200
     assert _get(client, SESSION_PATH, earlier).status_code == 401
     assert _get(client, SESSION_PATH, _token(response)).json()["username"] == "carl"
+
+
+@pytest.mark.integration
+def test_each_account_is_given_its_own_crm_user(world, client):
+    conn = raw(world.url)
+    try:
+        insert(
+            conn, "workbench_account", account_row(world.tenant, "dave", password_hash=None, crm_user_ref=OTHER_SUB)
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    carl = _crm(client, {"token": sign(claims(jti="jti-carl"))})
+    dave = _crm(client, {"token": sign(claims(sub=OTHER_SUB, jti="jti-dave"))})
+    alice = _password_login(client)
+
+    assert (carl.json()["username"], carl.json()["crm_user_ref"]) == ("carl", SUB)
+    assert (dave.json()["username"], dave.json()["crm_user_ref"]) == ("dave", OTHER_SUB)
+    for response in (carl, dave):
+        current = _get(client, SESSION_PATH, _token(response)).json()
+        assert current == {key: value for key, value in response.json().items() if key != "open_conversation"}
+    alice_now = _get(client, SESSION_PATH, alice).json()
+    assert alice_now["username"] == "alice"
+    assert "crm_user_ref" in alice_now and alice_now["crm_user_ref"] is None
 
 
 @pytest.mark.integration
@@ -782,19 +833,23 @@ def test_no_token_or_key_goes_into_a_log_or_an_answer(world, client, caplog):
     caplog.set_level(logging.DEBUG)
     token = sign()
     texts = []
+    logged_in = _crm(client, {"token": token})
     for response in (
-        _crm(client, {"token": token}),
+        logged_in,
         _crm(client, {"token": token}),
         _crm(client, {"token": sign(claims(jti="jti-wrong"), key="fake-some-other-key")}),
     ):
         texts.append(response.text)
         texts.append(json.dumps(dict(response.headers)))
-    texts.append(caplog.text)
     stored = " ".join(str(value) for row in _select(world.url, "SELECT * FROM workbench_login_attempt") for value in row)
-    texts.append(stored)
-    for text in texts:
-        for secret in (token, CURRENT_KEY, PREVIOUS_KEY, JTI, "jti-wrong", SUB):
+    for text in texts + [caplog.text, stored]:
+        for secret in (token, CURRENT_KEY, PREVIOUS_KEY, JTI, "jti-wrong"):
             assert secret not in text
+    # The CRM user is the account's own, given to it alone (CHAT-TASK-126): in its login's answer
+    # and none other, never in a log or the login record.
+    assert logged_in.json()["crm_user_ref"] == SUB
+    for text in texts[1:] + [caplog.text, stored]:
+        assert SUB not in text
 
 
 @pytest.mark.integration
