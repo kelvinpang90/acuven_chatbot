@@ -3655,7 +3655,7 @@ tasks:
       带浏览器验收，只跑已有的四步，确认没有弄坏；不加新步骤，不改验收脚本。
       页面测试加在 frontend/tests/workbenchInbox.spec.ts。现有各测试的行为与严格程度不变。
       明确不碰：后端、nginx、依赖与锁文件、登录页与改密码页、文案、验收脚本、docs/、.platform/；不做认领、转、指定、发模板。预计约 500 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-110
     acceptance_criteria:
