@@ -12,8 +12,10 @@ import {
   WORKBENCH_SESSION,
   workbenchChanges,
   workbenchDetail,
+  workbenchEvent,
   workbenchMoment,
   workbenchSummary,
+  type WorkbenchEventAnswer,
 } from './data'
 import { expect, test, type FakeBackend, type Reply } from './fixtures'
 
@@ -24,7 +26,10 @@ import { expect, test, type FakeBackend, type Reply } from './fixtures'
 // moves only when a test moves it, by Playwright's clock. Since CHAT-TASK-114
 // the queue and the time to reply by too, held to assign-queue,
 // assign-queue-empty-phone, and the rows and chat headers of assign-desktop,
-// assign-phone, assign-chat-phone and assign-take.
+// assign-phone, assign-chat-phone and assign-take. Since CHAT-TASK-115 taking a
+// chat, and the chat no longer one's own while writing, held to assign-take,
+// assign-take-phone, assign-take-lost, assign-timed-out, assign-moved-off and
+// assign-chat-phone's reply box.
 
 const SESSION = '/api/workbench/session'
 const CONVERSATIONS = '/api/workbench/conversations'
@@ -1120,6 +1125,638 @@ test.describe('the queue and the time to reply by', () => {
       await expect(page.getByRole('heading', { name: AS_EN.empty_q, exact: true })).toBeVisible()
       await expect(groupsPick(page)).toHaveValue('')
       await fitsAcross(page)
+    })
+  })
+})
+
+// -- taking a chat, and the chat no longer one's own while writing (CHAT-TASK-115) --
+
+const HALF = 'Half a reply, still being written'
+const OTHERS = IN_EN.others.replaceAll('{name}', 'alex')
+const DUE_AT = workbenchMoment('14:58')
+
+function claimPath(id: number): string {
+  return `${chatPath(id)}/claim`
+}
+
+function claims(backend: FakeBackend, id: number) {
+  return backend.calls.filter((call) => call.method === 'POST' && call.path === claimPath(id))
+}
+
+function replies(backend: FakeBackend, id: number) {
+  return backend.calls.filter((call) => call.method === 'POST' && call.path === `${chatPath(id)}/reply`)
+}
+
+function backgroundReads(backend: FakeBackend, id: number): number {
+  return chatReads(backend, id).filter((query) => query.background === '1').length
+}
+
+function composer(page: Page) {
+  return page.locator('.wb-conversation .wb-composer')
+}
+
+function takeButton(page: Page, zh = false) {
+  return composer(page).getByRole('button', { name: (zh ? AS_ZH : AS_EN).take, exact: true })
+}
+
+function replyBox(page: Page, zh = false) {
+  return composer(page).getByRole('textbox', { name: (zh ? IN_ZH : IN_EN).write, exact: true })
+}
+
+function sendButton(page: Page) {
+  return composer(page).getByRole('button', { name: IN_EN.send, exact: true })
+}
+
+function copyButton(page: Page) {
+  return composer(page).getByRole('button', { name: IN_EN.copy, exact: true })
+}
+
+function alertOf(page: Page) {
+  return composer(page).getByRole('alert')
+}
+
+function notes(page: Page) {
+  return composer(page).locator('.wb-compose-note')
+}
+
+function header(page: Page) {
+  return page.locator('.wb-chat-heads p')
+}
+
+/** A first page of `summary`, with `events` for its records, its window open until 2:21 pm tomorrow unless said. */
+function detailOf(
+  summary: WorkbenchSummary,
+  events: WorkbenchEventAnswer[] = [],
+  window: string | null = workbenchMoment('14:21', '2026-12-21'),
+): Reply {
+  return { status: 200, body: { ...workbenchDetail(summary, WORKBENCH_MESSAGES), events, window_closes_at: window } }
+}
+
+function claimed(summary: WorkbenchSummary | null): Reply {
+  return { status: 200, body: { summary } }
+}
+
+function refused(status: number, detail: string, summary: WorkbenchSummary | null = null): Reply {
+  return { status, body: { detail, summary } }
+}
+
+function giving(...summaries: WorkbenchSummary[]): Reply {
+  return { status: 200, body: workbenchChanges({ conversations: summaries }) }
+}
+
+/** Mine since 2:20 pm, to be replied to by 2:58 pm. */
+function mineDue(id: number, fields: Partial<WorkbenchSummary> = {}): WorkbenchSummary {
+  return workbenchSummary(id, {
+    state: 'requested',
+    since: workbenchMoment('14:16'),
+    assignee: ME,
+    group: BOOKINGS,
+    assigned_at: workbenchMoment('14:20'),
+    reply_due_at: DUE_AT,
+    updated_at: workbenchMoment('14:20'),
+    assigning: true,
+    ...fields,
+  })
+}
+
+/** `summary` as the one signed in's from 3 pm. */
+function takenBy(summary: WorkbenchSummary, who = ME): WorkbenchSummary {
+  const at = workbenchMoment('15:00')
+  return { ...summary, assignee: who, assigned_at: at, queued_at: null, reply_due_at: workbenchMoment('15:10'), updated_at: at }
+}
+
+/** What the page writes to the clipboard, kept in `window.copied`. */
+async function recordClipboard(page: Page) {
+  await page.addInitScript(() => {
+    const copied: string[] = []
+    Object.defineProperty(window, 'copied', { value: copied })
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: (text: string) => {
+          copied.push(text)
+          return Promise.resolve()
+        },
+      },
+    })
+  })
+}
+
+function copied(page: Page): Promise<string[]> {
+  return page.evaluate(() => (window as unknown as { copied: string[] }).copied)
+}
+
+/** The list showing `summary` alone, and its chat opened, read as `detail` is when each read comes. */
+async function openChat(
+  page: Page,
+  backend: FakeBackend,
+  summary: WorkbenchSummary,
+  detail: { now: Reply } = { now: detailOf(summary) },
+) {
+  backend.on('GET', CONVERSATIONS, () => list({ conversations: [summary] }))
+  backend.on('GET', chatPath(summary.id), () => detail.now)
+  await page.goto('/workbench')
+  await rowOf(page, summary.id).click()
+  await expect(page.locator('.wb-chat-heads h1')).toHaveText(`+60100000${summary.id}`)
+  return detail
+}
+
+test.describe('taking a chat', () => {
+  test.use({ timezoneId: 'Asia/Kuala_Lumpur' })
+
+  let answer: { now: Reply | Promise<Reply> }
+
+  test.beforeEach(async ({ page, backend }) => {
+    await page.clock.install({ time: new Date(Date.parse(NOW) - 60_000) })
+    await page.clock.pauseAt(new Date(NOW))
+    backend.on('GET', SESSION, () => SIGNED_IN)
+    answer = answering(backend, team('online'))
+  })
+
+  // -- the button -------------------------------------------------------------------
+
+  for (const role of ['agent', 'supervisor'] as const) {
+    test(`Take this chat, for ${role === 'agent' ? 'an agent' : 'a supervisor'}: only nobody’s and assigning, beside what replying does`, async ({
+      page,
+      backend,
+    }) => {
+      backend.on('GET', SESSION, () => signedInAs(role))
+      const cases: { summary: WorkbenchSummary; take: boolean; note: string | null }[] = [
+        { summary: workbenchSummary(401, { assigning: true }), take: true, note: IN_EN.take_ai },
+        { summary: queued(402, '14:16'), take: true, note: AS_EN.take_queue },
+        {
+          summary: workbenchSummary(403, {
+            state: 'requested',
+            since: workbenchMoment('14:12'),
+            waiting_for_group: true,
+            assigning: true,
+          }),
+          take: true,
+          note: IN_EN.take_wait,
+        },
+        {
+          summary: workbenchSummary(404, { state: 'human', phone_touched: true, group: BOOKINGS, assigning: true }),
+          take: true,
+          note: null,
+        },
+        {
+          summary: workbenchSummary(405, { state: 'human', assignee: ME, group: BOOKINGS, assigning: true }),
+          take: false,
+          note: null,
+        },
+        {
+          summary: workbenchSummary(406, { state: 'human', assignee: ALEX, group: BOOKINGS, assigning: true }),
+          take: false,
+          note: role === 'agent' ? OTHERS : null,
+        },
+        { summary: workbenchSummary(407), take: false, note: IN_EN.take_ai },
+      ]
+      await shownWith(page, backend, cases.map((each) => each.summary))
+      for (const each of cases) {
+        await rowOf(page, each.summary.id).click()
+        await expect(page.locator('.wb-chat-heads h1')).toHaveText(`+60100000${each.summary.id}`)
+        if (each.note === null) await expect(notes(page)).toHaveCount(0)
+        else await expect(notes(page)).toHaveText([each.note])
+        await expect(takeButton(page)).toHaveCount(each.take ? 1 : 0)
+        if (!each.take) continue
+        await expect(takeButton(page)).toHaveClass('wb-secondary')
+        await expect(takeButton(page)).toBeEnabled()
+        const button = (await takeButton(page).boundingBox())!
+        const box = (await replyBox(page).boundingBox())!
+        expect(button.y + button.height).toBeLessThanOrEqual(box.y)
+        expect(button.x + button.width).toBeGreaterThan(box.x + box.width - 2)
+        if (each.note === null) continue
+        // On the line of what replying does, after it.
+        const note = (await notes(page).boundingBox())!
+        expect(note.x + note.width).toBeLessThanOrEqual(button.x)
+        expect(Math.abs(note.y + note.height / 2 - (button.y + button.height / 2))).toBeLessThan(12)
+      }
+      expect(paths(backend).filter((each) => each.startsWith('POST'))).toEqual([])
+    })
+  }
+
+  test('with the window closed the line stays, and shut_sub goes under it, in either language', async ({ page, backend }) => {
+    const summary = queued(402, '14:16')
+    await openChat(page, backend, summary, { now: detailOf(summary, [], null) })
+    await expect(notes(page)).toHaveText([AS_EN.take_queue, IN_EN.shut_sub])
+    await expect(takeButton(page)).toBeEnabled()
+    await expect(replyBox(page)).toBeDisabled()
+
+    await page.getByRole('button', { name: '中文', exact: true }).click()
+    await expect(notes(page)).toHaveText([AS_ZH.take_queue, IN_ZH.shut_sub])
+    await expect(takeButton(page, true)).toBeEnabled()
+  })
+
+  // -- pressing -----------------------------------------------------------------------
+
+  test('Take: no body, the token, sent once for a double click, Send off on its way; the 200 changes header, tag and box, the words kept', async ({
+    page,
+    backend,
+  }) => {
+    const summary = queued(402, '14:16')
+    const claim = held()
+    backend.on('POST', claimPath(402), () => claim.reply)
+    await openChat(page, backend, summary)
+    await replyBox(page).fill(HALF)
+
+    await takeButton(page).dblclick()
+    await expect(takeButton(page)).toBeDisabled()
+    await expect(sendButton(page)).toBeDisabled()
+    await takeButton(page).click({ force: true })
+    await sendButton(page).click({ force: true })
+    await replyBox(page).press('Control+Enter')
+    await settle()
+    expect(claims(backend, 402)).toHaveLength(1)
+    const [call] = claims(backend, 402)
+    expect(call.body).toBeNull()
+    expect(call.headers['content-type']).toBeUndefined()
+    expect(call.headers['x-csrf-token']).toBe(WORKBENCH_SESSION.csrf_token)
+    expect(replies(backend, 402)).toHaveLength(0)
+
+    claim.release(claimed(takenBy(summary)))
+    await expect(header(page)).toHaveText('Reply by 3:10 pm to keep this chat')
+    await expect(rowOf(page, 402).locator('.wb-badge')).toHaveText(IN_EN.t_you)
+    await expect(takeButton(page)).toHaveCount(0)
+    await expect(notes(page)).toHaveCount(0)
+    await expect(replyBox(page)).toHaveValue(HALF)
+    await expect(replyBox(page)).toBeEnabled()
+    await expect(sendButton(page)).toBeEnabled()
+    await expect(alertOf(page)).toHaveCount(0)
+  })
+
+  test('while a reply is on its way Take is off, and sends nothing', async ({ page, backend }) => {
+    const summary = workbenchSummary(401, { assigning: true })
+    const reply = held()
+    backend.on('POST', `${chatPath(401)}/reply`, () => reply.reply)
+    await openChat(page, backend, summary)
+    await replyBox(page).fill(HALF)
+    await sendButton(page).click()
+    await expect(takeButton(page)).toBeDisabled()
+    await takeButton(page).click({ force: true })
+    await settle()
+    expect(claims(backend, 401)).toHaveLength(0)
+
+    const mine = { ...takenBy(summary), state: 'human', reply_due_at: null }
+    reply.release({ status: 200, body: { status: 'sent', reply_id: 900, claimed: true, summary: mine } })
+    await expect(takeButton(page)).toHaveCount(0)
+    await expect(header(page)).toHaveText(IN_EN.s_you)
+  })
+
+  test('a 200 with no summary is taken as one’s own until the changes give it', async ({ page, backend }) => {
+    const summary = queued(402, '14:16')
+    backend.on('POST', claimPath(402), () => claimed(null))
+    await openChat(page, backend, summary)
+    await takeButton(page).click()
+    await expect(header(page)).toHaveText(IN_EN.s_you)
+    await expect(rowOf(page, 402).locator('.wb-badge')).toHaveText(IN_EN.t_you)
+    await expect(takeButton(page)).toHaveCount(0)
+    await expect(alertOf(page)).toHaveCount(0)
+
+    answer.now = giving(takenBy(summary))
+    await nextAsk(page, backend)
+    await expect(header(page)).toHaveText('Reply by 3:10 pm to keep this chat')
+  })
+
+  test('409 already_assigned naming the one signed in is taken', async ({ page, backend }) => {
+    const summary = queued(402, '14:16')
+    backend.on('POST', claimPath(402), () => refused(409, 'already_assigned', takenBy(summary)))
+    await openChat(page, backend, summary)
+    await replyBox(page).fill(HALF)
+    await takeButton(page).click()
+    await expect(header(page)).toHaveText('Reply by 3:10 pm to keep this chat')
+    await expect(alertOf(page)).toHaveCount(0)
+    await expect(replyBox(page)).toHaveValue(HALF)
+    await expect(replyBox(page)).toBeEnabled()
+  })
+
+  // -- not taken ------------------------------------------------------------------------
+
+  for (const { name, role, written } of [
+    { name: 'words written', role: 'agent', written: true },
+    { name: 'nothing written', role: 'agent', written: false },
+    { name: 'a supervisor, words written', role: 'supervisor', written: true },
+  ] as const) {
+    test(`taken first by someone else, ${name}: claim_lost, in red, and who has it`, async ({ page, backend }) => {
+      await recordClipboard(page)
+      backend.on('GET', SESSION, () => signedInAs(role))
+      const summary = queued(402, '14:16')
+      backend.on('POST', claimPath(402), () => refused(409, 'already_assigned', takenBy(summary, ALEX)))
+      await openChat(page, backend, summary)
+      if (written) await replyBox(page).fill(`${HALF}\nand a second line`)
+      await takeButton(page).click()
+
+      await expect(alertOf(page)).toHaveText('alex took this chat first.')
+      await expect(alertOf(page)).toHaveCSS('background-color', rgb(LIGHT['--wb-err-bg']))
+      await expect(header(page)).toHaveText(IN_EN.s_who.replace('{name}', 'alex'))
+      await expect(takeButton(page)).toHaveCount(0)
+      if (role === 'supervisor') {
+        await expect(replyBox(page)).toBeEnabled()
+        await expect(replyBox(page)).not.toHaveAttribute('readonly')
+        await expect(sendButton(page)).toBeEnabled()
+      } else if (written) {
+        await expect(replyBox(page)).toHaveAttribute('readonly', '')
+        await expect(sendButton(page)).toHaveCount(0)
+        await copyButton(page).click()
+        await expect.poll(() => copied(page)).toEqual([`${HALF}\nand a second line`])
+      } else {
+        await expect(notes(page)).toHaveText([OTHERS])
+        await expect(replyBox(page)).toHaveCount(0)
+      }
+      expect(claims(backend, 402)).toHaveLength(1)
+    })
+  }
+
+  for (const { name, reply } of [
+    { name: 'a 503', reply: UNREACHABLE },
+    { name: 'no network', reply: OFFLINE },
+    { name: 'another 409', reply: refused(409, 'round_in_progress', queued(402, '14:16')) },
+    { name: '409 already_assigned with no summary', reply: refused(409, 'already_assigned') },
+    { name: 'a 200 that is not JSON', reply: { status: 200, text: '<!doctype html>' } as Reply },
+    { name: 'no answer in 15 seconds', reply: null },
+  ]) {
+    test(`${name}: not_taken, in red, the chat read again, and Take ready to press again`, async ({ page, backend }) => {
+      const summary = queued(402, '14:16')
+      backend.on('POST', claimPath(402), () => reply ?? held().reply)
+      await openChat(page, backend, summary)
+      await replyBox(page).fill(HALF)
+      await takeButton(page).click()
+      if (reply === null) {
+        await page.clock.runFor(ANSWER_WAIT - 100)
+        await settle()
+        await expect(takeButton(page)).toBeDisabled()
+        await expect(alertOf(page)).toHaveCount(0)
+        await page.clock.runFor(100)
+      }
+      await expect(alertOf(page)).toHaveText(AS_EN.not_taken)
+      await expect(alertOf(page)).toHaveCSS('background-color', rgb(LIGHT['--wb-err-bg']))
+      await expect(takeButton(page)).toBeEnabled()
+      await expect(replyBox(page)).toHaveValue(HALF)
+      await expect.poll(() => chatReads(backend, 402).at(-1)).toEqual({ background: '1' })
+
+      const again = held()
+      backend.on('POST', claimPath(402), () => again.reply)
+      await takeButton(page).click()
+      await expect(alertOf(page)).toHaveCount(0)
+      again.release(claimed(takenBy(summary)))
+      await expect(takeButton(page)).toHaveCount(0)
+      expect(claims(backend, 402)).toHaveLength(2)
+    })
+  }
+
+  test('a 404: the chat is no longer to be seen, and its row leaves the list', async ({ page, backend }) => {
+    backend.on('POST', claimPath(402), () => ({ status: 404, body: { detail: 'not_found' } }))
+    await openChat(page, backend, queued(402, '14:16'))
+    await takeButton(page).click()
+    await expect(page.getByRole('heading', { name: IN_EN.gone_h, exact: true })).toBeVisible()
+    await expect(rowOf(page, 402)).toHaveCount(0)
+  })
+
+  test('403 csrf_failed, the same person: not_taken, and the next press goes with the new token', async ({ page, backend }) => {
+    let reading: Reply = SIGNED_IN
+    backend.on('GET', SESSION, () => reading)
+    const summary = queued(402, '14:16')
+    backend.on('POST', claimPath(402), () => claimed(takenBy(summary)))
+    await openChat(page, backend, summary)
+
+    reading = sessionWith({ csrf_token: NEW_TOKEN })
+    backend.csrfToken = NEW_TOKEN
+    await takeButton(page).click()
+    await expect(alertOf(page)).toHaveText(AS_EN.not_taken)
+    await settle()
+    expect(claims(backend, 402)).toHaveLength(1)
+
+    await takeButton(page).click()
+    await expect(takeButton(page)).toHaveCount(0)
+    expect(claims(backend, 402).map((call) => call.headers['x-csrf-token'])).toEqual([WORKBENCH_SESSION.csrf_token, NEW_TOKEN])
+  })
+
+  // -- taken back while writing ---------------------------------------------------------
+
+  const TIMED_OUT = workbenchEvent(31, { created_at: DUE_AT })
+  const BACK_IN_QUEUE: Partial<WorkbenchSummary> = {
+    assignee: null,
+    assigned_at: null,
+    reply_due_at: null,
+    queued_at: DUE_AT,
+    updated_at: DUE_AT,
+  }
+  const BACK_TO_AI: Partial<WorkbenchSummary> = { ...BACK_IN_QUEUE, state: 'ai', since: null, group: null, queued_at: null }
+  const BOSS = { id: 9, name: 'boss' }
+
+  for (const { name, after, events, said } of [
+    { name: 'back in the queue', after: BACK_IN_QUEUE, events: [TIMED_OUT], said: AS_EN.timed_out },
+    { name: 'back with the AI', after: BACK_TO_AI, events: [TIMED_OUT], said: AS_EN.timed_out_ai },
+    {
+      name: 'moved to another group’s queue by a supervisor',
+      after: { ...BACK_IN_QUEUE, group: BILLING },
+      events: [
+        workbenchEvent(32, {
+          kind: 'transferred',
+          reason: null,
+          actor_kind: 'supervisor',
+          actor_account: BOSS,
+          to_group: BILLING,
+          created_at: DUE_AT,
+        }),
+      ],
+      said: null,
+    },
+    {
+      name: 'handed back',
+      after: BACK_TO_AI,
+      events: [
+        workbenchEvent(33, {
+          kind: 'round_ended',
+          reason: 'handback',
+          from_account: null,
+          actor_kind: 'agent',
+          actor_account: ME,
+          created_at: DUE_AT,
+        }),
+      ],
+      said: null,
+    },
+    {
+      name: 'taken back before it was theirs',
+      after: BACK_IN_QUEUE,
+      events: [workbenchEvent(34, { created_at: workbenchMoment('14:10') })],
+      said: null,
+    },
+    {
+      name: 'someone else taken back',
+      after: BACK_IN_QUEUE,
+      events: [workbenchEvent(35, { from_account: ALEX, created_at: DUE_AT })],
+      said: null,
+    },
+  ]) {
+    for (const skew of [-3_600_000, 3_600_000]) {
+      test(`mine, then nobody’s, ${name}, the browser’s clock ${skew < 0 ? 'an hour slow' : 'an hour fast'}: ${
+        said === null ? 'nothing said' : 'said, in yellow'
+      }, the words kept and the box open`, async ({ page, backend }) => {
+        await page.clock.setSystemTime(new Date(Date.parse(NOW) + skew))
+        const before = mineDue(411)
+        const now = { ...before, ...after }
+        const detail = await openChat(page, backend, before)
+        await replyBox(page).fill(HALF)
+        await nextAsk(page, backend)
+
+        detail.now = detailOf(now, events)
+        answer.now = giving(now)
+        await nextAsk(page, backend)
+        answer.now = team('online')
+        await expect.poll(() => backgroundReads(backend, 411)).toBeGreaterThan(0)
+        await settle()
+        if (said === null) await expect(alertOf(page)).toHaveCount(0)
+        else {
+          await expect(alertOf(page)).toHaveText(said)
+          await expect(alertOf(page)).toHaveCSS('background-color', rgb(LIGHT['--wb-warn-bg']))
+        }
+        await expect(replyBox(page)).toHaveValue(HALF)
+        await expect(replyBox(page)).toBeEnabled()
+        await expect(sendButton(page)).toBeEnabled()
+        await expect(takeButton(page)).toBeEnabled()
+
+        // Sent: taken back, and what was said goes.
+        backend.on('POST', `${chatPath(411)}/reply`, () => ({
+          status: 200,
+          body: { status: 'sent', reply_id: 900, claimed: true, summary: takenBy(now) },
+        }))
+        await sendButton(page).click()
+        await expect(alertOf(page)).toHaveCount(0)
+        await expect(takeButton(page)).toHaveCount(0)
+        expect(replies(backend, 411)).toHaveLength(1)
+      })
+    }
+  }
+
+  test('taken back: a read that fails leaves it to the next; nothing written says nothing; who has it changing takes it away', async ({
+    page,
+    backend,
+  }) => {
+    const before = mineDue(411)
+    const now = { ...before, ...BACK_IN_QUEUE }
+    const detail = await openChat(page, backend, before)
+    await replyBox(page).fill(HALF)
+
+    detail.now = UNREACHABLE
+    answer.now = giving(now)
+    await nextAsk(page, backend)
+    answer.now = team('online')
+    await expect.poll(() => backgroundReads(backend, 411)).toBe(1)
+    await settle()
+    await expect(alertOf(page)).toHaveCount(0)
+
+    detail.now = detailOf(now, [TIMED_OUT])
+    await nextAsk(page, backend)
+    await expect(alertOf(page)).toHaveText(AS_EN.timed_out)
+
+    // Someone takes it: what was said goes.
+    const alexHas = { ...takenBy(now, ALEX), updated_at: workbenchMoment('15:00') }
+    detail.now = detailOf(alexHas, [TIMED_OUT])
+    answer.now = giving(alexHas)
+    await nextAsk(page, backend)
+    await expect(alertOf(page)).toHaveText(IN_EN.taken.replaceAll('{name}', 'alex'))
+
+    // Another chat of mine, taken back with nothing written: nothing said.
+    const other = mineDue(412)
+    const otherNow = { ...other, ...BACK_IN_QUEUE }
+    const otherDetail = await openChat(page, backend, other)
+    otherDetail.now = detailOf(otherNow, [TIMED_OUT])
+    answer.now = giving(otherNow)
+    await nextAsk(page, backend)
+    await expect.poll(() => backgroundReads(backend, 412)).toBeGreaterThan(0)
+    await settle()
+    await expect(alertOf(page)).toHaveCount(0)
+    await expect(notes(page)).toHaveText([AS_EN.take_queue])
+  })
+
+  // -- someone else's while writing -------------------------------------------------------
+
+  for (const { name, role, before, written, said } of [
+    { name: 'mine, words written', role: 'agent', before: mineDue(421), written: true, said: 'moved_off' },
+    { name: 'mine, nothing written', role: 'agent', before: mineDue(421), written: false, said: 'others' },
+    { name: 'nobody’s, words written', role: 'agent', before: queued(421, '14:16'), written: true, said: 'taken' },
+    { name: 'mine, a supervisor, words written', role: 'supervisor', before: mineDue(421), written: true, said: 'moved_off' },
+  ] as const) {
+    test(`someone else’s while writing, ${name}: ${said}`, async ({ page, backend }) => {
+      await recordClipboard(page)
+      backend.on('GET', SESSION, () => signedInAs(role))
+      const alexHas = { ...takenBy(before, ALEX), updated_at: workbenchMoment('14:59') }
+      const detail = await openChat(page, backend, before)
+      const text = `${HALF}\n${'and more '.repeat(20)}`
+      if (written) await replyBox(page).fill(text)
+
+      detail.now = detailOf(alexHas)
+      answer.now = giving(alexHas)
+      await nextAsk(page, backend)
+      answer.now = team('online')
+      await expect(header(page)).toHaveText(IN_EN.s_who.replace('{name}', 'alex'))
+      if (said === 'others') {
+        await expect(notes(page)).toHaveText([OTHERS])
+        await expect(replyBox(page)).toHaveCount(0)
+        await expect(alertOf(page)).toHaveCount(0)
+        return
+      }
+      const red = said === 'taken'
+      await expect(alertOf(page)).toHaveText((red ? IN_EN.taken : AS_EN.moved_off).replaceAll('{name}', 'alex'))
+      await expect(alertOf(page)).toHaveCSS('background-color', rgb(LIGHT[red ? '--wb-err-bg' : '--wb-warn-bg']))
+      await expect(replyBox(page)).toHaveValue(text)
+      if (role === 'supervisor') {
+        await expect(replyBox(page)).not.toHaveAttribute('readonly')
+        await expect(sendButton(page)).toBeEnabled()
+        return
+      }
+      await expect(replyBox(page)).toHaveAttribute('readonly', '')
+      await expect(sendButton(page)).toHaveCount(0)
+      await copyButton(page).click()
+      await expect.poll(() => copied(page)).toEqual([text])
+    })
+  }
+
+  // -- on a phone -------------------------------------------------------------------------
+
+  test.describe('on a 375-pixel phone', () => {
+    test.use({ viewport: { width: 375, height: 812 } })
+
+    /** Nothing scrolls sideways, the box and the buttons within the screen, Take on one line. */
+    async function fits(page: Page) {
+      const over = await page.evaluate(() =>
+        [document.documentElement, document.querySelector('.wb-composer')].map((each) =>
+          each ? each.scrollWidth - each.clientWidth : null,
+        ),
+      )
+      expect(over).toEqual([0, 0])
+      for (const part of [replyBox(page), composer(page).getByRole('button')]) {
+        for (const each of await part.all()) {
+          const rect = (await each.boundingBox())!
+          expect(rect.x).toBeGreaterThanOrEqual(0)
+          expect(rect.x + rect.width).toBeLessThanOrEqual(375)
+        }
+      }
+    }
+
+    test('Take beside take_queue, and claim_lost with the words, fit across in either language', async ({ page, backend }) => {
+      const summary = queued(402, '14:16')
+      backend.on('POST', claimPath(402), () => refused(409, 'already_assigned', takenBy(summary, ALEX)))
+      await openChat(page, backend, summary)
+      await expect(notes(page)).toHaveText([AS_EN.take_queue])
+      await fits(page)
+      expect(await lines(page, '.wb-offer .wb-secondary')).toBe(1)
+
+      await page.getByRole('button', { name: IN_EN.back, exact: true }).click()
+      await page.getByRole('button', { name: `${IN_EN.account}: ${USERNAME}`, exact: true }).click()
+      await page.getByRole('dialog', { name: IN_EN.account }).getByRole('button', { name: '中文', exact: true }).click()
+      await page.getByRole('dialog', { name: IN_ZH.account }).getByRole('button', { name: IN_ZH.close, exact: true }).click()
+      await rowOf(page, 402).click()
+      await expect(notes(page)).toHaveText([AS_ZH.take_queue])
+      await fits(page)
+      expect(await lines(page, '.wb-offer .wb-secondary')).toBe(1)
+
+      await replyBox(page, true).fill(`${'w'.repeat(200)} ${'长'.repeat(100)}`)
+      await takeButton(page, true).click()
+      await expect(alertOf(page)).toHaveText(AS_ZH.claim_lost.replaceAll('{name}', 'alex'))
+      await expect(replyBox(page, true)).toHaveAttribute('readonly', '')
+      await fits(page)
     })
   })
 })

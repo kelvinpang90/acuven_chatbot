@@ -1,8 +1,10 @@
 import { useRef, type ReactNode } from 'react'
 import { ApiError } from '../api'
 import type { WorkbenchLang } from '../i18n/workbench'
+import { WORKBENCH_ASSIGN_TEXT } from '../i18n/workbenchAssign'
 import type { WorkbenchInboxText } from '../i18n/workbenchInbox'
 import {
+  ALREADY_ASSIGNED,
   CSRF_FAILED,
   NO_ANSWER,
   NO_ROUND,
@@ -11,6 +13,7 @@ import {
   TEMPLATE_NOT_AVAILABLE,
   TEMPLATE_PARAMS_INVALID,
   UNREADABLE,
+  claim,
   clockTime,
   dayOf,
   handBack,
@@ -117,6 +120,20 @@ import type { SessionCheck } from './WorkbenchHome'
 // taken first it stays Not sent, never sent or not. A reply not sent in words
 // may go again as a template too, under its own key (D-31): it is then the
 // template, in its place.
+//
+// Since CHAT-TASK-115 (assign-take, assign-take-phone, assign-take-lost) the
+// desk takes a conversation too, without replying, one request at a time for
+// each conversation (`claiming`), as handing back is; meanwhile nothing is sent
+// in it, and while a reply is on its way it is not taken. The words in the box
+// are left as they are. A 200 is taken, with the answer's summary; 409
+// already_assigned is taken too when its summary names the one signed in, and
+// lost to whoever else it names. Anything else, a 409 naming no one, a 5xx, no
+// answer within 15 seconds or one not understood included, is not taken, and
+// the chat is read again, with `background`. 404, 401 and 403
+// password_change_required are as a reply's; 403 csrf_failed checks the session
+// as going online or away does (WorkbenchPresence.tsx): the same person is not
+// taken, and nothing pressed again for them; not checked is not taken too, and
+// the next press checks first.
 
 /** The most a reply takes once trimmed, in code points, as the backend counts them; a template filled in too. */
 export const REPLY_MAX = 4096
@@ -202,6 +219,10 @@ export interface Desk {
   refusedLong: boolean
   // Being handed back to the AI.
   handing: boolean
+  // Being taken (CHAT-TASK-115).
+  claiming: boolean
+  // A claim refused as csrf_failed, the session not checked since: checked before the next.
+  claimCheck: boolean
 }
 
 const EMPTY: Desk = {
@@ -212,7 +233,15 @@ const EMPTY: Desk = {
   shut: null,
   refusedLong: false,
   handing: false,
+  claiming: false,
+  claimCheck: false,
 }
+
+/**
+ * What came of taking a chat: taken, with the answer's summary, null when it
+ * gave none; or not, lost to `by` when someone else has it, else null.
+ */
+export type Claimed = { taken: true; summary: WorkbenchSummary | null } | { taken: false; by: string | null }
 
 /** What came of handing back: given back, with the answer's summary, null when it gave none; or not. */
 export type HandedBack = { given: true; summary: WorkbenchSummary | null } | { given: false }
@@ -269,6 +298,12 @@ export interface ReplyDesk {
    * when the page or the chat has taken the failure in hand.
    */
   handBack: (id: number) => Promise<HandedBack | null> | null
+  /**
+   * Take the conversation, unless it is being taken already or a reply is on
+   * its way (then null). Resolves to what came of it once `claiming` is off
+   * again; to null when the page or the chat has taken the failure in hand.
+   */
+  claim: (id: number) => Promise<Claimed | null> | null
   attach: (id: number, chat: DeskChat) => () => void
 }
 
@@ -536,6 +571,46 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
     }
   }
 
+  // Taking the chat, as the comment at the top says; never rejects.
+  async function takeOver(id: number): Promise<Claimed | null> {
+    if (of(id).claimCheck) {
+      const checked = await hooks().recheck(id)
+      if (checked === 'moved') return null
+      if (checked === 'unsure') return { taken: false, by: null }
+      change(id, (desk) => ({ ...desk, claimCheck: false }))
+    }
+    try {
+      const summary = await claim(hooks().csrfToken, id)
+      tell(summary)
+      return { taken: true, summary }
+    } catch (failure) {
+      const status = failure instanceof ApiError ? failure.status : NO_ANSWER
+      const code = failure instanceof ApiError ? failure.message : ''
+      const summary = failure instanceof Refusal ? failure.summary : null
+      tell(summary)
+      const holder = summary?.assignee?.name
+      if (status === 409 && code === ALREADY_ASSIGNED && holder) {
+        if (holder === hooks().username) return { taken: true, summary }
+        return { taken: false, by: holder }
+      }
+      if (status === 403 && code === CSRF_FAILED) {
+        const checked = await hooks().recheck(id)
+        if (checked === 'moved') return null
+        if (checked === 'unsure') change(id, (desk) => ({ ...desk, claimCheck: true }))
+        return { taken: false, by: null }
+      }
+      if (status === 404) {
+        const chat = chats.get(id)
+        if (chat) chat.gone()
+        else hooks().gone(id)
+        return null
+      }
+      if ((status === 401 || (status === 403 && code === PASSWORD_CHANGE_REQUIRED)) && hooks().lost(failure)) return null
+      chats.get(id)?.check()
+      return { taken: false, by: null }
+    }
+  }
+
   // The chat's replies not sent, by a read numbered `ticket`, joined to the page's own.
   function joinUnsent(pending: Pending[], unsent: WorkbenchUnsent[], ticket: number): Pending[] {
     const given = new Map(unsent.map((reply) => [reply.idempotency_key, reply]))
@@ -595,7 +670,7 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
     send(id) {
       const desk = of(id)
       const text = trimmed(desk.draft)
-      if (desk.busy || text === '' || tooLong(text)) return
+      if (desk.busy || desk.claiming || text === '' || tooLong(text)) return
       const pending = held({ key: crypto.randomUUID(), text, at: new Date().toISOString(), state: 'sending' })
       change(id, (now) => ({ ...now, draft: '', refusedLong: false, pending: [...now.pending, pending] }))
       submit(id, pending.id)
@@ -603,14 +678,15 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
     resend(id, pendingId) {
       const desk = of(id)
       const given = desk.pending.find((each) => each.id === pendingId)
-      if (desk.busy || given === undefined || (given.state !== 'failed' && given.state !== 'no_answer')) return
+      if (desk.busy || desk.claiming || given === undefined) return
+      if (given.state !== 'failed' && given.state !== 'no_answer') return
       // Its template to be chosen anew, which the chat does.
       if (given.pick) return
       again(id, given, {})
     },
     sendTemplate(id, template, text, pendingId) {
       const desk = of(id)
-      if (desk.busy) return false
+      if (desk.busy || desk.claiming) return false
       if (pendingId === null) {
         const pending = held({ key: crypto.randomUUID(), text, at: new Date().toISOString(), state: 'sending', template })
         change(id, (now) => ({ ...now, pending: [...now.pending, pending] }))
@@ -651,6 +727,15 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
         return result
       })
     },
+    claim(id) {
+      const desk = of(id)
+      if (desk.claiming || desk.busy) return null
+      change(id, (now) => ({ ...now, claiming: true }))
+      return takeOver(id).then((result) => {
+        change(id, (now) => ({ ...now, claiming: false }))
+        return result
+      })
+    },
     attach(id, chat) {
       chats.set(id, chat)
       return () => {
@@ -675,6 +760,25 @@ export function canHandBack(summary: WorkbenchSummary, username: string, supervi
 /** What came of handing back, said above the reply box. */
 export type HandBackSaid = 'given' | 'not_given'
 
+/**
+ * What is said above the reply box of taking it, or of it no longer being the
+ * one signed in's while they wrote (CHAT-TASK-115): the first two red, the rest yellow.
+ */
+export type AssignSaid =
+  | { kind: 'claim_lost' | 'moved_off'; name: string }
+  | { kind: 'not_taken' | 'timed_out' | 'timed_out_ai' }
+
+function AssignNotice({ said, lang }: { said: AssignSaid; lang: WorkbenchLang }) {
+  const words = WORKBENCH_ASSIGN_TEXT[lang]
+  const red = said.kind === 'claim_lost' || said.kind === 'not_taken'
+  const text = 'name' in said ? words[said.kind].replaceAll('{name}', said.name) : words[said.kind]
+  return (
+    <div className={red ? 'wb-notice wb-notice-err' : 'wb-notice wb-notice-warn'} role="alert">
+      {text}
+    </div>
+  )
+}
+
 /** Whether the window is open now: a moment given, not reached, and not refused as closed since. */
 export function windowOpen(desk: Desk, now: number): boolean {
   return desk.shut === null && typeof desk.window === 'string' && now < Date.parse(desk.window)
@@ -689,6 +793,13 @@ export function windowOpen(desk: Desk, now: number): boolean {
  * (chat-handed-back, chat-handback-failed); given back, it stands for take_ai.
  * With the box, Use a template (CHAT-TASK-112): beside Send while the window is
  * open, and in its place, the main button, once closed (chat-closed).
+ *
+ * Since CHAT-TASK-115 (assign-take, assign-take-phone): nobody's and assigning,
+ * Take this chat beside what is said above the box, `take_queue` for one
+ * queued; with the window closed that line stays, and `shut_sub` goes under
+ * it. Off while it is being taken or a reply is on its way, as Send is while
+ * it is being taken. Above all of it what `assigned` says (AssignSaid); read-only
+ * under `claim_lost` or `moved_off` in place of `taken`.
  */
 export function ReplyBox({
   id,
@@ -698,9 +809,11 @@ export function ReplyBox({
   able,
   open,
   said = null,
+  assigned = null,
   lang,
   words,
   onTemplate,
+  onTake,
 }: {
   id: number
   desk: ReplyDesk
@@ -709,34 +822,46 @@ export function ReplyBox({
   able: boolean
   open: boolean
   said?: HandBackSaid | null
+  assigned?: AssignSaid | null
   lang: WorkbenchLang
   words: WorkbenchInboxText
   /** Choose a template to send. */
   onTemplate?: () => void
+  /** Take the chat. */
+  onTake?: () => void
 }) {
   const handed = said && (
     <div className={said === 'given' ? 'wb-notice wb-notice-ok' : 'wb-notice wb-notice-err'} role="alert">
       {said === 'given' ? words.given : words.not_given}
     </div>
   )
+  const told = assigned && <AssignNotice said={assigned} lang={lang} />
   if (!able) {
     const name = summary.assignee?.name
-    if (name && trimmed(reply.draft) !== '') return <Taken name={name} text={reply.draft} words={words} above={handed} />
+    if (name && trimmed(reply.draft) !== '') {
+      // Lost while taking it, or no longer one's own: that, in place of `taken`.
+      const instead = assigned?.kind === 'claim_lost' || assigned?.kind === 'moved_off' ? told : null
+      return <Taken name={name} text={reply.draft} words={words} above={handed} instead={instead} />
+    }
     return (
       <footer className="wb-composer">
         {handed}
+        {told}
         <p className="wb-compose-note">{words.others.replaceAll('{name}', summary.assignee?.name ?? '')}</p>
       </footer>
     )
   }
   const text = trimmed(reply.draft)
   const long = tooLong(text) || reply.refusedLong
-  const ready = open && !reply.busy && text !== '' && !long
+  const ready = open && !reply.busy && !reply.claiming && text !== '' && !long
+  const offer = summary.assigning && summary.assignee === null && onTake !== undefined
   let note: string | null = null
-  if (!open) note = words.shut_sub
-  else if (said === 'given') note = null
+  if (said === 'given') note = null
+  else if (offer && summary.queued_at !== null) note = WORKBENCH_ASSIGN_TEXT[lang].take_queue
   else if (summary.state === 'ai') note = words.take_ai
   else if (summary.state === 'requested' && summary.assignee === null) note = words.take_wait
+  // Closed, what closed means; and what replying does only beside Take this chat.
+  if (!open && !offer) note = null
   let until = ''
   if (open && typeof reply.window === 'string') {
     const closes = new Date(reply.window)
@@ -751,12 +876,24 @@ export function ReplyBox({
   return (
     <footer className="wb-composer">
       {handed}
+      {told}
       {long && (
         <div className="wb-notice wb-notice-err" role="alert">
           {words.too_long}
         </div>
       )}
-      {note && <p className="wb-compose-note">{note}</p>}
+      {offer ? (
+        <div className="wb-offer">
+          {note && <p className="wb-compose-note">{note}</p>}
+          {/* Not `disabled`, which would take the focus from whoever pressed it. */}
+          <button type="button" className="wb-secondary" aria-disabled={reply.claiming || reply.busy} onClick={onTake}>
+            {WORKBENCH_ASSIGN_TEXT[lang].take}
+          </button>
+        </div>
+      ) : (
+        note && <p className="wb-compose-note">{note}</p>
+      )}
+      {!open && <p className="wb-compose-note">{words.shut_sub}</p>}
       <textarea
         className="wb-compose-box"
         aria-label={words.write}
@@ -806,11 +943,14 @@ function Taken({
   text,
   words,
   above,
+  instead,
 }: {
   name: string
   text: string
   words: WorkbenchInboxText
   above: ReactNode
+  /** Said in place of `taken`. */
+  instead: ReactNode
 }) {
   const box = useRef<HTMLTextAreaElement>(null)
 
@@ -828,9 +968,11 @@ function Taken({
   return (
     <footer className="wb-composer">
       {above}
-      <div className="wb-notice wb-notice-err" role="alert">
-        {words.taken.replaceAll('{name}', name)}
-      </div>
+      {instead ?? (
+        <div className="wb-notice wb-notice-err" role="alert">
+          {words.taken.replaceAll('{name}', name)}
+        </div>
+      )}
       <textarea
         ref={box}
         className="wb-compose-box"

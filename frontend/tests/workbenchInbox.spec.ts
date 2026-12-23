@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import type { Locator, Page } from '@playwright/test'
 import { WORKBENCH_TEXT } from '../src/i18n/workbench'
+import { WORKBENCH_ASSIGN_TEXT } from '../src/i18n/workbenchAssign'
 import { WORKBENCH_INBOX_TEXT } from '../src/i18n/workbenchInbox'
 import type {
   WorkbenchConversations,
@@ -3409,7 +3410,7 @@ test.describe('replying', () => {
     await expect(rowOf(page, '+60100000101').locator('.wb-badge')).toHaveText(IN_EN.t_who.replace('{name}', 'alex'))
   })
 
-  test('taken while writing: the box read-only under taken, and editable again with the words when it is one’s own', async ({
+  test('one’s own taken while writing: the box read-only under moved_off (CHAT-TASK-115), and editable again with the words when it is one’s own', async ({
     page,
     backend,
   }) => {
@@ -3422,7 +3423,8 @@ test.describe('replying', () => {
     answer.now = changed({ conversations: [alexHas] })
     await untilAsked(page, backend, 1)
     answer.now = changed()
-    await expect(chat(page).getByRole('alert')).toHaveText(TAKEN)
+    await expect(chat(page).getByRole('alert')).toHaveText(WORKBENCH_ASSIGN_TEXT.en.moved_off.replaceAll('{name}', 'alex'))
+    await expect(chat(page).getByRole('alert')).toHaveCSS('background-color', rgb(LIGHT['--wb-warn-bg']))
     await expect(replyBox(page)).toHaveValue('Half a reply')
     await expect(replyBox(page)).toHaveAttribute('readonly', '')
     await expect(copyButton(page)).toBeVisible()
