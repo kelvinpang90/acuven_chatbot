@@ -137,7 +137,7 @@ def test_the_customer_never_leaks_into_the_cached_prefix():
     assert "60198704432" not in stable_first["text"]
 
 
-def test_only_these_bots_name_a_model_so_the_setting_decides_the_rest():
+def test_only_retail_names_a_model_so_the_setting_decides_the_rest():
     """Until 2026-09-14 every bot named its own model, which left ANTHROPIC_MODEL
     in .env doing nothing at all -- the one knob that looked like it chose the
     model chose nothing. Now it does, and a bot names a model of its own only
@@ -148,17 +148,12 @@ def test_only_these_bots_name_a_model_so_the_setting_decides_the_rest():
     customer_id on the invoice -- and on Sonnet 5 it played through. A list here
     rather than a blanket rule, so the next bot to opt out has to say so.
 
-    Food, hotel and realestate have another (2026-12-20, the owner's call): on
-    Haiku 5.5 they went back on things they had done. A guest was told the booking
-    just confirmed had not been made, and a viewing was filed twice in every run."""
+    Food, hotel and realestate named Haiku 4.5 for a few hours on 2026-12-20: on
+    5.5 they went back on things they had done. With the tool calls kept in the
+    history (CHAT-130) they no longer do, and they follow the setting again."""
     from app.bots.registry import list_bots
 
-    own_models = {
-        "retail": "claude-sonnet-5",
-        "food": "claude-haiku-4-5",
-        "hotel": "claude-haiku-4-5",
-        "realestate": "claude-haiku-4-5",
-    }
+    own_models = {"retail": "claude-sonnet-5"}
     for bot in list_bots():
         assert bot.model == own_models.get(bot.id), f"{bot.id} names {bot.model}"
         assert llm.model_for(bot) == (own_models.get(bot.id) or llm.settings.anthropic_model)
@@ -1241,7 +1236,7 @@ def test_a_bot_with_its_tools_is_not_told_it_has_none():
     bot = get_bot("retail")
     captured = {}
 
-    def _capture(bot_, model, system, messages, tools):
+    def _capture(bot_, model, system, messages, tools, used):
         captured["system"] = system
         return _assistant_message([BetaTextBlock(type="text", text="ok")], "end_turn")
 

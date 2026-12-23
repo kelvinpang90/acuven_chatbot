@@ -48,7 +48,7 @@ def _replies(tools_by_turn: dict[int, str] | None = None):
     tools_by_turn = tools_by_turn or {}
     turn = {"n": 0}
 
-    def reply(bot, profile, history):
+    def reply(bot, profile, history, used=None):
         turn["n"] += 1
         tool = tools_by_turn.get(turn["n"])
         if tool:
@@ -103,7 +103,7 @@ def test_a_line_whose_work_the_bot_already_did_is_skipped():
 
 def test_a_failed_tool_does_not_count_as_done():
     """A refusal or an outage is not an order, so the confirmation still goes."""
-    def reply(bot, profile, history):
+    def reply(bot, profile, history, used=None):
         events.emit(type=events.TOOL_END, tool="erp_create_sales_order", output="The order could not be created", status="ok")
         return "sorry"
 
@@ -114,7 +114,7 @@ def test_a_failed_tool_does_not_count_as_done():
 
 
 def test_another_customers_order_does_not_count_either():
-    def reply(bot, profile, history):
+    def reply(bot, profile, history, used=None):
         events.emit(type=events.TOOL_END, tool="erp_create_sales_order", output="{}", status="ok", key_id="60111111111")
         return "ok"
 
@@ -125,7 +125,7 @@ def test_another_customers_order_does_not_count_either():
 
 
 def test_stopping_ends_the_run_before_the_next_line():
-    def reply(bot, profile, history):
+    def reply(bot, profile, history, used=None):
         autoplay.stop()
         return "ok"
 

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 
 from app.config import settings
@@ -37,9 +37,25 @@ RETRY_AFTER_SECONDS = 30.0
 
 
 @dataclass
+class ToolCall:
+    """One tool the model called on the way to a reply, and what it was told."""
+
+    id: str
+    name: str
+    input: dict
+    output: str
+    is_error: bool = False
+
+
+@dataclass
 class Message:
     role: str  # "user" | "assistant"
     content: str
+    # What an assistant message rests on, in the order it was called. Without it
+    # the next turn sees a claim with nothing behind it, and Haiku 5.5 takes such
+    # claims back: on 2026-12-20 it told a customer it had never searched what it
+    # had searched a minute before.
+    tools: list[ToolCall] = field(default_factory=list)
 
 
 def _default_client(url: str):

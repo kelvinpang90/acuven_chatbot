@@ -22,7 +22,7 @@ from app.routers.whatsapp_webhook import dispatch_message
 from app.services import audit, handover, llm, whatsapp
 from app.services.language import Localized
 from app.services.user_store import user_store
-from app.session_store import session_store
+from app.session_store import ToolCall, session_store
 from app.tenancy import db as tenancy_db
 from app.tenancy import resolve
 from app.tools import realestate
@@ -259,7 +259,7 @@ def test_the_check_after_the_model_answers_reads_6_1_again(which, answered):
 def _thinking(meanwhile=None, in_hand=None, reply: str = REPLY) -> Mock:
     """`llm.get_reply`, standing in: `in_hand` done to the turn's record, `meanwhile` by another thread."""
 
-    def get_reply(bot, profile, history, image=None, document=None):
+    def get_reply(bot, profile, history, image=None, document=None, used=None):
         if in_hand is not None:
             in_hand(profile)
         if meanwhile is not None:
@@ -286,6 +286,27 @@ def test_a_message_filed_while_the_model_thought_stays_and_this_one_is_filed_onc
     ]
     # Read from this message, and kept over the record read again.
     assert after.language == "zh"
+
+
+def test_the_calls_behind_an_answer_are_merged_in_with_it():
+    """CHAT-130: the merge is a save of its own, so it must carry them too."""
+    looked_up = ToolCall(id="tu_1", name="erp_check_stock", input={"sku": "H-1"}, output="12 left")
+
+    def get_reply(bot, profile, history, image=None, document=None, used=None):
+        on_file = user_store.get(PHONE)
+        on_file.add_message("user", "and it is the blue one")
+        user_store.save(on_file)
+        used.append(looked_up)
+        return REPLY
+
+    with _on(ASSIGNING, answering.QUEUED), patch.object(llm, "get_reply", Mock(side_effect=get_reply)):
+        _customer()
+        dispatch_message(_text("any helmets?"))
+        after = user_store.get(PHONE)
+
+    assert [(m.content, m.tools) for m in after.history] == [
+        ("and it is the blue one", []), ("any helmets?", []), (REPLY, [looked_up])
+    ]
 
 
 def test_what_this_turn_changed_is_its_own_and_the_rest_is_the_record_s():
