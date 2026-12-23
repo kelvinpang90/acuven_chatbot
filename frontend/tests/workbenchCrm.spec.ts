@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import type { Locator, Page } from '@playwright/test'
 import { WORKBENCH_TEXT } from '../src/i18n/workbench'
+import { WORKBENCH_ASSIGN_TEXT } from '../src/i18n/workbenchAssign'
 import { WORKBENCH_CRM_TEXT } from '../src/i18n/workbenchCrm'
 import { WORKBENCH_INBOX_TEXT } from '../src/i18n/workbenchInbox'
 import type { WorkbenchSummary } from '../src/workbenchApi'
@@ -13,6 +14,7 @@ import {
   workbenchDetail,
   workbenchMoment,
   workbenchSummary,
+  workbenchUnsent,
 } from './data'
 import { expect, test, type FakeBackend, type Reply } from './fixtures'
 
@@ -25,6 +27,12 @@ import { expect, test, type FakeBackend, type Reply } from './fixtures'
 // and, narrow, who is signed in on a chat's header; and a request refused for
 // its anti-forgery token by the same CRM user. The tokens are made up here,
 // with no real signature: the page never checks one.
+//
+// Since CHAT-TASK-128 the chat open found no longer to be seen (crm-taken,
+// crm-taken-phone-zh, chat-gone): alike whichever read or action got the 404
+// not_found; the words in the box kept read-only, to be copied, until another
+// chat or the list; not read again, nor opened again by itself; a reply on its
+// way, the dialogs and the answers that come late.
 
 const SESSION = '/api/workbench/session'
 const CRM_LOGIN = '/api/workbench/session/crm'
@@ -944,4 +952,631 @@ test.describe('a request refused for its anti-forgery token', () => {
       expect(replyCalls(backend)).toHaveLength(1)
     })
   }
+})
+
+// -- the chat open no longer to be seen (CHAT-TASK-128) ----------------------------------------
+
+test.describe('the chat open no longer to be seen', () => {
+  const IN_ZH = WORKBENCH_INBOX_TEXT.zh
+  const AS_EN = WORKBENCH_ASSIGN_TEXT.en
+  const MINE = WORKBENCH_ROWS[0]
+  const MINE_ASSIGNING = { ...MINE, assigning: true }
+  const QUEUED = workbenchSummary(101, {
+    state: 'requested',
+    since: workbenchMoment('14:16'),
+    group: { id: 1, name: 'Bookings' },
+    queued_at: workbenchMoment('14:16'),
+    updated_at: workbenchMoment('14:16'),
+    assigning: true,
+  })
+  const ALEX = { id: 8, username: 'alex', role: 'agent', platform_staff: false, presence: 'online', in_hand: 0, groups: [] }
+  const SEE_YOU = { id: 33, name: 'see_you', language: 'ms', body: 'See you soon!', slot_count: 0 }
+  const CSRF_REFUSED: Reply = { status: 403, body: { detail: 'csrf_failed' } }
+  const KEPT = 'Half a thought'
+  const FIRST = 'First words'
+  const MEANWHILE = 'Written meanwhile'
+  const BOTH = `${FIRST}\n${MEANWHILE}`
+
+  type ChatState = { open: Reply | Promise<Reply>; again: Reply | Promise<Reply> }
+  type Changes = { now: object }
+
+  test.beforeEach(async ({ page, backend }) => {
+    await page.clock.install({ time: new Date(Date.parse(NOW) - 60_000) })
+    await page.clock.pauseAt(new Date(NOW))
+    backend.on('GET', SESSION, () => AS_CRM)
+    backend.csrfToken = CRM_CSRF
+    backend.on('GET', chatPath(103), () => opened(WORKBENCH_ROWS[2]))
+  })
+
+  function path(what: string): string {
+    return `${chatPath(101)}/${what}`
+  }
+
+  function calls(backend: FakeBackend, method: string, what: string) {
+    return backend.calls.filter((call) => call.method === method && call.path === path(what))
+  }
+
+  function replied(status: 'sent' | 'failed' | 'unknown'): Reply {
+    return { status: 200, body: { status, reply_id: 900, claimed: false, summary: null } }
+  }
+
+  function refusal(status: number, detail: string): Reply {
+    return { status, body: { detail, summary: null } }
+  }
+
+  /** The chat 101 read as `open` says, and with background as `again` says, each as it is when asked. */
+  function chatOf(backend: FakeBackend, summary: WorkbenchSummary = MINE): ChatState {
+    const state: ChatState = { open: opened(summary), again: opened(summary) }
+    backend.on('GET', chatPath(101), (request) =>
+      new URL(request.url()).searchParams.get('background') === '1' ? state.again : state.open,
+    )
+    return state
+  }
+
+  function changing(backend: FakeBackend): Changes {
+    const answer: Changes = { now: workbenchChanges() }
+    backend.on('GET', CHANGES, () => ({ status: 200, body: answer.now }))
+    return answer
+  }
+
+  function asks(backend: FakeBackend): number {
+    return backend.calls.filter((call) => call.method === 'GET' && call.path === CHANGES).length
+  }
+
+  /** The page's clock moved on half a second at a time until the changes have been asked once more. */
+  async function nextAsk(page: Page, backend: FakeBackend) {
+    const count = asks(backend) + 1
+    await expect
+      .poll(
+        async () => {
+          if (asks(backend) < count) await page.clock.runFor(500)
+          return asks(backend)
+        },
+        { timeout: 20_000, intervals: [50] },
+      )
+      .toBe(count)
+  }
+
+  /** Found gone by the read the changes lead to, once they give it changed. */
+  async function goneByChanges(page: Page, backend: FakeBackend, changes: Changes, state: ChatState, summary = MINE) {
+    state.again = NOT_FOUND
+    changes.now = workbenchChanges({ conversations: [{ ...summary, updated_at: workbenchMoment('14:50') }] })
+    await nextAsk(page, backend)
+    changes.now = workbenchChanges()
+  }
+
+  /** The changes give it again, later: its row back in the list. */
+  async function backAgain(page: Page, backend: FakeBackend, changes: Changes) {
+    changes.now = workbenchChanges({ conversations: [{ ...MINE, updated_at: workbenchMoment('14:55') }] })
+    await nextAsk(page, backend)
+    changes.now = workbenchChanges()
+    await expect(rowOf(page, '+60100000101')).toBeVisible()
+  }
+
+  async function openMine(page: Page) {
+    await page.goto('/workbench')
+    await listed(page)
+    await rowOf(page, '+60100000101').click()
+    await expect(heading(page)).toHaveText('+60100000101')
+  }
+
+  function boxOf(page: Page, zh = false) {
+    return chat(page).getByRole('textbox', { name: (zh ? IN_ZH : IN_EN).write, exact: true })
+  }
+
+  function goneTitle(page: Page, zh = false) {
+    return chat(page).getByRole('heading', { name: (zh ? IN_ZH : IN_EN).gone_h, exact: true })
+  }
+
+  /** crm-taken: gone_h and gone_sub, and under them the words, read-only, `kept_text` above and Copy text alone below. */
+  async function kept(page: Page, text: string, zh = false) {
+    const words = zh ? IN_ZH : IN_EN
+    await expect(goneTitle(page, zh)).toBeVisible()
+    await expect(chat(page).getByText(words.gone_sub, { exact: true })).toBeVisible()
+    await expect(chat(page).locator('.wb-composer .wb-compose-note')).toHaveText((zh ? CRM_ZH : CRM_EN).kept_text)
+    await expect(boxOf(page, zh)).toHaveValue(text)
+    await expect(boxOf(page, zh)).toHaveAttribute('readonly', '')
+    await expect(chat(page).locator('.wb-composer').getByRole('button')).toHaveText([words.copy])
+    await expect(chat(page).locator('.wb-thread')).toHaveCount(0)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+  }
+
+  /** Sent and held back until released, the first reply. */
+  async function sendHeld(page: Page, backend: FakeBackend): Promise<Held> {
+    const slow = held()
+    backend.on('POST', path('reply'), () => slow.reply)
+    await boxOf(page).fill(FIRST)
+    await button(page, IN_EN.send).click()
+    await expect.poll(() => calls(backend, 'POST', 'reply').length).toBe(1)
+    return slow
+  }
+
+  /** What the page writes to the clipboard, kept in `window.copied`. */
+  async function recordClipboard(page: Page) {
+    await page.addInitScript(() => {
+      const copied: string[] = []
+      Object.defineProperty(window, 'copied', { value: copied })
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: (text: string) => {
+            copied.push(text)
+            return Promise.resolve()
+          },
+        },
+      })
+    })
+  }
+
+  interface Ctx {
+    page: Page
+    backend: FakeBackend
+    state: ChatState
+    changes: Changes
+  }
+
+  async function moving(page: Page, verb: 'transfer' | 'assign') {
+    await button(page, verb === 'assign' ? AS_EN.assign : AS_EN.transfer).click()
+    const dialog = page.getByRole('dialog', { name: verb === 'assign' ? AS_EN.assign_h : AS_EN.transfer_h, exact: true })
+    await dialog.locator('.wb-pick').filter({ hasText: 'alex' }).click()
+    await dialog.locator('.wb-ends .wb-send').click()
+  }
+
+  const ACTIONS: { name: string; summary?: WorkbenchSummary; supervisor?: boolean; act: (ctx: Ctx) => Promise<void> }[] = [
+    {
+      name: 'reading it',
+      act: async ({ page, state }) => {
+        await rowOf(page, '+60100000103').click()
+        await expect(heading(page)).toHaveText('+60100000103')
+        state.open = NOT_FOUND
+        await rowOf(page, '+60100000101').click()
+      },
+    },
+    { name: 'reading it again', act: ({ page, backend, changes, state }) => goneByChanges(page, backend, changes, state) },
+    {
+      name: 'reading its templates',
+      act: async ({ page, backend }) => {
+        backend.on('GET', path('templates'), () => NOT_FOUND)
+        await button(page, IN_EN.use_tpl).click()
+      },
+    },
+    {
+      name: 'sending a reply',
+      act: async ({ page, backend }) => {
+        backend.on('POST', path('reply'), () => NOT_FOUND)
+        await button(page, IN_EN.send).click()
+      },
+    },
+    {
+      name: 'sending a template',
+      act: async ({ page, backend }) => {
+        backend.on('GET', path('templates'), () => ({ status: 200, body: { templates: [SEE_YOU] } }))
+        backend.on('POST', path('template'), () => NOT_FOUND)
+        await button(page, IN_EN.use_tpl).click()
+        await page.getByRole('dialog', { name: IN_EN.tpl_h, exact: true }).getByRole('button', { name: IN_EN.tpl_send }).click()
+      },
+    },
+    {
+      name: 'handing back',
+      act: async ({ page, backend }) => {
+        backend.on('POST', path('handback'), () => NOT_FOUND)
+        await button(page, IN_EN.handback).click()
+      },
+    },
+    {
+      name: 'taking it',
+      summary: QUEUED,
+      act: async ({ page, backend }) => {
+        backend.on('POST', path('claim'), () => NOT_FOUND)
+        await button(page, AS_EN.take).click()
+      },
+    },
+    {
+      name: 'transferring it',
+      summary: MINE_ASSIGNING,
+      act: async ({ page, backend }) => {
+        backend.on('POST', path('transfer'), () => NOT_FOUND)
+        await moving(page, 'transfer')
+      },
+    },
+    {
+      name: 'assigning it',
+      summary: MINE_ASSIGNING,
+      supervisor: true,
+      act: async ({ page, backend }) => {
+        backend.on('POST', path('assign'), () => NOT_FOUND)
+        await moving(page, 'assign')
+      },
+    },
+  ]
+
+  for (const { name, summary, supervisor, act } of ACTIONS) {
+    test(`${name} answered 404 not_found: crm-taken as for any other, and its row leaves the list`, async ({ page, backend }) => {
+      if (supervisor) backend.on('GET', SESSION, () => ({ status: 200, body: { ...CRM_SESSION, role: 'supervisor' } }))
+      backend.on('GET', '/api/workbench/team', { members: [ALEX] })
+      const state = chatOf(backend, summary)
+      const changes = changing(backend)
+      await openMine(page)
+      await boxOf(page).fill(KEPT)
+      await act({ page, backend, state, changes })
+      await kept(page, KEPT)
+      await expect(rowOf(page, '+60100000101')).toHaveCount(0)
+    })
+  }
+
+  test('a 404 of another kind is not "no longer to be seen": the chat could not be opened', async ({ page, backend }) => {
+    const state = chatOf(backend)
+    state.open = { status: 404, body: { detail: 'Not Found' } }
+    await page.goto('/workbench')
+    await listed(page)
+    await rowOf(page, '+60100000101').click()
+    await expect(chat(page).getByText(IN_EN.chat_bad, { exact: true })).toBeVisible()
+    await expect(goneTitle(page)).toHaveCount(0)
+    await expect(rowOf(page, '+60100000101')).toBeVisible()
+  })
+
+  test('crm-taken copies the words whole; another chat is as always, chat-gone with the box empty, and the words gone with the chat left', async ({
+    page,
+    backend,
+  }) => {
+    await recordClipboard(page)
+    chatOf(backend)
+    const changes = changing(backend)
+    backend.on('POST', path('handback'), () => NOT_FOUND)
+    backend.on('GET', chatPath(104), () => NOT_FOUND)
+    await openMine(page)
+    const words = 'Check-in is from 3 pm.\nI’ll let the front desk know.'
+    await boxOf(page).fill(words)
+    await button(page, IN_EN.handback).click()
+    await kept(page, words)
+    await button(page, IN_EN.copy).click()
+    await expect.poll(() => page.evaluate(() => (window as unknown as { copied: string[] }).copied)).toEqual([words])
+
+    await rowOf(page, '+60100000103').click()
+    await expect(heading(page)).toHaveText('+60100000103')
+    await expect(boxOf(page)).toHaveValue('')
+    await expect(boxOf(page)).toBeEditable()
+    await expect(goneTitle(page)).toHaveCount(0)
+
+    // Nothing in the box: chat-gone, no box and no button.
+    await rowOf(page, '+60100000104').click()
+    await expect(goneTitle(page)).toBeVisible()
+    await expect(chat(page).locator('textarea')).toHaveCount(0)
+    await expect(chat(page).getByRole('button')).toHaveCount(0)
+
+    await backAgain(page, backend, changes)
+    await rowOf(page, '+60100000101').click()
+    await expect(heading(page)).toHaveText('+60100000101')
+    await expect(boxOf(page)).toHaveValue('')
+    await expect(boxOf(page)).toBeEditable()
+  })
+
+  test('gone, it is read no more; given again, its row is back but it opens only when clicked, the words there to send', async ({
+    page,
+    backend,
+  }) => {
+    const state = chatOf(backend)
+    const changes = changing(backend)
+    backend.on('POST', path('reply'), () => replied('sent'))
+    await openMine(page)
+    await boxOf(page).fill(KEPT)
+    await goneByChanges(page, backend, changes, state)
+    await kept(page, KEPT)
+    await expect(rowOf(page, '+60100000101')).toHaveCount(0)
+    for (let round = 0; round < 3; round += 1) await nextAsk(page, backend)
+    await page.clock.runFor(20_000)
+    await settle()
+    expect(chatReads(backend, 101)).toEqual([{}, { background: '1' }])
+
+    await backAgain(page, backend, changes)
+    await settle()
+    await kept(page, KEPT)
+    expect(chatReads(backend, 101)).toEqual([{}, { background: '1' }])
+
+    state.open = opened(MINE)
+    await rowOf(page, '+60100000101').click()
+    await expect(heading(page)).toHaveText('+60100000101')
+    expect(chatReads(backend, 101)).toEqual([{}, { background: '1' }, {}])
+    await expect(boxOf(page)).toHaveValue(KEPT)
+    await expect(boxOf(page)).toBeEditable()
+    await boxOf(page).press('End')
+    await boxOf(page).pressSequentially('.')
+    await button(page, IN_EN.send).click()
+    await expect.poll(() => calls(backend, 'POST', 'reply').map((call) => (call.body as { text: string }).text)).toEqual([`${KEPT}.`])
+  })
+
+  test('the focus in the box stays in it, read-only', async ({ page, backend }) => {
+    chatOf(backend)
+    backend.on('POST', path('reply'), () => NOT_FOUND)
+    await openMine(page)
+    await boxOf(page).fill(KEPT)
+    await boxOf(page).press('Control+Enter')
+    await kept(page, KEPT)
+    await expect(boxOf(page)).toBeFocused()
+  })
+
+  test('a box come once the chat was shown gone does not take the focus', async ({ page, backend }) => {
+    chatOf(backend)
+    backend.on('POST', path('handback'), () => NOT_FOUND)
+    await openMine(page)
+    const slow = await sendHeld(page, backend)
+    await button(page, IN_EN.handback).click()
+    await expect(goneTitle(page)).toBeVisible()
+    await expect(chat(page).locator('textarea')).toHaveCount(0)
+    const filter = page.locator('.wb-tabs [aria-pressed="true"]')
+    await filter.focus()
+    slow.release(replied('failed'))
+    await kept(page, FIRST)
+    await expect(filter).toBeFocused()
+  })
+
+  // A reply on its way when the chat is found gone (by handing back, answered 404):
+  // `back`, its words back in the box; `never`, never taken, so still there once opened again.
+  const ON_ITS_WAY: { name: string; answer: Reply; back: boolean; never: boolean }[] = [
+    { name: '200 sent', answer: replied('sent'), back: false, never: false },
+    { name: '200 failed', answer: replied('failed'), back: true, never: false },
+    { name: '200 unknown', answer: replied('unknown'), back: true, never: false },
+    { name: '409 reply_pending', answer: refusal(409, 'reply_pending'), back: true, never: false },
+    { name: '409 reply_unknown', answer: refusal(409, 'reply_unknown'), back: true, never: false },
+    { name: '404 not_found, the key sent the first time', answer: NOT_FOUND, back: true, never: true },
+    { name: 'no answer', answer: { offline: true }, back: true, never: false },
+  ]
+
+  for (const { name, answer, back, never } of ON_ITS_WAY) {
+    test(`a reply on its way, answered ${name} once the chat was found gone: the box as it should be, and opened again`, async ({
+      page,
+      backend,
+    }) => {
+      const state = chatOf(backend)
+      const changes = changing(backend)
+      backend.on('POST', path('handback'), () => NOT_FOUND)
+      await openMine(page)
+      const slow = await sendHeld(page, backend)
+      await boxOf(page).fill(MEANWHILE)
+      await button(page, IN_EN.handback).click()
+      await kept(page, MEANWHILE)
+
+      slow.release(answer)
+      await kept(page, back ? BOTH : MEANWHILE)
+      await settle()
+      await kept(page, back ? BOTH : MEANWHILE)
+
+      // Opened again: words that may have gone leave the box, the chat's word for them shown instead.
+      const { key } = calls(backend, 'POST', 'reply')[0].body as { key: string }
+      const given = back && !never ? [workbenchUnsent(1, { idempotency_key: key, body: FIRST, created_at: NOW })] : []
+      state.open = { status: 200, body: { ...workbenchDetail(MINE, WORKBENCH_MESSAGES), unsent: given } }
+      await backAgain(page, backend, changes)
+      await rowOf(page, '+60100000101').click()
+      await expect(heading(page)).toHaveText('+60100000101')
+      await expect(boxOf(page)).toBeEditable()
+      await expect(boxOf(page)).toHaveValue(never ? BOTH : MEANWHILE)
+      await expect(chat(page).locator('.wb-unsent .wb-bubble')).toHaveText(given.map(() => FIRST))
+      expect(calls(backend, 'POST', 'reply')).toHaveLength(1)
+    })
+  }
+
+  test('a reply on its way answered 403 csrf_failed: the same CRM user, the words back, still there opened again, and sent', async ({
+    page,
+    backend,
+  }) => {
+    const state = chatOf(backend)
+    const changes = changing(backend)
+    backend.on('POST', path('handback'), () => NOT_FOUND)
+    await openMine(page)
+    const slow = await sendHeld(page, backend)
+    await boxOf(page).fill(MEANWHILE)
+    await button(page, IN_EN.handback).click()
+    await kept(page, MEANWHILE)
+    slow.release(CSRF_REFUSED)
+    await kept(page, BOTH)
+    // Checked by the CRM user, no chat read for it.
+    expect(backend.calls.filter((call) => call.method === 'GET' && call.path === SESSION)).toHaveLength(2)
+    expect(chatReads(backend, 101)).toEqual([{}])
+
+    state.open = opened(MINE)
+    await backAgain(page, backend, changes)
+    await rowOf(page, '+60100000101').click()
+    await expect(boxOf(page)).toHaveValue(BOTH)
+    backend.on('POST', path('reply'), () => replied('sent'))
+    await button(page, IN_EN.send).click()
+    await expect.poll(() => calls(backend, 'POST', 'reply').length).toBe(2)
+    expect((calls(backend, 'POST', 'reply')[1].body as { text: string }).text).toBe(BOTH)
+  })
+
+  test('a reply sent before under its key, then answered 404: in the box while shown gone, not once opened again', async ({
+    page,
+    backend,
+  }) => {
+    const state = chatOf(backend)
+    const changes = changing(backend)
+    backend.on('POST', path('handback'), () => NOT_FOUND)
+    const answer: { now: Reply | Promise<Reply> } = { now: { offline: true } }
+    backend.on('POST', path('reply'), () => answer.now)
+    await openMine(page)
+    await boxOf(page).fill(FIRST)
+    await button(page, IN_EN.send).click()
+    const resend = button(page, IN_EN.resend)
+    await expect(resend).toBeVisible()
+    const slow = held()
+    answer.now = slow.reply
+    await resend.click()
+    await expect.poll(() => calls(backend, 'POST', 'reply').length).toBe(2)
+    await button(page, IN_EN.handback).click()
+    await expect(goneTitle(page)).toBeVisible()
+    slow.release(NOT_FOUND)
+    await kept(page, FIRST)
+
+    const { key } = calls(backend, 'POST', 'reply')[0].body as { key: string }
+    const given = [workbenchUnsent(1, { idempotency_key: key, body: FIRST, created_at: NOW })]
+    state.open = { status: 200, body: { ...workbenchDetail(MINE, WORKBENCH_MESSAGES), unsent: given } }
+    await backAgain(page, backend, changes)
+    await rowOf(page, '+60100000101').click()
+    await expect(heading(page)).toHaveText('+60100000101')
+    await expect(boxOf(page)).toHaveValue('')
+    await expect(chat(page).locator('.wb-unsent .wb-bubble')).toHaveText([FIRST])
+  })
+
+  // The answer to a reply on its way coming once another chat was opened, or this one opened again.
+  const LATE: { name: string; reopen: boolean; answer: Reply; box: string }[] = [
+    { name: 'another chat opened, then answered failed', reopen: false, answer: replied('failed'), box: '' },
+    { name: 'another chat opened, then answered 404', reopen: false, answer: NOT_FOUND, box: '' },
+    { name: 'opened again, then answered failed', reopen: true, answer: replied('failed'), box: '' },
+    { name: 'opened again, then answered no answer', reopen: true, answer: { offline: true }, box: '' },
+    { name: 'opened again, then answered 404, the key sent the first time', reopen: true, answer: NOT_FOUND, box: FIRST },
+    { name: 'opened again, then answered csrf_failed, the key sent the first time', reopen: true, answer: CSRF_REFUSED, box: FIRST },
+  ]
+
+  for (const { name, reopen, answer, box } of LATE) {
+    test(`a reply on its way, ${name}: ${box ? 'its words in the box' : 'nothing put in the box'}`, async ({ page, backend }) => {
+      const state = chatOf(backend)
+      const changes = changing(backend)
+      backend.on('POST', path('handback'), () => NOT_FOUND)
+      await openMine(page)
+      const slow = await sendHeld(page, backend)
+      await button(page, IN_EN.handback).click()
+      await expect(goneTitle(page)).toBeVisible()
+      state.open = opened(MINE)
+      if (reopen) {
+        await backAgain(page, backend, changes)
+        await rowOf(page, '+60100000101').click()
+        await expect(heading(page)).toHaveText('+60100000101')
+      } else {
+        await rowOf(page, '+60100000103').click()
+        await expect(heading(page)).toHaveText('+60100000103')
+      }
+      slow.release(answer)
+      await settle()
+      if (!reopen) {
+        await expect(boxOf(page)).toHaveValue('')
+        await backAgain(page, backend, changes)
+        await rowOf(page, '+60100000101').click()
+        await expect(heading(page)).toHaveText('+60100000101')
+      }
+      await expect(boxOf(page)).toBeEditable()
+      await expect(boxOf(page)).toHaveValue(box)
+      await expect(goneTitle(page)).toHaveCount(0)
+      await expect(chat(page).locator('.wb-unsent')).toHaveCount(0)
+      await expect(rowOf(page, '+60100000101')).toBeVisible()
+    })
+  }
+
+  // The dialogs open on the chat when it is found gone.
+  const DIALOGS: { name: string; open: (page: Page, backend: FakeBackend) => Promise<Held | null> }[] = [
+    {
+      name: 'choosing a template',
+      open: async (page) => {
+        await button(page, IN_EN.use_tpl).click()
+        await expect(page.getByRole('dialog', { name: IN_EN.tpl_h, exact: true })).toBeVisible()
+        return null
+      },
+    },
+    {
+      name: 'choosing a colleague',
+      open: async (page) => {
+        await button(page, AS_EN.transfer).click()
+        await expect(page.getByRole('dialog', { name: AS_EN.transfer_h, exact: true })).toBeVisible()
+        return null
+      },
+    },
+    {
+      name: 'transferring, the answer to come',
+      open: async (page, backend) => {
+        const slow = held()
+        backend.on('POST', path('transfer'), () => slow.reply)
+        await moving(page, 'transfer')
+        await expect.poll(() => calls(backend, 'POST', 'transfer').length).toBe(1)
+        return slow
+      },
+    },
+  ]
+
+  for (const { name, open } of DIALOGS) {
+    test(`${name}: the dialog closes, and an answer come later changes nothing`, async ({ page, backend }) => {
+      backend.on('GET', path('templates'), () => ({ status: 200, body: { templates: [SEE_YOU] } }))
+      backend.on('GET', '/api/workbench/team', { members: [ALEX] })
+      const state = chatOf(backend, MINE_ASSIGNING)
+      const changes = changing(backend)
+      await openMine(page)
+      const slow = await open(page, backend)
+      await goneByChanges(page, backend, changes, state, MINE_ASSIGNING)
+      await expect(goneTitle(page)).toBeVisible()
+      await expect(page.getByRole('dialog')).toHaveCount(0)
+      if (slow === null) return
+      const alexHas = { ...MINE_ASSIGNING, assignee: { id: 8, name: 'alex' }, updated_at: workbenchMoment('15:00') }
+      slow.release({ status: 200, body: { summary: alexHas } })
+      await settle()
+      await expect(goneTitle(page)).toBeVisible()
+      await expect(rowOf(page, '+60100000101')).toHaveCount(0)
+      await expect(page.locator('.wb-notice')).toHaveCount(0)
+    })
+  }
+
+  test('transferring, answered 401 once the chat was found gone: the sign-in, as ever', async ({ page, backend }) => {
+    backend.on('GET', '/api/workbench/team', { members: [ALEX] })
+    const state = chatOf(backend, MINE_ASSIGNING)
+    const changes = changing(backend)
+    const slow = held()
+    backend.on('POST', path('transfer'), () => slow.reply)
+    await openMine(page)
+    await moving(page, 'transfer')
+    await expect.poll(() => calls(backend, 'POST', 'transfer').length).toBe(1)
+    await goneByChanges(page, backend, changes, state, MINE_ASSIGNING)
+    await expect(goneTitle(page)).toBeVisible()
+    slow.release(SIGNED_OUT)
+    await expect(title(page, EN.in_h)).toBeVisible()
+    await expect(page.getByRole('alert')).toHaveText(CRM_EN.crm_out)
+  })
+
+  test('words read-only because someone else got there first stay, as crm-taken', async ({ page, backend }) => {
+    const alexHas = { ...MINE_ASSIGNING, assignee: { id: 8, name: 'alex' }, updated_at: workbenchMoment('14:30') }
+    const state = chatOf(backend, MINE_ASSIGNING)
+    const changes = changing(backend)
+    backend.on('POST', path('reply'), () => ({ status: 409, body: { detail: 'not_holder', summary: alexHas } }))
+    await openMine(page)
+    const words = 'Words for the customer'
+    await boxOf(page).fill(words)
+    await button(page, IN_EN.send).click()
+    await expect(chat(page).getByText(IN_EN.taken.replace('{name}', 'alex'), { exact: true })).toBeVisible()
+    await expect(boxOf(page)).toHaveAttribute('readonly', '')
+    await goneByChanges(page, backend, changes, state, alexHas)
+    await kept(page, words)
+    await expect(chat(page).getByText(IN_EN.taken.replace('{name}', 'alex'), { exact: true })).toHaveCount(0)
+  })
+
+  test.describe('on a 375-pixel phone', () => {
+    test.use({ viewport: { width: 375, height: 812 } })
+
+    for (const zh of [false, true]) {
+      test(`crm-taken${zh ? ', in Chinese' : ''}: Back, the inbox's title and who is signed in; nothing scrolls sideways, Copy text on one line`, async ({
+        page,
+        backend,
+      }) => {
+        if (zh) await inChinese(page)
+        const t = zh ? ZH : EN
+        const words = zh ? IN_ZH : IN_EN
+        backend.on('GET', SESSION, () => ({ status: 200, body: { ...CRM_SESSION, username: LONG } }))
+        chatOf(backend)
+        backend.on('POST', path('handback'), () => NOT_FOUND)
+        await page.goto('/workbench')
+        await expect(page.getByText('+60100000103', { exact: true })).toBeVisible()
+        await rowOf(page, '+60100000101').click()
+        await expect(heading(page)).toHaveText('+60100000101')
+        const text = `${'w'.repeat(120)} ${'长'.repeat(80)}`
+        await boxOf(page, zh).fill(text)
+        await chat(page).getByRole('button', { name: words.handback, exact: true }).click()
+
+        await kept(page, text, zh)
+        await expect(heading(page)).toHaveText(t.inbox)
+        await expect(asMe(page)).toHaveText((zh ? CRM_ZH : CRM_EN).as_me.replace('{name}', LONG))
+        await expect(asMe(page)).toHaveAttribute('title', LONG)
+        await expect(chat(page).locator('.wb-chat-heads p')).toHaveCount(1)
+        await expect(chat(page).locator('.wb-chat-head').getByRole('button')).toHaveCount(1)
+        const copy = chat(page).getByRole('button', { name: words.copy, exact: true })
+        await oneLine(copy)
+        const place = (await copy.boundingBox())!
+        expect(place.x + place.width).toBeLessThanOrEqual(375)
+        await fitsAcross(page)
+      })
+    }
+  })
 })

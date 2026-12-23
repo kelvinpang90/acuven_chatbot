@@ -310,20 +310,23 @@ export default function WorkbenchList({
   const lost = useRef(onLost)
   const connection = useRef(onConnection)
   const toldGroups = useRef(onGroups)
-  const present = useRef({ shown, query, username, selected })
+  const present = useRef({ shown, query, username, selected, gone })
 
   useEffect(() => {
     lost.current = onLost
     connection.current = onConnection
     toldGroups.current = onGroups
-    present.current = { shown, query, username, selected }
+    present.current = { shown, query, username, selected, gone }
     if (checkWith) checkWith.current = checkBy
   })
 
-  /** The conversation open, else the first row shown, else none: what the session is checked by. */
+  /**
+   * The conversation open, else the first row shown, else none: what the
+   * session is checked by. One open but found gone is as none (CHAT-TASK-128).
+   */
   function checkBy(): number | null {
-    const { shown: now, selected: open } = present.current
-    if (open !== null) return open
+    const { shown: now, selected: open, gone: found } = present.current
+    if (open !== null && open !== found?.id) return open
     return now.kind === 'ready' ? (now.rows[0]?.id ?? null) : null
   }
 

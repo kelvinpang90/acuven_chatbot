@@ -2,11 +2,13 @@ import { useRef, type ReactNode } from 'react'
 import { ApiError } from '../api'
 import type { WorkbenchLang } from '../i18n/workbench'
 import { WORKBENCH_ASSIGN_TEXT } from '../i18n/workbenchAssign'
+import { WORKBENCH_CRM_TEXT } from '../i18n/workbenchCrm'
 import type { WorkbenchInboxText } from '../i18n/workbenchInbox'
 import {
   ALREADY_ASSIGNED,
   CSRF_FAILED,
   GROUP_NOT_FOUND,
+  NOT_FOUND,
   NOT_HOLDER,
   NO_ANSWER,
   NO_ROUND,
@@ -35,6 +37,11 @@ import {
   type WorkbenchUnsent,
 } from '../workbenchApi'
 import type { SessionCheck } from './WorkbenchHome'
+
+/** A 404 not_found: the conversation no longer the one signed in's to see (CHAT-TASK-128). */
+export function isNotFound(failure: unknown): boolean {
+  return failure instanceof ApiError && failure.status === 404 && failure.message === NOT_FOUND
+}
 
 // Replying to the customer (CHAT-TASK-109), after the boards inbox-desktop,
 // chat-phone, chat-ai, chat-waiting, chat-waiting-phone, chat-other,
@@ -165,6 +172,27 @@ import type { SessionCheck } from './WorkbenchHome'
 // group's group_id alone; answered as to a colleague, but for 404
 // group_not_found, the group gone (group_gone), the chat not read again. 409
 // already_in_group is as anything else: not moved, and the chat read again.
+//
+// Since CHAT-TASK-128 (crm-taken, crm-taken-phone-zh) a 404 is "no longer to
+// be seen" only with not_found (`isNotFound`), whatever asked: reading, a reply,
+// a template, handing back, taking, moving; target_not_found and
+// group_not_found are as they were. Found so (`lose`), the replies the page
+// holds, keys and all, are let go of, and the chat opened again shows only those
+// it gives; the words in the box stay while the chat shows it gone, and go once
+// another is opened or the list is gone back to (`leave`). Whatever was on its
+// way is not called back. A reply on its way is answered as it would have been
+// only for 401 and 403 password_change_required; 403 csrf_failed checks the
+// session first, someone else starting over and a check not done making the
+// next of them check first; a 200 `sent` is nothing; anything else puts its
+// words back in the box, before what is there, on a line of their own, read-only,
+// a template's excepted. Words never taken -- every answer to the key 404
+// not_found or 403 csrf_failed (`virgin`) -- are as never sent; the others may
+// have gone, and are taken out of the box when the chat is opened again
+// (`reopen`), lest they go twice. An answer that comes once the chat was left,
+// or opened again, does nothing, but for words never taken coming after it was
+// opened again, which go in the box. Handing back, taking or moving answered
+// once the chat was found gone does nothing either, but for 401 and 403
+// password_change_required.
 
 /** The most a reply takes once trimmed, in code points, as the backend counts them; a template filled in too. */
 export const REPLY_MAX = 4096
@@ -228,6 +256,8 @@ export interface Pending {
   template: TemplateChoice | null
   // Its template refused as chosen: Send again chooses one anew.
   pick: boolean
+  // Never taken by the backend under its key: every answer so far 404 not_found or 403 csrf_failed.
+  virgin: boolean
 }
 
 /** A template and its blanks, in order, as they are sent. */
@@ -257,6 +287,12 @@ export interface Desk {
   // Being transferred or assigned (CHAT-TASK-116), and, refused as csrf_failed, checked before the next.
   moving: boolean
   moveCheck: boolean
+  // A reply let go of refused as csrf_failed, the session not checked since: the next reply checks first.
+  sendCheck: boolean
+  // Found no longer to be seen (CHAT-TASK-128): so shown, the chat open; left since; null when not, or opened again.
+  lost: 'shown' | 'left' | null
+  // Words put back that may have gone: the box as it is without them, once opened again; null when there are none.
+  kept: string | null
 }
 
 const EMPTY: Desk = {
@@ -271,6 +307,19 @@ const EMPTY: Desk = {
   claimCheck: false,
   moving: false,
   moveCheck: false,
+  sendCheck: false,
+  lost: null,
+  kept: null,
+}
+
+/** A reply on its way when its chat was found gone, let go of by the desk, until its answer comes. */
+interface Adrift {
+  id: number
+  text: string
+  template: boolean
+  virgin: boolean
+  // The conversation's era when it was let go of: opened again since, it is another.
+  era: number
 }
 
 /**
@@ -363,6 +412,12 @@ export interface ReplyDesk {
    */
   move: (id: number, target: MoveTarget) => Promise<Moved | null> | null
   attach: (id: number, chat: DeskChat) => () => void
+  /** No longer to be seen: the replies held let go of, the words in the box kept while its chat is open. */
+  lose: (id: number) => void
+  /** Another chat opened, or the list gone back to: the words of one shown gone go. */
+  leave: (id: number) => void
+  /** Opened: one found gone is as any other again, the words that may have gone out of the box. */
+  reopen: (id: number) => void
 }
 
 function joined(given: string, draft: string): string {
@@ -398,11 +453,16 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
   const desks = new Map<number, Desk>()
   const listeners = new Set<() => void>()
   const chats = new Map<number, DeskChat>()
+  // The replies let go of, by the page's number; and each conversation's era, one more when found gone and when opened again.
+  const drifting = new Map<number, Adrift>()
+  const eras = new Map<number, number>()
   let reads = 0
   let made = 0
   let minutes = 0
 
   const of = (id: number) => desks.get(id) ?? EMPTY
+
+  const eraOf = (id: number) => eras.get(id) ?? 0
 
   const find = (id: number, pendingId: number) => of(id).pending.find((each) => each.id === pendingId)
 
@@ -422,6 +482,7 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
       recheck: false,
       template: null,
       pick: false,
+      virgin: true,
       ...fields,
     }
   }
@@ -479,15 +540,105 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
         : sendTemplate(csrfToken, id, template.id, template.params, given.key)
     sending.then(
       ({ status, summary }) => {
-        answered(id, pendingId, { state: status === 'sent' ? 'sent' : status === 'failed' ? 'failed' : 'maybe' })
+        if (find(id, pendingId) === undefined) {
+          drift(pendingId, status === 'sent')
+          return
+        }
+        const state = status === 'sent' ? 'sent' : status === 'failed' ? 'failed' : 'maybe'
+        answered(id, pendingId, { state, virgin: false })
         tell(summary)
         if (status === 'sent') chats.get(id)?.refresh()
       },
       (failure: unknown) => {
+        if (find(id, pendingId) === undefined) {
+          drift(pendingId, false, failure)
+          return
+        }
         refused(id, pendingId, first, failure, template !== null)
-        if (failure instanceof Refusal) tell(failure.summary)
+        if (failure instanceof Refusal && of(id).lost === null) tell(failure.summary)
       },
     )
+  }
+
+  // Found no longer to be seen, as the comment at the top says: what is on its
+  // way let go of, and the rest of what is held with it, but what is still on
+  // its way and the checks owed; the words in the box only while its chat is open.
+  function lose(id: number) {
+    const before = of(id)
+    if (before.lost !== null) return
+    eras.set(id, eraOf(id) + 1)
+    for (const each of before.pending) {
+      if (!each.flying) continue
+      const { text, virgin } = each
+      drifting.set(each.id, { id, text, virgin, template: each.template !== null, era: eraOf(id) })
+    }
+    const shown = chats.has(id)
+    change(id, (desk) => ({
+      ...EMPTY,
+      draft: shown ? desk.draft : '',
+      busy: desk.busy,
+      handing: desk.handing,
+      claiming: desk.claiming,
+      moving: desk.moving,
+      claimCheck: desk.claimCheck,
+      moveCheck: desk.moveCheck,
+      sendCheck: desk.sendCheck,
+      lost: shown ? 'shown' : 'left',
+    }))
+  }
+
+  // Found gone by an answer here: the chat open shows it, else the page takes the row out.
+  function goneNow(id: number) {
+    lose(id)
+    const chat = chats.get(id)
+    if (chat) chat.gone()
+    else hooks().gone(id)
+  }
+
+  // Answered once its conversation was found gone, or gone since: only the session's, as the comment at the top says.
+  function away(failure: unknown): null {
+    const status = failure instanceof ApiError ? failure.status : NO_ANSWER
+    const code = failure instanceof ApiError ? failure.message : ''
+    if (status === 401 || (status === 403 && code === PASSWORD_CHANGE_REQUIRED)) hooks().lost(failure)
+    return null
+  }
+
+  // Words back in the box of a chat found gone or opened again: before what is
+  // there; kept apart from it when they may have gone.
+  function putIn(id: number, text: string, unseen: boolean) {
+    change(id, (desk) => {
+      let { kept } = desk
+      if (!unseen) kept = kept ?? desk.draft
+      else if (kept !== null) kept = joined(text, kept)
+      return { ...desk, draft: joined(text, desk.draft), kept, refusedLong: false }
+    })
+  }
+
+  // The answer to a reply let go of, as the comment at the top says: `sent` for
+  // a 200 sent, else the refusal, if any; `checked` once a csrf_failed has had the session checked.
+  function drift(pendingId: number, sent: boolean, failure: unknown = null, checked: SessionCheck | null = null) {
+    const lone = drifting.get(pendingId)
+    if (lone === undefined) return
+    const { id } = lone
+    const status = failure instanceof ApiError ? failure.status : NO_ANSWER
+    const code = failure instanceof ApiError ? failure.message : ''
+    const csrf = status === 403 && code === CSRF_FAILED
+    const still = () => eraOf(id) === lone.era && of(id).lost === 'shown'
+    if (!sent && csrf && checked === null && still()) {
+      hooks()
+        .recheck(id)
+        .then((result) => drift(pendingId, false, failure, result))
+      return
+    }
+    drifting.delete(pendingId)
+    change(id, (desk) => (desk.busy ? { ...desk, busy: false } : desk))
+    if (sent || checked === 'moved') return
+    if ((status === 401 || (status === 403 && code === PASSWORD_CHANGE_REQUIRED)) && hooks().lost(failure)) return
+    if (checked === 'unsure') change(id, (desk) => ({ ...desk, sendCheck: true, claimCheck: true, moveCheck: true }))
+    if (lone.template) return
+    const unseen = lone.virgin && (isNotFound(failure) || csrf)
+    if (still()) putIn(id, lone.text, unseen)
+    else if (eraOf(id) !== lone.era && unseen && of(id).lost !== 'left') putIn(id, lone.text, true)
   }
 
   // Its result followed for a minute: the chat read at once, then after every answer to the changes.
@@ -513,6 +664,11 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
       .then((result) => {
         // The page has started over, or moved on.
         if (result === 'moved') return
+        // Let go of meanwhile, its chat found gone.
+        if (find(id, pendingId) === undefined) {
+          drift(pendingId, false, new ApiError(403, CSRF_FAILED), result)
+          return
+        }
         if (result === 'same' && then) {
           edit(id, pendingId, { recheck: false })
           submit(id, pendingId)
@@ -528,6 +684,7 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
     const summary = failure instanceof Refusal ? failure.summary : null
     const failed = (fields: Partial<Pending> = {}, more: Partial<Desk> = {}) =>
       answered(id, pendingId, { state: 'failed', ...fields }, more)
+    if (!isNotFound(failure) && !(status === 403 && code === CSRF_FAILED)) edit(id, pendingId, { virgin: false })
     if (status === NO_ANSWER || status >= 500 || code === UNREADABLE) {
       answered(id, pendingId, { state: 'no_answer' })
       follow(id, pendingId)
@@ -576,11 +733,10 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
       confirm(id, pendingId, false)
       return
     }
-    if (status === 404) {
-      failed()
-      const chat = chats.get(id)
-      if (chat) chat.gone()
-      else hooks().gone(id)
+    if (isNotFound(failure)) {
+      lose(id)
+      drift(pendingId, false, failure)
+      goneNow(id)
       return
     }
     if (status === 401 || (status === 403 && code === PASSWORD_CHANGE_REQUIRED)) {
@@ -595,7 +751,7 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
   // once its own was taken, and the session checked first when it is to be.
   function again(id: number, given: Pending, fields: Partial<Pending>) {
     const renewed: Partial<Pending> = given.renew
-      ? { key: crypto.randomUUID(), renew: false, tried: false, known: null, listed: null }
+      ? { key: crypto.randomUUID(), renew: false, tried: false, known: null, listed: null, virgin: true }
       : {}
     const changed = { ...fields, ...renewed }
     if (Object.keys(changed).length > 0) edit(id, given.id, changed)
@@ -605,23 +761,24 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
 
   // Handing back, as the comment at the top says; never rejects.
   async function handOver(id: number): Promise<HandedBack | null> {
+    const era = eraOf(id)
     try {
       const summary = await handBack(hooks().csrfToken, id)
+      if (eraOf(id) !== era) return null
       tell(summary)
       return { given: true, summary }
     } catch (failure) {
+      if (eraOf(id) !== era) return away(failure)
       const status = failure instanceof ApiError ? failure.status : NO_ANSWER
       const code = failure instanceof ApiError ? failure.message : ''
       const summary = failure instanceof Refusal ? failure.summary : null
       tell(summary)
       if (status === 409 && code === NO_ROUND) return { given: true, summary }
       if (status === 403 && code === CSRF_FAILED) {
-        return (await hooks().recheck(id)) === 'moved' ? null : { given: false }
+        return (await hooks().recheck(id)) === 'moved' || eraOf(id) !== era ? null : { given: false }
       }
-      if (status === 404) {
-        const chat = chats.get(id)
-        if (chat) chat.gone()
-        else hooks().gone(id)
+      if (isNotFound(failure)) {
+        goneNow(id)
         return null
       }
       if ((status === 401 || (status === 403 && code === PASSWORD_CHANGE_REQUIRED)) && hooks().lost(failure)) return null
@@ -631,17 +788,20 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
 
   // Taking the chat, as the comment at the top says; never rejects.
   async function takeOver(id: number): Promise<Claimed | null> {
+    const era = eraOf(id)
     if (of(id).claimCheck) {
       const checked = await hooks().recheck(id)
-      if (checked === 'moved') return null
+      if (checked === 'moved' || eraOf(id) !== era) return null
       if (checked === 'unsure') return { taken: false, by: null }
       change(id, (desk) => ({ ...desk, claimCheck: false }))
     }
     try {
       const summary = await claim(hooks().csrfToken, id)
+      if (eraOf(id) !== era) return null
       tell(summary)
       return { taken: true, summary }
     } catch (failure) {
+      if (eraOf(id) !== era) return away(failure)
       const status = failure instanceof ApiError ? failure.status : NO_ANSWER
       const code = failure instanceof ApiError ? failure.message : ''
       const summary = failure instanceof Refusal ? failure.summary : null
@@ -655,12 +815,10 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
         const checked = await hooks().recheck(id)
         if (checked === 'moved') return null
         if (checked === 'unsure') change(id, (desk) => ({ ...desk, claimCheck: true }))
-        return { taken: false, by: null }
+        return eraOf(id) !== era ? null : { taken: false, by: null }
       }
-      if (status === 404) {
-        const chat = chats.get(id)
-        if (chat) chat.gone()
-        else hooks().gone(id)
+      if (isNotFound(failure)) {
+        goneNow(id)
         return null
       }
       if ((status === 401 || (status === 403 && code === PASSWORD_CHANGE_REQUIRED)) && hooks().lost(failure)) return null
@@ -671,9 +829,10 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
 
   // Transferring or assigning, as the comment at the top says; never rejects.
   async function moveTo(id: number, target: MoveTarget): Promise<Moved | null> {
+    const era = eraOf(id)
     if (of(id).moveCheck) {
       const checked = await hooks().recheck(id)
-      if (checked === 'moved') return null
+      if (checked === 'moved' || eraOf(id) !== era) return null
       if (checked === 'unsure') return { moved: false, why: 'not_moved' }
       change(id, (desk) => ({ ...desk, moveCheck: false }))
     }
@@ -683,9 +842,11 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
         'group' in target
           ? await transferToGroup(csrfToken, id, target.group)
           : await (supervisor ? assign : transfer)(csrfToken, id, target.account)
+      if (eraOf(id) !== era) return null
       tell(summary)
       return { moved: true, summary }
     } catch (failure) {
+      if (eraOf(id) !== era) return away(failure)
       const status = failure instanceof ApiError ? failure.status : NO_ANSWER
       const code = failure instanceof ApiError ? failure.message : ''
       const summary = failure instanceof Refusal ? failure.summary : null
@@ -706,12 +867,10 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
         const checked = await hooks().recheck(id)
         if (checked === 'moved') return null
         if (checked === 'unsure') change(id, (desk) => ({ ...desk, moveCheck: true }))
-        return { moved: false, why: 'not_moved' }
+        return eraOf(id) !== era ? null : { moved: false, why: 'not_moved' }
       }
-      if (status === 404) {
-        const chat = chats.get(id)
-        if (chat) chat.gone()
-        else hooks().gone(id)
+      if (isNotFound(failure)) {
+        goneNow(id)
         return null
       }
       if ((status === 401 || (status === 403 && code === PASSWORD_CHANGE_REQUIRED)) && hooks().lost(failure)) return null
@@ -737,9 +896,10 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
       }
       const known = each.known ?? ticket
       const fields: Partial<Pending> = stale
-        ? { known }
+        ? { known, virgin: false }
         : {
             known,
+            virgin: false,
             state: stateOf(reply.status, each.overdue),
             text: reply.body ?? each.text,
             at: reply.created_at,
@@ -759,6 +919,7 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
           tried: true,
           known: ticket,
           listed: reply.status,
+          virgin: false,
         }),
       )
     }
@@ -779,10 +940,12 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
     send(id) {
       const desk = of(id)
       const text = trimmed(desk.draft)
-      if (desk.busy || desk.claiming || text === '' || tooLong(text)) return
-      const pending = held({ key: crypto.randomUUID(), text, at: new Date().toISOString(), state: 'sending' })
-      change(id, (now) => ({ ...now, draft: '', refusedLong: false, pending: [...now.pending, pending] }))
-      submit(id, pending.id)
+      if (desk.busy || desk.claiming || desk.lost !== null || text === '' || tooLong(text)) return
+      const at = new Date().toISOString()
+      const pending = held({ key: crypto.randomUUID(), text, at, state: 'sending', recheck: desk.sendCheck })
+      change(id, (now) => ({ ...now, draft: '', refusedLong: false, sendCheck: false, pending: [...now.pending, pending] }))
+      if (pending.recheck) confirm(id, pending.id, true)
+      else submit(id, pending.id)
     },
     resend(id, pendingId) {
       const desk = of(id)
@@ -795,11 +958,13 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
     },
     sendTemplate(id, template, text, pendingId) {
       const desk = of(id)
-      if (desk.busy || desk.claiming) return false
+      if (desk.busy || desk.claiming || desk.lost !== null) return false
       if (pendingId === null) {
-        const pending = held({ key: crypto.randomUUID(), text, at: new Date().toISOString(), state: 'sending', template })
-        change(id, (now) => ({ ...now, pending: [...now.pending, pending] }))
-        submit(id, pending.id)
+        const at = new Date().toISOString()
+        const pending = held({ key: crypto.randomUUID(), text, at, state: 'sending', template, recheck: desk.sendCheck })
+        change(id, (now) => ({ ...now, sendCheck: false, pending: [...now.pending, pending] }))
+        if (pending.recheck) confirm(id, pending.id, true)
+        else submit(id, pending.id)
         return true
       }
       const given = desk.pending.find((each) => each.id === pendingId)
@@ -858,6 +1023,16 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
       return () => {
         if (chats.get(id) === chat) chats.delete(id)
       }
+    },
+    lose,
+    leave(id) {
+      if (of(id).lost !== 'shown') return
+      change(id, (desk) => ({ ...desk, lost: 'left', draft: '', kept: null }))
+    },
+    reopen(id) {
+      if (of(id).lost === null) return
+      eras.set(id, eraOf(id) + 1)
+      change(id, (desk) => ({ ...desk, lost: null, draft: desk.kept ?? desk.draft, kept: null }))
     },
   }
 }
@@ -1067,11 +1242,7 @@ export function ReplyBox({
   )
 }
 
-/**
- * Someone else got there first (chat-taken): what was written, read-only, and
- * a button that copies all of it. The clipboard wants a secure page; elsewhere
- * the words are selected and copied as the browser always could.
- */
+/** Someone else got there first (chat-taken): what was written, under `taken` or what is said in its place. */
 function Taken({
   name,
   text,
@@ -1086,6 +1257,33 @@ function Taken({
   /** Said in place of `taken`. */
   instead: ReactNode
 }) {
+  return (
+    <Copyable text={text} words={words}>
+      {above}
+      {instead ?? (
+        <div className="wb-notice wb-notice-err" role="alert">
+          {words.taken.replaceAll('{name}', name)}
+        </div>
+      )}
+    </Copyable>
+  )
+}
+
+/** The chat no longer to be seen, words in the box (crm-taken, CHAT-TASK-128): what was written, under `kept_text`. */
+export function KeptBox({ text, lang, words }: { text: string; lang: WorkbenchLang; words: WorkbenchInboxText }) {
+  return (
+    <Copyable text={text} words={words}>
+      <p className="wb-compose-note">{WORKBENCH_CRM_TEXT[lang].kept_text}</p>
+    </Copyable>
+  )
+}
+
+/**
+ * What was written, read-only, under what is said of it, and a button that
+ * copies all of it. The clipboard wants a secure page; elsewhere the words are
+ * selected and copied as the browser always could.
+ */
+function Copyable({ text, words, children }: { text: string; words: WorkbenchInboxText; children: ReactNode }) {
   const box = useRef<HTMLTextAreaElement>(null)
 
   function copy() {
@@ -1101,12 +1299,7 @@ function Taken({
 
   return (
     <footer className="wb-composer">
-      {above}
-      {instead ?? (
-        <div className="wb-notice wb-notice-err" role="alert">
-          {words.taken.replaceAll('{name}', name)}
-        </div>
-      )}
+      {children}
       <textarea
         ref={box}
         className="wb-compose-box"
