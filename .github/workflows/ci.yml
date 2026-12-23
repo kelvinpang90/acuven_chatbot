@@ -174,10 +174,12 @@ jobs:
   # Every page test runs, in one of three shards side by side: in one job they
   # had grown to more than half of its time. On a PR of documents too: they read
   # Markdown, the workbench's words in docs/design/workbench/COPY*.md.
+  # The names start with `frontend (`: a failure under a name OpenClaw's Worker
+  # does not know ends its run, and it takes these for parts of `frontend`.
   page-tests:
-    name: page tests (${{ matrix.shard }})
+    name: frontend (pages ${{ matrix.shard }})
     runs-on: ubuntu-latest
-    # About 2 minutes; the limit is only for a job that hangs.
+    # About 2.5 minutes; the limit is only for a job that hangs.
     timeout-minutes: 10
     strategy:
       # One shard's failure leaves the others to finish, so that all are shown.
@@ -210,7 +212,7 @@ jobs:
         run: npm run test:pages -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}
 
   acceptance-tests:
-    name: acceptance script tests
+    name: frontend (acceptance)
     runs-on: ubuntu-latest
     # About 4 minutes; as above.
     timeout-minutes: 10
