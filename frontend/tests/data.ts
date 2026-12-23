@@ -15,6 +15,8 @@ import type {
   WorkbenchChannel,
   WorkbenchConversations,
   WorkbenchDetail,
+  WorkbenchGroup,
+  WorkbenchGroupMember,
   WorkbenchMessage,
   WorkbenchNotice,
   WorkbenchSession,
@@ -365,6 +367,37 @@ export function workbenchChanges(fields: Partial<WorkbenchChangesAnswer> = {}): 
     ...fields,
   }
 }
+
+/** A member of a group as GET /groups gives it: the account on unless said. */
+export function workbenchGroupMember(id: number, username: string, enabled = true): WorkbenchGroupMember {
+  return { id, username, enabled }
+}
+
+/** A group as GET /groups gives it: not the default group, and no one in it, unless said. */
+export function workbenchGroup(id: number, name: string, fields: Partial<WorkbenchGroup> = {}): WorkbenchGroup {
+  return { id, name, default: false, members: [], ...fields }
+}
+
+/**
+ * The groups of the boards groups-desktop and groups-phone, in that order: the
+ * default one, with an account off among its members; two more; and one whose
+ * only member's account is off, so no one is in it.
+ */
+export const WORKBENCH_GROUPS: WorkbenchGroup[] = [
+  workbenchGroup(1, 'Bookings', {
+    default: true,
+    members: [
+      workbenchGroupMember(8, 'alex'),
+      workbenchGroupMember(12, 'farah'),
+      workbenchGroupMember(13, 'left-in-june', false),
+      workbenchGroupMember(7, WORKBENCH_SESSION.username),
+      workbenchGroupMember(10, 'priya'),
+    ],
+  }),
+  workbenchGroup(2, 'Billing', { members: [workbenchGroupMember(9, 'acuven-jo'), workbenchGroupMember(8, 'alex')] }),
+  workbenchGroup(3, 'Events', { members: [workbenchGroupMember(11, 'sam')] }),
+  workbenchGroup(4, 'Weekend team', { members: [workbenchGroupMember(13, 'left-in-june', false)] }),
+]
 
 /** A first page of a conversation; `older` for one further back, which has none of the first page's extras. */
 export function workbenchDetail(

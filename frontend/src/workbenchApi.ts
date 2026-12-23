@@ -21,6 +21,8 @@ import type { WorkbenchLang } from './i18n/workbench'
 // CHAT-TASK-117 transferring one to a group. Since CHAT-TASK-118 the fields of a
 // record the chat writes among the messages. Since CHAT-TASK-119 the notices:
 // how many are unread, as the changes give it, a page of them, and one marked read.
+// Since CHAT-TASK-120 the supervisor's groups, whose are
+// backend/app/routers/workbench_manage.py's.
 //
 // The session is a cookie the page cannot read, so nothing here holds it. No
 // console token either: the workbench signs people in itself, and the director's
@@ -1093,6 +1095,57 @@ export async function markNoticeRead(csrfToken: string, id: number): Promise<voi
   } finally {
     window.clearTimeout(timer)
   }
+}
+
+// -- the supervisor's settings (CHAT-TASK-120) -----------------------------------
+
+const GROUPS_PATH = '/api/workbench/groups'
+
+/** A member of a group: `id`, `username`, and whether the account is on. */
+export interface WorkbenchGroupMember {
+  id: number
+  username: string
+  enabled: boolean
+}
+
+/** A group as GET /groups gives it (backend/app/routers/workbench_manage.py). */
+export interface WorkbenchGroup {
+  id: number
+  name: string
+  // Whether it is the default group.
+  default: boolean
+  members: WorkbenchGroupMember[]
+}
+
+function isGroupMember(value: unknown): value is WorkbenchGroupMember {
+  return isObject(value) && isId(value.id) && isString(value.username) && typeof value.enabled === 'boolean'
+}
+
+function isGroup(value: unknown): value is WorkbenchGroup {
+  return (
+    isObject(value) &&
+    isId(value.id) &&
+    isString(value.name) &&
+    typeof value.default === 'boolean' &&
+    isListOf(value.members, isGroupMember)
+  )
+}
+
+/**
+ * The groups and their members, in the backend's order: read each time the
+ * supervisor opens them, which is no operation. A failure is as the list's,
+ * UNREADABLE for an answer with a field missing or of another type.
+ */
+export async function readGroups(waiting: Waiting = {}): Promise<WorkbenchGroup[]> {
+  const { status, body } = await readBody(GROUPS_PATH, waiting)
+  const groups = isObject(body) ? body.groups : undefined
+  if (!isListOf(groups, isGroup)) throw new ApiError(status, UNREADABLE)
+  return groups.map((group) => ({
+    id: group.id,
+    name: group.name,
+    default: group.default,
+    members: group.members.map(({ id, username, enabled }) => ({ id, username, enabled })),
+  }))
 }
 
 // -- what the inbox writes as the README says ------------------------------------

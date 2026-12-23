@@ -3,7 +3,7 @@
 //   node --test scripts/acceptance/workbench.test.mjs
 //
 // Needs Chrome and openssl. The made-up page follows what CHAT-TASK-092, 104, 106, 107,
-// 108, 109, 112, 113 and 119 fix about the real one; that the real one is like that is only
+// 108, 109, 112, 113, 119 and 120 fix about the real one; that the real one is like that is only
 // known from a run against the Demo (local.mjs).
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -16,6 +16,7 @@ import { after, before, describe, it } from 'node:test'
 import { runOnce } from './local.mjs'
 import { ALERTS, ASSIGNING, CAUGHT_UP } from './steps/assignment.mjs'
 import { MESSAGES } from './steps/conversations.mjs'
+import { SETTINGS } from './steps/settings.mjs'
 
 const CHROME = [
   process.env.CHROME_PATH,
@@ -101,6 +102,41 @@ const alerts = ({ bell = ALERTS, words = CAUGHT_UP, closes = true } = {}) => {
     `${CROSS}</button><h2>${words}</h2><p>We’ll tell you here when something needs you.</p></dialog>`
   // Given as the source of the function the page runs, which knows nothing of this file.
   return workbench(`(username) => '<header><span>' + username + '</span>' + ${JSON.stringify(rest)}`)
+}
+
+/**
+ * The page signed in, a colleague's, as CHAT-TASK-120 fixes it: asking for the changes 3 seconds after each answer,
+ * `header` in its header. `narrow`: an account button named for a screen reader Your account: and the username,
+ * which puts the account menu on the page, `menu` among its buttons, in the browser's dialog, with a cross named
+ * Close; `closes`, whether the cross closes it and takes the menu off the page.
+ */
+function colleague({ header = '', menu = '', narrow = false, closes = true } = {}) {
+  const opener = narrow
+    ? `<button type="button" aria-label="Your account: ${ACCOUNT.username}" onclick="openMenu()">${ACCOUNT.username}</button>`
+    : ''
+  const rest = `${header}${opener}</header><dialog id="menu" aria-label="Your account"></dialog>`
+  const sheet =
+    `<button type="button" aria-label="Close" onclick="closeMenu()">${CROSS}</button>` +
+    `<button type="button">Change password</button>${menu}<button type="button">Sign out</button>`
+  // Given as the source of the function the page runs, which knows nothing of this file.
+  const shell = `(username) => (setTimeout(window.follow, 3000), '<header><span>' + username + '</span>' + ${JSON.stringify(rest)})`
+  return `${workbench(shell)}<script>
+  window.openMenu = () => {
+    const menu = document.querySelector('#menu')
+    menu.innerHTML = ${JSON.stringify(sheet)}
+    menu.showModal()
+  }
+  window.closeMenu = () => {
+    if (!${JSON.stringify(closes)}) return
+    const menu = document.querySelector('#menu')
+    menu.close()
+    menu.innerHTML = ''
+  }
+  window.follow = async () => {
+    await fetch('/api/workbench/changes?since=2026-12-20T15%3A00%3A00.000%2B08%3A00').catch(() => null)
+    setTimeout(window.follow, 3000)
+  }
+</script>`
 }
 
 /** The chat opened: its number, `texts` in a box too short to show them all at once, and `reply` under them. */
@@ -639,6 +675,53 @@ describe('the acceptance script', { concurrency: 4 }, () => {
   it('open_notices presses only a button named exactly Alerts', async () => {
     const { lines } = await run({ page: alerts({ bell: 'Alerts, 1 unread' }), steps: NOTICE_STEPS })
     assert.deepEqual(lines, ['ACCEPTANCE_STEP: login ok', ...failed('open_notices', 'element_missing')])
+  })
+
+  const SETTINGS_STEPS = ['login', 'check_no_settings']
+  const SETTINGS_PASS = ['ACCEPTANCE_STEP: login ok', 'ACCEPTANCE_STEP: check_no_settings ok', 'ACCEPTANCE_VERDICT: PASS']
+  // Words near Settings, which are not it, or not on a button, pass too.
+  const NEAR = `<button type="button">Inbox</button><p>${SETTINGS}</p><button type="button">${SETTINGS} page</button>`
+
+  it('check_no_settings passes on a wide header with no Settings, once the changes have been answered twice', async () => {
+    const { code, lines, logins, changes } = await run({ page: colleague({ header: NEAR }), steps: SETTINGS_STEPS })
+    assert.deepEqual(lines, SETTINGS_PASS)
+    assert.equal(code, 0)
+    assert.equal(logins.length, 1)
+    assert.ok(changes >= 2)
+  })
+
+  it('check_no_settings passes on a narrow page whose account menu has no Settings, and Close takes it away', async () => {
+    const { code, lines, changes } = await run({ page: colleague({ narrow: true, menu: NEAR }), steps: SETTINGS_STEPS })
+    assert.deepEqual(lines, SETTINGS_PASS)
+    assert.equal(code, 0)
+    assert.ok(changes >= 2)
+  })
+
+  it('check_no_settings fails on Settings in the header, a button element or a role, laid out or not', async () => {
+    for (const header of [
+      `<button type="button"> ${SETTINGS} </button>`,
+      `<span role="button" hidden>${SETTINGS}</span>`,
+    ]) {
+      const { lines } = await run({ page: colleague({ header }), steps: SETTINGS_STEPS })
+      assert.deepEqual(lines, ['ACCEPTANCE_STEP: login ok', ...failed('check_no_settings', 'assertion_failed')], header)
+    }
+  })
+
+  it('check_no_settings fails on Settings in the account menu, which is on the page only while open', async () => {
+    const page = colleague({ narrow: true, menu: `<button type="button">${SETTINGS}</button>` })
+    const { lines } = await run({ page, steps: SETTINGS_STEPS })
+    assert.deepEqual(lines, ['ACCEPTANCE_STEP: login ok', ...failed('check_no_settings', 'assertion_failed')])
+  })
+
+  it('check_no_settings fails when Close does not take the account menu away', async () => {
+    const { lines } = await run({ page: colleague({ narrow: true, closes: false }), steps: SETTINGS_STEPS })
+    assert.deepEqual(lines, ['ACCEPTANCE_STEP: login ok', ...failed('check_no_settings', 'assertion_failed')])
+  })
+
+  it('check_no_settings fails when the changes are answered 503', async () => {
+    const { lines, changes } = await run({ page: colleague(), steps: SETTINGS_STEPS, changesStatus: 503 })
+    assert.deepEqual(lines, ['ACCEPTANCE_STEP: login ok', ...failed('check_no_settings', 'assertion_failed')])
+    assert.ok(changes >= 2)
   })
 
   it('check_filters fails when Mine still shows the two chats', async () => {

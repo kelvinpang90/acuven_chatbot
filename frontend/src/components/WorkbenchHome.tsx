@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react'
 import { ApiError } from '../api'
 import { accountName, WORKBENCH_INBOX_TEXT } from '../i18n/workbenchInbox'
+import { WORKBENCH_SETTINGS_TEXT } from '../i18n/workbenchSettings'
 import {
   ANSWER_WAIT_MS,
   changesFeed,
@@ -15,6 +16,7 @@ import WorkbenchList, { Chevron } from './WorkbenchList'
 import { AlertsBell, AlertsPopup, useAlerts } from './WorkbenchNotices'
 import type { PresenceHooks } from './WorkbenchPresence'
 import { replyDesk, type DeskHooks } from './WorkbenchReply'
+import WorkbenchSettings from './WorkbenchSettings'
 
 // What a signed-in person sees (CHAT-TASK-092): who they are and, since
 // CHAT-TASK-104, the buttons to change the password and to sign out.
@@ -74,6 +76,19 @@ import { replyDesk, type DeskHooks } from './WorkbenchReply'
 // on the narrow one beside the account button; what it shows is kept here, so
 // that it outlasts the header it is in. An alert with a conversation opens it
 // as its row does; narrow, a conversation open covers the header and closes them.
+//
+// Since CHAT-TASK-120 a supervisor has the settings (WorkbenchSettings.tsx):
+// on the wide header the page's name is two buttons, `inbox` and `set`, the one
+// shown marked `aria-current`; narrow, `set` is in the account menu, under the
+// language and theme. A colleague's header and menu are as they were. The
+// address stays the same, so opening the page again finds the chats. The
+// settings are drawn over the inbox, which is not taken off the page but hidden,
+// from screen readers and the keyboard too: the changes, the presence and the
+// alerts' count go on, and back from the settings the list, the chat open, what
+// is half written and where each was scrolled are as they were; the focus goes
+// back to `set`, narrow to the account button. Narrow, the settings have a header
+// of their own, without the bell. An alert with a conversation, pressed there,
+// leaves the settings and opens it.
 
 /** What `recheck` found: the same person, the new token in use; the page started over or moved on; not known. */
 export type SessionCheck = 'same' | 'moved' | 'unsure'
@@ -152,8 +167,18 @@ export default function WorkbenchHome({
   // The conversation just closed with the back button, whose row gets the focus.
   const closed = useRef<number | null>(null)
   const role = session.role === 'supervisor' ? t.lead : t.agent
+  const supervisor = session.role === 'supervisor'
+  // The settings over the inbox; a supervisor's only.
+  const [settings, setSettings] = useState(false)
+  const inSettings = settings && supervisor
+  const setButton = useRef<HTMLButtonElement>(null)
+  // Back from the settings by their own buttons: the focus goes back to where they were opened.
+  const backFocus = useRef(false)
   const covered = !wide && opened !== null
+  // Narrow, the settings cover the whole page, its header included.
+  const settingsCover = inSettings && !wide
   const words = WORKBENCH_INBOX_TEXT[look.lang]
+  const setWords = WORKBENCH_SETTINGS_TEXT[look.lang]
   // What the list checks the session by, given by the list each render.
   const checker = useRef<() => number | null>(() => null)
   const alerts = useAlerts(feed, {
@@ -216,10 +241,17 @@ export default function WorkbenchHome({
     if (wide) setMenu(false)
   }, [wide])
 
-  // The alerts go with the header a conversation covers.
+  // The alerts go with the header a conversation, or the settings, cover.
   useEffect(() => {
-    if (covered) alerts.close()
+    if (covered || settingsCover) alerts.close()
   })
+
+  // Back from the settings, the focus on the button that opened them: `set`, narrow the account button.
+  useEffect(() => {
+    if (inSettings || !backFocus.current) return
+    backFocus.current = false
+    ;(wide ? setButton.current : account.current)?.focus()
+  }, [inSettings, wide])
 
   // Closed, the focus goes back to the button that opened it.
   useEffect(() => {
@@ -245,7 +277,20 @@ export default function WorkbenchHome({
     setMenu(false)
   }
 
+  function openSettings() {
+    setMenu(false)
+    setSettings(true)
+  }
+
+  function leaveSettings() {
+    if (!inSettings) return
+    backFocus.current = true
+    setSettings(false)
+  }
+
+  // From a row, or from an alert, which leaves the settings.
   function openChat(id: number) {
+    setSettings(false)
     if (id !== opened) setOpened(id)
     else if (gone?.id === id) setVisit((count) => count + 1)
     if (gone?.id === id) setGone(null)
@@ -270,11 +315,27 @@ export default function WorkbenchHome({
   }
 
   return (
-    <div className={covered ? 'wb-page wb-home wb-covered' : 'wb-page wb-home'}>
+    <div className={`wb-page wb-home${covered ? ' wb-covered' : ''}${settingsCover ? ' wb-set-covered' : ''}`}>
       {wide ? (
         <header className="wb-home-bar">
           <Brand size={36} />
-          <span className="wb-page-name">{t.inbox}</span>
+          {supervisor ? (
+            <nav className="wb-pages">
+              <button type="button" aria-current={inSettings ? undefined : 'page'} onClick={leaveSettings}>
+                {t.inbox}
+              </button>
+              <button
+                ref={setButton}
+                type="button"
+                aria-current={inSettings ? 'page' : undefined}
+                onClick={() => setSettings(true)}
+              >
+                {setWords.set}
+              </button>
+            </nav>
+          ) : (
+            <span className="wb-page-name">{t.inbox}</span>
+          )}
           <div className="wb-who">
             <span className="wb-user" title={session.username}>
               {session.username}
@@ -293,7 +354,7 @@ export default function WorkbenchHome({
           </div>
         </header>
       ) : (
-        <header className="wb-phone-bar">
+        <header className="wb-phone-bar" inert={settingsCover}>
           <Brand size={36} />
           <div className="wb-tools">
             <AlertsBell alerts={alerts} lang={look.lang} />
@@ -327,54 +388,59 @@ export default function WorkbenchHome({
           role={role}
           busy={busy}
           onClose={closeMenu}
+          onSettings={supervisor ? openSettings : undefined}
           onPassword={onPassword}
           onSignOut={signOut}
         />
       )}
-      {alerts.open && !covered && <AlertsPopup alerts={alerts} lang={look.lang} t={t} wide={wide} />}
-      <div ref={pane} className="wb-desk">
-        <WorkbenchList
-          lang={look.lang}
-          t={t}
-          username={session.username}
-          selected={opened}
-          gone={gone}
-          feed={feed}
-          onOpen={openChat}
-          onConnection={setDisconnected}
-          onLost={onLost}
-          presence={presence}
-          onGroups={setGroups}
-          checkWith={checker}
-        />
-        {opened !== null ? (
-          <WorkbenchChat
-            key={`${opened}-${visit}`}
-            id={opened}
+      {alerts.open && !covered && !settingsCover && <AlertsPopup alerts={alerts} lang={look.lang} t={t} wide={wide} />}
+      {/* The settings over the inbox, which stays laid out under them, so that it keeps where it was scrolled. */}
+      <div className="wb-main">
+        <div ref={pane} className={inSettings ? 'wb-desk wb-desk-away' : 'wb-desk'} inert={inSettings}>
+          <WorkbenchList
             lang={look.lang}
             t={t}
             username={session.username}
-            supervisor={session.role === 'supervisor'}
+            selected={opened}
+            gone={gone}
             feed={feed}
-            desk={desk}
-            groups={groups}
-            onBack={wide ? undefined : backToList}
-            onGone={(id) => setGone({ id })}
+            onOpen={openChat}
+            onConnection={setDisconnected}
             onLost={onLost}
+            presence={presence}
+            onGroups={setGroups}
+            checkWith={checker}
           />
-        ) : (
-          wide && (
-            <div className="wb-pane">
-              <div className="wb-pane-blank wb-blank wb-grid">
-                <h2>{words.none_h}</h2>
-                <p>{words.none_sub}</p>
+          {opened !== null ? (
+            <WorkbenchChat
+              key={`${opened}-${visit}`}
+              id={opened}
+              lang={look.lang}
+              t={t}
+              username={session.username}
+              supervisor={session.role === 'supervisor'}
+              feed={feed}
+              desk={desk}
+              groups={groups}
+              onBack={wide ? undefined : backToList}
+              onGone={(id) => setGone({ id })}
+              onLost={onLost}
+            />
+          ) : (
+            wide && (
+              <div className="wb-pane">
+                <div className="wb-pane-blank wb-blank wb-grid">
+                  <h2>{words.none_h}</h2>
+                  <p>{words.none_sub}</p>
+                </div>
+                <footer className="wb-foot wb-pane-foot wb-grid">
+                  <Company />
+                </footer>
               </div>
-              <footer className="wb-foot wb-pane-foot wb-grid">
-                <Company />
-              </footer>
-            </div>
-          )
-        )}
+            )
+          )}
+        </div>
+        {inSettings && <WorkbenchSettings lang={look.lang} t={t} wide={wide} onBack={leaveSettings} onLost={onLost} />}
       </div>
     </div>
   )
@@ -382,9 +448,9 @@ export default function WorkbenchHome({
 
 /**
  * The account menu on a narrow screen: who is signed in, the language and
- * theme, changing the password and signing out. The browser's own modal
- * dialog, so the focus stays in it; the close button, Esc and a click outside
- * all close it. It sits against the bottom edge.
+ * theme, a supervisor's settings, changing the password and signing out. The
+ * browser's own modal dialog, so the focus stays in it; the close button, Esc
+ * and a click outside all close it. It sits against the bottom edge.
  */
 function AccountMenu({
   look,
@@ -392,6 +458,7 @@ function AccountMenu({
   role,
   busy,
   onClose,
+  onSettings,
   onPassword,
   onSignOut,
 }: {
@@ -400,6 +467,8 @@ function AccountMenu({
   role: string
   busy: boolean
   onClose: () => void
+  /** A supervisor's only. */
+  onSettings?: () => void
   onPassword: () => void
   onSignOut: () => void
 }) {
@@ -432,6 +501,11 @@ function AccountMenu({
           </button>
         </div>
         <Controls look={look} />
+        {onSettings && (
+          <button type="button" className="wb-secondary" disabled={busy} onClick={onSettings}>
+            {WORKBENCH_SETTINGS_TEXT[look.lang].set}
+          </button>
+        )}
         <button type="button" className="wb-secondary" disabled={busy} onClick={onPassword}>
           {t.ch_h}
         </button>
