@@ -14,7 +14,6 @@ import {
   sameDay,
   type ChangesFeed,
   type WorkbenchDetail,
-  type WorkbenchMember,
   type WorkbenchMessage,
   type WorkbenchNamed,
   type WorkbenchSummary,
@@ -34,7 +33,7 @@ import {
   type ReplyDesk,
 } from './WorkbenchReply'
 import WorkbenchTemplate from './WorkbenchTemplate'
-import WorkbenchTransfer, { Dots, MoreActions, canMove } from './WorkbenchTransfer'
+import WorkbenchTransfer, { Dots, MoreActions, canMove, type Chosen } from './WorkbenchTransfer'
 
 // One conversation, opened from the list (CHAT-TASK-107), after the boards
 // inbox-desktop, inbox-loading, chat-phone, chat-ai, chat-waiting, chat-other,
@@ -161,6 +160,16 @@ import WorkbenchTransfer, { Dots, MoreActions, canMove } from './WorkbenchTransf
 // heard here as the changes' are, so that what the lines above say of a chat
 // lost while writing is said; with no summary, `not_moved`. A 404 is "no longer
 // yours to see", the dialog going with the chat.
+//
+// Since CHAT-TASK-117 (transfer-queue, transfer-done-queue) the dialog sends it
+// to a group too, of those the list's latest answer gave (`groups`). Moved, the
+// dialog closes, and the answer's summary says what is said, the group's name
+// the one chosen: someone has it, free just then, `moved`, or nothing when it is
+// the one signed in; nobody, and queued, `moved_q`, green; nobody and not
+// queued, someone having replied from the phone, `to_queue_phone`, yellow. With
+// no summary given, `moved_q`, and it is taken as nobody's in that queue, told
+// as an answer's to the list too, until the changes give a later one. In the
+// queue it is still the one signed in's to reply to, the words in the box with it.
 
 type Shown =
   | { kind: 'loading' }
@@ -306,6 +315,23 @@ function withHolder(held: WorkbenchSummary, holder: WorkbenchNamed): WorkbenchSu
   }
 }
 
+// Sent to a group with no summary given: nobody's, in that group's queue, as
+// withHolder; asked for by the customer once it was with the AI.
+function inQueue(held: WorkbenchSummary, group: WorkbenchNamed): WorkbenchSummary {
+  const updated = new Date(Date.parse(held.updated_at) + 1).toISOString()
+  return {
+    ...held,
+    state: held.state === 'ai' ? 'requested' : held.state,
+    assignee: null,
+    assigned_at: null,
+    reply_due_at: null,
+    group,
+    queued_at: updated,
+    waiting_for_group: false,
+    updated_at: updated,
+  }
+}
+
 /** Whether the records say the one signed in was taken back for want of a reply, no earlier than `since`. */
 function timedOut(detail: WorkbenchDetail, username: string, since: string): boolean {
   return (detail.events ?? []).some(
@@ -345,6 +371,7 @@ export default function WorkbenchChat({
   supervisor,
   feed,
   desk,
+  groups = [],
   onBack,
   onGone,
   onLost,
@@ -359,6 +386,8 @@ export default function WorkbenchChat({
   feed: ChangesFeed
   /** The replies, and what is written, of every conversation. */
   desk: ReplyDesk
+  /** The groups the list's latest answer gave, to send it to. */
+  groups?: WorkbenchNamed[]
   /** Below 1000 pixels, where the chat covers the list: back to it. */
   onBack?: () => void
   /** The conversation answered 404: no longer the viewer's to see. */
@@ -758,8 +787,10 @@ export default function WorkbenchChat({
 
   // Transferring or assigning, as the comment at the top says: the desk sends it
   // once, and the dialog says what this leaves to it.
-  function moveTo(member: WorkbenchMember): Promise<Moved | null> | null {
-    const asking = desk.move(id, member.id)
+  function moveTo(chosen: Chosen): Promise<Moved | null> | null {
+    if ('group' in chosen) return queueTo(chosen.group)
+    const { member } = chosen
+    const asking = desk.move(id, { account: member.id })
     if (asking === null) return null
     return asking.then((result) => {
       if (!mounted.current || result === null) return result
@@ -771,18 +802,52 @@ export default function WorkbenchChat({
         const name = kept.current?.assignee?.name
         setAssigned(name && name !== me.current ? { kind: 'moved', name } : null)
         setChoosing(false)
-      } else if (result.why === 'not_holder') {
-        setChoosing(false)
-        if (result.summary === null) {
-          setAssigned({ kind: 'not_moved' })
-        } else {
-          unasked.current = true
-          feed.tell({ summaries: [result.summary], tooMany: false, answered: true })
-          unasked.current = false
-        }
+      } else {
+        lostHold(result)
       }
       return result
     })
+  }
+
+  // To a group's queue, as the comment at the top says.
+  function queueTo(group: WorkbenchNamed): Promise<Moved | null> | null {
+    const asking = desk.move(id, { group: group.id })
+    if (asking === null) return null
+    const name = group.name ?? ''
+    return asking.then((result) => {
+      if (!mounted.current || result === null) return result
+      if (result.moved) {
+        const { summary } = result
+        if (summary === null) {
+          if (kept.current !== null) {
+            feed.tell({ summaries: [inQueue(kept.current, group)], tooMany: false, answered: true })
+          }
+          setAssigned({ kind: 'moved_q', group: name })
+        } else if (summary.assignee !== null) {
+          const holder = summary.assignee.name
+          setAssigned(holder && holder !== me.current ? { kind: 'moved', name: holder } : null)
+        } else {
+          setAssigned({ kind: summary.queued_at !== null ? 'moved_q' : 'to_queue_phone', group: name })
+        }
+        setChoosing(false)
+      } else {
+        lostHold(result)
+      }
+      return result
+    })
+  }
+
+  // 409 not_holder: the dialog closes, and its summary is heard as the changes' are.
+  function lostHold(result: Moved) {
+    if (result.moved || result.why !== 'not_holder') return
+    setChoosing(false)
+    if (result.summary === null) {
+      setAssigned({ kind: 'not_moved' })
+    } else {
+      unasked.current = true
+      feed.tell({ summaries: [result.summary], tooMany: false, answered: true })
+      unasked.current = false
+    }
   }
 
   function openMove() {
@@ -1044,6 +1109,7 @@ export default function WorkbenchChat({
           summary={ready.summary}
           username={username}
           supervisor={supervisor}
+          groups={groups}
           busy={reply.moving}
           lang={lang}
           t={t}

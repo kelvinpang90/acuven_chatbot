@@ -17,7 +17,8 @@ import type { WorkbenchLang } from './i18n/workbench'
 // going online or away. Since CHAT-TASK-114 the list's queue, by group. Since
 // CHAT-TASK-115 taking a chat, and of a conversation's records the fields the
 // chat reads to tell a chat taken back for want of a reply. Since CHAT-TASK-116
-// the team, and transferring or assigning a chat to a colleague.
+// the team, and transferring or assigning a chat to a colleague. Since
+// CHAT-TASK-117 transferring one to a group.
 //
 // The session is a cookie the page cannot read, so nothing here holds it. No
 // console token either: the workbench signs people in itself, and the director's
@@ -809,6 +810,7 @@ export const TARGET_IS_ASSIGNEE = 'target_is_assignee'
 export const TARGET_DISABLED = 'target_disabled'
 export const TARGET_EXPIRED = 'target_expired'
 export const TARGET_NOT_FOUND = 'target_not_found'
+export const GROUP_NOT_FOUND = 'group_not_found'
 
 function isMember(value: unknown): value is WorkbenchMember {
   return (
@@ -850,6 +852,15 @@ export async function readTeam(waiting: Waiting = {}): Promise<WorkbenchMember[]
  */
 export async function transfer(csrfToken: string, id: number, accountId: number): Promise<WorkbenchSummary | null> {
   const { status, body } = await act(csrfToken, id, 'transfer', { account_id: accountId }, ANSWER_WAIT_MS)
+  return summaryAnswer(status, body)
+}
+
+/**
+ * Transfer the conversation to the group `groupId`, its queue: the body that
+ * one field, an agent's and a supervisor's alike. Answered as `transfer` is.
+ */
+export async function transferToGroup(csrfToken: string, id: number, groupId: number): Promise<WorkbenchSummary | null> {
+  const { status, body } = await act(csrfToken, id, 'transfer', { group_id: groupId }, ANSWER_WAIT_MS)
   return summaryAnswer(status, body)
 }
 

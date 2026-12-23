@@ -79,6 +79,9 @@ import WorkbenchPresence, { type PresenceHooks } from './WorkbenchPresence'
 // backend's, the round begun earliest first, at one moment the smaller id
 // first, and the changes are merged by it as by the list's own: a summary fits
 // while it is queued, and in the group picked if one is.
+//
+// Since CHAT-TASK-117 the groups of the latest answer that worked are told to
+// the page too (`onGroups`), for the chat's dialog to send one to a group.
 
 type Filter = 'all' | 'waiting' | 'team' | 'mine' | 'queue'
 
@@ -248,6 +251,7 @@ export default function WorkbenchList({
   onConnection,
   onLost,
   presence,
+  onGroups,
 }: {
   lang: WorkbenchLang
   t: WorkbenchText
@@ -265,6 +269,8 @@ export default function WorkbenchList({
   onLost: (failure: unknown) => boolean
   /** What the row online or away needs of the page. */
   presence: PresenceHooks
+  /** The groups of the latest answer that worked, each time one comes. */
+  onGroups?: (groups: WorkbenchNamed[]) => void
 }) {
   const words = WORKBENCH_INBOX_TEXT[lang]
   const assign = WORKBENCH_ASSIGN_TEXT[lang]
@@ -296,11 +302,13 @@ export default function WorkbenchList({
   // rounds see the list as it is now.
   const lost = useRef(onLost)
   const connection = useRef(onConnection)
+  const toldGroups = useRef(onGroups)
   const present = useRef({ shown, query, username, selected })
 
   useEffect(() => {
     lost.current = onLost
     connection.current = onConnection
+    toldGroups.current = onGroups
     present.current = { shown, query, username, selected }
   })
 
@@ -320,6 +328,7 @@ export default function WorkbenchList({
   function keepNamed(page: WorkbenchConversations) {
     setChannels(page.channels)
     setGroups(page.groups)
+    toldGroups.current?.(page.groups)
   }
 
   useEffect(() => {
