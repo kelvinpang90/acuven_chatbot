@@ -3016,10 +3016,28 @@ li:last-child > .wb-alert,
   line-height: 1.5;
 }
 
-/* The group: the browser's own drop-down, the dialog's width; a long name cut short. */
-.wb-topic-drop select {
+/* The group: the browser's own drop-down, the dialog's width; a long name cut short.
+ * A block, not a row, so the longest option cannot widen it past the field. */
+.wb-topic-drop {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
   min-width: 0;
+  max-width: 100%;
+}
+
+.wb-topic-drop svg {
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.wb-topic-drop select {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
   overflow: hidden;
+  text-overflow: ellipsis;
   border-color: var(--wb-field-line);
   background: var(--wb-field);
   font-size: 16px;
