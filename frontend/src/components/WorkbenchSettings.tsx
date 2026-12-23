@@ -22,8 +22,8 @@ import WorkbenchRules from './WorkbenchRules'
 // being changed in it.
 //
 // The parts shown are those done: assignment (CHAT-TASK-121), the one shown on
-// opening, and the groups, created, renamed and deleted since CHAT-TASK-122;
-// the topics after (CHAT-TASK-124). A part is drawn
+// opening, and the groups, created, renamed and deleted since CHAT-TASK-122,
+// their members chosen since CHAT-TASK-123; the topics after (CHAT-TASK-124). A part is drawn
 // afresh each time it is picked, and so read again; what it read for the one
 // before is dropped.
 //
@@ -269,6 +269,9 @@ export function useSettingsChange() {
     changed: (on: boolean) => place.current.onChanged(on),
   }
 }
+
+/** A part's changes, handed to a dialog of its own that changes something for it. */
+export type SettingsChange = ReturnType<typeof useSettingsChange>
 
 /**
  * Leave without saving? (settings-leave-phone): the browser's own modal dialog,

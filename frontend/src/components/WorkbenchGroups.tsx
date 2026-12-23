@@ -23,17 +23,20 @@ import {
   readCategories,
   readGroups,
   renameGroup,
+  signedInUsername,
   type Waiting,
   type WorkbenchCategory,
   type WorkbenchGroup,
 } from '../workbenchApi'
+import WorkbenchMembers from './WorkbenchMembers'
 import { SettingsBad, SettingsBones, useSettingsChange } from './WorkbenchSettings'
 
 // The settings' groups (CHAT-TASK-120), after the boards groups-desktop,
 // groups-desktop-zh and groups-phone; since CHAT-TASK-122 created, renamed and
 // deleted, after groups-new, groups-new-phone, groups-delete,
-// groups-delete-default and groups-delete-topics-phone. Choosing a group's
-// members, the cards' third button, is CHAT-TASK-123's.
+// groups-delete-default and groups-delete-topics-phone. Since CHAT-TASK-123
+// the cards' first button, People, chooses who is in the group, in a dialog
+// whose inside is WorkbenchMembers.tsx's.
 //
 // Read each time the part is drawn, the groups and the categories together,
 // shown only once both are in: the bones meanwhile; either not read, or no
@@ -58,7 +61,11 @@ import { SettingsBad, SettingsBones, useSettingsChange } from './WorkbenchSettin
 // it is to be 1 to 64 code points with no four whitespace in a row, else g_bad
 // and nothing sent; 409 name_taken is g_taken, a 422 g_bad, both in red, the
 // name kept. Done, a new group goes last and a renamed one takes the place of
-// the old, and the dialog closes, saying nothing more.
+// the old, and the dialog closes, saying nothing more; a new group's, for the
+// dialog to choose its members, which may be closed as well, the group made.
+//
+// People: done, the group answered takes its card's place and the dialog
+// closes. The group no longer there is as below.
 //
 // Delete: the default group says g_stuck_default and Go to Assignment; one that
 // categories go to, g_stuck_topics with their names, in the answer's order, and
@@ -92,7 +99,11 @@ type Stuck = { why: 'default' } | { why: 'topics'; topics: string[] } | { why: '
 
 type NameAsk = { kind: 'name'; group: WorkbenchGroup | null; text: string; said: 'none' | 'bad' | 'taken' | 'not_kept' }
 type DeleteAsk = { kind: 'delete'; group: WorkbenchGroup; said: 'none' | 'not_kept' }
-type Ask = NameAsk | DeleteAsk | { kind: 'stuck'; group: WorkbenchGroup; stuck: Stuck }
+type Ask =
+  | NameAsk
+  | DeleteAsk
+  | { kind: 'stuck'; group: WorkbenchGroup; stuck: Stuck }
+  | { kind: 'members'; group: WorkbenchGroup }
 
 // The backend's rules for a name (app/workbench/groups.py).
 const NAME_MOST = 64
@@ -274,7 +285,9 @@ export default function WorkbenchGroups({
           const made = outcome.value
           edit((groups) => (group === null ? [...groups, made] : groups.map((each) => (each.id === group.id ? made : each))))
           sending.current = false
-          close()
+          // A new group: on to who is in it, the focus going back to New group after.
+          if (group === null) setAsk({ kind: 'members', group: made })
+          else close()
           return
         }
         const { status, code } = outcome
@@ -455,6 +468,36 @@ export default function WorkbenchGroups({
         </div>
       </GroupAsk>
     )
+  } else if (ask?.kind === 'members') {
+    const group = ask.group
+    dialog = (
+      // A dialog of its own, read afresh, whatever was open before it.
+      <GroupAsk
+        key={`members-${group.id}`}
+        lang={lang}
+        title={filled(words.g_mem_h, { group: group.name })}
+        busy={busy}
+        held={held}
+        onClose={close}
+      >
+        <WorkbenchMembers
+          lang={lang}
+          t={t}
+          group={group}
+          username={signedInUsername()}
+          change={change}
+          sending={sending}
+          onLost={(failure) => lostRef.current(failure)}
+          onSaved={(made) => {
+            edit((groups) => groups.map((each) => (each.id === made.id ? made : each)))
+            sending.current = false
+            close()
+          }}
+          onGone={() => goneNow(group.id)}
+          onClose={close}
+        />
+      </GroupAsk>
+    )
   }
 
   return (
@@ -502,6 +545,14 @@ export default function WorkbenchGroups({
                   )}
                 </div>
                 <div className="wb-does">
+                  <button
+                    ref={holdButton(`members-${group.id}`)}
+                    type="button"
+                    aria-haspopup="dialog"
+                    onClick={() => open({ kind: 'members', group }, `members-${group.id}`)}
+                  >
+                    {words.g_members}
+                  </button>
                   <button
                     ref={holdButton(`rename-${group.id}`)}
                     type="button"

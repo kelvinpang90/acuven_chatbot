@@ -2908,6 +2908,16 @@ li:last-child > .wb-alert,
   overflow-wrap: anywhere;
 }
 
+/* Who is in a group (CHAT-TASK-123): the colleagues as the transfer lists
+ * them, the list scrolling inside the dialog; not read, as the transfer's. */
+.wb-group-ask .wb-picks {
+  flex: none;
+}
+
+.wb-group-ask .wb-blank {
+  padding: 12px;
+}
+
 @media (min-width: 1000px) {
   .wb-group-ask {
     max-width: 480px;
