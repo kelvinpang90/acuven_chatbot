@@ -4037,7 +4037,7 @@ tasks:
       带浏览器验收，步骤加在 scripts/acceptance/steps/assignment.mjs：open_notices，按读屏名字恰好是 Alerts 的按钮（验收账号是同事、渠道不开分配，不会有提醒），看得见 You’re all caught up，按 Close 后它不见了。不按别的。沿用验收脚本已有的约束。
       页面测试加在 frontend/tests/workbenchAssign.spec.ts，时间用 page.clock 推进；现有各测试的行为与严格程度不变。105 里窄屏页头只有一个按钮的断言，照本任务改成铃铛与账号两个，别的不放松。
       明确不碰：后端、nginx、依赖与锁文件、登录页与改密码页、COPY 开头的三张文案表与画板、docs/、.platform/。预计约 900 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-118
     acceptance_criteria:
