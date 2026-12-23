@@ -14,6 +14,7 @@ import {
   sameDay,
   type ChangesFeed,
   type WorkbenchDetail,
+  type WorkbenchEvent,
   type WorkbenchMessage,
   type WorkbenchNamed,
   type WorkbenchSummary,
@@ -32,6 +33,7 @@ import {
   type Pending,
   type ReplyDesk,
 } from './WorkbenchReply'
+import { AssignRecord, joinRecords, recordLines } from './WorkbenchEvents'
 import WorkbenchTemplate from './WorkbenchTemplate'
 import WorkbenchTransfer, { Dots, MoreActions, canMove, type Chosen } from './WorkbenchTransfer'
 
@@ -41,7 +43,7 @@ import WorkbenchTransfer, { Dots, MoreActions, canMove, type Chosen } from './Wo
 // docs/design/workbench/README.md: the header says whose number and who has it
 // now, and the messages follow, oldest first. Replying is CHAT-TASK-109's, at
 // the end of this comment, and handing back CHAT-TASK-111's after it; the
-// assignment records are a later task's.
+// assignment records CHAT-TASK-118's, at the very end.
 //
 // The page mounts one of these for each conversation opened, so an answer for
 // the one before never lands here; nor does one that comes once this has gone.
@@ -170,6 +172,19 @@ import WorkbenchTransfer, { Dots, MoreActions, canMove, type Chosen } from './Wo
 // no summary given, `moved_q`, and it is taken as nobody's in that queue, told
 // as an answer's to the list too, until the changes give a later one. In the
 // queue it is still the one signed in's to reply to, the words in the box with it.
+//
+// Since CHAT-TASK-118 the assignment records are among the messages, written as
+// WorkbenchEvents.tsx says. Only the latest page gives them, at most 100,
+// oldest first: each read of it merges them by id into those shown, the later
+// given of one id kept, so none shown goes for being past the 100, and one the
+// backend deleted stays until the chat is opened again; a page further back
+// leaves them as they are. They go by their moment with the messages: at the
+// same moment the messages first, then the records by id, then the replies not
+// sent, and the days are headed with records counted. While there are earlier
+// messages not shown, a record earlier than the first message shown is not
+// shown either, until those come. A record is a note beside the messages: one
+// that comes is not said to a screen reader, nor counted as a message, and
+// follows to the bottom one who was there as messages do.
 
 type Shown =
   | { kind: 'loading' }
@@ -179,6 +194,8 @@ type Shown =
       kind: 'ready'
       summary: WorkbenchSummary
       messages: WorkbenchMessage[]
+      // The records every read of the latest page gave, by id.
+      events: WorkbenchEvent[]
       hasOlder: boolean
       older: 'idle' | 'busy' | 'failed'
     }
@@ -200,18 +217,55 @@ const NEAR_BOTTOM_PX = 80
 // The longest a browser timer waits.
 const LONGEST_TIMER_MS = 2 ** 31 - 1
 
-type Item = { message: WorkbenchMessage; at: string } | { pending: Pending; at: string }
+type Item =
+  | { message: WorkbenchMessage; at: string }
+  | { record: WorkbenchEvent; text: string; at: string }
+  | { pending: Pending; at: string }
 
-/** The messages, and each reply held where its moment puts it: after the last message not later than it. */
-function withPending(messages: WorkbenchMessage[], pending: Pending[]): Item[] {
-  const items: Item[] = messages.map((message) => ({ message, at: message.created_at }))
-  const byMoment = [...pending].sort((one, other) => Date.parse(one.at) - Date.parse(other.at))
-  for (const each of byMoment) {
+/** Each of `more`, in its order, put after the last item not later than it. */
+function placed(items: Item[], more: Item[]) {
+  for (const each of more) {
     let index = items.length
     while (index > 0 && Date.parse(items[index - 1].at) > Date.parse(each.at)) index -= 1
-    items.splice(index, 0, { pending: each, at: each.at })
+    items.splice(index, 0, each)
   }
+}
+
+/**
+ * The messages, then each record written, by its moment and then its id, and
+ * each reply held where its moment puts it: after the last message or record not later than it.
+ */
+function withPending(
+  messages: WorkbenchMessage[],
+  records: { record: WorkbenchEvent; text: string }[],
+  pending: Pending[],
+): Item[] {
+  const items: Item[] = messages.map((message) => ({ message, at: message.created_at }))
+  const notes = records
+    .map(({ record, text }) => ({ record, text, at: record.created_at }))
+    .sort((one, other) => Date.parse(one.at) - Date.parse(other.at) || one.record.id - other.record.id)
+  placed(items, notes)
+  placed(
+    items,
+    [...pending].sort((one, other) => Date.parse(one.at) - Date.parse(other.at)).map((each) => ({ pending: each, at: each.at })),
+  )
   return items
+}
+
+/** The records written, but none earlier than the first message shown while there are earlier ones to come. */
+function recordsShown(
+  shown: { messages: WorkbenchMessage[]; events: WorkbenchEvent[]; hasOlder: boolean },
+  username: string,
+  lang: WorkbenchLang,
+): { record: WorkbenchEvent; text: string }[] {
+  const lines = recordLines(shown.events, username, lang)
+  const first = shown.messages[0]
+  const from = shown.hasOlder && first !== undefined ? Date.parse(first.created_at) : null
+  return shown.events.flatMap((record) => {
+    const text = lines.get(record.id)
+    if (text === undefined || (from !== null && Date.parse(record.created_at) < from)) return []
+    return [{ record, text }]
+  })
 }
 
 /** Where a day's messages start: `Today`, `Wednesday, Dec 16`, `12月16日 星期三`. */
@@ -535,6 +589,7 @@ export default function WorkbenchChat({
           kind: 'ready',
           summary: detail.summary,
           messages: inOrder(detail.messages),
+          events: joinRecords([], detail.events),
           hasOlder: detail.has_older,
           older: 'idle',
         })
@@ -720,23 +775,35 @@ export default function WorkbenchChat({
     judge(detail, readNo)
     const known = new Set(showing.messages.map((message) => message.id))
     const fresh = detail.messages.filter((message) => !known.has(message.id))
+    const noted = new Set(showing.events.map((event) => event.id))
+    const freshNotes = (detail.events ?? []).some((event) => !noted.has(event.id))
     const area = thread.current
     const near = area === null || area.scrollHeight - area.clientHeight - area.scrollTop < NEAR_BOTTOM_PX
     if (detail.has_older && !detail.messages.some((message) => known.has(message.id))) {
       askedOlder.current += 1
       fromBottom.current = 0
       setShown((now) =>
-        now.kind === 'ready' ? { ...now, summary, messages: inOrder(detail.messages), hasOlder: true, older: 'idle' } : now,
+        now.kind === 'ready'
+          ? {
+              ...now,
+              summary,
+              messages: inOrder(detail.messages),
+              events: joinRecords(now.events, detail.events),
+              hasOlder: true,
+              older: 'idle',
+            }
+          : now,
       )
       return
     }
-    if (fresh.length > 0 && near) fromBottom.current = 0
+    if ((fresh.length > 0 || freshNotes) && near) fromBottom.current = 0
     setShown((now) =>
       now.kind === 'ready'
         ? {
             ...now,
             summary,
             messages: inOrder([...now.messages, ...detail.messages]),
+            events: joinRecords(now.events, detail.events),
             hasOlder: detail.has_older && now.hasOlder,
           }
         : now,
@@ -933,7 +1000,7 @@ export default function WorkbenchChat({
   }, [folded])
   const assignWords = WORKBENCH_ASSIGN_TEXT[lang]
   const open = windowOpen(reply, Date.now())
-  const items = ready ? withPending(ready.messages, reply.pending) : []
+  const items = ready ? withPending(ready.messages, recordsShown(ready, username, lang), reply.pending) : []
   const head = ready ? handling(ready.summary, username, lang, words) : null
   return (
     <section className="wb-conversation">
@@ -1034,6 +1101,14 @@ export default function WorkbenchChat({
                 <Fragment key={item.message.id}>
                   {day}
                   <Message message={item.message} moment={moment} lang={lang} username={username} words={words} />
+                </Fragment>
+              )
+            }
+            if ('record' in item) {
+              return (
+                <Fragment key={`record-${item.record.id}`}>
+                  {day}
+                  <AssignRecord text={item.text} at={item.at} lang={lang} />
                 </Fragment>
               )
             }

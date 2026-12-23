@@ -18,7 +18,8 @@ import type { WorkbenchLang } from './i18n/workbench'
 // CHAT-TASK-115 taking a chat, and of a conversation's records the fields the
 // chat reads to tell a chat taken back for want of a reply. Since CHAT-TASK-116
 // the team, and transferring or assigning a chat to a colleague. Since
-// CHAT-TASK-117 transferring one to a group.
+// CHAT-TASK-117 transferring one to a group. Since CHAT-TASK-118 the fields of a
+// record the chat writes among the messages.
 //
 // The session is a cookie the page cannot read, so nothing here holds it. No
 // console token either: the workbench signs people in itself, and the director's
@@ -418,12 +419,20 @@ export interface WorkbenchUnsent {
 
 /**
  * One assignment record: `Event` in app/workbench/views.py, with only the
- * fields the chat reads so far (CHAT-TASK-115); showing them all is CHAT-TASK-118's.
+ * fields the chat reads: to tell a chat taken back for want of a reply
+ * (CHAT-TASK-115), and to write each among the messages (CHAT-TASK-118). Its
+ * kind, actor and reason are taken as any text: one not known is not shown.
  */
 export interface WorkbenchEvent {
+  id: number
+  round_no: number
   kind: string
-  reason: string | null
   from_account: WorkbenchNamed | null
+  to_account: WorkbenchNamed | null
+  to_group: WorkbenchNamed | null
+  actor_kind: string
+  actor_account: WorkbenchNamed | null
+  reason: string | null
   created_at: string
 }
 
@@ -469,9 +478,15 @@ function isUnsent(value: unknown): value is WorkbenchUnsent {
 function isEvent(value: unknown): value is WorkbenchEvent {
   return (
     isObject(value) &&
+    isId(value.id) &&
+    isCount(value.round_no) &&
     isString(value.kind) &&
-    isNullable(value.reason, isString) &&
     isNullable(value.from_account, isNamed) &&
+    isNullable(value.to_account, isNamed) &&
+    isNullable(value.to_group, isNamed) &&
+    isString(value.actor_kind) &&
+    isNullable(value.actor_account, isNamed) &&
+    isNullable(value.reason, isString) &&
     isMoment(value.created_at)
   )
 }
@@ -491,6 +506,7 @@ function detailed(body: unknown): WorkbenchDetail | null {
   }
   const replies = unsent as WorkbenchUnsent[] | null
   const records = events as WorkbenchEvent[] | null
+  const named = (given: WorkbenchNamed | null) => given && { id: given.id, name: given.name }
   return {
     summary: summaryOf(summary),
     messages: messages.map(({ id, role, body: text, source, created_at, agent }) => ({
@@ -504,11 +520,17 @@ function detailed(body: unknown): WorkbenchDetail | null {
     has_older,
     events:
       records &&
-      records.map(({ kind, reason, from_account, created_at }) => ({
-        kind,
-        reason,
-        from_account: from_account && { id: from_account.id, name: from_account.name },
-        created_at,
+      records.map((record) => ({
+        id: record.id,
+        round_no: record.round_no,
+        kind: record.kind,
+        from_account: named(record.from_account),
+        to_account: named(record.to_account),
+        to_group: named(record.to_group),
+        actor_kind: record.actor_kind,
+        actor_account: named(record.actor_account),
+        reason: record.reason,
+        created_at: record.created_at,
       })),
     window_closes_at: window_closes_at as string | null,
     unsent:
