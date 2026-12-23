@@ -21,10 +21,12 @@ import {
   type WorkbenchSummary,
 } from '../workbenchApi'
 import {
+  KeptBox,
   ReplyBox,
   Unsent,
   canHandBack,
   canReply,
+  isNotFound,
   takenBy,
   trimmed,
   windowOpen,
@@ -191,6 +193,16 @@ import WorkbenchTransfer, { Dots, MoreActions, canMove, type Chosen } from './Wo
 // narrow, for an account come from the CRM, the header says last who is signed
 // in (`as_me`), as the line above it, cut short and whole in its title: reading,
 // failed and gone too, the title `inbox` until the number is known.
+//
+// Since CHAT-TASK-128 (crm-taken, crm-taken-phone-zh) "no longer yours to see"
+// is a 404 not_found alone (WorkbenchReply.tsx's isNotFound), whichever read or
+// action it answered; another 404 is as any other failure. Gone, the desk lets
+// go of what it holds of the chat, the dialogs and More actions close, even
+// while sending, and nothing more is read of it. With words in the box, the
+// box stays under gone_h, read-only, `kept_text` above it and Copy text
+// (KeptBox), the words someone else's having made it read-only too; the focus
+// in the box stays there, and a box that comes after does not take it. Shown
+// gone, it is not the chat open: the session is checked by the list's first row.
 
 type Shown =
   | { kind: 'loading' }
@@ -331,10 +343,6 @@ function authorOf(message: WorkbenchMessage, username: string, words: WorkbenchI
 /** Each message once, smallest id first; of one given twice, the later. */
 function inOrder(messages: WorkbenchMessage[]): WorkbenchMessage[] {
   return [...new Map(messages.map((message) => [message.id, message])).values()].sort((one, other) => one.id - other.id)
-}
-
-function isGone(failure: unknown): boolean {
-  return failure instanceof ApiError && failure.status === 404
 }
 
 function isEarlier(one: WorkbenchSummary, other: WorkbenchSummary): boolean {
@@ -526,6 +534,9 @@ export default function WorkbenchChat({
   const actsButton = useRef<HTMLButtonElement>(null)
   const backTo = useRef<HTMLElement | null>(null)
   const unasked = useRef(false)
+  // The chat, and whether its reply box had the focus when it was found gone (CHAT-TASK-128).
+  const section = useRef<HTMLElement>(null)
+  const boxFocus = useRef(false)
 
   useEffect(() => {
     lost.current = onLost
@@ -722,6 +733,11 @@ export default function WorkbenchChat({
   }, [id, feed, desk])
 
   useLayoutEffect(() => {
+    // Found gone with the focus in the box: in the box shown read-only, if there is one.
+    if (shown.kind === 'gone' && boxFocus.current) {
+      boxFocus.current = false
+      section.current?.querySelector<HTMLTextAreaElement>('.wb-composer textarea')?.focus()
+    }
     const area = thread.current
     if (toThread.current) {
       toThread.current = false
@@ -743,8 +759,14 @@ export default function WorkbenchChat({
 
   function refused(failure: unknown, otherwise: () => void) {
     if (lost.current(failure)) return
-    if (isGone(failure)) {
+    if (isNotFound(failure)) {
+      const box = section.current?.querySelector('.wb-composer textarea')
+      boxFocus.current = document.activeElement !== null && box === document.activeElement
       kept.current = null
+      desk.lose(id)
+      setPicking(null)
+      setChoosing(false)
+      setActing(false)
       setShown({ kind: 'gone' })
       gone.current(id)
       return
@@ -1015,8 +1037,10 @@ export default function WorkbenchChat({
   const open = windowOpen(reply, Date.now())
   const items = ready ? withPending(ready.messages, recordsShown(ready, username, lang), reply.pending) : []
   const head = ready ? handling(ready.summary, username, lang, words) : null
+  // Gone with words in the box (crm-taken): the box stays, read-only.
+  const keeping = shown.kind === 'gone' && trimmed(reply.draft) !== ''
   return (
-    <section className="wb-conversation">
+    <section ref={section} className="wb-conversation">
       {(onBack || shown.kind === 'loading' || ready) && (
         <header className="wb-chat-head">
           {onBack && (
@@ -1089,11 +1113,12 @@ export default function WorkbenchChat({
         </div>
       )}
       {shown.kind === 'gone' && (
-        <div className="wb-blank wb-grid">
+        <div className={keeping ? 'wb-blank' : 'wb-blank wb-grid'}>
           <h2>{words.gone_h}</h2>
           <p>{words.gone_sub}</p>
         </div>
       )}
+      {keeping && <KeptBox text={reply.draft} lang={lang} words={words} />}
       {ready && (
         <div ref={thread} className="wb-thread wb-grid" tabIndex={0} role="region" aria-labelledby={title}>
           {ready.hasOlder && ready.messages.length > 0 && (

@@ -113,6 +113,12 @@ import WorkbenchSettings, { LeaveAsk, NotLead, type SettingsHooks } from './Work
 // same person, the new token taken whatever the conversation says, so that
 // words half written stay; only one bound, or two different ones, someone
 // else; neither, as CHAT-TASK-110 has it.
+//
+// Since CHAT-TASK-128 a chat shown no longer to be seen keeps the words in its
+// box until another is opened or the list is gone back to (the desk's `leave`);
+// opened again, from its row back in the list, it is as any other (`reopen`).
+// While it is shown gone it is not the chat open: `recheck`, given it, checks by
+// the list's first row instead, and with none starts over, the words with it.
 
 /** What `recheck` found: the same person, the new token in use; the page started over or moved on; not known. */
 export type SessionCheck = 'same' | 'moved' | 'unsure'
@@ -259,7 +265,9 @@ export default function WorkbenchHome({
   }, [session.csrf_token])
 
   // The session read again and the person checked, as the comment at the top says.
-  async function recheck(conversation: number | null): Promise<SessionCheck> {
+  async function recheck(given: number | null): Promise<SessionCheck> {
+    // One found gone is not to be checked by: as with no chat open, the list's first row (CHAT-TASK-128).
+    const conversation = given !== null && desk.of(given).lost !== null ? checker.current() : given
     const before = signedIn.current
     let fresh: WorkbenchSession
     try {
@@ -410,17 +418,21 @@ export default function WorkbenchHome({
     setNotLead(false)
   }
 
-  // From a row, or from an alert, which leaves the settings.
+  // From a row, or from an alert, which leaves the settings. The words of a
+  // chat shown gone go once another is opened; opened again, it is as any other.
   function openChat(id: number) {
     setSettings(false)
     setNotLead(false)
     setMissed(false)
+    if (opened !== null && opened !== id) desk.leave(opened)
+    desk.reopen(id)
     if (id !== opened) setOpened(id)
     else if (gone?.id === id) setVisit((count) => count + 1)
     if (gone?.id === id) setGone(null)
   }
 
   function backToList() {
+    if (opened !== null) desk.leave(opened)
     closed.current = opened
     setOpened(null)
   }

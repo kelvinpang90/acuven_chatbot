@@ -3488,7 +3488,7 @@ test.describe('replying', () => {
     ])
   })
 
-  test('a reply answered 404 says the chat is no longer to be seen, and its row leaves the list', async ({
+  test('a reply answered 404 says the chat is no longer to be seen, its words kept read-only, and its row leaves the list', async ({
     page,
     backend,
   }) => {
@@ -3498,7 +3498,11 @@ test.describe('replying', () => {
     await replyBox(page).fill('Hello?')
     await sendButton(page).click()
     await expect(chat(page).getByRole('heading', { name: IN_EN.gone_h, exact: true })).toBeVisible()
-    await expect(replyBox(page)).toHaveCount(0)
+    // CHAT-TASK-128: the words back in the box, read-only, to be copied.
+    await expect(replyBox(page)).toHaveValue('Hello?')
+    await expect(replyBox(page)).toHaveAttribute('readonly', '')
+    await expect(copyButton(page)).toBeVisible()
+    await expect(sendButton(page)).toHaveCount(0)
     await expect(page.getByText('+60100000101', { exact: true })).toHaveCount(0)
   })
 
