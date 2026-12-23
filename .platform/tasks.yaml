@@ -4142,7 +4142,7 @@ tasks:
       带浏览器验收，只跑已有的步骤，确认没有弄坏；不加新步骤，不改验收脚本。
       页面测试加在 frontend/tests/workbenchSettings.spec.ts，时间用 page.clock 推进；现有各测试的行为与严格程度不变。fixtures.ts 的假后端加上：工作台的 PUT 与 PATCH 正文的 Content-Type 不是 application/json 就回 415。现有测试里已带正确媒体类型的不受影响。
       明确不碰：后端、nginx、依赖与锁文件、登录页与改密码页、COPY 开头的四张文案表与画板、docs/、.platform/。预计约 1000 行，不再拆：读出来、改、存是同一个表单，拆开前一半的框按了没有用。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-120
     acceptance_criteria:
