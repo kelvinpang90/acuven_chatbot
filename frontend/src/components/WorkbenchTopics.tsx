@@ -471,7 +471,7 @@ export default function WorkbenchTopics({
               <label className="wb-label" htmlFor={nameId}>
                 {words.t_name}
               </label>
-              <span className={nameCount > NAME_MOST ? 'wb-count wb-count-over' : 'wb-count'}>
+              <span className={nameCount > NAME_MOST ? 'wb-tally wb-tally-over' : 'wb-tally'}>
                 {nameCount}/{NAME_MOST}
               </span>
             </div>
@@ -504,7 +504,7 @@ export default function WorkbenchTopics({
               <label className="wb-label" htmlFor={descriptionId}>
                 {words.t_desc}
               </label>
-              <span className={descriptionCount > DESCRIPTION_MOST ? 'wb-count wb-count-over' : 'wb-count'}>
+              <span className={descriptionCount > DESCRIPTION_MOST ? 'wb-tally wb-tally-over' : 'wb-tally'}>
                 {descriptionCount}/{DESCRIPTION_MOST}
               </span>
             </div>

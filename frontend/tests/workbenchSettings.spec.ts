@@ -509,7 +509,7 @@ function topicGroup(page: Page, zh = false) {
 
 /** The dialog's counts: the name's, then the description's. */
 function countsOf(page: Page) {
-  return page.locator('.wb-group-ask .wb-count')
+  return page.locator('.wb-group-ask .wb-tally')
 }
 
 function topicCreates(backend: FakeBackend) {
@@ -3308,6 +3308,7 @@ test.describe('the settings', () => {
       categories.now = categoriesOf([workbenchCategory(5, name, { id: 3, name: '<u>Events</u>' }, 0, description)])
       await opened(page, backend)
       await openTopics(page)
+      await expect(topicCards(page)).toHaveCount(1)
       expect(await shownTopics(page)).toEqual([['1', name, description, 'Goes to <u>Events</u>']])
       await expect(topicCards(page).locator('b, i, img, u')).toHaveCount(0)
     })

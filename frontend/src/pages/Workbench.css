@@ -2990,30 +2990,44 @@ li:last-child > .wb-alert,
   color: var(--wb-text);
 }
 
-/* A field's label with its count on the right, red past the most. */
+/* A field's label with its count on the right, red past the most. Not the
+ * bell's .wb-count, which sits out past its corner. */
 .wb-over {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
+  min-width: 0;
 }
 
-.wb-count {
+.wb-over .wb-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.wb-tally {
   flex: none;
   font-size: 13px;
   color: var(--wb-dim);
   font-variant-numeric: tabular-nums;
 }
 
-.wb-count-over {
+.wb-tally-over {
   color: var(--wb-error);
 }
 
+.wb-group-form .wb-field {
+  min-width: 0;
+}
+
 .wb-words {
+  display: block;
+  max-width: 100%;
   height: 92px;
   padding: 10px 12px;
   resize: none;
   line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 /* The group: the browser's own drop-down, the dialog's width; a long name cut short.
