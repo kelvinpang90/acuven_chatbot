@@ -18,6 +18,7 @@ import {
   openConversations,
 } from './steps/conversations.mjs'
 import { login } from './steps/login.mjs'
+import { checkNoSettings } from './steps/settings.mjs'
 
 const STEPS = new Map([
   ['login', login],
@@ -29,6 +30,7 @@ const STEPS = new Map([
   ['check_templates', checkTemplates],
   ['check_unassigned', checkUnassigned],
   ['open_notices', openNotices],
+  ['check_no_settings', checkNoSettings],
 ])
 
 // Under the command's 300 seconds, so a script that hangs still gives a verdict.
