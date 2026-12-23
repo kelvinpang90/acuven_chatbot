@@ -3,7 +3,7 @@ import type { Page } from '@playwright/test'
 import { WORKBENCH_TEXT } from '../src/i18n/workbench'
 import { WORKBENCH_ASSIGN_TEXT } from '../src/i18n/workbenchAssign'
 import { WORKBENCH_INBOX_TEXT } from '../src/i18n/workbenchInbox'
-import type { WorkbenchConversations } from '../src/workbenchApi'
+import type { WorkbenchConversations, WorkbenchSummary } from '../src/workbenchApi'
 import {
   WORKBENCH_CHANNELS,
   WORKBENCH_LIST,
@@ -13,6 +13,7 @@ import {
   workbenchChanges,
   workbenchDetail,
   workbenchMoment,
+  workbenchSummary,
 } from './data'
 import { expect, test, type FakeBackend, type Reply } from './fixtures'
 
@@ -20,7 +21,10 @@ import { expect, test, type FakeBackend, type Reply } from './fixtures'
 // assign-desktop, assign-desktop-zh, assign-phone, assign-phone-zh,
 // assign-auto-away-phone and assign-status-failed-phone, to the README's
 // rules for the assignment, and the words to COPY-ASSIGN.md. The page's clock
-// moves only when a test moves it, by Playwright's clock.
+// moves only when a test moves it, by Playwright's clock. Since CHAT-TASK-114
+// the queue and the time to reply by too, held to assign-queue,
+// assign-queue-empty-phone, and the rows and chat headers of assign-desktop,
+// assign-phone, assign-chat-phone and assign-take.
 
 const SESSION = '/api/workbench/session'
 const CONVERSATIONS = '/api/workbench/conversations'
@@ -710,6 +714,412 @@ test.describe('online or away', () => {
       await isRow(page, 'online', { zh: true })
       await fitsAcross(page)
       expect(await lines(page, '.wb-status button')).toBe(1)
+    })
+  })
+})
+
+// -- the queue and the time to reply by (CHAT-TASK-114) --------------------------
+
+const ME = { id: 7, name: USERNAME }
+const ALEX = { id: 8, name: 'alex' }
+const BOOKINGS = { id: 1, name: 'Bookings' }
+const BILLING = { id: 2, name: 'Billing' }
+const EVENTS = { id: 3, name: 'Events' }
+
+/** One nobody has, in the Bookings queue since `time` today, its round begun then too. */
+function queued(id: number, time: string, fields: Partial<WorkbenchSummary> = {}): WorkbenchSummary {
+  const at = workbenchMoment(time)
+  return workbenchSummary(id, { state: 'requested', since: at, queued_at: at, group: BOOKINGS, assigning: true, ...fields })
+}
+
+/** The queries of the list's reads, oldest first. */
+function listReads(backend: FakeBackend): Record<string, string>[] {
+  return backend.calls.filter((call) => call.method === 'GET' && call.path === CONVERSATIONS).map((call) => call.query)
+}
+
+function rowOf(page: Page, id: number) {
+  return page.locator(`.wb-rows [data-conversation="${id}"]`)
+}
+
+function rowIds(page: Page): Promise<number[]> {
+  return page
+    .locator('.wb-rows [data-conversation]')
+    .evaluateAll((rows) => rows.map((each) => Number(each.getAttribute('data-conversation'))))
+}
+
+function tabs(page: Page) {
+  return page.locator('.wb-tabs > button')
+}
+
+function numbersPick(page: Page, zh = false) {
+  return page.getByRole('combobox', { name: (zh ? IN_ZH : IN_EN).numbers, exact: true })
+}
+
+function groupsPick(page: Page, zh = false) {
+  return page.getByRole('combobox', { name: (zh ? AS_ZH : AS_EN).queues, exact: true })
+}
+
+function queueTab(page: Page, zh = false) {
+  return page.getByRole('button', { name: (zh ? AS_ZH : AS_EN).queue, exact: true })
+}
+
+/** The list showing `rows` only, each opening as itself. */
+async function shownWith(page: Page, backend: FakeBackend, rows: WorkbenchSummary[]) {
+  backend.on('GET', CONVERSATIONS, () => list({ conversations: rows }))
+  for (const each of rows) {
+    backend.on('GET', chatPath(each.id), () => ({ status: 200, body: workbenchDetail(each, WORKBENCH_MESSAGES) }))
+  }
+  await page.goto('/workbench')
+  await expect(rowOf(page, rows[0].id)).toBeVisible()
+}
+
+const TONES = { you: '--wb-chip-text', waiting: '--wb-warn-text', other: '--wb-dim' }
+
+/** The row's tag, in its tone, and what is where the group's name goes, in the warning's colour when `due`. */
+async function rowSays(page: Page, id: number, tone: keyof typeof TONES, tag: string, meta: string, due = false) {
+  const badge = rowOf(page, id).locator('.wb-badge')
+  await expect(badge).toHaveClass(`wb-badge wb-badge-${tone}`)
+  await expect(badge).toHaveText(tag)
+  await expect(badge).toHaveCSS('color', rgb(LIGHT[TONES[tone]]))
+  const said = rowOf(page, id).locator('.wb-meta')
+  await expect(said).toHaveText(meta)
+  await expect(said).toHaveCSS('color', rgb(LIGHT[due ? '--wb-warn-text' : '--wb-dim']))
+}
+
+/** The chat opened from its row, its header saying `text`, in the warning's colour when `due`. */
+async function headSays(page: Page, id: number, text: string, due = false) {
+  await rowOf(page, id).click()
+  await expect(page.locator('.wb-chat-heads h1')).toHaveText(`+60100000${id}`)
+  const said = page.locator('.wb-chat-heads p')
+  await expect(said).toHaveText(text)
+  await expect(said).toHaveCSS('color', rgb(LIGHT[due ? '--wb-warn-text' : '--wb-dim']))
+}
+
+test.describe('the queue and the time to reply by', () => {
+  test.use({ timezoneId: 'Asia/Kuala_Lumpur' })
+
+  let answer: { now: Reply | Promise<Reply> }
+
+  test.beforeEach(async ({ page, backend }) => {
+    await page.clock.install({ time: new Date(Date.parse(NOW) - 60_000) })
+    await page.clock.pauseAt(new Date(NOW))
+    backend.on('GET', SESSION, () => SIGNED_IN)
+    backend.on('GET', CONVERSATIONS, () => list())
+    answer = answering(backend, team('online'))
+  })
+
+  // -- tags and headers ---------------------------------------------------------
+
+  test('mine to reply to, mine replied to, queued, and another’s with a time: each its words and colours, in either language', async ({
+    page,
+    backend,
+  }) => {
+    const due = workbenchMoment('14:24')
+    const rows = [
+      workbenchSummary(201, { state: 'requested', assignee: ME, group: BOOKINGS, reply_due_at: due, assigning: true }),
+      workbenchSummary(202, { state: 'human', assignee: ME, group: BOOKINGS, assigning: true }),
+      queued(203, '14:16', { group: EVENTS }),
+      workbenchSummary(204, { state: 'requested', assignee: ALEX, group: BILLING, reply_due_at: due, assigning: true }),
+    ]
+    await shownWith(page, backend, rows)
+
+    // As the boards write them.
+    await rowSays(page, 201, 'you', IN_EN.t_you, 'Reply by 2:24 pm', true)
+    await rowSays(page, 202, 'you', IN_EN.t_you, 'Bookings')
+    await rowSays(page, 203, 'waiting', AS_EN.t_queue, 'Events · since 2:16 pm')
+    await rowSays(page, 204, 'other', 'With alex', 'Billing')
+    await headSays(page, 201, 'Reply by 2:24 pm to keep this chat', true)
+    await headSays(page, 202, IN_EN.s_you)
+    await headSays(page, 203, 'In the Events queue since 2:16 pm')
+    await headSays(page, 204, 'alex is handling this')
+
+    await page.getByRole('button', { name: '中文', exact: true }).click()
+    await rowSays(page, 201, 'you', IN_ZH.t_you, AS_ZH.due.replace('{time}', '下午 2:24'), true)
+    await rowSays(page, 202, 'you', IN_ZH.t_you, 'Bookings')
+    await rowSays(page, 203, 'waiting', AS_ZH.t_queue, 'Events · 下午 2:16 起')
+    await rowSays(page, 204, 'other', IN_ZH.t_who.replace('{name}', 'alex'), 'Billing')
+    await expect(page.locator('.wb-chat-heads p')).toHaveText(IN_ZH.s_who.replace('{name}', 'alex'))
+    await headSays(page, 201, '下午 2:24 前没回复，对话会被收回', true)
+    await headSays(page, 202, IN_ZH.s_you)
+    await headSays(page, 203, '下午 2:16 起在「Events」排队')
+  })
+
+  test('a moment not today has its day before it; a queue with no name writes the time alone, and the header falls back to s_wait', async ({
+    page,
+    backend,
+  }) => {
+    const rows = [
+      workbenchSummary(211, {
+        state: 'requested',
+        assignee: ME,
+        group: BOOKINGS,
+        reply_due_at: workbenchMoment('09:05', '2026-12-21'),
+        assigning: true,
+      }),
+      queued(212, '16:40', {
+        since: workbenchMoment('16:40', '2026-12-19'),
+        queued_at: workbenchMoment('16:40', '2026-12-19'),
+        group: EVENTS,
+      }),
+      queued(213, '14:16', { group: { id: 4, name: null } }),
+      queued(214, '14:16', { since: workbenchMoment('14:10'), group: null }),
+    ]
+    await shownWith(page, backend, rows)
+
+    await rowSays(page, 211, 'you', IN_EN.t_you, 'Reply by Dec 21, 9:05 am', true)
+    await rowSays(page, 212, 'waiting', AS_EN.t_queue, 'Events · since Dec 19, 4:40 pm')
+    await rowSays(page, 213, 'waiting', AS_EN.t_queue, 'since 2:16 pm')
+    await rowSays(page, 214, 'waiting', AS_EN.t_queue, 'since 2:16 pm')
+    await headSays(page, 211, 'Reply by Dec 21, 9:05 am to keep this chat', true)
+    await headSays(page, 212, 'In the Events queue since Dec 19, 4:40 pm')
+    await headSays(page, 213, 'Asked for a person at 2:16 pm')
+    await headSays(page, 214, 'Asked for a person at 2:10 pm')
+
+    await page.getByRole('button', { name: '中文', exact: true }).click()
+    await rowSays(page, 211, 'you', IN_ZH.t_you, '12月21日 上午 9:05 前回复', true)
+    await rowSays(page, 212, 'waiting', AS_ZH.t_queue, 'Events · 12月19日 下午 4:40 起')
+    await rowSays(page, 213, 'waiting', AS_ZH.t_queue, '下午 2:16 起')
+    await rowSays(page, 214, 'waiting', AS_ZH.t_queue, '下午 2:16 起')
+    await expect(page.locator('.wb-chat-heads p')).toHaveText(IN_ZH.s_wait.replace('{time}', '下午 2:10'))
+    await headSays(page, 211, '12月21日 上午 9:05 前没回复，对话会被收回', true)
+    await headSays(page, 212, '12月19日 下午 4:40 起在「Events」排队')
+    await headSays(page, 213, IN_ZH.s_wait.replace('{time}', '下午 2:16'))
+  })
+
+  // -- the filter -----------------------------------------------------------------
+
+  test('Queue is the last filter, a button, only while a number assigns chats', async ({ page, backend }) => {
+    backend.on('GET', CONVERSATIONS, () => ({ status: 200, body: WORKBENCH_LIST }))
+    await page.goto('/workbench')
+    await listed(page)
+    await expect(tabs(page)).toHaveText([IN_EN.all, IN_EN.waiting, IN_EN.team, IN_EN.mine])
+    await expect(queueTab(page)).toHaveCount(0)
+
+    backend.on('GET', CONVERSATIONS, () => list())
+    await page.reload()
+    await listed(page)
+    await expect(tabs(page)).toHaveText([IN_EN.all, IN_EN.waiting, IN_EN.team, IN_EN.mine, AS_EN.queue])
+    expect(await tabs(page).last().evaluate((each) => each.tagName)).toBe('BUTTON')
+    await expect(queueTab(page)).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  test('the queue asks for view=queue and the group picked, never the number, and the number comes back after it', async ({
+    page,
+    backend,
+  }) => {
+    await opened(page, backend)
+    await numbersPick(page).selectOption('2')
+    await expect.poll(() => listReads(backend).at(-1)).toEqual({ view: 'all', channel: '2' })
+
+    await queueTab(page).click()
+    await expect.poll(() => listReads(backend).at(-1)).toEqual({ view: 'queue' })
+    await expect(queueTab(page)).toHaveAttribute('aria-pressed', 'true')
+    await expect(numbersPick(page)).toHaveCount(0)
+    await expect(groupsPick(page)).toHaveValue('')
+    await expect(groupsPick(page).locator('option')).toHaveText([AS_EN.queues, 'Bookings', 'Billing'])
+
+    await groupsPick(page).selectOption('2')
+    await expect.poll(() => listReads(backend).at(-1)).toEqual({ view: 'queue', group: '2' })
+
+    await page.getByRole('button', { name: IN_EN.mine, exact: true }).click()
+    await expect.poll(() => listReads(backend).at(-1)).toEqual({ view: 'mine', channel: '2' })
+    await expect(groupsPick(page)).toHaveCount(0)
+    await expect(numbersPick(page)).toHaveValue('2')
+    expect(listReads(backend).filter((query) => query.view === 'queue' && 'channel' in query)).toEqual([])
+  })
+
+  test('a group picked that the answer no longer gives goes back to all of them', async ({ page, backend }) => {
+    backend.on('GET', CONVERSATIONS, (request) => {
+      const query = new URL(request.url()).searchParams
+      return query.get('group') === '2' ? list({ groups: [BOOKINGS] }) : list()
+    })
+    await opened(page, backend)
+    await queueTab(page).click()
+    await expect(groupsPick(page)).toBeVisible()
+    await groupsPick(page).selectOption('2')
+    await expect.poll(() => listReads(backend).slice(-2)).toEqual([{ view: 'queue', group: '2' }, { view: 'queue' }])
+    await expect(groupsPick(page)).toHaveValue('')
+    await settle()
+    expect(listReads(backend).at(-1)).toEqual({ view: 'queue' })
+  })
+
+  test('read again with no number assigning, the queue goes back to All', async ({ page, backend }) => {
+    let channels = ASSIGNED.channels
+    backend.on('GET', CONVERSATIONS, () => list({ channels }))
+    await opened(page, backend)
+    await queueTab(page).click()
+    await expect(groupsPick(page)).toBeVisible()
+
+    channels = WORKBENCH_CHANNELS
+    await groupsPick(page).selectOption('1')
+    await expect.poll(() => listReads(backend).slice(-2)).toEqual([{ view: 'queue', group: '1' }, { view: 'all' }])
+    await expect(page.getByRole('button', { name: IN_EN.all, exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await expect(queueTab(page)).toHaveCount(0)
+    await expect(groupsPick(page)).toHaveCount(0)
+    await expect(row(page)).toHaveCount(0)
+  })
+
+  // -- the order and the changes ----------------------------------------------------
+
+  test('earliest round first, then the smaller id; the changes put a new one in place, take out one taken, and leave out another group’s and one past the page', async ({
+    page,
+    backend,
+  }) => {
+    const first = [queued(301, '14:02'), queued(302, '14:05'), queued(305, '14:05')]
+    const second = [queued(306, '14:05'), queued(304, '14:20')]
+    backend.on('GET', CONVERSATIONS, (request) => {
+      const query = new URL(request.url()).searchParams
+      if (query.get('view') !== 'queue') return list()
+      if (query.get('cursor') === 'second') return list({ conversations: second, next_page: null })
+      return list({ conversations: first, next_page: 'second' })
+    })
+    await opened(page, backend)
+    await queueTab(page).click()
+    await groupsPick(page).selectOption('1')
+    await expect.poll(() => rowIds(page)).toEqual([301, 302, 305])
+    await rowSays(page, 301, 'waiting', AS_EN.t_queue, 'Bookings · since 2:02 pm')
+
+    const taken = { ...first[1], assignee: ALEX, queued_at: null, updated_at: workbenchMoment('15:00') }
+    answer.now = {
+      status: 200,
+      body: workbenchChanges({
+        colleagues: [{ id: 7, username: USERNAME, presence: 'online', in_hand: 1 }],
+        conversations: [queued(303, '14:03'), taken, queued(306, '14:05'), queued(308, '14:04', { group: BILLING })],
+      }),
+    }
+    await nextAsk(page, backend)
+    await expect.poll(() => rowIds(page)).toEqual([301, 303, 305])
+
+    // Nothing more changed: as it is.
+    answer.now = team('online')
+    await nextAsk(page, backend)
+    expect(await rowIds(page)).toEqual([301, 303, 305])
+
+    await page.getByRole('button', { name: IN_EN.more, exact: true }).click()
+    await expect.poll(() => rowIds(page)).toEqual([301, 303, 305, 306, 304])
+    expect(listReads(backend).at(-1)).toEqual({ view: 'queue', group: '1', cursor: 'second' })
+    await expect(page.getByRole('button', { name: IN_EN.more, exact: true })).toHaveCount(0)
+
+    // All the pages read, one queued later joins at the end; another group's still stays out.
+    answer.now = {
+      status: 200,
+      body: workbenchChanges({ conversations: [queued(309, '14:40'), queued(310, '14:01', { group: BILLING })] }),
+    }
+    await nextAsk(page, backend)
+    await expect.poll(() => rowIds(page)).toEqual([301, 303, 305, 306, 304, 309])
+  })
+
+  test('with all of the queues, any group’s comes in where its round began', async ({ page, backend }) => {
+    backend.on('GET', CONVERSATIONS, (request) =>
+      new URL(request.url()).searchParams.get('view') === 'queue'
+        ? list({ conversations: [queued(301, '14:02'), queued(305, '14:05')] })
+        : list(),
+    )
+    await opened(page, backend)
+    await queueTab(page).click()
+    await expect.poll(() => rowIds(page)).toEqual([301, 305])
+
+    answer.now = {
+      status: 200,
+      body: workbenchChanges({
+        conversations: [queued(310, '14:01', { group: BILLING }), queued(303, '14:05', { group: EVENTS })],
+      }),
+    }
+    await nextAsk(page, backend)
+    await expect.poll(() => rowIds(page)).toEqual([310, 301, 303, 305])
+  })
+
+  // -- empty, failed ------------------------------------------------------------------
+
+  test('an empty queue says empty_q; one not read says so with a retry, which asks for the queue again', async ({
+    page,
+    backend,
+  }) => {
+    let queue: Reply = UNREACHABLE
+    backend.on('GET', CONVERSATIONS, (request) =>
+      new URL(request.url()).searchParams.get('view') === 'queue' ? queue : list(),
+    )
+    await opened(page, backend)
+    await queueTab(page).click()
+    await expect(page.getByRole('heading', { name: IN_EN.list_bad, exact: true })).toBeVisible()
+    await expect(page.getByText(IN_EN.bad_sub, { exact: true })).toBeVisible()
+
+    queue = list({ conversations: [] })
+    await page.getByRole('button', { name: EN.retry, exact: true }).click()
+    await expect(page.getByRole('heading', { name: AS_EN.empty_q, exact: true })).toBeVisible()
+    await expect(page.getByText(AS_EN.empty_q_sub, { exact: true })).toBeVisible()
+    expect(listReads(backend).slice(-2)).toEqual([{ view: 'queue' }, { view: 'queue' }])
+    await expect(page.getByText(IN_EN.empty_h, { exact: true })).toHaveCount(0)
+  })
+
+  // -- on a phone ---------------------------------------------------------------------
+
+  test.describe('on a 375-pixel phone', () => {
+    test.use({ viewport: { width: 375, height: 812 } })
+
+    /** Nothing across scrolls sideways: the page, the filters, the drop-down, the rows, each tab. */
+    async function fitsAll(page: Page) {
+      await fitsAcross(page)
+      const over = await page.evaluate(() =>
+        [...document.querySelectorAll('.wb-filters, .wb-tabs, .wb-tabs button, .wb-numbers select, .wb-rows, .wb-row')].map(
+          (each) => each.scrollWidth - each.clientWidth,
+        ),
+      )
+      expect(over.length).toBeGreaterThan(5)
+      expect(over.every((each) => each <= 0)).toBe(true)
+    }
+
+    test('the filters, the groups’ drop-down and the rows fit across in either language', async ({ page, backend }) => {
+      const long = { id: 5, name: 'Corporate events and large group bookings' }
+      const rows = [
+        workbenchSummary(201, {
+          state: 'requested',
+          assignee: ME,
+          group: BOOKINGS,
+          reply_due_at: workbenchMoment('09:05', '2026-12-21'),
+          assigning: true,
+        }),
+        queued(212, '16:40', {
+          since: workbenchMoment('16:40', '2026-12-19'),
+          queued_at: workbenchMoment('16:40', '2026-12-19'),
+          group: long,
+        }),
+        ...WORKBENCH_ROWS,
+      ]
+      backend.on('GET', CONVERSATIONS, () => list({ conversations: rows, groups: [BOOKINGS, long] }))
+      await opened(page, backend)
+      await fitsAll(page)
+
+      await queueTab(page).click()
+      await expect(groupsPick(page)).toBeVisible()
+      await groupsPick(page).selectOption('5')
+      await expect(rowOf(page, 212)).toBeVisible()
+      await fitsAll(page)
+
+      await page.getByRole('button', { name: `${IN_EN.account}: ${USERNAME}`, exact: true }).click()
+      const menu = page.getByRole('dialog', { name: IN_EN.account })
+      await menu.getByRole('button', { name: '中文', exact: true }).click()
+      await page.getByRole('dialog', { name: IN_ZH.account }).getByRole('button', { name: IN_ZH.close, exact: true }).click()
+      await expect(queueTab(page, true)).toHaveAttribute('aria-pressed', 'true')
+      await expect(groupsPick(page, true)).toHaveValue('5')
+      await rowSays(page, 212, 'waiting', AS_ZH.t_queue, `${long.name} · 12月19日 下午 4:40 起`)
+      await fitsAll(page)
+
+      await page.getByRole('button', { name: IN_ZH.all, exact: true }).click()
+      await expect(numbersPick(page, true)).toBeVisible()
+      await rowSays(page, 201, 'you', IN_ZH.t_you, '12月21日 上午 9:05 前回复', true)
+      await fitsAll(page)
+    })
+
+    test('an empty queue fits across too, as assign-queue-empty-phone', async ({ page, backend }) => {
+      backend.on('GET', CONVERSATIONS, (request) =>
+        new URL(request.url()).searchParams.get('view') === 'queue' ? list({ conversations: [] }) : list(),
+      )
+      await opened(page, backend)
+      await queueTab(page).click()
+      await expect(page.getByRole('heading', { name: AS_EN.empty_q, exact: true })).toBeVisible()
+      await expect(groupsPick(page)).toHaveValue('')
+      await fitsAcross(page)
     })
   })
 })

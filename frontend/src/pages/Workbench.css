@@ -1130,6 +1130,12 @@ button.wb-row[aria-current='true'] {
   color: var(--wb-dim);
 }
 
+/* By when to reply, where the group's name goes (CHAT-TASK-114). */
+.wb-meta.wb-due {
+  color: var(--wb-warn-text);
+  font-weight: 600;
+}
+
 /* A row's tag; a long name in it is cut, never the row widened. */
 .wb-badge {
   box-sizing: border-box;
@@ -1345,6 +1351,12 @@ button.wb-row[aria-current='true'] {
   white-space: nowrap;
   font-size: 14px;
   color: var(--wb-dim);
+}
+
+/* By when to reply to a chat assigned to me (CHAT-TASK-114), as the row's. */
+.wb-chat-heads p.wb-due {
+  color: var(--wb-warn-text);
+  font-weight: 600;
 }
 
 .wb-back {

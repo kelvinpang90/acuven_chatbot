@@ -1,18 +1,22 @@
 import { useEffect, useRef, useState } from 'react'
 import type { WorkbenchLang, WorkbenchText } from '../i18n/workbench'
+import { WORKBENCH_ASSIGN_TEXT } from '../i18n/workbenchAssign'
 import { WORKBENCH_INBOX_TEXT, type WorkbenchInboxText } from '../i18n/workbenchInbox'
 import {
   ANSWER_WAIT_MS,
   clockTime,
   dayOf,
   isToday,
+  momentIn,
   phoneNumber,
   readChanges,
   readConversations,
   type ChangesFeed,
+  type ConversationsQuery,
   type WorkbenchChannel,
   type WorkbenchChanges,
   type WorkbenchConversations,
+  type WorkbenchNamed,
   type WorkbenchSummary,
   type WorkbenchView,
 } from '../workbenchApi'
@@ -62,12 +66,31 @@ import WorkbenchPresence, { type PresenceHooks } from './WorkbenchPresence'
 // told the team each round gives with the moment it was asked (the feed's
 // `mark`), and whether a number the last answer that worked gave assigns chats
 // by itself; with none, the list is as it was.
+//
+// Since CHAT-TASK-114 (assign-queue, assign-queue-empty-phone, and the rows of
+// assign-desktop, assign-phone and assign-take) a row mine with a time to reply
+// by says it where the group's name goes, in the warning's colour, and one
+// nobody has in a queue says since when. While a number assigns chats by
+// itself, Queue is the last filter: the view `queue`, the numbers' drop-down
+// swapped for the groups' the answer gives, a group picked sent as `group` and
+// no number sent; the number picked comes back with any other filter. A group
+// picked that the latest answer no longer gives goes back to all of them, and
+// the queue to All once no number given assigns any more. Its order is the
+// backend's, the round begun earliest first, at one moment the smaller id
+// first, and the changes are merged by it as by the list's own: a summary fits
+// while it is queued, and in the group picked if one is.
 
-type Filter = 'all' | 'waiting' | 'team' | 'mine'
+type Filter = 'all' | 'waiting' | 'team' | 'mine' | 'queue'
 
 const FILTERS: Filter[] = ['all', 'waiting', 'team', 'mine']
 
-const VIEWS: Record<Filter, WorkbenchView> = { all: 'all', waiting: 'requested', team: 'human', mine: 'mine' }
+const VIEWS: Record<Filter, WorkbenchView> = {
+  all: 'all',
+  waiting: 'requested',
+  team: 'human',
+  mine: 'mine',
+  queue: 'queue',
+}
 
 // D-11, and the list read whole again every five minutes for what the changes missed.
 const ROUND_EVERY_MS = 3_000
@@ -75,10 +98,17 @@ const WHOLE_EVERY_MS = 5 * 60_000
 
 interface Query {
   filter: Filter
+  // The number picked, kept while the queue is shown, but not sent with it.
   channel: number | null
+  // The queue's group picked; null for all of them.
+  group: number | null
 }
 
-/** Where a row stands in the list's order: its latest message, else its last change, and its id. */
+/**
+ * Where a row stands in the list's order: its latest message, else its last
+ * change, and its id. The queue's order, the round begun earliest first and the
+ * smaller id first, is that one turned round, and its place has both negated.
+ */
 interface Place {
   at: number
   id: number
@@ -106,19 +136,42 @@ type Tone = 'ai' | 'you' | 'waiting' | 'other'
 
 const SKELETON = [150, 132, 160, 140, 150]
 
-// The tag: the first that fits, in the README's order. "Me" is a colleague
-// named as the one signed in; another whose name is not given is the team.
-function tagOf(row: WorkbenchSummary, username: string, words: WorkbenchInboxText): { tone: Tone; text: string } {
-  if (row.state === 'ai') return { tone: 'ai', text: words.t_ai }
+interface Tag {
+  tone: Tone
+  text: string
+  // What goes where the group's name does; `due` in the warning's colour.
+  meta: string | null
+  due: boolean
+}
+
+// The tag: the first that fits, in the README's order, the assignment's two
+// rows put in (CHAT-TASK-114). "Me" is a colleague named as the one signed in;
+// another whose name is not given is the team.
+function tagOf(row: WorkbenchSummary, username: string, lang: WorkbenchLang, words: WorkbenchInboxText): Tag {
+  const group = row.group?.name || null
+  const tag = (tone: Tone, text: string): Tag => ({ tone, text, meta: group, due: false })
+  if (row.state === 'ai') return tag('ai', words.t_ai)
   const { assignee } = row
+  const assign = WORKBENCH_ASSIGN_TEXT[lang]
   if (assignee !== null) {
-    if (assignee.name === username) return { tone: 'you', text: words.t_you }
-    if (assignee.name) return { tone: 'other', text: words.t_who.replaceAll('{name}', assignee.name) }
-    return { tone: 'other', text: words.t_team }
+    if (assignee.name === username && row.reply_due_at !== null) {
+      const due = assign.due.replaceAll('{time}', momentIn(new Date(row.reply_due_at), lang))
+      return { tone: 'you', text: words.t_you, meta: due, due: true }
+    }
+    if (assignee.name === username) return tag('you', words.t_you)
+    if (assignee.name) return tag('other', words.t_who.replaceAll('{name}', assignee.name))
+    return tag('other', words.t_team)
   }
-  if (row.state === 'requested') return { tone: 'waiting', text: words.waiting }
-  if (row.phone_touched || row.via === 'phone_app') return { tone: 'other', text: words.t_phone }
-  return { tone: 'other', text: words.t_team }
+  if (row.queued_at !== null) {
+    const time = momentIn(new Date(row.queued_at), lang)
+    // With no name, the half of `since` that has the time.
+    const since = group === null ? assign.since.split(' · ').find((half) => half.includes('{time}'))! : assign.since
+    const meta = since.replaceAll('{group}', group ?? '').replaceAll('{time}', time)
+    return { ...tag('waiting', assign.t_queue), meta }
+  }
+  if (row.state === 'requested') return tag('waiting', words.waiting)
+  if (row.phone_touched || row.via === 'phone_app') return tag('other', words.t_phone)
+  return tag('other', words.t_team)
 }
 
 function unique(rows: WorkbenchSummary[]): WorkbenchSummary[] {
@@ -130,7 +183,8 @@ function unique(rows: WorkbenchSummary[]): WorkbenchSummary[] {
   })
 }
 
-function placeOf(row: WorkbenchSummary): Place {
+function placeOf(row: WorkbenchSummary, filter: Filter): Place {
+  if (filter === 'queue') return { at: -Date.parse(row.since ?? row.queued_at ?? row.updated_at), id: -row.id }
   return { at: Date.parse(row.last_message_at ?? row.updated_at), id: row.id }
 }
 
@@ -140,19 +194,26 @@ function after(one: Place, other: Place): boolean {
 }
 
 /** The place of the last of `rows`, a page just read; `before` when it has none. */
-function lastOf(rows: WorkbenchSummary[], before: Place | null): Place | null {
+function lastOf(rows: WorkbenchSummary[], before: Place | null, filter: Filter): Place | null {
   const row = rows[rows.length - 1]
-  return row === undefined ? before : placeOf(row)
+  return row === undefined ? before : placeOf(row, filter)
 }
 
 // Whether a row belongs under the filter and the number, judged as the backend
-// does: Waiting and With team by the state, Mine by the colleague's username.
-function fits(row: WorkbenchSummary, { filter, channel }: Query, username: string): boolean {
+// does: Waiting and With team by the state, Mine by the colleague's username,
+// and the queue by its moment queued and the group picked, whatever the number.
+function fits(row: WorkbenchSummary, { filter, channel, group }: Query, username: string): boolean {
+  if (filter === 'queue') return row.queued_at !== null && (group === null || row.group?.id === group)
   if (channel !== null && row.channel_id !== channel) return false
   if (filter === 'waiting') return row.state === 'requested'
   if (filter === 'team') return row.state === 'human'
   if (filter === 'mine') return row.assignee !== null && row.assignee.name === username
   return true
+}
+
+/** What the list asks GET /conversations for: no number with the queue, which readConversations sees to. */
+function requestOf(query: Query, cursor: string | null): ConversationsQuery {
+  return { view: VIEWS[query.filter], channel: query.channel, group: query.group, cursor }
 }
 
 function same(one: WorkbenchSummary, other: WorkbenchSummary): boolean {
@@ -168,9 +229,9 @@ function merged(shown: Shown, given: WorkbenchSummary[], query: Query, username:
     if (held !== undefined && (Date.parse(row.updated_at) < Date.parse(held.updated_at) || same(row, held))) continue
     rows = rows.filter((each) => each.id !== row.id)
     if (!fits(row, query, username)) continue
-    const place = placeOf(row)
+    const place = placeOf(row, query.filter)
     if (shown.next !== null && shown.last !== null && after(place, shown.last)) continue
-    const index = rows.findIndex((each) => after(placeOf(each), place))
+    const index = rows.findIndex((each) => after(placeOf(each, query.filter), place))
     rows = index === -1 ? [...rows, row] : [...rows.slice(0, index), row, ...rows.slice(index)]
   }
   return rows === shown.rows ? shown : { ...shown, rows }
@@ -206,13 +267,16 @@ export default function WorkbenchList({
   presence: PresenceHooks
 }) {
   const words = WORKBENCH_INBOX_TEXT[lang]
+  const assign = WORKBENCH_ASSIGN_TEXT[lang]
   // A new object for every pick and every retry, each read once.
-  const [query, setQuery] = useState<Query>({ filter: 'all', channel: null })
+  const [query, setQuery] = useState<Query>({ filter: 'all', channel: null, group: null })
   const [channels, setChannels] = useState<WorkbenchChannel[]>([])
+  const [groups, setGroups] = useState<WorkbenchNamed[]>([])
   const [shown, setShown] = useState<Shown>({ kind: 'loading' })
   // The `read_at` of the first page first read: the rounds start from it.
   const [firstRead, setFirstRead] = useState<string | null>(null)
-  const { filter, channel } = query
+  const { filter, channel, group } = query
+  const assigning = channels.some((each) => each.assignment_enabled)
   // Which first page the list is on: an answer to another one, or one that
   // comes after the page has gone, is dropped.
   const asked = useRef(0)
@@ -252,24 +316,30 @@ export default function WorkbenchList({
     return rows.filter((row) => (goneAt.current.get(row.id) ?? 0) < began)
   }
 
+  /** The numbers and the groups of the latest answer that worked. */
+  function keepNamed(page: WorkbenchConversations) {
+    setChannels(page.channels)
+    setGroups(page.groups)
+  }
+
   useEffect(() => {
     asked.current += 1
     const mine = asked.current
     turn.current += 1
     const began = turn.current
-    readConversations({ view: VIEWS[query.filter], channel: query.channel, cursor: null }).then(
+    readConversations(requestOf(query, null)).then(
       (page) => {
         if (mine !== asked.current) return
         wholeAt.current = performance.now()
         feed.readAt = page.read_at
-        setChannels(page.channels)
+        keepNamed(page)
         setShown({
           kind: 'ready',
           rows: unique(stillThere(page.conversations, began)),
           next: page.next_page,
           more: 'idle',
           pages: 1,
-          last: lastOf(page.conversations, null),
+          last: lastOf(page.conversations, null, query.filter),
           whole: false,
         })
         setFirstRead((first) => first ?? page.read_at)
@@ -335,10 +405,7 @@ export default function WorkbenchList({
       let cursor: string | null = null
       try {
         do {
-          const page: WorkbenchConversations = await readConversations(
-            { view: VIEWS[wanted.filter], channel: wanted.channel, cursor },
-            waiting,
-          )
+          const page: WorkbenchConversations = await readConversations(requestOf(wanted, cursor), waiting)
           if (stopped || mine !== asked.current) return 'dropped'
           pages.push(page)
           cursor = page.next_page
@@ -351,14 +418,14 @@ export default function WorkbenchList({
       const last = pages[pages.length - 1]
       const rows = unique(stillThere(pages.flatMap((page) => page.conversations), began))
       wholeAt.current = performance.now()
-      setChannels(last.channels)
+      keepNamed(last)
       setShown({
         kind: 'ready',
         rows,
         next: last.next_page,
         more: 'idle',
         pages: pages.length,
-        last: pages.reduce<Place | null>((place, page) => lastOf(page.conversations, place), null),
+        last: pages.reduce<Place | null>((place, page) => lastOf(page.conversations, place, wanted.filter), null),
         whole: false,
       })
       feed.tell({ summaries: rows, tooMany: false })
@@ -419,10 +486,18 @@ export default function WorkbenchList({
     list.current?.querySelector<HTMLElement>(`[data-conversation="${id}"]`)?.focus({ preventScroll: true })
   }, [shown])
 
-  function reload(nextFilter: Filter, nextChannel: number | null) {
+  function reload(changed: Partial<Query> = {}) {
     setShown({ kind: 'loading' })
-    setQuery({ filter: nextFilter, channel: nextChannel })
+    setQuery({ ...query, ...changed })
   }
+
+  // The queue goes with the last number that assigned chats, and a group picked
+  // with the groups of the latest answer (CHAT-TASK-114).
+  useEffect(() => {
+    if (filter !== 'queue') return
+    if (!assigning) reload({ filter: 'all' })
+    else if (group !== null && !groups.some((each) => each.id === group)) reload({ group: null })
+  })
 
   // The rows as they are when the answer comes, a row taken out meanwhile included.
   function showMore() {
@@ -434,7 +509,7 @@ export default function WorkbenchList({
     turn.current += 1
     const began = turn.current
     setShown({ ...shown, more: 'busy' })
-    readConversations({ view: VIEWS[filter], channel, cursor }).then(
+    readConversations(requestOf(query, cursor)).then(
       (page) => {
         if (mine !== asked.current || wanted !== askedMore.current) return
         const come = stillThere(page.conversations, began)
@@ -444,7 +519,7 @@ export default function WorkbenchList({
           const first = come.find((row) => !held.some((each) => each.id === row.id)) ?? held[held.length - 1]
           nextFocus.current = first?.id ?? null
         }
-        setChannels(page.channels)
+        keepNamed(page)
         setShown((now) =>
           now.kind === 'ready'
             ? {
@@ -453,7 +528,7 @@ export default function WorkbenchList({
                 next: page.next_page,
                 more: 'idle',
                 pages: now.pages + 1,
-                last: lastOf(page.conversations, now.last),
+                last: lastOf(page.conversations, now.last, filter),
               }
             : now,
         )
@@ -470,7 +545,7 @@ export default function WorkbenchList({
       <WorkbenchPresence
         lang={lang}
         username={username}
-        shown={channels.some((each) => each.assignment_enabled)}
+        shown={assigning}
         feed={feed}
         hooks={presence}
         checkBy={checkBy}
@@ -478,28 +553,49 @@ export default function WorkbenchList({
       />
       <div className="wb-filters">
         <div className="wb-tabs" role="group" aria-label={t.inbox}>
-          {FILTERS.map((each) => (
-            <button key={each} type="button" aria-pressed={each === filter} onClick={() => reload(each, channel)}>
-              {words[each]}
+          {(assigning ? [...FILTERS, 'queue' as const] : FILTERS).map((each) => (
+            <button key={each} type="button" aria-pressed={each === filter} onClick={() => reload({ filter: each })}>
+              {each === 'queue' ? assign.queue : words[each]}
             </button>
           ))}
         </div>
-        {channels.length > 1 && (
+        {filter === 'queue' ? (
           <div className="wb-numbers">
             <select
-              aria-label={words.numbers}
-              value={channel === null ? '' : String(channel)}
-              onChange={(event) => reload(filter, event.target.value === '' ? null : Number(event.target.value))}
+              aria-label={assign.queues}
+              value={group === null ? '' : String(group)}
+              onChange={(event) => reload({ group: event.target.value === '' ? null : Number(event.target.value) })}
             >
-              <option value="">{words.numbers}</option>
-              {channels.map((each) => (
-                <option key={each.id} value={String(each.id)}>
-                  {phoneNumber(each.display_number)}
-                </option>
-              ))}
+              <option value="">{assign.queues}</option>
+              {/* A group with no name given could not be told from another. */}
+              {groups
+                .filter((each) => each.name)
+                .map((each) => (
+                  <option key={each.id} value={String(each.id)}>
+                    {each.name}
+                  </option>
+                ))}
             </select>
             <Chevron />
           </div>
+        ) : (
+          channels.length > 1 && (
+            <div className="wb-numbers">
+              <select
+                aria-label={words.numbers}
+                value={channel === null ? '' : String(channel)}
+                onChange={(event) => reload({ channel: event.target.value === '' ? null : Number(event.target.value) })}
+              >
+                <option value="">{words.numbers}</option>
+                {channels.map((each) => (
+                  <option key={each.id} value={String(each.id)}>
+                    {phoneNumber(each.display_number)}
+                  </option>
+                ))}
+              </select>
+              <Chevron />
+            </div>
+          )
         )}
       </div>
       {shown.kind === 'loading' && (
@@ -519,15 +615,24 @@ export default function WorkbenchList({
         <div className="wb-blank">
           <h2>{words.list_bad}</h2>
           <p>{words.bad_sub}</p>
-          <button type="button" className="wb-secondary" onClick={() => reload(filter, channel)}>
+          <button type="button" className="wb-secondary" onClick={() => reload()}>
             {t.retry}
           </button>
         </div>
       )}
       {shown.kind === 'ready' && shown.rows.length === 0 && (
         <div className="wb-blank">
-          <h2>{filter === 'waiting' ? words.empty_f : words.empty_h}</h2>
-          <p>{filter === 'waiting' ? words.empty_f_sub : words.empty_sub}</p>
+          {filter === 'queue' ? (
+            <>
+              <h2>{assign.empty_q}</h2>
+              <p>{assign.empty_q_sub}</p>
+            </>
+          ) : (
+            <>
+              <h2>{filter === 'waiting' ? words.empty_f : words.empty_h}</h2>
+              <p>{filter === 'waiting' ? words.empty_f_sub : words.empty_sub}</p>
+            </>
+          )}
         </div>
       )}
       {shown.kind === 'ready' && shown.rows.length > 0 && (
@@ -586,7 +691,7 @@ function Row({
   // The order the list comes in: the latest message, else the last change.
   const at = row.last_message_at ?? row.updated_at
   const moment = new Date(at)
-  const tag = tagOf(row, username, words)
+  const tag = tagOf(row, username, lang, words)
   return (
     <li>
       <button
@@ -606,7 +711,7 @@ function Row({
           <span className={`wb-badge wb-badge-${tag.tone}`}>
             <span className="wb-badge-text">{tag.text}</span>
           </span>
-          {row.group?.name && <span className="wb-meta">{row.group.name}</span>}
+          {tag.meta !== null && <span className={tag.due ? 'wb-meta wb-due' : 'wb-meta'}>{tag.meta}</span>}
         </span>
       </button>
     </li>
