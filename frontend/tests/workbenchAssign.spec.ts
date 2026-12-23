@@ -325,14 +325,14 @@ test.describe('online or away', () => {
       await opened(page, backend)
       await isRow(page, 'away')
       await expect(rowButton(page)).toHaveCSS('background-color', rgb(LIGHT['--wb-accent']))
-      await expect(row(page).locator('.wb-dot')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+      await expect(row(page).locator('.wb-presence-dot')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
       await expect(row(page)).toHaveAttribute('role', 'status')
 
       answer.now = team('online')
       await nextAsk(page, backend)
       await isRow(page, 'online')
       await expect(rowButton(page)).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
-      await expect(row(page).locator('.wb-dot')).toHaveCSS('background-color', rgb(LIGHT['--wb-passed']))
+      await expect(row(page).locator('.wb-presence-dot')).toHaveCSS('background-color', rgb(LIGHT['--wb-passed']))
 
       await page.getByRole('button', { name: '中文', exact: true }).click()
       await listed(page, true)

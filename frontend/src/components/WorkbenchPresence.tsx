@@ -195,7 +195,7 @@ export default function WorkbenchPresence({
       <div className={status.auto ? 'wb-status wb-status-auto' : 'wb-status'} role="status">
         <div>
           <b>
-            <span className={online ? 'wb-dot wb-dot-on' : 'wb-dot'} aria-hidden="true" />
+            <span className={online ? 'wb-presence-dot wb-presence-dot-on' : 'wb-presence-dot'} aria-hidden="true" />
             {online ? words.on : words.off}
           </b>
           <p>{online ? words.on_sub : status.auto ? words.auto_off : words.off_sub}</p>

@@ -945,16 +945,17 @@
   box-shadow: none;
 }
 
-.wb-dot {
+.wb-presence-dot {
   flex: none;
   width: 9px;
   height: 9px;
   box-sizing: border-box;
   border-radius: 50%;
   border: 2px solid var(--wb-dim);
+  background: transparent;
 }
 
-.wb-dot-on {
+.wb-presence-dot-on {
   border-color: var(--wb-passed);
   background: var(--wb-passed);
 }
@@ -969,7 +970,7 @@
   color: var(--wb-warn-text);
 }
 
-.wb-status-auto .wb-dot {
+.wb-status-auto .wb-presence-dot {
   border-color: currentColor;
 }
 
