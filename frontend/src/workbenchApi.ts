@@ -14,7 +14,7 @@ import type { WorkbenchLang } from './i18n/workbench'
 // not sent that the conversation gives. Since CHAT-TASK-111 handing a
 // conversation back to the AI. Since CHAT-TASK-112 the templates a conversation
 // may send, and sending one. Since CHAT-TASK-113 the team the changes give, and
-// going online or away.
+// going online or away. Since CHAT-TASK-114 the list's queue, by group.
 //
 // The session is a cookie the page cannot read, so nothing here holds it. No
 // console token either: the workbench signs people in itself, and the director's
@@ -199,12 +199,15 @@ export interface WorkbenchConversations {
   groups: WorkbenchNamed[]
 }
 
-/** The list's `view`; `queue` is W-19's. */
-export type WorkbenchView = 'all' | 'requested' | 'human' | 'mine'
+/** The list's `view`; `queue` is W-19's (CHAT-TASK-114). */
+export type WorkbenchView = 'all' | 'requested' | 'human' | 'mine' | 'queue'
 
 export interface ConversationsQuery {
   view: WorkbenchView
+  // Not sent with the queue, which goes by group instead.
   channel: number | null
+  // The queue's group; null, or absent, for all of them. Sent with the queue only.
+  group?: number | null
   // A `next_page` given before, of the same view; null for the first page.
   cursor: string | null
 }
@@ -374,7 +377,11 @@ export async function readConversations(
   waiting: Waiting = {},
 ): Promise<WorkbenchConversations> {
   const params = new URLSearchParams({ view: query.view })
-  if (query.channel !== null) params.set('channel', String(query.channel))
+  if (query.view === 'queue') {
+    if (query.group != null) params.set('group', String(query.group))
+  } else if (query.channel !== null) {
+    params.set('channel', String(query.channel))
+  }
   if (query.cursor !== null) params.set('cursor', query.cursor)
   const { status, body } = await readBody(`${CONVERSATIONS_PATH}?${params}`, waiting)
   const page = listed(body)
@@ -854,4 +861,11 @@ export function sameDay(one: Date, other: Date): boolean {
 
 export function isToday(moment: Date): boolean {
   return sameDay(moment, new Date())
+}
+
+/** A moment put in a sentence: the time today, else the day before it: `Dec 16, 2:05 pm`, `12月16日 下午 2:05`. */
+export function momentIn(moment: Date, lang: WorkbenchLang): string {
+  const time = clockTime(moment, lang)
+  if (isToday(moment)) return time
+  return lang === 'zh' ? `${dayOf(moment, lang)} ${time}` : `${dayOf(moment, lang)}, ${time}`
 }

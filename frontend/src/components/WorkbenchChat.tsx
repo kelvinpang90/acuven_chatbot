@@ -1,12 +1,14 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ApiError } from '../api'
 import type { WorkbenchLang, WorkbenchText } from '../i18n/workbench'
+import { WORKBENCH_ASSIGN_TEXT } from '../i18n/workbenchAssign'
 import { WORKBENCH_INBOX_TEXT, type WorkbenchInboxText } from '../i18n/workbenchInbox'
 import {
   ANSWER_WAIT_MS,
   clockTime,
   dayOf,
   isToday,
+  momentIn,
   phoneNumber,
   readConversation,
   sameDay,
@@ -107,6 +109,11 @@ import WorkbenchTemplate from './WorkbenchTemplate'
 // while the window is open, and closed, a template chosen for it, under its key,
 // once it is failed; with no answer, its words again, the key asking whether it
 // went. Either way a template sent for it takes its place.
+//
+// Since CHAT-TASK-114 (assign-desktop, assign-chat-phone, assign-queue,
+// assign-take) the header says by when a chat assigned to the one signed in is
+// to be replied to, in the warning's colour, and since when one nobody has is
+// in its group's queue.
 
 type Shown =
   | { kind: 'loading' }
@@ -151,13 +158,6 @@ function withPending(messages: WorkbenchMessage[], pending: Pending[]): Item[] {
   return items
 }
 
-/** A moment put in a sentence: the time today, else the day before it. */
-function momentIn(moment: Date, lang: WorkbenchLang): string {
-  const time = clockTime(moment, lang)
-  if (isToday(moment)) return time
-  return lang === 'zh' ? `${dayOf(moment, lang)} ${time}` : `${dayOf(moment, lang)}, ${time}`
-}
-
 /** Where a day's messages start: `Today`, `Wednesday, Dec 16`, `12月16日 星期三`. */
 function dayHeading(moment: Date, lang: WorkbenchLang, words: WorkbenchInboxText): string {
   if (isToday(moment)) return words.today
@@ -165,20 +165,39 @@ function dayHeading(moment: Date, lang: WorkbenchLang, words: WorkbenchInboxText
   return lang === 'zh' ? `${dayOf(moment, lang)} ${weekday}` : `${weekday}, ${dayOf(moment, lang)}`
 }
 
-// Who has it, by the README's table: the first that fits, as the list's tag.
-function handling(summary: WorkbenchSummary, username: string, lang: WorkbenchLang, words: WorkbenchInboxText): string {
-  if (summary.state === 'ai') return words.s_ai
+// Who has it, by the README's tables: the first that fits, as the list's tag.
+// Since CHAT-TASK-114 the two rows of the assignment's: mine with a time to
+// reply by, in the warning's colour (`due`), and nobody's in a queue.
+function handling(
+  summary: WorkbenchSummary,
+  username: string,
+  lang: WorkbenchLang,
+  words: WorkbenchInboxText,
+): { text: string; due: boolean } {
+  const said = (text: string) => ({ text, due: false })
+  if (summary.state === 'ai') return said(words.s_ai)
   const { assignee } = summary
+  const assign = WORKBENCH_ASSIGN_TEXT[lang]
   if (assignee !== null) {
-    if (assignee.name === username) return words.s_you
-    if (assignee.name) return words.s_who.replaceAll('{name}', assignee.name)
-    return words.t_team
+    if (assignee.name === username && summary.reply_due_at !== null) {
+      return { text: assign.s_due.replaceAll('{time}', momentIn(new Date(summary.reply_due_at), lang)), due: true }
+    }
+    if (assignee.name === username) return said(words.s_you)
+    if (assignee.name) return said(words.s_who.replaceAll('{name}', assignee.name))
+    return said(words.t_team)
   }
-  if (summary.state === 'requested') {
-    return summary.since === null ? words.waiting : words.s_wait.replaceAll('{time}', momentIn(new Date(summary.since), lang))
+  const group = summary.group?.name
+  if (summary.queued_at !== null && group) {
+    const time = momentIn(new Date(summary.queued_at), lang)
+    return said(assign.s_queue.replaceAll('{group}', group).replaceAll('{time}', time))
   }
-  if (summary.phone_touched || summary.via === 'phone_app') return words.t_phone
-  return words.t_team
+  if (summary.state === 'requested' || summary.queued_at !== null) {
+    return said(
+      summary.since === null ? words.waiting : words.s_wait.replaceAll('{time}', momentIn(new Date(summary.since), lang)),
+    )
+  }
+  if (summary.phone_touched || summary.via === 'phone_app') return said(words.t_phone)
+  return said(words.t_team)
 }
 
 // The customer on the left; ours on the right, the AI's dark and a person's
@@ -648,6 +667,7 @@ export default function WorkbenchChat({
   const handable = ready !== null && (reply.handing || canHandBack(ready.summary, username, supervisor))
   const open = windowOpen(reply, Date.now())
   const items = ready ? withPending(ready.messages, reply.pending) : []
+  const head = ready ? handling(ready.summary, username, lang, words) : null
   return (
     <section className="wb-conversation">
       {(onBack || shown.kind === 'loading' || ready) && (
@@ -668,7 +688,7 @@ export default function WorkbenchChat({
           {ready && (
             <div className="wb-chat-heads">
               <h1 id={title}>{phoneNumber(ready.summary.customer_ref)}</h1>
-              <p>{handling(ready.summary, username, lang, words)}</p>
+              <p className={head?.due ? 'wb-due' : undefined}>{head?.text}</p>
             </div>
           )}
           {handable && (
