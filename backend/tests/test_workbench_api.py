@@ -65,7 +65,9 @@ def _on_event_loop() -> bool:
     return True
 
 
-def _session(*, temporary: bool = False, username: str = USERNAME) -> sessions.CurrentSession:
+def _session(
+    *, temporary: bool = False, username: str = USERNAME, crm_user_ref: str | None = None
+) -> sessions.CurrentSession:
     return sessions.CurrentSession(
         session_id=1,
         account_id=2,
@@ -74,6 +76,7 @@ def _session(*, temporary: bool = False, username: str = USERNAME) -> sessions.C
         role="supervisor",
         temporary_password=temporary,
         expires_at=EXPIRES,
+        crm_user_ref=crm_user_ref,
     )
 
 
@@ -346,6 +349,7 @@ def test_a_login_answers_the_session_and_sets_the_cookie(client, fake):
         "must_change_password": False,
         "expires_at": EXPIRES.astimezone().isoformat(timespec="milliseconds"),
         "csrf_token": auth.csrf_token("new-token-1"),
+        "crm_user_ref": None,
     }
     assert response.headers.get_list("set-cookie") == [_set_cookie("new-token-1")]
     assert "domain" not in response.headers["set-cookie"].lower()
@@ -559,8 +563,65 @@ def test_the_session_names_the_account_its_expiry_and_its_anti_forgery_token(cli
         "must_change_password": True,
         "expires_at": EXPIRES.astimezone().isoformat(timespec="milliseconds"),
         "csrf_token": auth.csrf_token(TOKEN),
+        "crm_user_ref": None,
     }
     assert fake.on_loop == [False]
+
+
+# -- the account's own CRM user (CHAT-TASK-126) ----------------------------------------
+
+CRM_USER = "0b6a3f7e-2c1d-4e5f-8a9b-1c2d3e4f5a6b"
+
+
+def test_a_session_must_be_given_its_crm_user():
+    given = dict(session_id=1, account_id=2, tenant_id=3, username=USERNAME, role="agent",
+                 temporary_password=False, expires_at=EXPIRES)
+    with pytest.raises(TypeError):
+        sessions.CurrentSession(**given)
+    assert sessions.CurrentSession(**given, crm_user_ref=None).crm_user_ref is None
+
+
+def test_the_repr_of_a_session_does_not_name_its_crm_user():
+    session = _session(crm_user_ref=CRM_USER)
+    for text in (repr(session), str(session)):
+        assert CRM_USER not in text
+        assert "crm_user_ref" not in text
+
+
+@pytest.mark.parametrize("temporary", [False, True])
+@pytest.mark.parametrize("crm_user_ref", [None, CRM_USER])
+def test_the_login_and_the_session_give_the_accounts_own_crm_user(client, fake, temporary, crm_user_ref):
+    fake.login_session = _session(temporary=temporary, crm_user_ref=crm_user_ref)
+    fake.in_force[TOKEN] = fake.login_session
+
+    logged_in = _login(client)
+    current = _no_store(_call(client, "GET", SESSION_PATH, token=TOKEN))
+
+    assert logged_in.status_code == current.status_code == 200
+    for response, token in ((logged_in, "new-token-1"), (current, TOKEN)):
+        assert response.json() == {
+            "username": USERNAME,
+            "role": "supervisor",
+            "must_change_password": temporary,
+            "expires_at": EXPIRES.astimezone().isoformat(timespec="milliseconds"),
+            "csrf_token": auth.csrf_token(token),
+            "crm_user_ref": crm_user_ref,
+        }
+
+
+def test_the_crm_user_is_given_as_stored(client, fake):
+    # Byte for byte: neither trimmed nor lowercased.
+    stored = "CRM-User_01~!"
+    fake.in_force[TOKEN] = _session(crm_user_ref=stored)
+    assert _call(client, "GET", SESSION_PATH, token=TOKEN).json()["crm_user_ref"] == stored
+
+
+def test_the_crm_user_goes_into_no_log(client, fake, caplog):
+    caplog.set_level("DEBUG")
+    fake.login_session = fake.in_force[TOKEN] = _session(crm_user_ref=CRM_USER)
+    assert _call(client, "GET", SESSION_PATH, token=TOKEN).status_code == 200
+    assert _login(client, cookie=TOKEN).status_code == 200
+    assert CRM_USER not in caplog.text
 
 
 @pytest.mark.parametrize("token", [None, "", "unknown-token"])
@@ -754,6 +815,8 @@ def test_logging_in_reading_the_session_and_logging_out(alice, client):
     token = _token(logged_in)
     assert logged_in.json()["csrf_token"] == auth.csrf_token(token)
     assert logged_in.json()["must_change_password"] is False
+    # A password of its own: bound to no CRM user.
+    assert "crm_user_ref" in logged_in.json() and logged_in.json()["crm_user_ref"] is None
     [(source_key, expires_at)] = _select(
         alice,
         "SELECT a.source_key, s.expires_at FROM workbench_login_attempt a"
@@ -824,6 +887,7 @@ def test_a_temporary_password_opens_only_the_four_until_it_is_changed(database, 
 
     logged_in = _login(client)
     assert logged_in.json()["must_change_password"] is True
+    assert logged_in.json()["crm_user_ref"] is None
     token = _token(logged_in)
     assert _detail(_call(client, "GET", PROBE_PATH, token=token)) == "password_change_required"
 
@@ -831,6 +895,7 @@ def test_a_temporary_password_opens_only_the_four_until_it_is_changed(database, 
 
     assert _call(client, "GET", PROBE_PATH, token=token).json() == {"username": USERNAME}
     assert _call(client, "GET", SESSION_PATH, token=token).json()["must_change_password"] is False
+    assert _call(client, "GET", SESSION_PATH, token=token).json()["crm_user_ref"] is None
     assert _login(client).status_code == 401
     assert _login(client, {**LOGIN, "password": NEW_PASSWORD}).status_code == 200
 
