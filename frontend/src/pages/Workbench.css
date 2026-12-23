@@ -2932,6 +2932,109 @@ li:last-child > .wb-alert,
   }
 }
 
+/* -- the topics (CHAT-TASK-124), after settings.css -------------------------- */
+
+/* New topic, ten of them or no group: not to be pressed, the focus kept. */
+.wb-set-intro .wb-primary[aria-disabled='true'] {
+  background: var(--wb-busy);
+  box-shadow: none;
+  cursor: default;
+}
+
+/* The two arrows, one over the other, then the place from 1. */
+.wb-order {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--wb-control-line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.wb-order button {
+  width: 44px;
+  height: 40px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: var(--wb-control);
+  color: var(--wb-text);
+}
+
+.wb-order button + button {
+  border-top: 1px solid var(--wb-control-line);
+}
+
+.wb-order button:disabled {
+  color: var(--wb-control-line);
+  cursor: default;
+}
+
+.wb-order button[aria-disabled='true'] {
+  cursor: default;
+}
+
+.wb-place {
+  flex: none;
+  width: 20px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--wb-dim);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-thing p.wb-topic-to {
+  color: var(--wb-text);
+}
+
+/* A field's label with its count on the right, red past the most. */
+.wb-over {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.wb-count {
+  flex: none;
+  font-size: 13px;
+  color: var(--wb-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-count-over {
+  color: var(--wb-error);
+}
+
+.wb-words {
+  height: 92px;
+  padding: 10px 12px;
+  resize: none;
+  line-height: 1.5;
+}
+
+/* The group: the browser's own drop-down, the dialog's width; a long name cut short. */
+.wb-topic-drop select {
+  min-width: 0;
+  overflow: hidden;
+  border-color: var(--wb-field-line);
+  background: var(--wb-field);
+  font-size: 16px;
+  white-space: nowrap;
+}
+
+.wb-topic-drop select[aria-invalid='true'] {
+  border-color: var(--wb-error);
+  box-shadow: 0 0 0 1px var(--wb-error);
+}
+
+.wb-topic-drop select:disabled {
+  color: var(--wb-dim);
+}
+
 /* No longer a supervisor (settings-not-lead): over the inbox, under a colleague's header. */
 .wb-set-lost {
   flex-direction: column;

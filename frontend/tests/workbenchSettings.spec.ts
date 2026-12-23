@@ -4,13 +4,20 @@ import { WORKBENCH_TEXT } from '../src/i18n/workbench'
 import { WORKBENCH_ASSIGN_TEXT } from '../src/i18n/workbenchAssign'
 import { WORKBENCH_INBOX_TEXT } from '../src/i18n/workbenchInbox'
 import { WORKBENCH_SETTINGS_TEXT } from '../src/i18n/workbenchSettings'
-import type { WorkbenchGroup, WorkbenchMember, WorkbenchSettingsFields } from '../src/workbenchApi'
+import type {
+  CategoryChange,
+  WorkbenchCategory,
+  WorkbenchGroup,
+  WorkbenchMember,
+  WorkbenchSettingsFields,
+} from '../src/workbenchApi'
 import {
   WORKBENCH_GROUPS,
   WORKBENCH_LIST,
   WORKBENCH_ROWS,
   WORKBENCH_SESSION,
   WORKBENCH_TEAM,
+  WORKBENCH_TOPICS,
   workbenchCategory,
   workbenchChanges,
   workbenchDetail,
@@ -38,7 +45,11 @@ import { expect, test, type FakeBackend, type Reply } from './fixtures'
 // deleted, held to the boards groups-new, groups-new-phone, groups-delete,
 // groups-delete-default and groups-delete-topics-phone. Since CHAT-TASK-123 a
 // group's members, read with the team and given whole, held to the boards
-// groups-people, groups-people-phone, transfer-loading and transfer-failed. The
+// groups-people, groups-people-phone, transfer-loading and transfer-failed. Since
+// CHAT-TASK-124 the topics, read with the groups, created, changed, deleted and
+// put in order, held to the boards topics-desktop, topics-desktop-zh,
+// topics-phone, topics-phone-zh, topics-new, topics-edit-phone, topics-wrong,
+// topics-empty, topics-full-phone, topics-delete and topics-order-failed. The
 // time moves only when a test moves it, by Playwright's clock.
 
 const SESSION = '/api/workbench/session'
@@ -268,7 +279,7 @@ function bellOf(page: Page) {
 }
 
 /** A part's button, on the left from 1000 pixels and in the row under the settings' header narrower. */
-function partOf(page: Page, part: 'p_rules' | 'p_groups', zh = false) {
+function partOf(page: Page, part: 'p_rules' | 'p_groups' | 'p_topics', zh = false) {
   return page
     .locator('.wb-set-side, .wb-set-parts')
     .getByRole('button', { name: (zh ? SET_ZH : SET_EN)[part], exact: true })
@@ -449,6 +460,101 @@ async function oneLine(page: Page, selector: string) {
   for (const count of counts) expect(count).toBeLessThanOrEqual(1)
 }
 
+// -- the topics (CHAT-TASK-124) -------------------------------------------------
+
+/** Into the settings, and on to the topics. */
+async function openTopics(page: Page, zh = false) {
+  await setButton(page, zh).click()
+  await partOf(page, 'p_topics', zh).click()
+}
+
+function topicPath(id: number): string {
+  return `${CATEGORIES}/${id}`
+}
+
+function topicCards(page: Page) {
+  return page.locator('.wb-settings .wb-thing[data-topic]')
+}
+
+function topicCard(page: Page, id: number) {
+  return page.locator(`.wb-settings .wb-thing[data-topic="${id}"]`)
+}
+
+/** A topic card's Edit or Delete. */
+function topicButton(page: Page, id: number, key: 'edit' | 'del', zh = false) {
+  return topicCard(page, id).locator('.wb-does').getByRole('button', { name: (zh ? SET_ZH : SET_EN)[key], exact: true })
+}
+
+/** The arrow that moves the topic named `name` up or down. */
+function arrowOf(page: Page, name: string, dir: 'up' | 'down', zh = false) {
+  const words = zh ? SET_ZH : SET_EN
+  return page.getByRole('button', { name: filledIn(dir === 'up' ? words.t_up : words.t_down, { topic: name }), exact: true })
+}
+
+function newTopic(page: Page, zh = false) {
+  return page.locator('.wb-set-intro').getByRole('button', { name: (zh ? SET_ZH : SET_EN).t_new, exact: true })
+}
+
+function topicName(page: Page, zh = false) {
+  return page.locator('.wb-group-ask').getByRole('textbox', { name: (zh ? SET_ZH : SET_EN).t_name, exact: true })
+}
+
+function topicDescription(page: Page, zh = false) {
+  return page.locator('.wb-group-ask').getByRole('textbox', { name: (zh ? SET_ZH : SET_EN).t_desc, exact: true })
+}
+
+function topicGroup(page: Page, zh = false) {
+  return page.locator('.wb-group-ask').getByRole('combobox', { name: (zh ? SET_ZH : SET_EN).t_group, exact: true })
+}
+
+/** The dialog's counts: the name's, then the description's. */
+function countsOf(page: Page) {
+  return page.locator('.wb-group-ask .wb-count')
+}
+
+function topicCreates(backend: FakeBackend) {
+  return backend.calls.filter((call) => call.method === 'POST' && call.path === CATEGORIES)
+}
+
+/** The topics' PATCHes so far, oldest first: the topic's id and the body. */
+function topicPatches(backend: FakeBackend): [number, unknown][] {
+  return backend.calls
+    .filter((call) => call.method === 'PATCH' && call.path.startsWith(`${CATEGORIES}/`))
+    .map((call) => [Number(call.path.slice(CATEGORIES.length + 1)), call.body])
+}
+
+/** The topics listed, by name, in order. */
+function topicNames(page: Page) {
+  return page.locator('.wb-settings .wb-thing[data-topic] .wb-thing-name')
+}
+
+/**
+ * PATCH /categories/{id} of each of `topics` saving what is sent, the group
+ * named as the boards' groups name it: each answered with the topic as it then is.
+ */
+function patchesEcho(backend: FakeBackend, topics: WorkbenchCategory[]) {
+  for (const topic of topics) {
+    let now = topic
+    backend.on('PATCH', topicPath(topic.id), (request) => {
+      const sent = request.postDataJSON() as CategoryChange
+      const group = WORKBENCH_GROUPS.find((each) => each.id === sent.group_id)
+      now = {
+        ...now,
+        ...(sent.name === undefined ? {} : { name: sent.name }),
+        ...(sent.description === undefined ? {} : { description: sent.description }),
+        ...(group === undefined ? {} : { group: { id: group.id, name: group.name } }),
+        ...(sent.position === undefined ? {} : { position: sent.position }),
+      }
+      return { status: 200, body: now }
+    })
+  }
+}
+
+/** The boards' topics at other positions, in the order given. */
+function placedAt(positions: number[]): WorkbenchCategory[] {
+  return WORKBENCH_TOPICS.map((topic, index) => ({ ...topic, position: positions[index] }))
+}
+
 /** Whether closing or reloading the tab would have the browser ask first. */
 function wouldAsk(page: Page): Promise<boolean> {
   return page.evaluate(() => {
@@ -553,12 +659,13 @@ test.describe('the settings', () => {
     await expect(setButton(page)).toHaveAttribute('aria-current', 'page')
     await expect(inboxButton(page)).not.toHaveAttribute('aria-current', /.*/)
     await expect(page.getByRole('heading', { level: 1, name: SET_EN.set, exact: true })).toBeVisible()
-    // Assignment and the groups so far: Assignment first, and the one shown.
+    // Assignment, the groups and the topics: Assignment first, and the one shown.
     const side = page.getByRole('navigation', { name: SET_EN.set, exact: true })
-    await expect(side.getByRole('button')).toHaveText([SET_EN.p_rules, SET_EN.p_groups])
+    await expect(side.getByRole('button')).toHaveText([SET_EN.p_rules, SET_EN.p_groups, SET_EN.p_topics])
     await expect(side.getByRole('button', { name: SET_EN.p_rules })).toHaveAttribute('aria-current', 'true')
     await expect(side.getByRole('button', { name: SET_EN.p_groups })).not.toHaveAttribute('aria-current', /.*/)
-    for (const absent of [SET_EN.p_topics, SET_EN.g_new, SET_EN.g_members, SET_EN.g_rename, SET_EN.del]) {
+    await expect(side.getByRole('button', { name: SET_EN.p_topics })).not.toHaveAttribute('aria-current', /.*/)
+    for (const absent of [SET_EN.g_new, SET_EN.t_new, SET_EN.g_members, SET_EN.g_rename, SET_EN.del]) {
       await expect(page.getByRole('button', { name: absent, exact: true })).toHaveCount(0)
     }
     await expect(page.getByRole('heading', { level: 2, name: SET_EN.p_rules, exact: true })).toBeVisible()
@@ -1167,7 +1274,7 @@ test.describe('the settings', () => {
   })
 
   for (const zh of [false, true]) {
-    test(`Delete a group topics go to: g_stuck_topics with their names in the answer's order, and only Close, in ${zh ? 'Chinese' : 'English'}`, async ({
+    test(`Delete a group topics go to: g_stuck_topics with their names in the answer's order, Close and Go to Topics, in ${zh ? 'Chinese' : 'English'}`, async ({
       page,
       backend,
     }) => {
@@ -1186,8 +1293,8 @@ test.describe('the settings', () => {
       await expect(dialog.locator('.wb-group-sub')).toHaveText(
         filledIn(words.g_stuck_topics, { topics: zh ? 'Refunds、Bills and refunds' : 'Refunds, Bills and refunds' }),
       )
-      await expect(page.locator('.wb-group-ask .wb-ends button')).toHaveText([(zh ? IN_ZH : IN_EN).close])
-      await expect(page.getByRole('button', { name: words.g_to_topics })).toHaveCount(0)
+      await expect(page.locator('.wb-group-ask .wb-ends button')).toHaveText([(zh ? IN_ZH : IN_EN).close, words.g_to_topics])
+      await expect(page.getByRole('button', { name: words.g_to_rules })).toHaveCount(0)
       await page.keyboard.press('Escape')
       await expect(dialog).toHaveCount(0)
       await expect(cardButton(page, 2, 'del', zh)).toBeFocused()
@@ -1305,7 +1412,7 @@ test.describe('the settings', () => {
     await endButton(page, SET_EN.g_del).click()
     const dialog = askOf(page, filledIn(SET_EN.g_stuck_h, { group: 'Events' }))
     await expect(dialog.locator('.wb-group-sub')).toHaveText(filledIn(SET_EN.g_stuck_topics, { topics: 'Weddings' }))
-    await expect(page.locator('.wb-group-ask .wb-ends button')).toHaveText([IN_EN.close])
+    await expect(page.locator('.wb-group-ask .wb-ends button')).toHaveText([IN_EN.close, SET_EN.g_to_topics])
     expect(categoryReads(backend)).toBe(before + 1)
   })
 
@@ -3022,6 +3129,968 @@ test.describe('the settings', () => {
     expect(sent.map((call) => call.headers['x-csrf-token'])).toEqual([WORKBENCH_SESSION.csrf_token, 'renewed-token'])
   })
 
+  // -- the topics (CHAT-TASK-124) ---------------------------------------------------
+
+  test.describe('the topics', () => {
+    test.beforeEach(() => {
+      categories.now = categoriesOf(WORKBENCH_TOPICS)
+    })
+
+    test('in the answer’s order: the place, the description only when there is one, the group each goes to; the ends’ arrows off; in Chinese too', async ({
+      page,
+      backend,
+    }) => {
+      await opened(page, backend)
+      await openTopics(page)
+      await expect(partOf(page, 'p_topics')).toHaveAttribute('aria-current', 'true')
+      await expect(topicCards(page)).toHaveCount(4)
+      await expect(page.getByRole('heading', { level: 2, name: SET_EN.p_topics, exact: true })).toBeVisible()
+      await expect(page.getByText(SET_EN.t_sub, { exact: true })).toBeVisible()
+      expect(await shownTopics(page)).toEqual([
+        ['1', 'Room bookings', 'New bookings, changes, cancellations and check-in times', 'Goes to Bookings'],
+        ['2', 'Bills and refunds', 'Invoices, deposits, refunds and failed payments', 'Goes to Billing'],
+        ['3', 'Weddings and events', 'Venue hire, catering and groups of 10 or more', 'Goes to Events'],
+        ['4', 'Airport pick-up', null, 'Goes to Bookings'],
+      ])
+      await expect(arrowOf(page, 'Room bookings', 'up')).toBeDisabled()
+      await expect(arrowOf(page, 'Room bookings', 'down')).toBeEnabled()
+      await expect(arrowOf(page, 'Bills and refunds', 'up')).toBeEnabled()
+      await expect(arrowOf(page, 'Bills and refunds', 'down')).toBeEnabled()
+      await expect(arrowOf(page, 'Airport pick-up', 'up')).toBeEnabled()
+      await expect(arrowOf(page, 'Airport pick-up', 'down')).toBeDisabled()
+      for (const card of await topicCards(page).all()) {
+        await expect(card.locator('.wb-does button')).toHaveText([SET_EN.edit, SET_EN.del])
+      }
+      await expect(newTopic(page)).toBeEnabled()
+      await expect(page.locator('.wb-settings .wb-notice')).toHaveCount(0)
+      await expect(topicCards(page).nth(0).locator('.wb-topic-to')).toHaveCSS('color', rgb(LIGHT['--wb-text']))
+      // Read once each: the groups for Assignment as well.
+      expect(categoryReads(backend)).toBe(1)
+      expect(groupReads(backend)).toBe(2)
+      expect(backend.calls.filter((call) => call.path === CATEGORIES).map((call) => call.query)).toEqual([{}])
+
+      await page.getByRole('button', { name: '中文', exact: true }).click()
+      await expect(page.getByRole('heading', { level: 2, name: SET_ZH.p_topics, exact: true })).toBeVisible()
+      await expect(page.getByText(SET_ZH.t_sub, { exact: true })).toBeVisible()
+      expect((await shownTopics(page)).map((each) => each[3])).toEqual(['进「Bookings」', '进「Billing」', '进「Events」', '进「Bookings」'])
+      await expect(arrowOf(page, 'Room bookings', 'up', true)).toBeDisabled()
+      await expect(arrowOf(page, 'Airport pick-up', 'down', true)).toBeDisabled()
+      await expect(topicCards(page).nth(0).locator('.wb-does button')).toHaveText([SET_ZH.edit, SET_ZH.del])
+      await expect(newTopic(page, true)).toBeVisible()
+      expect(categoryReads(backend)).toBe(1)
+    })
+
+    test('shown only once the groups are in too: the bones meanwhile', async ({ page, backend }) => {
+      await opened(page, backend)
+      await setButton(page).click()
+      await expect(box(page, 'r_max')).toHaveValue('5')
+      const later = held()
+      groups.now = later.reply
+      await partOf(page, 'p_topics').click()
+      await settle()
+      await expect(page.locator('.wb-set-bones')).toBeVisible()
+      await expect(topicCards(page)).toHaveCount(0)
+      later.release(groupsOf())
+      await expect(topicCards(page)).toHaveCount(4)
+    })
+
+    for (const { what, set } of [
+      { what: 'the categories 503', set: () => (categories.now = UNREACHABLE) },
+      { what: 'the groups 503', set: () => (groups.now = UNREACHABLE) },
+      {
+        what: 'a category without its description',
+        set: () => (categories.now = categoriesOf([{ id: 1, name: 'Bills', group: { id: 2, name: 'Billing' }, position: 0 }])),
+      },
+      { what: 'a category whose group has no name', set: () => (categories.now = categoriesOf([{ ...WORKBENCH_TOPICS[0], group: { id: 1 } }])) },
+      { what: 'a position not whole', set: () => (categories.now = categoriesOf([{ ...WORKBENCH_TOPICS[0], position: 0.5 }])) },
+    ]) {
+      test(`${what}: not read, set_bad; Try again reads both`, async ({ page, backend }) => {
+        await opened(page, backend)
+        await setButton(page).click()
+        await expect(box(page, 'r_max')).toHaveValue('5')
+        set()
+        await partOf(page, 'p_topics').click()
+        await expect(page.getByRole('heading', { name: SET_EN.set_bad, exact: true })).toBeVisible()
+        await expect(page.getByText(IN_EN.bad_sub, { exact: true })).toBeVisible()
+        await expect(topicCards(page)).toHaveCount(0)
+        await expect(newTopic(page)).toHaveCount(0)
+        groups.now = groupsOf()
+        categories.now = categoriesOf(WORKBENCH_TOPICS)
+        const groupsBefore = groupReads(backend)
+        const categoriesBefore = categoryReads(backend)
+        await page.getByRole('button', { name: EN.retry, exact: true }).click()
+        await expect(topicCards(page)).toHaveCount(4)
+        expect(groupReads(backend)).toBe(groupsBefore + 1)
+        expect(categoryReads(backend)).toBe(categoriesBefore + 1)
+      })
+    }
+
+    test('none yet: t_none_h and t_none_sub naming the default group; without one, t_none_sub_no; New topic on', async ({
+      page,
+      backend,
+    }) => {
+      categories.now = categoriesOf([])
+      await opened(page, backend)
+      await openTopics(page)
+      await expect(page.getByRole('heading', { name: SET_EN.t_none_h, exact: true })).toBeVisible()
+      await expect(page.getByText(filledIn(SET_EN.t_none_sub, { default: 'Bookings' }), { exact: true })).toBeVisible()
+      await expect(newTopic(page)).toBeEnabled()
+      await expect(page.locator('.wb-settings .wb-notice')).toHaveCount(0)
+      await page.getByRole('button', { name: '中文', exact: true }).click()
+      await expect(page.getByRole('heading', { name: SET_ZH.t_none_h, exact: true })).toBeVisible()
+      await expect(page.getByText('现在所有对话都进「Bookings」。', { exact: true })).toBeVisible()
+
+      await page.getByRole('button', { name: 'English', exact: true }).click()
+      await inboxButton(page).click()
+      groups.now = groupsOf(WORKBENCH_GROUPS.map((group) => ({ ...group, default: false })))
+      await openTopics(page)
+      await expect(page.getByRole('heading', { name: SET_EN.t_none_h, exact: true })).toBeVisible()
+      await expect(page.getByText(SET_EN.t_none_sub_no, { exact: true })).toBeVisible()
+      await expect(newTopic(page)).toBeEnabled()
+      await newTopic(page).click()
+      await expect(askOf(page, SET_EN.t_new)).toBeVisible()
+    })
+
+    test('ten: t_full in yellow and New topic not to be pressed; one deleted, it can be again', async ({ page, backend }) => {
+      const ten = [
+        ...WORKBENCH_TOPICS,
+        ...['Spa', 'Breakfast', 'Parking', 'Long stays', 'Lost property', 'Feedback'].map((name, index) =>
+          workbenchCategory(21 + index, name, { id: 1, name: 'Bookings' }, 4 + index),
+        ),
+      ]
+      categories.now = categoriesOf(ten)
+      backend.on('DELETE', topicPath(26), () => DONE)
+      await opened(page, backend)
+      await openTopics(page)
+      await expect(topicCards(page)).toHaveCount(10)
+      const notice = page.locator('.wb-settings .wb-notice-warn')
+      await expect(notice).toHaveText(SET_EN.t_full)
+      await expect(notice).toHaveCSS('color', rgb(LIGHT['--wb-warn-text']))
+      await expect(newTopic(page)).toHaveAttribute('aria-disabled', 'true')
+      await expect(newTopic(page)).toHaveCSS('background-color', rgb(LIGHT['--wb-busy']))
+      await newTopic(page).evaluate((button: HTMLElement) => button.click())
+      await settle()
+      await expect(page.locator('dialog')).toHaveCount(0)
+      await expect(page.locator('.wb-place').last()).toHaveText('10')
+      await expect(arrowOf(page, 'Feedback', 'down')).toBeDisabled()
+
+      await topicButton(page, 26, 'del').click()
+      await endButton(page, SET_EN.t_del).click()
+      await expect(page.locator('dialog')).toHaveCount(0)
+      await expect(topicCards(page)).toHaveCount(9)
+      await expect(page.locator('.wb-settings .wb-notice')).toHaveCount(0)
+      await expect(newTopic(page)).not.toHaveAttribute('aria-disabled', /.*/)
+      await newTopic(page).click()
+      await expect(askOf(page, SET_EN.t_new)).toBeVisible()
+    })
+
+    test('no group at all: t_need_group in yellow, New topic not to be pressed', async ({ page, backend }) => {
+      groups.now = groupsOf([])
+      categories.now = categoriesOf([])
+      await opened(page, backend)
+      await openTopics(page)
+      const notice = page.locator('.wb-settings .wb-notice-warn')
+      await expect(notice).toHaveText(SET_EN.t_need_group)
+      await expect(notice).toHaveAttribute('role', 'status')
+      await expect(page.getByRole('heading', { name: SET_EN.t_none_h, exact: true })).toBeVisible()
+      await expect(page.getByText(SET_EN.t_none_sub_no, { exact: true })).toBeVisible()
+      await expect(newTopic(page)).toHaveAttribute('aria-disabled', 'true')
+      await newTopic(page).evaluate((button: HTMLElement) => button.click())
+      await settle()
+      await expect(page.locator('dialog')).toHaveCount(0)
+      await page.getByRole('button', { name: '中文', exact: true }).click()
+      await expect(page.locator('.wb-settings .wb-notice-warn')).toHaveText(SET_ZH.t_need_group)
+    })
+
+    test('names and descriptions that look like markup are shown as they are', async ({ page, backend }) => {
+      const name = '<b>VIP</b>'
+      const description = '<img src=x onerror=alert(1)> & <i>more</i>'
+      categories.now = categoriesOf([workbenchCategory(5, name, { id: 3, name: '<u>Events</u>' }, 0, description)])
+      await opened(page, backend)
+      await openTopics(page)
+      expect(await shownTopics(page)).toEqual([['1', name, description, 'Goes to <u>Events</u>']])
+      await expect(topicCards(page).locator('b, i, img, u')).toHaveCount(0)
+    })
+
+    test('from a group topics go to: Go to Topics opens them', async ({ page, backend }) => {
+      await opened(page, backend)
+      await openGroups(page)
+      await cardButton(page, 2, 'del').click()
+      await expect(page.locator('.wb-group-ask .wb-group-sub')).toHaveText(filledIn(SET_EN.g_stuck_topics, { topics: 'Bills and refunds' }))
+      await endButton(page, SET_EN.g_to_topics).click()
+      await expect(page.locator('dialog')).toHaveCount(0)
+      await expect(partOf(page, 'p_topics')).toHaveAttribute('aria-current', 'true')
+      await expect(topicCards(page)).toHaveCount(4)
+      expect(categoryReads(backend)).toBe(2)
+      expect(backend.calls.filter((call) => call.method === 'DELETE')).toHaveLength(0)
+    })
+
+    // -- a new topic, and an edit ---------------------------------------------------
+
+    test('New topic: exactly name, description and group_id, trimmed, the line breaks and tabs as spaces; once; held meanwhile; last, the focus back', async ({
+      page,
+      backend,
+    }) => {
+      const answer = held()
+      backend.on('POST', CATEGORIES, () => answer.reply)
+      await opened(page, backend)
+      await openTopics(page)
+      await newTopic(page).click()
+      const dialog = askOf(page, SET_EN.t_new)
+      await expect(dialog).toBeVisible()
+      await expect(topicName(page)).toBeFocused()
+      await expect(page.locator('.wb-group-ask .wb-label')).toHaveText([SET_EN.t_name, SET_EN.t_desc, SET_EN.t_group])
+      await expect(page.locator('.wb-group-ask .wb-hint')).toHaveText([SET_EN.t_name_sub, SET_EN.t_desc_sub])
+      await expect(countsOf(page)).toHaveText(['0/24', '0/255'])
+      // No group chosen yet: Create topic off, the groups in the answer's order.
+      await expect(topicGroup(page)).toHaveValue('')
+      await expect(topicGroup(page).locator('option')).toHaveText([SET_EN.r_pick, 'Bookings', 'Billing', 'Events', 'Weekend team'])
+      await expect(page.locator('.wb-group-ask .wb-ends button')).toHaveText([EN.cancel, SET_EN.t_create])
+      await expect(endButton(page, SET_EN.t_create)).toBeDisabled()
+
+      await topicName(page).fill('  Spa and massage  ')
+      await topicDescription(page).fill(' Opening hours,\ttreatments\nand spa bookings \n')
+      await expect(countsOf(page)).toHaveText(['15/24', '42/255'])
+      await topicGroup(page).selectOption('1')
+      await expect(endButton(page, SET_EN.t_create)).toBeEnabled()
+      await endButton(page, SET_EN.t_create).evaluate((button: HTMLElement) => {
+        button.click()
+        button.click()
+      })
+      await expect(endButton(page, SET_EN.t_create)).toBeDisabled()
+      await expect(topicName(page)).toHaveAttribute('readonly', '')
+      await expect(topicGroup(page)).toBeDisabled()
+      await expect(partOf(page, 'p_groups')).toBeDisabled()
+      await page.keyboard.press('Escape')
+      await settle()
+      await expect(dialog).toBeVisible()
+      const sent = topicCreates(backend)
+      expect(sent).toHaveLength(1)
+      expect(sent[0].body).toEqual({ name: 'Spa and massage', description: 'Opening hours, treatments and spa bookings', group_id: 1 })
+      expect(sent[0].headers['x-csrf-token']).toBe(WORKBENCH_SESSION.csrf_token)
+      expect(sent[0].headers['content-type']).toBe('application/json')
+
+      answer.release({
+        status: 201,
+        body: workbenchCategory(15, 'Spa and massage', { id: 1, name: 'Bookings' }, 4, 'Opening hours, treatments and spa bookings'),
+      })
+      await expect(dialog).toHaveCount(0)
+      await expect(topicNames(page)).toHaveText(['Room bookings', 'Bills and refunds', 'Weddings and events', 'Airport pick-up', 'Spa and massage'])
+      expect((await shownTopics(page))[4]).toEqual(['5', 'Spa and massage', 'Opening hours, treatments and spa bookings', 'Goes to Bookings'])
+      await expect(newTopic(page)).toBeFocused()
+      await expect(arrowOf(page, 'Airport pick-up', 'down')).toBeEnabled()
+      await expect(arrowOf(page, 'Spa and massage', 'down')).toBeDisabled()
+      await expect(page.locator('.wb-settings .wb-notice')).toHaveCount(0)
+      expect(topicCreates(backend)).toHaveLength(1)
+    })
+
+    test('New topic, a description of only blanks is sent as null; Esc, Cancel and the close button send nothing, the focus back', async ({
+      page,
+      backend,
+    }) => {
+      backend.on('POST', CATEGORIES, () => ({ status: 201, body: workbenchCategory(15, 'Spa', { id: 2, name: 'Billing' }, 4) }))
+      await opened(page, backend)
+      await openTopics(page)
+      for (const shut of [
+        () => page.keyboard.press('Escape'),
+        () => endButton(page, EN.cancel).click(),
+        () => page.locator('.wb-group-ask .wb-close').click(),
+      ]) {
+        await newTopic(page).click()
+        await topicName(page).fill('Spa')
+        await shut()
+        await expect(page.locator('.wb-group-ask')).toHaveCount(0)
+        await expect(newTopic(page)).toBeFocused()
+      }
+      await settle()
+      expect(topicCreates(backend)).toHaveLength(0)
+
+      // What was typed is gone.
+      await newTopic(page).click()
+      await expect(topicName(page)).toHaveValue('')
+      await topicName(page).fill('Spa')
+      await topicDescription(page).fill(' \n\t ')
+      await expect(countsOf(page)).toHaveText(['3/24', '0/255'])
+      await topicGroup(page).selectOption('2')
+      await endButton(page, SET_EN.t_create).click()
+      await expect(page.locator('.wb-group-ask')).toHaveCount(0)
+      expect(topicCreates(backend).map((call) => call.body)).toEqual([{ name: 'Spa', description: null, group_id: 2 }])
+      expect((await shownTopics(page))[4]).toEqual(['5', 'Spa', null, 'Goes to Billing'])
+    })
+
+    test('Edit: as read; only what changed is sent; nothing changed sends nothing; a description emptied is null; the card as answered, the focus back on its Edit', async ({
+      page,
+      backend,
+    }) => {
+      patchesEcho(backend, WORKBENCH_TOPICS)
+      await opened(page, backend)
+      await openTopics(page)
+      await topicButton(page, 12, 'edit').click()
+      const dialog = askOf(page, SET_EN.t_edit_h)
+      await expect(dialog).toBeVisible()
+      await expect(topicName(page)).toHaveValue('Bills and refunds')
+      await expect(topicDescription(page)).toHaveValue('Invoices, deposits, refunds and failed payments')
+      await expect(topicGroup(page)).toHaveValue('2')
+      await expect(topicGroup(page).locator('option')).toHaveText(['Bookings', 'Billing', 'Events', 'Weekend team'])
+      await expect(countsOf(page)).toHaveText(['17/24', '47/255'])
+      await expect(page.locator('.wb-group-ask .wb-ends button')).toHaveText([EN.cancel, SET_EN.keep])
+
+      // Only blanks around: nothing changed, nothing sent.
+      await topicName(page).fill('  Bills and refunds ')
+      await topicDescription(page).fill('Invoices, deposits, refunds and failed payments\n')
+      await endButton(page, SET_EN.keep).click()
+      await expect(dialog).toHaveCount(0)
+      await expect(topicButton(page, 12, 'edit')).toBeFocused()
+      await settle()
+      expect(topicPatches(backend)).toEqual([])
+
+      // The group alone.
+      await topicButton(page, 12, 'edit').click()
+      await topicGroup(page).selectOption('3')
+      await endButton(page, SET_EN.keep).click()
+      await expect(dialog).toHaveCount(0)
+      await expect(topicCard(page, 12).locator('.wb-topic-to')).toHaveText('Goes to Events')
+      await expect(topicButton(page, 12, 'edit')).toBeFocused()
+
+      // The name and the description emptied.
+      await topicButton(page, 12, 'edit').click()
+      await expect(topicGroup(page)).toHaveValue('3')
+      await topicName(page).fill('Bills')
+      await topicDescription(page).fill('   ')
+      await endButton(page, SET_EN.keep).click()
+      await expect(dialog).toHaveCount(0)
+      expect(await shownTopics(page)).toEqual([
+        ['1', 'Room bookings', 'New bookings, changes, cancellations and check-in times', 'Goes to Bookings'],
+        ['2', 'Bills', null, 'Goes to Events'],
+        ['3', 'Weddings and events', 'Venue hire, catering and groups of 10 or more', 'Goes to Events'],
+        ['4', 'Airport pick-up', null, 'Goes to Bookings'],
+      ])
+
+      // A description given to one without, its line breaks as spaces.
+      await topicButton(page, 14, 'edit').click()
+      await expect(topicDescription(page)).toHaveValue('')
+      await topicDescription(page).fill('Flights\nand taxis')
+      await endButton(page, SET_EN.keep).click()
+      await expect(dialog).toHaveCount(0)
+      expect(topicPatches(backend)).toEqual([
+        [12, { group_id: 3 }],
+        [12, { name: 'Bills', description: null }],
+        [14, { description: 'Flights and taxis' }],
+      ])
+      for (const call of backend.calls.filter((each) => each.method === 'PATCH')) {
+        expect(call.headers['x-csrf-token']).toBe(WORKBENCH_SESSION.csrf_token)
+        expect(call.headers['content-type']).toBe('application/json')
+      }
+      await expect(topicCard(page, 14).locator('.wb-about > p:not(.wb-topic-to)')).toHaveText('Flights and taxis')
+    })
+
+    test('a topic whose group the answer does not have: none chosen, Save off until one is', async ({ page, backend }) => {
+      categories.now = categoriesOf([workbenchCategory(5, 'Night calls', { id: 99, name: 'Night shift' }, 0)])
+      patchesEcho(backend, [workbenchCategory(5, 'Night calls', { id: 99, name: 'Night shift' }, 0)])
+      await opened(page, backend)
+      await openTopics(page)
+      await expect(topicCard(page, 5).locator('.wb-topic-to')).toHaveText('Goes to Night shift')
+      await topicButton(page, 5, 'edit').click()
+      await expect(topicGroup(page)).toHaveValue('')
+      await expect(endButton(page, SET_EN.keep)).toBeDisabled()
+      await topicName(page).press('Enter')
+      await settle()
+      expect(topicPatches(backend)).toEqual([])
+      await topicGroup(page).selectOption('4')
+      await expect(endButton(page, SET_EN.keep)).toBeEnabled()
+      await endButton(page, SET_EN.keep).click()
+      await expect(page.locator('.wb-group-ask')).toHaveCount(0)
+      expect(topicPatches(backend)).toEqual([[5, { group_id: 4 }]])
+    })
+
+    test('written badly: empty, blanks, 25 characters or emoji are t_long, 24 emoji right; half- and full-width digits t_number; 256 in the description t_desc_long; nothing sent', async ({
+      page,
+      backend,
+    }) => {
+      backend.on('POST', CATEGORIES, (request) => {
+        const sent = request.postDataJSON() as { name: string; description: string | null }
+        return { status: 201, body: workbenchCategory(15, sent.name, { id: 1, name: 'Bookings' }, 4, sent.description) }
+      })
+      await opened(page, backend)
+      await openTopics(page)
+      await newTopic(page).click()
+      await topicGroup(page).selectOption('1')
+      const error = page.locator('.wb-group-ask .wb-field-error')
+      for (const { name, count } of [
+        { name: '', count: '0/24' },
+        { name: '  　 ', count: '0/24' },
+        { name: 'x'.repeat(25), count: '25/24' },
+        { name: '😀'.repeat(25), count: '25/24' },
+      ]) {
+        await topicName(page).fill(name)
+        await expect(countsOf(page).nth(0)).toHaveText(count)
+        await endButton(page, SET_EN.t_create).click()
+        await expect(error).toHaveText(SET_EN.t_long)
+        await expect(error).toHaveCSS('color', rgb(LIGHT['--wb-error']))
+        await expect(topicName(page)).toHaveAttribute('aria-invalid', 'true')
+        await expect(topicName(page)).toBeFocused()
+        await expect(page.locator('.wb-group-ask .wb-hint')).toHaveText([SET_EN.t_desc_sub])
+      }
+      await expect(countsOf(page).nth(0)).toHaveCSS('color', rgb(LIGHT['--wb-error']))
+      // Typing again: the red goes.
+      await topicName(page).fill('😀'.repeat(24))
+      await expect(error).toHaveCount(0)
+      await expect(topicName(page)).not.toHaveAttribute('aria-invalid', /.*/)
+      await expect(countsOf(page).nth(0)).toHaveText('24/24')
+      await expect(countsOf(page).nth(0)).toHaveCSS('color', rgb(LIGHT['--wb-dim']))
+
+      for (const name of ['24', ' 24 ', '２４', '0１']) {
+        await topicName(page).fill(name)
+        await endButton(page, SET_EN.t_create).click()
+        await expect(error).toHaveText(SET_EN.t_number)
+      }
+      await topicName(page).fill('24-hour desk')
+      await topicDescription(page).fill(`  ${'y'.repeat(256)}  `)
+      await expect(countsOf(page)).toHaveText(['12/24', '256/255'])
+      await expect(countsOf(page).nth(1)).toHaveCSS('color', rgb(LIGHT['--wb-error']))
+      await endButton(page, SET_EN.t_create).click()
+      await expect(error).toHaveText(SET_EN.t_desc_long)
+      await expect(topicDescription(page)).toHaveAttribute('aria-invalid', 'true')
+      await expect(topicDescription(page)).toBeFocused()
+      await settle()
+      expect(topicCreates(backend)).toHaveLength(0)
+
+      // In Chinese the same.
+      await endButton(page, EN.cancel).click()
+      await page.getByRole('button', { name: '中文', exact: true }).click()
+      await newTopic(page, true).click()
+      await topicGroup(page, true).selectOption('1')
+      await topicName(page, true).fill('１２３')
+      await endButton(page, SET_ZH.t_create).click()
+      await expect(error).toHaveText(SET_ZH.t_number)
+      await topicName(page, true).fill('')
+      await endButton(page, SET_ZH.t_create).click()
+      await expect(error).toHaveText(SET_ZH.t_long)
+      await topicName(page, true).fill('😀'.repeat(24))
+      await topicDescription(page, true).fill(`${'y'.repeat(255)}  `)
+      await endButton(page, SET_ZH.t_create).click()
+      await expect(page.locator('.wb-group-ask')).toHaveCount(0)
+      expect(topicCreates(backend).map((call) => call.body)).toEqual([
+        { name: '😀'.repeat(24), description: 'y'.repeat(255), group_id: 1 },
+      ])
+    })
+
+    // -- not done ----------------------------------------------------------------------
+
+    test('the same name: t_taken in red, what was typed kept; Create again creates', async ({ page, backend }) => {
+      let refused = true
+      backend.on('POST', CATEGORIES, () => {
+        if (!refused) return { status: 201, body: workbenchCategory(15, 'Rooms', { id: 1, name: 'Bookings' }, 4) }
+        refused = false
+        return { status: 409, body: { detail: 'name_taken' } }
+      })
+      await opened(page, backend)
+      await openTopics(page)
+      await newTopic(page).click()
+      await topicName(page).fill('room bookings')
+      await topicDescription(page).fill('Rooms')
+      await topicGroup(page).selectOption('1')
+      await endButton(page, SET_EN.t_create).click()
+      const error = page.locator('.wb-group-ask .wb-field-error')
+      await expect(error).toHaveText(SET_EN.t_taken)
+      await expect(error).toHaveCSS('color', rgb(LIGHT['--wb-error']))
+      await expect(topicName(page)).toHaveValue('room bookings')
+      await expect(topicDescription(page)).toHaveValue('Rooms')
+      await expect(topicGroup(page)).toHaveValue('1')
+      await expect(endButton(page, SET_EN.t_create)).toBeEnabled()
+      await topicName(page).fill('Rooms')
+      await endButton(page, SET_EN.t_create).click()
+      await expect(page.locator('.wb-group-ask')).toHaveCount(0)
+      expect(topicCreates(backend)).toHaveLength(2)
+    })
+
+    test('the group just deleted: r_gone under it, the groups read again, none chosen; another chosen, it saves', async ({
+      page,
+      backend,
+    }) => {
+      let refused = true
+      backend.on('PATCH', topicPath(13), () => {
+        if (!refused) return { status: 200, body: { ...WORKBENCH_TOPICS[2], name: 'Weddings', group: { id: 2, name: 'Billing' } } }
+        refused = false
+        return { status: 404, body: { detail: 'group_not_found' } }
+      })
+      await opened(page, backend)
+      await openTopics(page)
+      await topicButton(page, 13, 'edit').click()
+      await topicName(page).fill('Weddings')
+      await topicGroup(page).selectOption('4')
+      const before = groupReads(backend)
+      const categoriesBefore = categoryReads(backend)
+      groups.now = groupsOf(WORKBENCH_GROUPS.filter((group) => group.id !== 4))
+      await endButton(page, SET_EN.keep).click()
+      const error = page.locator('.wb-group-ask .wb-field-error')
+      await expect(error).toHaveText(SET_EN.r_gone)
+      await expect(error).toHaveCSS('color', rgb(LIGHT['--wb-error']))
+      await expect(topicGroup(page)).toHaveValue('')
+      await expect(topicGroup(page)).toHaveAttribute('aria-invalid', 'true')
+      await expect(topicGroup(page).locator('option')).toHaveText([SET_EN.r_pick, 'Bookings', 'Billing', 'Events'])
+      await expect(endButton(page, SET_EN.keep)).toBeDisabled()
+      await expect(topicName(page)).toHaveValue('Weddings')
+      expect(groupReads(backend)).toBe(before + 1)
+      expect(categoryReads(backend)).toBe(categoriesBefore)
+
+      await topicGroup(page).selectOption('2')
+      await expect(error).toHaveCount(0)
+      await endButton(page, SET_EN.keep).click()
+      await expect(page.locator('.wb-group-ask')).toHaveCount(0)
+      expect(topicPatches(backend)).toEqual([
+        [13, { name: 'Weddings', group_id: 4 }],
+        [13, { name: 'Weddings', group_id: 2 }],
+      ])
+    })
+
+    for (const reread of ['ten', 'nine', 'not read'] as const) {
+      test(`too_many_categories, read again and ${reread}: ${reread === 'ten' ? 'closed, t_full' : 'not_kept, Create again'}`, async ({
+        page,
+        backend,
+      }) => {
+        const nine = [
+          ...WORKBENCH_TOPICS,
+          ...['Spa', 'Breakfast', 'Parking', 'Long stays', 'Lost property'].map((name, index) =>
+            workbenchCategory(21 + index, name, { id: 1, name: 'Bookings' }, 4 + index),
+          ),
+        ]
+        categories.now = categoriesOf(nine)
+        let refused = true
+        backend.on('POST', CATEGORIES, () => {
+          if (!refused) return { status: 201, body: workbenchCategory(30, 'Feedback', { id: 1, name: 'Bookings' }, 9) }
+          refused = false
+          return { status: 409, body: { detail: 'too_many_categories' } }
+        })
+        await opened(page, backend)
+        await openTopics(page)
+        await expect(topicCards(page)).toHaveCount(9)
+        await newTopic(page).click()
+        await topicName(page).fill('Feedback')
+        await topicGroup(page).selectOption('1')
+        const before = categoryReads(backend)
+        categories.now =
+          reread === 'ten'
+            ? categoriesOf([...nine, workbenchCategory(29, 'Gifts', { id: 2, name: 'Billing' }, 9)])
+            : reread === 'nine'
+              ? categoriesOf(nine)
+              : UNREACHABLE
+        await endButton(page, SET_EN.t_create).click()
+        if (reread === 'ten') {
+          await expect(page.locator('.wb-group-ask')).toHaveCount(0)
+          await expect(topicCards(page)).toHaveCount(10)
+          await expect(page.locator('.wb-settings .wb-notice-warn')).toHaveText(SET_EN.t_full)
+          await expect(newTopic(page)).toHaveAttribute('aria-disabled', 'true')
+          await expect(newTopic(page)).toBeFocused()
+        } else {
+          const notice = page.locator('.wb-group-ask .wb-notice-err')
+          await expect(notice).toHaveText(SET_EN.not_kept)
+          await expect(notice).toHaveAttribute('role', 'alert')
+          await expect(topicName(page)).toHaveValue('Feedback')
+          await expect(endButton(page, SET_EN.t_create)).toBeEnabled()
+          await expect(topicCards(page)).toHaveCount(9)
+          await endButton(page, SET_EN.t_create).click()
+          await expect(page.locator('.wb-group-ask')).toHaveCount(0)
+          await expect(topicCards(page)).toHaveCount(10)
+        }
+        expect(categoryReads(backend)).toBe(before + 1)
+        await expect(page.getByRole('heading', { name: SET_EN.set_bad })).toHaveCount(0)
+      })
+    }
+
+    for (const { what, reply } of [
+      { what: 'a 503', reply: UNREACHABLE },
+      { what: 'no network', reply: { offline: true } as Reply },
+      { what: 'a 201 not understood', reply: { status: 201, body: { id: 15, name: 'Spa' } } as Reply },
+      { what: 'a 422', reply: { status: 422, body: { detail: 'invalid_request' } } as Reply },
+      { what: 'a 409 of another kind', reply: { status: 409, body: { detail: 'conflict' } } as Reply },
+    ]) {
+      test(`New topic, ${what}: not_kept, what was typed kept, the part read again behind it; Create again creates`, async ({
+        page,
+        backend,
+      }) => {
+        let failed = false
+        backend.on('POST', CATEGORIES, () => {
+          if (failed) return { status: 201, body: workbenchCategory(16, 'Spa', { id: 2, name: 'Billing' }, 5) }
+          failed = true
+          return reply
+        })
+        await opened(page, backend)
+        await openTopics(page)
+        await newTopic(page).click()
+        await topicName(page).fill('Spa')
+        await topicDescription(page).fill('Massages')
+        await topicGroup(page).selectOption('2')
+        const before = categoryReads(backend)
+        const groupsBefore = groupReads(backend)
+        // Done after all, it seems: the part read again has it.
+        categories.now = categoriesOf([...WORKBENCH_TOPICS, workbenchCategory(15, 'Spa', { id: 2, name: 'Billing' }, 4, 'Massages')])
+        await endButton(page, SET_EN.t_create).click()
+        const notice = askOf(page, SET_EN.t_new).locator('.wb-notice-err')
+        await expect(notice).toHaveText(SET_EN.not_kept)
+        await expect(notice).toHaveCSS('color', rgb(LIGHT['--wb-err-text']))
+        await expect(topicName(page)).toHaveValue('Spa')
+        await expect(topicDescription(page)).toHaveValue('Massages')
+        await expect(topicGroup(page)).toHaveValue('2')
+        await expect(endButton(page, SET_EN.t_create)).toBeEnabled()
+        await expect(topicCards(page)).toHaveCount(5)
+        expect(categoryReads(backend)).toBe(before + 1)
+        expect(groupReads(backend)).toBe(groupsBefore + 1)
+
+        await endButton(page, SET_EN.t_create).click()
+        await expect(page.locator('.wb-group-ask')).toHaveCount(0)
+        expect(topicCreates(backend)).toHaveLength(2)
+      })
+    }
+
+    test('New topic, no answer within 15 seconds: not_kept, closable again, what was typed kept', async ({ page, backend }) => {
+      const never = held()
+      backend.on('POST', CATEGORIES, () => never.reply)
+      await opened(page, backend)
+      await openTopics(page)
+      await newTopic(page).click()
+      await topicName(page).fill('Spa')
+      await topicGroup(page).selectOption('1')
+      await endButton(page, SET_EN.t_create).click()
+      await expect(endButton(page, SET_EN.t_create)).toBeDisabled()
+      await page.clock.runFor(ANSWER_WAIT - 100)
+      await settle()
+      await expect(page.locator('.wb-group-ask .wb-notice-err')).toHaveCount(0)
+      await page.clock.runFor(100)
+      await expect(page.locator('.wb-group-ask .wb-notice-err')).toHaveText(SET_EN.not_kept)
+      await expect(topicName(page)).toHaveValue('Spa')
+      await expect(endButton(page, SET_EN.t_create)).toBeEnabled()
+      await endButton(page, EN.cancel).click()
+      await expect(page.locator('.wb-group-ask')).toHaveCount(0)
+      await expect(newTopic(page)).toBeFocused()
+    })
+
+    test('Edit a topic just deleted: the dialog closes, its card goes, gone above the list, read again, the focus on New topic', async ({
+      page,
+      backend,
+    }) => {
+      backend.on('PATCH', topicPath(12), () => ({ status: 404, body: { detail: 'not_found' } }))
+      await opened(page, backend)
+      await openTopics(page)
+      await topicButton(page, 12, 'edit').click()
+      await topicName(page).fill('Bills')
+      const before = categoryReads(backend)
+      categories.now = categoriesOf(WORKBENCH_TOPICS.filter((topic) => topic.id !== 12))
+      await endButton(page, SET_EN.keep).click()
+      await expect(page.locator('.wb-group-ask')).toHaveCount(0)
+      const notice = page.locator('.wb-settings .wb-notice-err')
+      await expect(notice).toHaveText(SET_EN.gone)
+      await expect(notice).toHaveAttribute('role', 'alert')
+      await expect(topicNames(page)).toHaveText(['Room bookings', 'Weddings and events', 'Airport pick-up'])
+      await expect(newTopic(page)).toBeFocused()
+      expect(categoryReads(backend)).toBe(before + 1)
+      // The next change: gone goes.
+      await newTopic(page).click()
+      await expect(notice).toHaveCount(0)
+    })
+
+    test('a 401 while saving goes to the sign-in, asking nothing', async ({ page, backend }) => {
+      backend.on('PATCH', topicPath(12), () => ({ status: 401, body: { detail: 'not_authenticated' } }))
+      await opened(page, backend)
+      await openTopics(page)
+      await topicButton(page, 12, 'edit').click()
+      await topicName(page).fill('Bills')
+      await endButton(page, SET_EN.keep).click()
+      await expect(page.getByRole('heading', { name: EN.in_h })).toBeVisible()
+      await expect(page.locator('dialog')).toHaveCount(0)
+    })
+
+    test('the anti-forgery token not the session’s: not_kept, not sent again behind their back; Save again saves', async ({
+      page,
+      backend,
+    }) => {
+      patchesEcho(backend, WORKBENCH_TOPICS)
+      await opened(page, backend)
+      await openTopics(page)
+      await topicButton(page, 12, 'edit').click()
+      await topicName(page).fill('Bills')
+      backend.csrfToken = 'renewed-token'
+      backend.on('GET', SESSION, () => ({ status: 200, body: { ...WORKBENCH_SESSION, role: 'supervisor', csrf_token: 'renewed-token' } }))
+      await endButton(page, SET_EN.keep).click()
+      await expect(page.locator('.wb-group-ask .wb-notice-err')).toHaveText(SET_EN.not_kept)
+      await settle()
+      expect(topicPatches(backend)).toHaveLength(1)
+      await endButton(page, SET_EN.keep).click()
+      await expect(page.locator('.wb-group-ask')).toHaveCount(0)
+      await expect(topicCard(page, 12).locator('.wb-thing-name')).toHaveText('Bills')
+      const sent = backend.calls.filter((call) => call.method === 'PATCH')
+      expect(sent.map((call) => call.headers['x-csrf-token'])).toEqual([WORKBENCH_SESSION.csrf_token, 'renewed-token'])
+    })
+
+    // -- deleting -----------------------------------------------------------------------
+
+    test('Delete: t_del_h first; Cancel and Esc send nothing; Delete topic deletes it once, its card goes, the focus on New topic', async ({
+      page,
+      backend,
+    }) => {
+      const answer = held()
+      backend.on('DELETE', topicPath(14), () => answer.reply)
+      await opened(page, backend)
+      await openTopics(page)
+      const dialog = askOf(page, filledIn(SET_EN.t_del_h, { topic: 'Airport pick-up' }))
+      for (const shut of [() => endButton(page, EN.cancel).click(), () => page.keyboard.press('Escape')]) {
+        await topicButton(page, 14, 'del').click()
+        await expect(dialog).toBeVisible()
+        await expect(dialog.locator('.wb-group-sub')).toHaveText(SET_EN.t_del_sub)
+        await expect(page.locator('.wb-group-ask .wb-ends button')).toHaveText([EN.cancel, SET_EN.t_del])
+        await expect(endButton(page, SET_EN.t_del)).toHaveCSS('background-color', rgb(LIGHT['--wb-err-bg']))
+        await shut()
+        await expect(dialog).toHaveCount(0)
+        await expect(topicButton(page, 14, 'del')).toBeFocused()
+      }
+      await settle()
+      expect(backend.calls.filter((call) => call.method === 'DELETE')).toHaveLength(0)
+
+      await topicButton(page, 14, 'del').click()
+      await endButton(page, SET_EN.t_del).evaluate((button: HTMLElement) => {
+        button.click()
+        button.click()
+      })
+      await expect(endButton(page, SET_EN.t_del)).toBeDisabled()
+      await page.keyboard.press('Escape')
+      await settle()
+      await expect(dialog).toBeVisible()
+      const sent = backend.calls.filter((call) => call.method === 'DELETE' && call.path === topicPath(14))
+      expect(sent).toHaveLength(1)
+      expect(sent[0].headers['x-csrf-token']).toBe(WORKBENCH_SESSION.csrf_token)
+      expect(sent[0].headers['content-type']).toBeUndefined()
+      expect(sent[0].body).toBeNull()
+      answer.release(DONE)
+      await expect(dialog).toHaveCount(0)
+      await expect(topicNames(page)).toHaveText(['Room bookings', 'Bills and refunds', 'Weddings and events'])
+      await expect(arrowOf(page, 'Weddings and events', 'down')).toBeDisabled()
+      await expect(newTopic(page)).toBeFocused()
+      await expect(page.locator('.wb-settings .wb-notice')).toHaveCount(0)
+    })
+
+    test('Delete, in Chinese: the question names it', async ({ page, backend }) => {
+      await opened(page, backend)
+      await page.getByRole('button', { name: '中文', exact: true }).click()
+      await openTopics(page, true)
+      await topicButton(page, 11, 'del', true).click()
+      const dialog = askOf(page, '删除「Room bookings」？')
+      await expect(dialog.locator('.wb-group-sub')).toHaveText(SET_ZH.t_del_sub)
+      await expect(page.locator('.wb-group-ask .wb-ends button')).toHaveText([ZH.cancel, SET_ZH.t_del])
+    })
+
+    test('Delete one just deleted: the dialog closes, gone, read again', async ({ page, backend }) => {
+      backend.on('DELETE', topicPath(13), () => ({ status: 404, body: { detail: 'not_found' } }))
+      await opened(page, backend)
+      await openTopics(page)
+      await topicButton(page, 13, 'del').click()
+      const before = categoryReads(backend)
+      categories.now = categoriesOf(WORKBENCH_TOPICS.filter((topic) => topic.id !== 13))
+      await endButton(page, SET_EN.t_del).click()
+      await expect(page.locator('.wb-group-ask')).toHaveCount(0)
+      await expect(page.locator('.wb-settings .wb-notice-err')).toHaveText(SET_EN.gone)
+      await expect(topicNames(page)).toHaveText(['Room bookings', 'Bills and refunds', 'Airport pick-up'])
+      await expect(newTopic(page)).toBeFocused()
+      expect(categoryReads(backend)).toBe(before + 1)
+    })
+
+    test('Delete, a 503: not_kept, read again behind it; Delete topic again deletes', async ({ page, backend }) => {
+      let failed = false
+      backend.on('DELETE', topicPath(13), () => {
+        if (failed) return DONE
+        failed = true
+        return UNREACHABLE
+      })
+      await opened(page, backend)
+      await openTopics(page)
+      await topicButton(page, 13, 'del').click()
+      const before = categoryReads(backend)
+      await endButton(page, SET_EN.t_del).click()
+      await expect(page.locator('.wb-group-ask .wb-notice-err')).toHaveText(SET_EN.not_kept)
+      await expect.poll(() => categoryReads(backend)).toBe(before + 1)
+      await endButton(page, SET_EN.t_del).click()
+      await expect(page.locator('.wb-group-ask')).toHaveCount(0)
+      await expect(topicCard(page, 13)).toHaveCount(0)
+    })
+
+    // -- the order ----------------------------------------------------------------------
+
+    test('down and up: moved at once, then the two whose place changed, only position, one after the other; nothing in the part to be pressed meanwhile; the focus kept', async ({
+      page,
+      backend,
+    }) => {
+      const first = held()
+      const second = held()
+      backend.on('PATCH', topicPath(12), () => first.reply)
+      backend.on('PATCH', topicPath(11), () => second.reply)
+      await opened(page, backend)
+      await openTopics(page)
+      await arrowOf(page, 'Room bookings', 'down').click()
+      // At once, before any answer.
+      await expect(topicNames(page)).toHaveText(['Bills and refunds', 'Room bookings', 'Weddings and events', 'Airport pick-up'])
+      await expect(page.locator('.wb-settings .wb-place')).toHaveText(['1', '2', '3', '4'])
+      await expect(arrowOf(page, 'Room bookings', 'down')).toBeFocused()
+      // Nothing in the part can be pressed, by aria-disabled; nor the other parts.
+      const inPart = await page.locator('.wb-set-pane button').all()
+      expect(inPart.length).toBe(17)
+      for (const button of inPart) {
+        await expect(button).toHaveAttribute('aria-disabled', 'true')
+        expect(await button.evaluate((element) => (element as HTMLButtonElement).disabled)).toBe(false)
+      }
+      await expect(partOf(page, 'p_rules')).toBeDisabled()
+      await expect(partOf(page, 'p_groups')).toBeDisabled()
+      for (const button of [arrowOf(page, 'Bills and refunds', 'down'), arrowOf(page, 'Room bookings', 'down'), newTopic(page)]) {
+        await button.evaluate((element: HTMLElement) => element.click())
+      }
+      await topicButton(page, 13, 'edit').evaluate((element: HTMLElement) => element.click())
+      await settle()
+      await expect(page.locator('dialog')).toHaveCount(0)
+      expect(topicPatches(backend)).toEqual([[12, { position: 0 }]])
+      const patch = backend.calls.find((call) => call.method === 'PATCH')!
+      expect(patch.headers['x-csrf-token']).toBe(WORKBENCH_SESSION.csrf_token)
+      expect(patch.headers['content-type']).toBe('application/json')
+
+      first.release({ status: 200, body: { ...WORKBENCH_TOPICS[1], position: 0 } })
+      await expect.poll(() => topicPatches(backend).length).toBe(2)
+      expect(topicPatches(backend)).toEqual([
+        [12, { position: 0 }],
+        [11, { position: 1 }],
+      ])
+      await expect(arrowOf(page, 'Room bookings', 'down')).toHaveAttribute('aria-disabled', 'true')
+      second.release({ status: 200, body: { ...WORKBENCH_TOPICS[0], position: 1 } })
+      await expect(arrowOf(page, 'Room bookings', 'down')).not.toHaveAttribute('aria-disabled', /.*/)
+      await expect(arrowOf(page, 'Room bookings', 'down')).toBeFocused()
+      await expect(arrowOf(page, 'Bills and refunds', 'up')).toBeDisabled()
+      await expect(partOf(page, 'p_rules')).toBeEnabled()
+      await expect(topicNames(page)).toHaveText(['Bills and refunds', 'Room bookings', 'Weddings and events', 'Airport pick-up'])
+      await expect(page.locator('.wb-settings .wb-notice')).toHaveCount(0)
+      const reads = categoryReads(backend)
+
+      // Back up to the top: its up arrow off now, the focus on its down arrow; by the keyboard.
+      patchesEcho(backend, [
+        { ...WORKBENCH_TOPICS[1], position: 0 },
+        { ...WORKBENCH_TOPICS[0], position: 1 },
+      ])
+      await arrowOf(page, 'Room bookings', 'up').focus()
+      await page.keyboard.press('Enter')
+      await expect(topicNames(page)).toHaveText(['Room bookings', 'Bills and refunds', 'Weddings and events', 'Airport pick-up'])
+      await expect(arrowOf(page, 'Room bookings', 'up')).toBeDisabled()
+      await expect(arrowOf(page, 'Room bookings', 'down')).toBeFocused()
+      expect(topicPatches(backend).slice(2)).toEqual([
+        [11, { position: 0 }],
+        [12, { position: 1 }],
+      ])
+      // Nothing read again, nothing else sent.
+      expect(categoryReads(backend)).toBe(reads)
+      expect(topicCreates(backend)).toHaveLength(0)
+    })
+
+    test('to the bottom: its down arrow off, the focus on its up arrow', async ({ page, backend }) => {
+      patchesEcho(backend, WORKBENCH_TOPICS)
+      await opened(page, backend)
+      await openTopics(page)
+      await arrowOf(page, 'Weddings and events', 'down').click()
+      await expect(topicNames(page)).toHaveText(['Room bookings', 'Bills and refunds', 'Airport pick-up', 'Weddings and events'])
+      await expect(arrowOf(page, 'Weddings and events', 'down')).toBeDisabled()
+      await expect(arrowOf(page, 'Weddings and events', 'up')).toBeFocused()
+      expect(topicPatches(backend)).toEqual([
+        [14, { position: 2 }],
+        [13, { position: 3 }],
+      ])
+    })
+
+    for (const { what, positions, sent } of [
+      { what: 'all the same', positions: [0, 0, 0, 0], sent: [[13, { position: 1 }], [12, { position: 2 }], [14, { position: 3 }]] },
+      { what: 'with gaps', positions: [2, 5, 9, 9], sent: [[11, { position: 0 }], [13, { position: 1 }], [12, { position: 2 }], [14, { position: 3 }]] },
+    ]) {
+      test(`positions ${what}: moved right, those not at their place sent theirs from the top`, async ({ page, backend }) => {
+        categories.now = categoriesOf(placedAt(positions))
+        patchesEcho(backend, placedAt(positions))
+        await opened(page, backend)
+        await openTopics(page)
+        await arrowOf(page, 'Weddings and events', 'up').click()
+        await expect(topicNames(page)).toHaveText(['Room bookings', 'Weddings and events', 'Bills and refunds', 'Airport pick-up'])
+        await expect.poll(() => topicPatches(backend).length).toBe(sent.length)
+        await expect(arrowOf(page, 'Weddings and events', 'up')).toBeEnabled()
+        await expect(arrowOf(page, 'Weddings and events', 'up')).toBeFocused()
+        expect(topicPatches(backend)).toEqual(sent)
+        // The numbers as answered: moving again sends only the two.
+        await arrowOf(page, 'Weddings and events', 'up').click()
+        await expect(topicNames(page)).toHaveText(['Weddings and events', 'Room bookings', 'Bills and refunds', 'Airport pick-up'])
+        await expect.poll(() => topicPatches(backend).length).toBe(sent.length + 2)
+        expect(topicPatches(backend).slice(sent.length)).toEqual([
+          [13, { position: 0 }],
+          [11, { position: 1 }],
+        ])
+        await expect(arrowOf(page, 'Weddings and events', 'down')).toBeFocused()
+      })
+    }
+
+    test('one not done midway: stopped, the rest not sent, the part read again, its order shown under t_not_moved; the focus kept', async ({
+      page,
+      backend,
+    }) => {
+      const topics = placedAt([0, 1, 2, 5])
+      categories.now = categoriesOf(topics)
+      patchesEcho(backend, topics)
+      backend.on('PATCH', topicPath(12), () => UNREACHABLE)
+      await opened(page, backend)
+      await openTopics(page)
+      const before = categoryReads(backend)
+      // As read now: Weddings and events moved, Bills and refunds not, Airport pick-up as it was.
+      categories.now = categoriesOf([topics[0], { ...topics[1], position: 1 }, { ...topics[2], position: 1 }, topics[3]])
+      await arrowOf(page, 'Bills and refunds', 'down').click()
+      const notice = page.locator('.wb-settings .wb-notice-err')
+      await expect(notice).toHaveText(SET_EN.t_not_moved)
+      await expect(notice).toHaveAttribute('role', 'alert')
+      await expect(notice).toHaveCSS('color', rgb(LIGHT['--wb-err-text']))
+      await expect(topicNames(page)).toHaveText(['Room bookings', 'Bills and refunds', 'Weddings and events', 'Airport pick-up'])
+      expect(topicPatches(backend)).toEqual([
+        [13, { position: 1 }],
+        [12, { position: 2 }],
+      ])
+      expect(categoryReads(backend)).toBe(before + 1)
+      await expect(arrowOf(page, 'Bills and refunds', 'down')).toBeFocused()
+      await expect(arrowOf(page, 'Bills and refunds', 'down')).toBeEnabled()
+      // The next change: it goes.
+      const pending = held()
+      backend.on('PATCH', topicPath(12), () => pending.reply)
+      await arrowOf(page, 'Bills and refunds', 'down').click()
+      await expect(notice).toHaveCount(0)
+      pending.release({ status: 200, body: { ...topics[1], position: 2 } })
+    })
+
+    for (const { what, set } of [
+      { what: 'the card no longer there', set: () => (categories.now = categoriesOf(WORKBENCH_TOPICS.filter((topic) => topic.id !== 11))) },
+      { what: 'its arrows both off', set: () => (categories.now = categoriesOf([WORKBENCH_TOPICS[0]])) },
+      { what: 'the part not read', set: () => (categories.now = UNREACHABLE) },
+    ]) {
+      test(`not done, ${what} when read again: the focus on Topics on the left`, async ({ page, backend }) => {
+        backend.on('PATCH', topicPath(12), () => ({ status: 409, body: { detail: 'conflict' } }))
+        await opened(page, backend)
+        await openTopics(page)
+        set()
+        await arrowOf(page, 'Room bookings', 'down').click()
+        if (what === 'the part not read') {
+          await expect(page.getByRole('heading', { name: SET_EN.set_bad, exact: true })).toBeVisible()
+          await expect(topicCards(page)).toHaveCount(0)
+        } else {
+          await expect(page.locator('.wb-settings .wb-notice-err')).toHaveText(SET_EN.t_not_moved)
+        }
+        await expect(partOf(page, 'p_topics')).toBeFocused()
+        expect(topicPatches(backend)).toEqual([[12, { position: 0 }]])
+      })
+    }
+
+    test('a 401 while moving goes to the sign-in', async ({ page, backend }) => {
+      backend.on('PATCH', topicPath(12), () => ({ status: 401, body: { detail: 'not_authenticated' } }))
+      await opened(page, backend)
+      await openTopics(page)
+      await arrowOf(page, 'Room bookings', 'down').click()
+      await expect(page.getByRole('heading', { name: EN.in_h })).toBeVisible()
+      expect(topicPatches(backend)).toHaveLength(1)
+    })
+  })
+
   // -- on a phone -----------------------------------------------------------------
 
   test.describe('on a 375-pixel phone', () => {
@@ -3072,7 +4141,7 @@ test.describe('the settings', () => {
       expect(Math.abs(head.y - top.y)).toBeLessThan(1)
       expect(head.width).toBe(375)
       const parts = page.getByRole('group', { name: SET_EN.set, exact: true })
-      await expect(parts.getByRole('button')).toHaveText([SET_EN.p_rules, SET_EN.p_groups])
+      await expect(parts.getByRole('button')).toHaveText([SET_EN.p_rules, SET_EN.p_groups, SET_EN.p_topics])
       await expect(parts.getByRole('button', { name: SET_EN.p_rules })).toHaveAttribute('aria-pressed', 'true')
       await expect(parts.getByRole('button', { name: SET_EN.p_groups })).toHaveAttribute('aria-pressed', 'false')
       // The part's name is the row's: no second heading for it.
@@ -3405,6 +4474,124 @@ test.describe('the settings', () => {
         await dialogFits(page)
         await oneLine(page, '.wb-group-ask')
       })
+
+      test(`the topics and their dialogs fit across with long names, against the bottom edge, in ${zh ? 'Chinese' : 'English'}, and no button's words wrap`, async ({
+        page,
+        backend,
+      }) => {
+        const long = 'Weekend-and-public-holiday-bookings-team-for-the-east-coast-'.padEnd(64, 'x')
+        const two = `${long.slice(0, 60)} two`
+        const words = zh ? SET_ZH : SET_EN
+        backend.on('GET', SESSION, () => signedIn('supervisor', LONG))
+        groups.now = groupsOf([
+          workbenchGroup(1, long, { default: true, members: [workbenchGroupMember(7, LONG), workbenchGroupMember(8, 'x'.repeat(64))] }),
+          workbenchGroup(2, two),
+        ])
+        categories.now = categoriesOf([
+          workbenchCategory(11, 'y'.repeat(24), { id: 1, name: long }, 0, 'z'.repeat(255)),
+          workbenchCategory(12, '😀'.repeat(24), { id: 2, name: two }, 1, 'Invoices, deposits, refunds and failed payments'),
+          workbenchCategory(13, 'Airport pick-up', { id: 1, name: long }, 2),
+        ])
+        await opened(page, backend)
+        if (zh) {
+          await accountButton(page, LONG).click()
+          await menuOf(page).getByRole('button', { name: '中文', exact: true }).click()
+          await menuOf(page, true).getByRole('button', { name: IN_ZH.close, exact: true }).click()
+          await expect(page.locator('dialog')).toHaveCount(0)
+        }
+        await accountButton(page, LONG, zh).click()
+        await menuOf(page, zh).getByRole('button', { name: words.set, exact: true }).click()
+        await partOf(page, 'p_topics', zh).click()
+        await expect(topicCards(page)).toHaveCount(3)
+        await expect(partOf(page, 'p_topics', zh)).toHaveAttribute('aria-pressed', 'true')
+        // The part's name is the row's: no second heading for it.
+        await expect(page.getByRole('heading', { level: 2, name: words.p_topics })).toHaveCount(0)
+        await expect(page.getByText(words.t_sub, { exact: true })).toBeVisible()
+        await fitsAcross(page)
+        await oneLine(page, '.wb-settings')
+        const cardsFit = () =>
+          topicCards(page).evaluateAll((items) =>
+            items.every((item) => item.getBoundingClientRect().right <= document.documentElement.clientWidth),
+          )
+        expect(await cardsFit()).toBe(true)
+        // New topic the column's width; each card's buttons a row of their own.
+        const pane = (await page.locator('.wb-set-intro').boundingBox())!
+        expect(Math.abs((await newTopic(page, zh).boundingBox())!.width - pane.width)).toBeLessThan(1)
+        const first = topicCard(page, 11)
+        const about = (await first.locator('.wb-about').boundingBox())!
+        const does = (await first.locator('.wb-does').boundingBox())!
+        expect(does.y).toBeGreaterThanOrEqual(about.y + about.height - 0.5)
+
+        // Edit the first, against the bottom edge; written badly; not saved.
+        await topicButton(page, 11, 'edit', zh).click()
+        await expect(topicGroup(page, zh)).toHaveValue('1')
+        const sheet = (await page.locator('.wb-group-ask').boundingBox())!
+        expect(Math.abs(sheet.y + sheet.height - 812)).toBeLessThan(1)
+        await dialogFits(page)
+        await oneLine(page, '.wb-group-ask')
+        await topicName(page, zh).fill('x'.repeat(30))
+        await endButton(page, words.keep).click()
+        await expect(page.locator('.wb-group-ask .wb-field-error')).toHaveText(words.t_long)
+        await dialogFits(page)
+        await oneLine(page, '.wb-group-ask')
+        backend.on('PATCH', topicPath(11), () => UNREACHABLE)
+        await topicName(page, zh).fill('Rooms')
+        await endButton(page, words.keep).click()
+        await expect(page.locator('.wb-group-ask .wb-notice-err')).toHaveText(words.not_kept)
+        await dialogFits(page)
+        await oneLine(page, '.wb-group-ask')
+        await endButton(page, common(zh).cancel).click()
+        await expect(page.locator('dialog')).toHaveCount(0)
+
+        // The question to delete.
+        await topicButton(page, 12, 'del', zh).click()
+        await expect(page.locator('.wb-group-ask .wb-group-sub')).toHaveText(words.t_del_sub)
+        await dialogFits(page)
+        await oneLine(page, '.wb-group-ask')
+        await endButton(page, common(zh).cancel).click()
+        await expect(page.locator('dialog')).toHaveCount(0)
+
+        // The order not saved.
+        backend.on('PATCH', topicPath(12), () => UNREACHABLE)
+        await arrowOf(page, '😀'.repeat(24), 'up', zh).click()
+        await expect(page.locator('.wb-settings .wb-notice-err')).toHaveText(words.t_not_moved)
+        await expect(arrowOf(page, '😀'.repeat(24), 'up', zh)).toBeFocused()
+        await fitsAcross(page)
+        await oneLine(page, '.wb-settings')
+        expect(await cardsFit()).toBe(true)
+      })
+
+      test(`ten topics and no group at all fit across, in ${zh ? 'Chinese' : 'English'}`, async ({ page, backend }) => {
+        const words = zh ? SET_ZH : SET_EN
+        categories.now = categoriesOf(
+          Array.from({ length: 10 }, (_, index) => workbenchCategory(index + 1, `Topic ${index + 1}`, { id: 1, name: 'Bookings' }, index)),
+        )
+        await opened(page, backend)
+        if (zh) {
+          await accountButton(page).click()
+          await menuOf(page).getByRole('button', { name: '中文', exact: true }).click()
+          await menuOf(page, true).getByRole('button', { name: IN_ZH.close, exact: true }).click()
+          await expect(page.locator('dialog')).toHaveCount(0)
+        }
+        await accountButton(page, WORKBENCH_SESSION.username, zh).click()
+        await menuOf(page, zh).getByRole('button', { name: words.set, exact: true }).click()
+        await partOf(page, 'p_topics', zh).click()
+        await expect(page.locator('.wb-settings .wb-notice-warn')).toHaveText(words.t_full)
+        await expect(newTopic(page, zh)).toHaveAttribute('aria-disabled', 'true')
+        await fitsAcross(page)
+        await oneLine(page, '.wb-settings')
+
+        await page.getByRole('button', { name: (zh ? IN_ZH : IN_EN).back, exact: true }).click()
+        groups.now = groupsOf([])
+        categories.now = categoriesOf([])
+        await accountButton(page, WORKBENCH_SESSION.username, zh).click()
+        await menuOf(page, zh).getByRole('button', { name: words.set, exact: true }).click()
+        await partOf(page, 'p_topics', zh).click()
+        await expect(page.locator('.wb-settings .wb-notice-warn')).toHaveText(words.t_need_group)
+        await expect(page.getByRole('heading', { name: words.t_none_h, exact: true })).toBeVisible()
+        await fitsAcross(page)
+        await oneLine(page, '.wb-settings')
+      })
     }
   })
 })
@@ -3412,6 +4599,18 @@ test.describe('the settings', () => {
 /** The workbench's own words, by language. */
 function common(zh: boolean) {
   return zh ? ZH : EN
+}
+
+/** The topics listed: each card's place, name, description (null without one), and the group it goes to. */
+function shownTopics(page: Page): Promise<[string, string, string | null, string][]> {
+  return topicCards(page).evaluateAll((items) =>
+    items.map((item): [string, string, string | null, string] => [
+      item.querySelector('.wb-place')?.textContent ?? '',
+      item.querySelector('.wb-thing-name')?.textContent ?? '',
+      item.querySelector('.wb-about > p:not(.wb-topic-to)')?.textContent ?? null,
+      item.querySelector('.wb-topic-to')?.textContent ?? '',
+    ]),
+  )
 }
 
 /** The groups listed: each card's name, whether it says Default, and the line under it. */

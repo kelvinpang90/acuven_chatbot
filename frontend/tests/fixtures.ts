@@ -86,8 +86,8 @@ const WORKBENCH_REPLY = /^\/api\/workbench\/conversations\/[^/]+\/(reply|templat
 // Going online or away (backend/app/routers/workbench_desk.py) too, since CHAT-TASK-113; and,
 // since CHAT-TASK-121, every PUT and PATCH of the workbench, the supervisor's settings among them.
 const TAKES_JSON_ALWAYS = ['PUT', 'PATCH']
-// Since CHAT-TASK-122 a group created (backend/app/routers/workbench_manage.py).
-const WORKBENCH_NEW_GROUP = '/api/workbench/groups'
+// Since CHAT-TASK-122 a group created (backend/app/routers/workbench_manage.py), and since CHAT-TASK-124 a category.
+const WORKBENCH_CREATED = ['/api/workbench/groups', '/api/workbench/categories']
 
 // What reads and does not change anything.
 const READS = ['GET', 'HEAD', 'OPTIONS']
@@ -154,7 +154,7 @@ export const test = base.extend<{ backend: FakeBackend }>({
           }
           const takesJson =
             (request.method() === 'POST' &&
-              (TAKES_JSON.includes(url.pathname) || WORKBENCH_REPLY.test(url.pathname) || url.pathname === WORKBENCH_NEW_GROUP)) ||
+              (TAKES_JSON.includes(url.pathname) || WORKBENCH_REPLY.test(url.pathname) || WORKBENCH_CREATED.includes(url.pathname))) ||
             TAKES_JSON_ALWAYS.includes(request.method())
           if (takesJson && mediaType(headers) !== 'application/json') {
             return route.fulfill({ status: 415, json: { detail: 'unsupported_media_type' } })

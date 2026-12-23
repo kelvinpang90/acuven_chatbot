@@ -421,15 +421,28 @@ export const WORKBENCH_TEAM: WorkbenchMember[] = [
   workbenchTeamMember(12, 'farah'),
 ]
 
-/** A category as GET /categories gives it, all its fields: going to `group`, no description, at `position`. */
+/** A category as GET /categories gives it, all its fields: going to `group`, at `position`, with no description unless given. */
 export function workbenchCategory(
   id: number,
   name: string,
   group: { id: number; name: string },
   position = id,
-): WorkbenchCategory & { description: string | null; position: number } {
-  return { id, name, description: null, group, position }
+  description: string | null = null,
+): WorkbenchCategory {
+  return { id, name, description, group, position }
 }
+
+/**
+ * The topics of the boards topics-desktop and topics-phone, in the menu's
+ * order, their positions 0 to 3 as the backend numbers them; the last without
+ * a description.
+ */
+export const WORKBENCH_TOPICS: WorkbenchCategory[] = [
+  workbenchCategory(11, 'Room bookings', { id: 1, name: 'Bookings' }, 0, 'New bookings, changes, cancellations and check-in times'),
+  workbenchCategory(12, 'Bills and refunds', { id: 2, name: 'Billing' }, 1, 'Invoices, deposits, refunds and failed payments'),
+  workbenchCategory(13, 'Weddings and events', { id: 3, name: 'Events' }, 2, 'Venue hire, catering and groups of 10 or more'),
+  workbenchCategory(14, 'Airport pick-up', { id: 1, name: 'Bookings' }, 3),
+]
 
 /**
  * The settings as GET /settings gives them, those of the board settings-desktop

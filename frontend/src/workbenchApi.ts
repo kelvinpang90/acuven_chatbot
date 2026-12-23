@@ -25,7 +25,8 @@ import type { WorkbenchLang } from './i18n/workbench'
 // backend/app/routers/workbench_manage.py's. Since CHAT-TASK-121 the
 // assignment's settings, read and saved. Since CHAT-TASK-122 a group created,
 // renamed and deleted, and the categories read. Since CHAT-TASK-123 a group's
-// members given whole, and the username of the session last given.
+// members given whole, and the username of the session last given. Since
+// CHAT-TASK-124 the categories whole, and a category created, changed and deleted.
 //
 // The session is a cookie the page cannot read, so nothing here holds it. No
 // console token either: the workbench signs people in itself, and the director's
@@ -1176,11 +1177,14 @@ export const DEFAULT_GROUP = 'default_group'
 export const GROUP_HAS_CATEGORIES = 'group_has_categories'
 export const NO_DEFAULT_GROUP = 'no_default_group'
 
-/** A category as GET /categories gives it, with only what the groups read of it: its name and its group. */
+/** A category as GET /categories gives it, and its changes answer (CHAT-TASK-124). */
 export interface WorkbenchCategory {
   id: number
   name: string
+  // Null when there is none.
+  description: string | null
   group: { id: number; name: string }
+  position: number
 }
 
 function isCategory(value: unknown): value is WorkbenchCategory {
@@ -1206,10 +1210,20 @@ export async function readCategories(waiting: Waiting = {}): Promise<WorkbenchCa
   const { status, body } = await readBody(CATEGORIES_PATH, waiting)
   const categories = isObject(body) ? body.categories : undefined
   if (!isListOf(categories, isCategory)) throw new ApiError(status, UNREADABLE)
-  return categories.map(({ id, name, group }) => ({ id, name, group: { id: group.id, name: group.name } }))
+  return categories.map(categoryOf)
 }
 
-// A change of the groups: `json` as its body, or none at all, and then no media
+function categoryOf(category: WorkbenchCategory): WorkbenchCategory {
+  return {
+    id: category.id,
+    name: category.name,
+    description: category.description,
+    group: { id: category.group.id, name: category.group.name },
+    position: category.position,
+  }
+}
+
+// A change of the groups, or since CHAT-TASK-124 the categories: `json` as its body, or none at all, and then no media
 // type either. The status and body of a 2xx; else an ApiError with its status
 // and code, a 5xx included; no answer within ANSWER_WAIT_MS, or none at all,
 // one with status 0.
@@ -1297,6 +1311,62 @@ export const MEMBER_NOT_FOUND = 'member_not_found'
 export async function setMembers(csrfToken: string, id: number, accountIds: number[]): Promise<WorkbenchGroup> {
   const { status, body } = await manage(csrfToken, 'PUT', `${GROUPS_PATH}/${id}/members`, { account_ids: [...accountIds] })
   return groupAnswer(status, body)
+}
+
+// -- the categories' changes (CHAT-TASK-124) ----------------------------------------
+
+/** The code of a category refused because the company has ten already (D-13). */
+export const TOO_MANY_CATEGORIES = 'too_many_categories'
+
+/** What a new category is given: no position, so the backend puts it last. */
+export interface NewCategory {
+  name: string
+  description: string | null
+  group_id: number
+}
+
+/** What a category's change gives: at least one of these, the rest left as they are; a null description clears it. */
+export type CategoryChange = Partial<NewCategory & { position: number }>
+
+// A 2xx that is to be the category: it, or UNREADABLE.
+function categoryAnswer(status: number, body: unknown): WorkbenchCategory {
+  if (!isCategory(body)) throw new ApiError(status, UNREADABLE)
+  return categoryOf(body)
+}
+
+/**
+ * Create a category, the body exactly its three fields: the category, 201. A
+ * refusal is an ApiError with its status and code: 409 name_taken or
+ * too_many_categories, 404 group_not_found, 422; no answer, status 0, and a
+ * 2xx that is not the category UNREADABLE. Nothing is sent again here.
+ */
+export async function createCategory(csrfToken: string, fields: NewCategory): Promise<WorkbenchCategory> {
+  const { status, body } = await manage(csrfToken, 'POST', CATEGORIES_PATH, {
+    name: fields.name,
+    description: fields.description,
+    group_id: fields.group_id,
+  })
+  return categoryAnswer(status, body)
+}
+
+/**
+ * Change the category `id`, the body only the fields given: the category,
+ * 200. As creating one, and 404 not_found for one no longer there.
+ */
+export async function updateCategory(csrfToken: string, id: number, fields: CategoryChange): Promise<WorkbenchCategory> {
+  const sent: CategoryChange = {}
+  if (fields.name !== undefined) sent.name = fields.name
+  if (fields.description !== undefined) sent.description = fields.description
+  if (fields.group_id !== undefined) sent.group_id = fields.group_id
+  if (fields.position !== undefined) sent.position = fields.position
+  const { status, body } = await manage(csrfToken, 'PATCH', `${CATEGORIES_PATH}/${id}`, sent)
+  return categoryAnswer(status, body)
+}
+
+/** Delete the category `id`, without a body or a media type: 204; as deleting a group, 404 not_found among the refusals. */
+export async function deleteCategory(csrfToken: string, id: number): Promise<void> {
+  const { status } = await manage(csrfToken, 'DELETE', `${CATEGORIES_PATH}/${id}`)
+  if (status !== 204) throw new ApiError(status, UNREADABLE)
 }
 
 // -- the assignment's settings (CHAT-TASK-121) ------------------------------------

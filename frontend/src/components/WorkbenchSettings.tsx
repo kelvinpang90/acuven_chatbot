@@ -7,6 +7,7 @@ import { CSRF_FAILED, NO_ANSWER, PASSWORD_CHANGE_REQUIRED, SUPERVISOR_ONLY } fro
 import WorkbenchGroups from './WorkbenchGroups'
 import type { SessionCheck } from './WorkbenchHome'
 import WorkbenchRules from './WorkbenchRules'
+import WorkbenchTopics from './WorkbenchTopics'
 
 // The supervisor's settings (CHAT-TASK-120), after the boards groups-desktop,
 // groups-desktop-zh, groups-phone, settings-menu-phone, settings-loading and
@@ -21,11 +22,11 @@ import WorkbenchRules from './WorkbenchRules'
 // is in the same place in both, so a window widened or narrowed keeps what is
 // being changed in it.
 //
-// The parts shown are those done: assignment (CHAT-TASK-121), the one shown on
-// opening, and the groups, created, renamed and deleted since CHAT-TASK-122,
-// their members chosen since CHAT-TASK-123; the topics after (CHAT-TASK-124). A part is drawn
-// afresh each time it is picked, and so read again; what it read for the one
-// before is dropped.
+// The parts: assignment (CHAT-TASK-121), the one shown on opening; the groups,
+// created, renamed and deleted since CHAT-TASK-122, their members chosen since
+// CHAT-TASK-123; and the topics (CHAT-TASK-124, WorkbenchTopics.tsx), which a
+// group that topics go to leads to. A part is drawn afresh each time it is
+// picked, and so read again; what it read for the one before is dropped.
 //
 // Since CHAT-TASK-121 the way every change of the settings goes, written here
 // once for the parts that change something (`useSettingsChange`): one at a time,
@@ -46,9 +47,9 @@ import WorkbenchRules from './WorkbenchRules'
 // conversation then first ask `leave_h` (`LeaveAsk`, held by the page).
 
 /** The parts of the settings, in order; the first is shown on opening. */
-type Part = 'p_rules' | 'p_groups'
+type Part = 'p_rules' | 'p_groups' | 'p_topics'
 
-const PARTS: Part[] = ['p_rules', 'p_groups']
+const PARTS: Part[] = ['p_rules', 'p_groups', 'p_topics']
 
 /** What the page gives the settings' changes, as it is when an answer comes. */
 export interface SettingsHooks {
@@ -104,6 +105,8 @@ export default function WorkbenchSettings({
   const inbox = WORKBENCH_INBOX_TEXT[lang]
   const [part, setPart] = useState<Part>(PARTS[0])
   const back = useRef<HTMLButtonElement>(null)
+  // The parts' buttons, on the left or in the row, whichever is drawn.
+  const partButtons = useRef(new Map<Part, HTMLButtonElement>())
   const place: Place = { hooks, lost: onLost, onBusy, onChanged }
 
   // Narrow, the menu that opened this is gone: the focus goes to the back
@@ -118,12 +121,36 @@ export default function WorkbenchSettings({
     ask(() => setPart(next))
   }
 
+  function holdPart(each: Part) {
+    return (element: HTMLButtonElement | null) => {
+      if (element) partButtons.current.set(each, element)
+      else partButtons.current.delete(each)
+    }
+  }
+
   const body =
     part === 'p_rules' ? (
       <WorkbenchRules key={part} lang={lang} t={t} wide={wide} />
+    ) : part === 'p_groups' ? (
+      <SettingsPane>
+        <WorkbenchGroups
+          key={part}
+          lang={lang}
+          t={t}
+          onLost={onLost}
+          onRules={() => pick('p_rules')}
+          onTopics={() => pick('p_topics')}
+        />
+      </SettingsPane>
     ) : (
       <SettingsPane>
-        <WorkbenchGroups key={part} lang={lang} t={t} onLost={onLost} onRules={() => pick('p_rules')} />
+        <WorkbenchTopics
+          key={part}
+          lang={lang}
+          t={t}
+          onLost={onLost}
+          onFocusPart={() => partButtons.current.get('p_topics')?.focus()}
+        />
       </SettingsPane>
     )
 
@@ -137,6 +164,7 @@ export default function WorkbenchSettings({
             {PARTS.map((each) => (
               <button
                 key={each}
+                ref={holdPart(each)}
                 type="button"
                 aria-current={each === part ? 'true' : undefined}
                 disabled={busy && each !== part}
@@ -171,6 +199,7 @@ export default function WorkbenchSettings({
               {PARTS.map((each) => (
                 <button
                   key={each}
+                  ref={holdPart(each)}
                   type="button"
                   aria-pressed={each === part}
                   disabled={busy && each !== part}
