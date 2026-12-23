@@ -18,6 +18,7 @@ import type {
   WorkbenchDetail,
   WorkbenchGroup,
   WorkbenchGroupMember,
+  WorkbenchMember,
   WorkbenchMessage,
   WorkbenchNotice,
   WorkbenchSession,
@@ -399,6 +400,25 @@ export const WORKBENCH_GROUPS: WorkbenchGroup[] = [
   workbenchGroup(2, 'Billing', { members: [workbenchGroupMember(9, 'acuven-jo'), workbenchGroupMember(8, 'alex')] }),
   workbenchGroup(3, 'Events', { members: [workbenchGroupMember(11, 'sam')] }),
   workbenchGroup(4, 'Weekend team', { members: [workbenchGroupMember(13, 'left-in-june', false)] }),
+]
+
+/** A colleague as GET /team gives them: an agent online with no chats, in no group, not Acuven's, unless said. */
+export function workbenchTeamMember(id: number, username: string, fields: Partial<WorkbenchMember> = {}): WorkbenchMember {
+  return { id, username, role: 'agent', platform_staff: false, presence: 'online', in_hand: 0, groups: [], ...fields }
+}
+
+/**
+ * The team of the boards groups-people and groups-people-phone, as WORKBENCH_GROUPS
+ * has them, not in the order of their usernames: every account on, so not
+ * left-in-june's; acuven-jo Acuven's own.
+ */
+export const WORKBENCH_TEAM: WorkbenchMember[] = [
+  workbenchTeamMember(11, 'sam'),
+  workbenchTeamMember(7, WORKBENCH_SESSION.username, { role: 'supervisor' }),
+  workbenchTeamMember(9, 'acuven-jo', { platform_staff: true }),
+  workbenchTeamMember(10, 'priya'),
+  workbenchTeamMember(8, 'alex'),
+  workbenchTeamMember(12, 'farah'),
 ]
 
 /** A category as GET /categories gives it, all its fields: going to `group`, no description, at `position`. */

@@ -24,7 +24,8 @@ import type { WorkbenchLang } from './i18n/workbench'
 // Since CHAT-TASK-120 the supervisor's groups, whose are
 // backend/app/routers/workbench_manage.py's. Since CHAT-TASK-121 the
 // assignment's settings, read and saved. Since CHAT-TASK-122 a group created,
-// renamed and deleted, and the categories read.
+// renamed and deleted, and the categories read. Since CHAT-TASK-123 a group's
+// members given whole, and the username of the session last given.
 //
 // The session is a cookie the page cannot read, so nothing here holds it. No
 // console token either: the workbench signs people in itself, and the director's
@@ -118,7 +119,17 @@ async function sessionRequest(init: RequestInit): Promise<WorkbenchSession> {
   }
   const session = described(body)
   if (session === null) throw new ApiError(response.status, UNREADABLE)
+  signedInName = session.username
   return session
+}
+
+// The username of the session last given, by a read of it or the login: every
+// session the page holds comes through here (CHAT-TASK-123).
+let signedInName: string | null = null
+
+/** Who is signed in, by username, as the session last given says; null before any. */
+export function signedInUsername(): string | null {
+  return signedInName
 }
 
 /** The session the cookie stands for; 401 not_authenticated without one, 404 when the workbench is off. */
@@ -1269,6 +1280,23 @@ export async function renameGroup(csrfToken: string, id: number, name: string): 
 export async function deleteGroup(csrfToken: string, id: number): Promise<void> {
   const { status } = await manage(csrfToken, 'DELETE', `${GROUPS_PATH}/${id}`)
   if (status !== 204) throw new ApiError(status, UNREADABLE)
+}
+
+// -- a group's members (CHAT-TASK-123) ----------------------------------------------
+
+/** The code of members refused because one of the accounts is not there or not on. */
+export const MEMBER_NOT_FOUND = 'member_not_found'
+
+/**
+ * Give the group `id` its members whole, `accountIds`, the body that one field:
+ * the group, 200. A refusal is an ApiError with its status and code: 404
+ * not_found for a group no longer there, 404 member_not_found, 422 for more
+ * than 200; no answer, status 0, and a 2xx that is not the group UNREADABLE.
+ * Nothing is sent again here.
+ */
+export async function setMembers(csrfToken: string, id: number, accountIds: number[]): Promise<WorkbenchGroup> {
+  const { status, body } = await manage(csrfToken, 'PUT', `${GROUPS_PATH}/${id}/members`, { account_ids: [...accountIds] })
+  return groupAnswer(status, body)
 }
 
 // -- the assignment's settings (CHAT-TASK-121) ------------------------------------

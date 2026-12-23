@@ -4,12 +4,13 @@ import { WORKBENCH_TEXT } from '../src/i18n/workbench'
 import { WORKBENCH_ASSIGN_TEXT } from '../src/i18n/workbenchAssign'
 import { WORKBENCH_INBOX_TEXT } from '../src/i18n/workbenchInbox'
 import { WORKBENCH_SETTINGS_TEXT } from '../src/i18n/workbenchSettings'
-import type { WorkbenchGroup, WorkbenchSettingsFields } from '../src/workbenchApi'
+import type { WorkbenchGroup, WorkbenchMember, WorkbenchSettingsFields } from '../src/workbenchApi'
 import {
   WORKBENCH_GROUPS,
   WORKBENCH_LIST,
   WORKBENCH_ROWS,
   WORKBENCH_SESSION,
+  WORKBENCH_TEAM,
   workbenchCategory,
   workbenchChanges,
   workbenchDetail,
@@ -19,6 +20,7 @@ import {
   workbenchMoment,
   workbenchNotice,
   workbenchSettings,
+  workbenchTeamMember,
 } from './data'
 import { expect, test, type FakeBackend, type Reply } from './fixtures'
 
@@ -34,8 +36,10 @@ import { expect, test, type FakeBackend, type Reply } from './fixtures'
 // settings-group-gone-phone, settings-leave-phone and settings-not-lead. Since
 // CHAT-TASK-122 the groups read with the categories, and created, renamed and
 // deleted, held to the boards groups-new, groups-new-phone, groups-delete,
-// groups-delete-default and groups-delete-topics-phone. The time moves only
-// when a test moves it, by Playwright's clock.
+// groups-delete-default and groups-delete-topics-phone. Since CHAT-TASK-123 a
+// group's members, read with the team and given whole, held to the boards
+// groups-people, groups-people-phone, transfer-loading and transfer-failed. The
+// time moves only when a test moves it, by Playwright's clock.
 
 const SESSION = '/api/workbench/session'
 const CONVERSATIONS = '/api/workbench/conversations'
@@ -44,6 +48,7 @@ const GROUPS = '/api/workbench/groups'
 const CATEGORIES = '/api/workbench/categories'
 const SETTINGS = '/api/workbench/settings'
 const NOTICES = '/api/workbench/notices'
+const TEAM = '/api/workbench/team'
 const EN = WORKBENCH_TEXT.en
 const ZH = WORKBENCH_TEXT.zh
 const IN_EN = WORKBENCH_INBOX_TEXT.en
@@ -75,6 +80,25 @@ const CATEGORY_LIST = [workbenchCategory(1, 'Bills and refunds', { id: 2, name: 
 
 function categoriesOf(categories: object[] = CATEGORY_LIST): Reply {
   return { status: 200, body: { categories } }
+}
+
+function teamOf(members: WorkbenchMember[] = WORKBENCH_TEAM): Reply {
+  return { status: 200, body: { members } }
+}
+
+function membersPath(id: number): string {
+  return `${GROUPS}/${id}/members`
+}
+
+/** What PUT /groups/{id}/members answers when it saves: the group as read, its members those sent, named as the boards name them. */
+function membersEcho(request: Request, id: number): Reply {
+  const sent = (request.postDataJSON() as { account_ids: number[] }).account_ids
+  const before = WORKBENCH_GROUPS.find((each) => each.id === id) ?? workbenchGroup(id, 'Night shift')
+  const known = [
+    ...WORKBENCH_TEAM.map((member) => workbenchGroupMember(member.id, member.username)),
+    ...WORKBENCH_GROUPS.flatMap((group) => group.members),
+  ]
+  return { status: 200, body: { ...before, members: sent.map((each) => known.find((member) => member.id === each)!) } }
 }
 
 function settingsAnswer(fields: Parameters<typeof workbenchSettings>[0] = {}): Reply {
@@ -264,8 +288,8 @@ function cardOf(page: Page, id: number) {
   return page.locator(`.wb-settings .wb-thing[data-group="${id}"]`)
 }
 
-/** A card's button: g_rename or del. */
-function cardButton(page: Page, id: number, key: 'g_rename' | 'del', zh = false) {
+/** A card's button: g_members, g_rename or del. */
+function cardButton(page: Page, id: number, key: 'g_members' | 'g_rename' | 'del', zh = false) {
   return cardOf(page, id).getByRole('button', { name: (zh ? SET_ZH : SET_EN)[key], exact: true })
 }
 
@@ -285,6 +309,43 @@ function endButton(page: Page, name: string) {
 
 function filledIn(words: string, fill: Record<string, string>): string {
   return words.replace(/\{(\w+)\}/g, (all, key: string) => fill[key] ?? all)
+}
+
+/** The dialog to choose who is in the group named `group`. */
+function membersAsk(page: Page, group: string, zh = false) {
+  return askOf(page, filledIn((zh ? SET_ZH : SET_EN).g_mem_h, { group }))
+}
+
+/** The colleagues listed to tick, in order: what each says, whether Acuven's, what is beside it, whether ticked. */
+function shownPeople(page: Page): Promise<[string, boolean, string | null, boolean][]> {
+  return page.locator('.wb-group-ask .wb-picks label').evaluateAll((items) =>
+    items.map((item): [string, boolean, string | null, boolean] => [
+      item.querySelector('.wb-pick-name > span:first-child')?.textContent ?? '',
+      item.querySelector('.wb-staff')?.textContent === 'Acuven',
+      item.querySelector('.wb-pick-is')?.textContent ?? null,
+      (item.querySelector('input') as HTMLInputElement).checked,
+    ]),
+  )
+}
+
+/** The checkbox of the account `id` in the members' dialog. */
+function tickOf(page: Page, id: number) {
+  return page.locator(`.wb-group-ask .wb-picks [data-account="${id}"] input[type="checkbox"]`)
+}
+
+/** The members given to the group `id` so far, oldest first. */
+function memberSaves(backend: FakeBackend, id: number) {
+  return backend.calls.filter((call) => call.method === 'PUT' && call.path === membersPath(id))
+}
+
+function teamReads(backend: FakeBackend): number {
+  return backend.calls.filter((call) => call.method === 'GET' && call.path === TEAM).length
+}
+
+/** The members' dialog closed with Cancel, before anything was ticked. */
+async function closeMembers(page: Page, zh = false) {
+  await endButton(page, common(zh).cancel).click()
+  await expect(page.locator('.wb-group-ask')).toHaveCount(0)
 }
 
 function creates(backend: FakeBackend) {
@@ -415,10 +476,13 @@ test.describe('the settings', () => {
   let creating: { now: (request: Request) => Reply | Promise<Reply> }
   let settings: { now: Reply | Promise<Reply> }
   let saving: { now: (request: Request) => Reply | Promise<Reply> }
+  let team: { now: Reply | Promise<Reply> }
+  let membering: { now: (request: Request, id: number) => Reply | Promise<Reply> }
 
   // The clock stands at 3 pm; a supervisor signed in; nothing changes, nothing
-  // unread, the boards' groups, topics and settings; a save saves what is sent,
-  // and a group created is created as named, with the id 9.
+  // unread, the boards' groups, topics, team and settings; a save saves what is
+  // sent, a group created is created as named, with the id 9, and a group's
+  // members given are given as sent.
   test.beforeEach(async ({ page, backend }) => {
     await page.clock.install({ time: new Date(Date.parse(NOW) - 60_000) })
     await page.clock.pauseAt(new Date(NOW))
@@ -439,6 +503,10 @@ test.describe('the settings', () => {
     backend.on('GET', SETTINGS, () => settings.now)
     saving = { now: echo }
     backend.on('PUT', SETTINGS, (request) => saving.now(request))
+    team = { now: teamOf() }
+    backend.on('GET', TEAM, () => team.now)
+    membering = { now: membersEcho }
+    for (const id of [1, 2, 3, 4, 9, 10]) backend.on('PUT', membersPath(id), (request) => membering.now(request, id))
   })
 
   // -- the way in -------------------------------------------------------------
@@ -727,11 +795,11 @@ test.describe('the settings', () => {
     await expect(page.getByText('left-in-june')).toHaveCount(0)
     await expect(cards(page).nth(3).locator('p')).toHaveCSS('color', rgb(LIGHT['--wb-warn-text']))
     await expect(cards(page).nth(0).locator('.wb-role')).toHaveCSS('background-color', rgb(LIGHT['--wb-chip']))
-    // Rename and Delete on each card; People is CHAT-TASK-123's.
+    // People, Rename and Delete on each card (CHAT-TASK-123), and nowhere else.
     for (const card of await cards(page).all()) {
-      await expect(card.getByRole('button')).toHaveText([SET_EN.g_rename, SET_EN.del])
+      await expect(card.getByRole('button')).toHaveText([SET_EN.g_members, SET_EN.g_rename, SET_EN.del])
     }
-    await expect(page.getByRole('button', { name: SET_EN.g_members })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: SET_EN.g_members })).toHaveCount(4)
     await expect(page.locator('.wb-set-intro').getByRole('button')).toHaveText([SET_EN.g_new])
     const read = groupReads(backend)
 
@@ -853,16 +921,26 @@ test.describe('the settings', () => {
     expect(sent[0].headers['x-csrf-token']).toBe(WORKBENCH_SESSION.csrf_token)
     expect(sent[0].headers['content-type'].split(';')[0].trim()).toBe('application/json')
 
+    groups.now = groupsOf([...WORKBENCH_GROUPS, workbenchGroup(9, 'Night shift')])
     answer.release({ status: 201, body: workbenchGroup(9, 'Night shift') })
     await expect(dialog).toHaveCount(0)
     await expect(cards(page)).toHaveCount(5)
     expect((await shownGroups(page))[4]).toEqual(['Night shift', null, SET_EN.g_none])
     await expect(cardButton(page, 9, 'g_rename')).toBeVisible()
-    await expect(newButton(page)).toBeFocused()
-    // Nothing more said, and no dialog to choose its members.
+    // Nothing more said; the dialog to choose its members opens by itself (CHAT-TASK-123).
     await expect(page.locator('.wb-settings .wb-notice')).toHaveCount(0)
+    const members = membersAsk(page, 'Night shift')
+    await expect(members).toBeVisible()
+    await expect(page.locator('dialog')).toHaveCount(1)
+    await expect(page.locator('.wb-group-ask .wb-picks label')).toHaveCount(WORKBENCH_TEAM.length)
+    // Closed, the group stays made, the focus on New group.
+    await closeMembers(page)
+    await expect(newButton(page)).toBeFocused()
+    await expect(cards(page)).toHaveCount(5)
+    expect((await shownGroups(page))[4]).toEqual(['Night shift', null, SET_EN.g_none])
     await expect(page.locator('dialog')).toHaveCount(0)
     expect(creates(backend)).toHaveLength(1)
+    expect(memberSaves(backend, 9)).toHaveLength(0)
   })
 
   test('the name: empty, blanks, 65 characters, 65 emoji, four spaces or full-width spaces in a row are g_bad and not sent; 64 emoji and three spaces are right', async ({
@@ -898,14 +976,18 @@ test.describe('the settings', () => {
     await settle()
     expect(creates(backend)).toHaveLength(0)
 
-    // 64 code points, each two UTF-16 units: right.
+    // 64 code points, each two UTF-16 units: right. Each made, its members'
+    // dialog opens (CHAT-TASK-123), closed here.
+    groups.now = groupsOf([...WORKBENCH_GROUPS, workbenchGroup(9, 'Night shift')])
     await nameBox(page).fill(` ${'😀'.repeat(64)} `)
     await endButton(page, SET_EN.g_create).click()
     await expect(askOf(page, SET_EN.g_new)).toHaveCount(0)
+    await closeMembers(page)
     await newButton(page).click()
     await nameBox(page).fill('　Night   shift　')
     await endButton(page, SET_EN.g_create).click()
     await expect(askOf(page, SET_EN.g_new)).toHaveCount(0)
+    await closeMembers(page)
     await newButton(page).click()
     await nameBox(page).fill('x'.repeat(64))
     await endButton(page, SET_EN.g_create).click()
@@ -938,9 +1020,11 @@ test.describe('the settings', () => {
     await expect(nameBox(page)).toHaveValue('billing')
 
     creating.now = (request) => ({ status: 201, body: workbenchGroup(9, (request.postDataJSON() as { name: string }).name) })
+    groups.now = groupsOf([...WORKBENCH_GROUPS, workbenchGroup(9, 'Billing two')])
     await nameBox(page).fill('Billing two')
     await endButton(page, SET_EN.g_create).click()
     await expect(askOf(page, SET_EN.g_new)).toHaveCount(0)
+    await expect(membersAsk(page, 'Billing two')).toBeVisible()
     await expect(cards(page)).toHaveCount(5)
     expect(creates(backend)).toHaveLength(3)
   })
@@ -1299,9 +1383,11 @@ test.describe('the settings', () => {
       expect(groupReads(backend)).toBe(before + 1)
 
       creating.now = () => ({ status: 201, body: workbenchGroup(10, 'Night shift 2') })
+      groups.now = groupsOf([...WORKBENCH_GROUPS, workbenchGroup(9, 'Night shift'), workbenchGroup(10, 'Night shift 2')])
       await nameBox(page).fill('Night shift 2')
       await endButton(page, SET_EN.g_create).click()
       await expect(askOf(page, SET_EN.g_new)).toHaveCount(0)
+      await expect(membersAsk(page, 'Night shift 2')).toBeVisible()
       await expect(cards(page)).toHaveCount(6)
       expect(creates(backend)).toHaveLength(2)
     })
@@ -1394,8 +1480,10 @@ test.describe('the settings', () => {
     await expect(page.locator('.wb-group-ask .wb-notice-err')).toHaveText(SET_EN.not_kept)
     await settle()
     expect(creates(backend)).toHaveLength(1)
+    groups.now = groupsOf([...WORKBENCH_GROUPS, workbenchGroup(9, 'Night shift')])
     await endButton(page, SET_EN.g_create).click()
-    await expect(page.locator('.wb-group-ask')).toHaveCount(0)
+    await expect(askOf(page, SET_EN.g_new)).toHaveCount(0)
+    await expect(membersAsk(page, 'Night shift')).toBeVisible()
     expect(creates(backend).map((call) => call.headers['x-csrf-token'])).toEqual([WORKBENCH_SESSION.csrf_token, 'renewed-token'])
   })
 
@@ -1403,6 +1491,645 @@ test.describe('the settings', () => {
     await opened(page, backend)
     await openGroups(page)
     await newButton(page).click()
+    const sheet = (await page.locator('.wb-group-ask').boundingBox())!
+    expect(Math.abs(sheet.x + sheet.width / 2 - 640)).toBeLessThan(1)
+    expect(Math.abs(sheet.y + sheet.height / 2 - 400)).toBeLessThan(1)
+    expect(sheet.width).toBeLessThanOrEqual(480)
+  })
+
+  // -- a group's members (CHAT-TASK-123) -------------------------------------------
+
+  const ME = WORKBENCH_SESSION.username
+  const ME_EN = AS_EN.me.replaceAll('{name}', ME)
+  const NOT_THERE: Reply = { status: 404, body: { detail: 'not_found' } }
+  const MEMBER_GONE: Reply = { status: 404, body: { detail: 'member_not_found' } }
+
+  /** Bookings as the boards have it, its members `members`. */
+  function bookingsWith(members: [number, string][]): WorkbenchGroup {
+    return { ...WORKBENCH_GROUPS[0], members: members.map(([id, username]) => workbenchGroupMember(id, username)) }
+  }
+
+  test('People: everyone the team gives and the group’s accounts it does not, by username; me, Acuven, g_off_acc; ticked as in the group; read each time', async ({
+    page,
+    backend,
+  }) => {
+    await opened(page, backend)
+    await openGroups(page)
+    await expect(cards(page)).toHaveCount(4)
+    const groupsBefore = groupReads(backend)
+    await cardButton(page, 1, 'g_members').click()
+    const dialog = membersAsk(page, 'Bookings')
+    await expect(dialog).toBeVisible()
+    await expect(dialog.getByRole('heading', { name: filledIn(SET_EN.g_mem_h, { group: 'Bookings' }), exact: true })).toBeVisible()
+    await expect(page.locator('.wb-group-ask .wb-picks label')).toHaveCount(7)
+    expect(await shownPeople(page)).toEqual([
+      ['acuven-jo', true, null, false],
+      ['alex', false, null, true],
+      ['farah', false, null, true],
+      ['left-in-june', false, SET_EN.g_off_acc, true],
+      [ME_EN, false, null, true],
+      ['priya', false, null, true],
+      ['sam', false, null, false],
+    ])
+    await expect(page.locator('.wb-group-ask .wb-staff')).toHaveText(['Acuven'])
+    await expect(page.locator('.wb-group-ask .wb-pick-on')).toHaveCount(5)
+    await expect(dialog.getByText(`${SET_EN.g_mem_sub} ${SET_EN.g_mem_ask}`, { exact: true })).toBeVisible()
+    await expect(page.locator('.wb-group-ask .wb-ends button')).toHaveText([EN.cancel, SET_EN.keep])
+    await expect(endButton(page, SET_EN.keep)).toBeEnabled()
+    expect(groupReads(backend)).toBe(groupsBefore + 1)
+    expect(teamReads(backend)).toBe(1)
+    expect(categoryReads(backend)).toBe(1)
+    await closeMembers(page)
+    await expect(cardButton(page, 1, 'g_members')).toBeFocused()
+
+    // Opened again, read again: farah, no longer given by the team, is still
+    // in the group, enabled or not; nadia, new, is not.
+    team.now = teamOf([...WORKBENCH_TEAM.filter((member) => member.id !== 12), workbenchTeamMember(14, 'nadia')])
+    await cardButton(page, 1, 'g_members').click()
+    await expect(page.locator('.wb-group-ask .wb-picks label')).toHaveCount(8)
+    expect(await shownPeople(page)).toEqual([
+      ['acuven-jo', true, null, false],
+      ['alex', false, null, true],
+      ['farah', false, SET_EN.g_off_acc, true],
+      ['left-in-june', false, SET_EN.g_off_acc, true],
+      [ME_EN, false, null, true],
+      ['nadia', false, null, false],
+      ['priya', false, null, true],
+      ['sam', false, null, false],
+    ])
+    expect(groupReads(backend)).toBe(groupsBefore + 2)
+    expect(teamReads(backend)).toBe(2)
+    await closeMembers(page)
+
+    // In Chinese.
+    team.now = teamOf()
+    await page.getByRole('button', { name: '中文', exact: true }).click()
+    await cardButton(page, 4, 'g_members', true).click()
+    const zh = membersAsk(page, 'Weekend team', true)
+    await expect(zh).toBeVisible()
+    await expect(page.locator('.wb-group-ask .wb-picks label')).toHaveCount(7)
+    expect(await shownPeople(page)).toEqual([
+      ['acuven-jo', true, null, false],
+      ['alex', false, null, false],
+      ['farah', false, null, false],
+      ['left-in-june', false, SET_ZH.g_off_acc, true],
+      [WORKBENCH_ASSIGN_TEXT.zh.me.replaceAll('{name}', ME), false, null, false],
+      ['priya', false, null, false],
+      ['sam', false, null, false],
+    ])
+    await expect(zh.getByText(`${SET_ZH.g_mem_sub}${SET_ZH.g_mem_ask}`, { exact: true })).toBeVisible()
+    await expect(page.locator('.wb-group-ask .wb-ends button')).toHaveText([ZH.cancel, SET_ZH.keep])
+    await expect(cardOf(page, 4).getByRole('button')).toHaveText([SET_ZH.g_members, SET_ZH.g_rename, SET_ZH.del])
+  })
+
+  test('me is told by username: another supervisor’s session lists meiling as she is', async ({ page, backend }) => {
+    backend.on('GET', SESSION, () => signedIn('supervisor', 'farah'))
+    await opened(page, backend)
+    await openGroups(page)
+    await cardButton(page, 3, 'g_members').click()
+    await expect(page.locator('.wb-group-ask .wb-picks label')).toHaveCount(6)
+    const names = (await shownPeople(page)).map(([name]) => name)
+    expect(names).toEqual(['acuven-jo', 'alex', AS_EN.me.replaceAll('{name}', 'farah'), ME, 'priya', 'sam'])
+  })
+
+  test('reading is the bones, Save off; not read, team_bad, bad_sub and Try again, which reads both', async ({ page, backend }) => {
+    await opened(page, backend)
+    await openGroups(page)
+    await expect(cards(page)).toHaveCount(4)
+    const first = held()
+    team.now = first.reply
+    await cardButton(page, 2, 'g_members').click()
+    const dialog = membersAsk(page, 'Billing')
+    await expect(dialog.locator('.wb-picks[aria-busy="true"] .wb-pick')).toHaveCount(3)
+    await expect(dialog.locator('.wb-picks[aria-busy="true"] .wb-bone').first()).toBeVisible()
+    await expect(page.locator('.wb-group-ask input[type="checkbox"]')).toHaveCount(0)
+    await expect(endButton(page, SET_EN.keep)).toBeDisabled()
+    await expect(endButton(page, EN.cancel)).toBeEnabled()
+
+    first.release(UNREACHABLE)
+    await expect(dialog.getByRole('heading', { name: AS_EN.team_bad, exact: true })).toBeVisible()
+    await expect(dialog.getByText(IN_EN.bad_sub, { exact: true })).toBeVisible()
+    await expect(dialog.locator('.wb-picks')).toHaveCount(0)
+    await expect(endButton(page, SET_EN.keep)).toBeDisabled()
+    // The part behind it is as it was.
+    await expect(page.getByRole('heading', { name: SET_EN.set_bad })).toHaveCount(0)
+    const groupsBefore = groupReads(backend)
+    team.now = teamOf()
+    await dialog.getByRole('button', { name: EN.retry, exact: true }).click()
+    await expect(page.locator('.wb-group-ask .wb-picks label')).toHaveCount(6)
+    await expect(endButton(page, SET_EN.keep)).toBeEnabled()
+    expect(groupReads(backend)).toBe(groupsBefore + 1)
+    expect(teamReads(backend)).toBe(2)
+    await settle()
+    expect(memberSaves(backend, 2)).toHaveLength(0)
+  })
+
+  for (const { what, set } of [
+    { what: 'the groups 503', set: () => (groups.now = UNREACHABLE) },
+    { what: 'a group without members', set: () => (groups.now = { status: 200, body: { groups: [{ id: 2, name: 'Billing', default: false }] } }) },
+    { what: 'the team without members', set: () => (team.now = { status: 200, body: { member: [] } }) },
+    {
+      what: 'a colleague without platform_staff',
+      set: () => (team.now = { status: 200, body: { members: [{ ...WORKBENCH_TEAM[0], platform_staff: undefined }] } }),
+    },
+    { what: 'no network for the team', set: () => (team.now = { offline: true }) },
+  ]) {
+    test(`${what}: team_bad; Try again reads both`, async ({ page, backend }) => {
+      await opened(page, backend)
+      await openGroups(page)
+      await expect(cards(page)).toHaveCount(4)
+      set()
+      await cardButton(page, 2, 'g_members').click()
+      await expect(membersAsk(page, 'Billing').getByRole('heading', { name: AS_EN.team_bad, exact: true })).toBeVisible()
+      groups.now = groupsOf()
+      team.now = teamOf()
+      const groupsBefore = groupReads(backend)
+      const teamBefore = teamReads(backend)
+      await page.getByRole('button', { name: EN.retry, exact: true }).click()
+      await expect(page.locator('.wb-group-ask .wb-picks label')).toHaveCount(6)
+      expect(groupReads(backend)).toBe(groupsBefore + 1)
+      expect(teamReads(backend)).toBe(teamBefore + 1)
+    })
+  }
+
+  test('shown only once the groups are in too; no answer within 15 seconds is not read', async ({ page, backend }) => {
+    await opened(page, backend)
+    await openGroups(page)
+    await expect(cards(page)).toHaveCount(4)
+    const later = held()
+    groups.now = later.reply
+    await cardButton(page, 3, 'g_members').click()
+    await settle()
+    await expect(page.locator('.wb-group-ask .wb-picks[aria-busy="true"]')).toBeVisible()
+    later.release(groupsOf())
+    await expect(page.locator('.wb-group-ask .wb-picks label')).toHaveCount(6)
+    await closeMembers(page)
+
+    const never = held()
+    team.now = never.reply
+    await cardButton(page, 3, 'g_members').click()
+    await expect(page.locator('.wb-group-ask .wb-picks[aria-busy="true"]')).toBeVisible()
+    await page.clock.runFor(ANSWER_WAIT - 100)
+    await settle()
+    await expect(page.locator('.wb-group-ask .wb-picks[aria-busy="true"]')).toBeVisible()
+    await page.clock.runFor(100)
+    await expect(page.getByRole('heading', { name: AS_EN.team_bad, exact: true })).toBeVisible()
+  })
+
+  test('an answer that comes once the dialog has closed is dropped', async ({ page, backend }) => {
+    await opened(page, backend)
+    await openGroups(page)
+    await expect(cards(page)).toHaveCount(4)
+    const late = held()
+    team.now = late.reply
+    await cardButton(page, 3, 'g_members').click()
+    await expect(page.locator('.wb-group-ask .wb-picks[aria-busy="true"]')).toBeVisible()
+    await closeMembers(page)
+    await expect(cardButton(page, 3, 'g_members')).toBeFocused()
+
+    const next = held()
+    team.now = next.reply
+    await cardButton(page, 3, 'g_members').click()
+    late.release(teamOf([workbenchTeamMember(30, 'too-late')]))
+    await settle()
+    await expect(page.locator('.wb-group-ask .wb-picks[aria-busy="true"]')).toBeVisible()
+    await expect(page.getByText('too-late')).toHaveCount(0)
+    next.release(teamOf())
+    await expect(page.locator('.wb-group-ask .wb-picks label')).toHaveCount(6)
+    await expect(page.getByText('too-late')).toHaveCount(0)
+  })
+
+  test('the team’s 401 goes to the sign-in', async ({ page, backend }) => {
+    await opened(page, backend)
+    await openGroups(page)
+    await expect(cards(page)).toHaveCount(4)
+    team.now = { status: 401, body: { detail: 'not_authenticated' } }
+    await cardButton(page, 3, 'g_members').click()
+    await expect(page.getByRole('heading', { name: EN.in_h })).toBeVisible()
+    await expect(page.getByRole('heading', { name: AS_EN.team_bad })).toHaveCount(0)
+  })
+
+  test('read and the group no longer there: the dialog closes, gone, read again, the focus on New group', async ({
+    page,
+    backend,
+  }) => {
+    await opened(page, backend)
+    await openGroups(page)
+    await expect(cards(page)).toHaveCount(4)
+    groups.now = groupsOf(WORKBENCH_GROUPS.filter((group) => group.id !== 3))
+    const before = groupReads(backend)
+    await cardButton(page, 3, 'g_members').click()
+    await expect(page.locator('.wb-settings .wb-notice-err')).toHaveText(SET_EN.gone)
+    await expect(page.locator('.wb-group-ask')).toHaveCount(0)
+    await expect(page.locator('.wb-settings .wb-thing-name')).toHaveText(['Bookings', 'Billing', 'Weekend team'])
+    await expect(newButton(page)).toBeFocused()
+    // The dialog's read, and the part's after it.
+    await expect.poll(() => groupReads(backend)).toBe(before + 2)
+  })
+
+  test('Save: exactly account_ids, those ticked in the list’s order, with the anti-forgery header and as JSON; once; held meanwhile; the card as answered, the focus back', async ({
+    page,
+    backend,
+  }) => {
+    await opened(page, backend)
+    await openGroups(page)
+    await cardButton(page, 4, 'g_members').click()
+    const dialog = membersAsk(page, 'Weekend team')
+    await expect(tickOf(page, 13)).toBeChecked()
+    // The account off taken out, and Acuven's and mine ticked.
+    await tickOf(page, 13).uncheck()
+    await tickOf(page, 7).check()
+    await tickOf(page, 9).check()
+    await expect(page.locator('.wb-group-ask .wb-pick-on')).toHaveCount(2)
+    const answer = held()
+    membering.now = () => answer.reply
+    // Two presses before the page has drawn the first: one request.
+    await endButton(page, SET_EN.keep).evaluate((button: HTMLElement) => {
+      button.click()
+      button.click()
+    })
+    await expect(endButton(page, SET_EN.keep)).toBeDisabled()
+    await expect(endButton(page, EN.cancel)).toBeDisabled()
+    await expect(tickOf(page, 8)).toBeDisabled()
+    await page.keyboard.press('Escape')
+    await dialog.getByRole('button', { name: IN_EN.close, exact: true }).dispatchEvent('click')
+    await settle()
+    await expect(dialog).toBeVisible()
+    // Neither the other part nor the way back meanwhile.
+    await expect(partOf(page, 'p_rules')).toBeDisabled()
+    const sent = memberSaves(backend, 4)
+    expect(sent).toHaveLength(1)
+    expect(sent[0].body).toEqual({ account_ids: [9, 7] })
+    expect(Object.keys(sent[0].body as object)).toEqual(['account_ids'])
+    expect(sent[0].headers['x-csrf-token']).toBe(WORKBENCH_SESSION.csrf_token)
+    expect(sent[0].headers['content-type'].split(';')[0].trim()).toBe('application/json')
+
+    answer.release({
+      status: 200,
+      body: { ...WORKBENCH_GROUPS[3], members: [workbenchGroupMember(9, 'acuven-jo'), workbenchGroupMember(7, ME)] },
+    })
+    await expect(dialog).toHaveCount(0)
+    expect(await shownGroups(page)).toEqual([
+      ['Bookings', SET_EN.g_default, `alex, farah, ${ME}, priya`],
+      ['Billing', null, 'acuven-jo, alex'],
+      ['Events', null, 'sam'],
+      ['Weekend team', null, `acuven-jo, ${ME}`],
+    ])
+    await expect(cardButton(page, 4, 'g_members')).toBeFocused()
+    await expect(page.locator('.wb-settings .wb-notice')).toHaveCount(0)
+    await expect(partOf(page, 'p_rules')).toBeEnabled()
+    await settle()
+    expect(memberSaves(backend, 4)).toHaveLength(1)
+  })
+
+  test('Save with nothing changed sends them as read; an account off ticked again goes too; none ticked sends none', async ({
+    page,
+    backend,
+  }) => {
+    await opened(page, backend)
+    await openGroups(page)
+    await cardButton(page, 2, 'g_members').click()
+    await expect(tickOf(page, 9)).toBeChecked()
+    await endButton(page, SET_EN.keep).click()
+    await expect(page.locator('.wb-group-ask')).toHaveCount(0)
+    expect(memberSaves(backend, 2).map((call) => call.body)).toEqual([{ account_ids: [9, 8] }])
+
+    // Taken out and ticked again before saving.
+    await cardButton(page, 1, 'g_members').click()
+    await tickOf(page, 13).uncheck()
+    await expect(tickOf(page, 13)).not.toBeChecked()
+    await expect(page.locator('.wb-group-ask [data-account="13"] .wb-pick-is')).toHaveText(SET_EN.g_off_acc)
+    await tickOf(page, 13).check()
+    await endButton(page, SET_EN.keep).click()
+    await expect(page.locator('.wb-group-ask')).toHaveCount(0)
+    expect(memberSaves(backend, 1).map((call) => call.body)).toEqual([{ account_ids: [8, 12, 13, 7, 10] }])
+
+    // Everyone taken out, the account off too.
+    await cardButton(page, 1, 'g_members').click()
+    for (const id of [8, 12, 13, 7, 10]) await tickOf(page, id).uncheck()
+    await expect(page.locator('.wb-group-ask input:checked')).toHaveCount(0)
+    await endButton(page, SET_EN.keep).click()
+    await expect(page.locator('.wb-group-ask')).toHaveCount(0)
+    expect(memberSaves(backend, 1).map((call) => call.body)).toEqual([
+      { account_ids: [8, 12, 13, 7, 10] },
+      { account_ids: [] },
+    ])
+    await expect(cardOf(page, 1).locator('p')).toHaveText(SET_EN.g_none)
+    await expect(cardOf(page, 1).locator('p')).toHaveCSS('color', rgb(LIGHT['--wb-warn-text']))
+
+    // The one account off in Weekend team taken out.
+    await cardButton(page, 4, 'g_members').click()
+    await tickOf(page, 13).uncheck()
+    await endButton(page, SET_EN.keep).click()
+    await expect(page.locator('.wb-group-ask')).toHaveCount(0)
+    expect(memberSaves(backend, 4).map((call) => call.body)).toEqual([{ account_ids: [] }])
+  })
+
+  test('the keyboard: Space ticks, Tab goes on; Esc and Cancel close without sending, the focus back on People', async ({
+    page,
+    backend,
+  }) => {
+    await opened(page, backend)
+    await openGroups(page)
+    await cardButton(page, 3, 'g_members').click()
+    await expect(tickOf(page, 9)).toBeVisible()
+    await tickOf(page, 9).focus()
+    await page.keyboard.press('Space')
+    await expect(tickOf(page, 9)).toBeChecked()
+    await page.keyboard.press('Tab')
+    await expect(tickOf(page, 8)).toBeFocused()
+    await page.keyboard.press('Space')
+    await expect(tickOf(page, 8)).toBeChecked()
+    await page.keyboard.press('Space')
+    await expect(tickOf(page, 8)).not.toBeChecked()
+
+    await page.keyboard.press('Escape')
+    await expect(page.locator('.wb-group-ask')).toHaveCount(0)
+    await expect(cardButton(page, 3, 'g_members')).toBeFocused()
+    await expect(leaveAsk(page)).toHaveCount(0)
+    // Opened again, as read: what was ticked is gone.
+    await page.keyboard.press('Enter')
+    await expect(tickOf(page, 9)).not.toBeChecked()
+    await expect(tickOf(page, 11)).toBeChecked()
+    await endButton(page, EN.cancel).click()
+    await expect(page.locator('.wb-group-ask')).toHaveCount(0)
+    await expect(cardButton(page, 3, 'g_members')).toBeFocused()
+    await cardButton(page, 3, 'g_members').click()
+    await membersAsk(page, 'Events').getByRole('button', { name: IN_EN.close, exact: true }).click()
+    await expect(page.locator('.wb-group-ask')).toHaveCount(0)
+    await expect(cardButton(page, 3, 'g_members')).toBeFocused()
+    await settle()
+    expect(memberSaves(backend, 3)).toHaveLength(0)
+  })
+
+  test('an account just turned off: g_mem_gone, read again, held meanwhile; those still listed keep their ticks, those gone go, those new as in the group now; Save again saves', async ({
+    page,
+    backend,
+  }) => {
+    const names: Record<number, string> = { 8: 'alex', 12: 'farah', 13: 'left-in-june', 7: ME, 14: 'nadia' }
+    let tries = 0
+    membering.now = (request) => {
+      tries += 1
+      if (tries === 1) return MEMBER_GONE
+      const ids = (request.postDataJSON() as { account_ids: number[] }).account_ids
+      // left-in-june's account is still off.
+      return {
+        status: 200,
+        body: { ...WORKBENCH_GROUPS[0], members: ids.map((id) => workbenchGroupMember(id, names[id], id !== 13)) },
+      }
+    }
+    await opened(page, backend)
+    await openGroups(page)
+    await cardButton(page, 1, 'g_members').click()
+    await expect(tickOf(page, 11)).not.toBeChecked()
+    // sam ticked, priya taken out.
+    await tickOf(page, 11).check()
+    await tickOf(page, 10).uncheck()
+
+    // Read again: sam's account is off, so the team does not give him; nadia
+    // and omar are new, nadia put in the group meanwhile, and acuven-jo too.
+    const reread = held()
+    team.now = reread.reply
+    groups.now = groupsOf([
+      bookingsWith([
+        [8, 'alex'],
+        [12, 'farah'],
+        [13, 'left-in-june'],
+        [7, ME],
+        [10, 'priya'],
+        [9, 'acuven-jo'],
+        [14, 'nadia'],
+      ]),
+      ...WORKBENCH_GROUPS.slice(1),
+    ])
+    await endButton(page, SET_EN.keep).click()
+    const notice = page.locator('.wb-group-ask .wb-notice-err')
+    await expect(notice).toHaveText(SET_EN.g_mem_gone)
+    await expect(notice).toHaveAttribute('role', 'alert')
+    await expect(notice).toHaveCSS('color', rgb(LIGHT['--wb-err-text']))
+    // Held while read again.
+    await expect(endButton(page, SET_EN.keep)).toBeDisabled()
+    await expect(endButton(page, EN.cancel)).toBeDisabled()
+    await page.keyboard.press('Escape')
+    await settle()
+    await expect(membersAsk(page, 'Bookings')).toBeVisible()
+    expect(memberSaves(backend, 1).map((call) => call.body)).toEqual([{ account_ids: [8, 12, 13, 7, 11] }])
+    reread.release(
+      teamOf([
+        ...WORKBENCH_TEAM.filter((member) => member.id !== 11),
+        workbenchTeamMember(14, 'nadia'),
+        workbenchTeamMember(15, 'omar'),
+      ]),
+    )
+    await expect(page.locator('.wb-group-ask .wb-picks label')).toHaveCount(8)
+    expect(await shownPeople(page)).toEqual([
+      ['acuven-jo', true, null, false],
+      ['alex', false, null, true],
+      ['farah', false, null, true],
+      ['left-in-june', false, SET_EN.g_off_acc, true],
+      [ME_EN, false, null, true],
+      ['nadia', false, null, true],
+      ['omar', false, null, false],
+      ['priya', false, null, false],
+    ])
+    await expect(notice).toHaveText(SET_EN.g_mem_gone)
+    await expect(endButton(page, SET_EN.keep)).toBeEnabled()
+
+    await endButton(page, SET_EN.keep).click()
+    await expect(page.locator('.wb-group-ask')).toHaveCount(0)
+    expect(memberSaves(backend, 1).map((call) => call.body)).toEqual([
+      { account_ids: [8, 12, 13, 7, 11] },
+      { account_ids: [8, 12, 13, 7, 14] },
+    ])
+    await expect(cardOf(page, 1).locator('p')).toHaveText(`alex, farah, ${ME}, nadia`)
+  })
+
+  test('an account just turned off, and not read again: g_mem_gone, the list and the ticks as they were; Save again', async ({
+    page,
+    backend,
+  }) => {
+    let tries = 0
+    membering.now = (request, id) => {
+      tries += 1
+      return tries === 1 ? MEMBER_GONE : membersEcho(request, id)
+    }
+    await opened(page, backend)
+    await openGroups(page)
+    await cardButton(page, 3, 'g_members').click()
+    await tickOf(page, 10).check()
+    team.now = UNREACHABLE
+    const before = teamReads(backend)
+    await endButton(page, SET_EN.keep).click()
+    await expect(page.locator('.wb-group-ask .wb-notice-err')).toHaveText(SET_EN.g_mem_gone)
+    await expect.poll(() => teamReads(backend)).toBe(before + 1)
+    await expect(endButton(page, SET_EN.keep)).toBeEnabled()
+    expect(await shownPeople(page)).toEqual([
+      ['acuven-jo', true, null, false],
+      ['alex', false, null, false],
+      ['farah', false, null, false],
+      [ME_EN, false, null, false],
+      ['priya', false, null, true],
+      ['sam', false, null, true],
+    ])
+    await expect(page.getByRole('heading', { name: AS_EN.team_bad })).toHaveCount(0)
+    await endButton(page, SET_EN.keep).click()
+    await expect(page.locator('.wb-group-ask')).toHaveCount(0)
+    expect(memberSaves(backend, 3).map((call) => call.body)).toEqual([{ account_ids: [10, 11] }, { account_ids: [10, 11] }])
+    await expect(cardOf(page, 3).locator('p')).toHaveText('priya, sam')
+  })
+
+  test('an account just turned off, and the group gone when read again: the dialog closes, gone', async ({ page, backend }) => {
+    membering.now = () => MEMBER_GONE
+    await opened(page, backend)
+    await openGroups(page)
+    await cardButton(page, 3, 'g_members').click()
+    await expect(tickOf(page, 11)).toBeChecked()
+    groups.now = groupsOf(WORKBENCH_GROUPS.filter((group) => group.id !== 3))
+    await endButton(page, SET_EN.keep).click()
+    await expect(page.locator('.wb-group-ask')).toHaveCount(0)
+    await expect(page.locator('.wb-settings .wb-notice-err')).toHaveText(SET_EN.gone)
+    await expect(page.locator('.wb-settings .wb-thing-name')).toHaveText(['Bookings', 'Billing', 'Weekend team'])
+    await expect(newButton(page)).toBeFocused()
+  })
+
+  test('Save, the group just deleted: the dialog closes, gone above the list, read again, the focus on New group', async ({
+    page,
+    backend,
+  }) => {
+    membering.now = () => NOT_THERE
+    await opened(page, backend)
+    await openGroups(page)
+    await cardButton(page, 3, 'g_members').click()
+    await expect(tickOf(page, 11)).toBeChecked()
+    groups.now = groupsOf(WORKBENCH_GROUPS.filter((group) => group.id !== 3))
+    const before = groupReads(backend)
+    await endButton(page, SET_EN.keep).click()
+    await expect(page.locator('.wb-group-ask')).toHaveCount(0)
+    const notice = page.locator('.wb-settings .wb-notice-err')
+    await expect(notice).toHaveText(SET_EN.gone)
+    await expect(page.locator('.wb-settings .wb-thing-name')).toHaveText(['Bookings', 'Billing', 'Weekend team'])
+    await expect(newButton(page)).toBeFocused()
+    await expect.poll(() => groupReads(backend)).toBe(before + 1)
+    expect(memberSaves(backend, 3)).toHaveLength(1)
+  })
+
+  for (const { what, reply } of [
+    { what: 'a 503', reply: UNREACHABLE },
+    { what: 'no network', reply: { offline: true } as Reply },
+    { what: 'a 200 not understood', reply: { status: 200, body: { id: 3, name: 'Events' } } as Reply },
+    { what: 'a 404 of another kind', reply: { status: 404, body: { detail: 'group_not_found' } } as Reply },
+    { what: 'a 422', reply: { status: 422, body: { detail: 'invalid_request' } } as Reply },
+  ]) {
+    test(`Save, ${what}: not_kept in the dialog, the ticks kept; Save again saves`, async ({ page, backend }) => {
+      let tries = 0
+      membering.now = (request, id) => {
+        tries += 1
+        return tries === 1 ? reply : membersEcho(request, id)
+      }
+      await opened(page, backend)
+      await openGroups(page)
+      await cardButton(page, 3, 'g_members').click()
+      await tickOf(page, 8).check()
+      await tickOf(page, 11).uncheck()
+      await endButton(page, SET_EN.keep).click()
+      const notice = page.locator('.wb-group-ask .wb-notice-err')
+      await expect(notice).toHaveText(SET_EN.not_kept)
+      await expect(notice).toHaveCSS('color', rgb(LIGHT['--wb-err-text']))
+      await expect(endButton(page, SET_EN.keep)).toBeEnabled()
+      await expect(tickOf(page, 8)).toBeChecked()
+      await expect(tickOf(page, 11)).not.toBeChecked()
+      await expect(cardOf(page, 3).locator('p')).toHaveText('sam')
+      await endButton(page, SET_EN.keep).click()
+      await expect(page.locator('.wb-group-ask')).toHaveCount(0)
+      expect(memberSaves(backend, 3).map((call) => call.body)).toEqual([{ account_ids: [8] }, { account_ids: [8] }])
+      await expect(cardOf(page, 3).locator('p')).toHaveText('alex')
+    })
+  }
+
+  test('Save, no answer within 15 seconds: not_kept, closable again, the ticks kept', async ({ page, backend }) => {
+    await opened(page, backend)
+    await openGroups(page)
+    await cardButton(page, 3, 'g_members').click()
+    await tickOf(page, 8).check()
+    const never = held()
+    membering.now = () => never.reply
+    await endButton(page, SET_EN.keep).click()
+    await expect(endButton(page, SET_EN.keep)).toBeDisabled()
+    await page.clock.runFor(ANSWER_WAIT - 100)
+    await settle()
+    await expect(endButton(page, SET_EN.keep)).toBeDisabled()
+    await expect(page.locator('.wb-group-ask .wb-notice-err')).toHaveCount(0)
+    await page.clock.runFor(100)
+    await expect(page.locator('.wb-group-ask .wb-notice-err')).toHaveText(SET_EN.not_kept)
+    await expect(tickOf(page, 8)).toBeChecked()
+    await expect(tickOf(page, 11)).toBeChecked()
+    await endButton(page, EN.cancel).click()
+    await expect(page.locator('.wb-group-ask')).toHaveCount(0)
+    await expect(cardButton(page, 3, 'g_members')).toBeFocused()
+  })
+
+  test('Save, a 401 goes to the sign-in, asking nothing', async ({ page, backend }) => {
+    membering.now = () => ({ status: 401, body: { detail: 'not_authenticated' } })
+    await opened(page, backend)
+    await openGroups(page)
+    await cardButton(page, 3, 'g_members').click()
+    await tickOf(page, 8).check()
+    await endButton(page, SET_EN.keep).click()
+    await expect(page.getByRole('heading', { name: EN.in_h })).toBeVisible()
+    await expect(page.locator('dialog')).toHaveCount(0)
+  })
+
+  test('Save, the anti-forgery token not the session’s: not_kept, not sent again behind their back; Save again saves', async ({
+    page,
+    backend,
+  }) => {
+    await opened(page, backend)
+    await openGroups(page)
+    await cardButton(page, 3, 'g_members').click()
+    await tickOf(page, 8).check()
+    backend.csrfToken = 'renewed-token'
+    backend.on('GET', SESSION, () => ({ status: 200, body: { ...WORKBENCH_SESSION, role: 'supervisor', csrf_token: 'renewed-token' } }))
+    await endButton(page, SET_EN.keep).click()
+    await expect(page.locator('.wb-group-ask .wb-notice-err')).toHaveText(SET_EN.not_kept)
+    await settle()
+    expect(memberSaves(backend, 3)).toHaveLength(1)
+    await endButton(page, SET_EN.keep).click()
+    await expect(page.locator('.wb-group-ask')).toHaveCount(0)
+    expect(memberSaves(backend, 3).map((call) => call.headers['x-csrf-token'])).toEqual([
+      WORKBENCH_SESSION.csrf_token,
+      'renewed-token',
+    ])
+  })
+
+  test('New group, then its members chosen in the dialog that opened by itself: saved, its card says who', async ({
+    page,
+    backend,
+  }) => {
+    await opened(page, backend)
+    await openGroups(page)
+    await newButton(page).click()
+    await nameBox(page).fill('Night shift')
+    groups.now = groupsOf([...WORKBENCH_GROUPS, workbenchGroup(9, 'Night shift')])
+    await endButton(page, SET_EN.g_create).click()
+    const dialog = membersAsk(page, 'Night shift')
+    await expect(dialog).toBeVisible()
+    await expect(page.locator('.wb-group-ask .wb-picks label')).toHaveCount(6)
+    await expect(page.locator('.wb-group-ask input:checked')).toHaveCount(0)
+    await expect(cardOf(page, 9).locator('p')).toHaveText(SET_EN.g_none)
+    await tickOf(page, 12).check()
+    await tickOf(page, 10).check()
+    await endButton(page, SET_EN.keep).click()
+    await expect(dialog).toHaveCount(0)
+    expect(memberSaves(backend, 9).map((call) => call.body)).toEqual([{ account_ids: [12, 10] }])
+    await expect(cardOf(page, 9).locator('p')).toHaveText('farah, priya')
+    await expect(newButton(page)).toBeFocused()
+  })
+
+  test('the members’ dialog sits in the middle from 1000 pixels', async ({ page, backend }) => {
+    await opened(page, backend)
+    await openGroups(page)
+    await cardButton(page, 1, 'g_members').click()
+    await expect(page.locator('.wb-group-ask .wb-picks label')).toHaveCount(7)
     const sheet = (await page.locator('.wb-group-ask').boundingBox())!
     expect(Math.abs(sheet.x + sheet.width / 2 - 640)).toBeLessThan(1)
     expect(Math.abs(sheet.y + sheet.height / 2 - 400)).toBeLessThan(1)
@@ -2592,6 +3319,91 @@ test.describe('the settings', () => {
         await expect(page.locator('.wb-settings .wb-notice-err')).toHaveText(words.gone)
         await fitsAcross(page)
         await oneLine(page, '.wb-settings')
+      })
+
+      test(`the members' dialog fits across with long names, against the bottom edge, in ${zh ? 'Chinese' : 'English'}, and no button's words wrap`, async ({
+        page,
+        backend,
+      }) => {
+        const long = 'Weekend-and-public-holiday-bookings-team-for-the-east-coast-'.padEnd(64, 'x')
+        const staff = `acuven-${'z'.repeat(57)}`
+        const words = zh ? SET_ZH : SET_EN
+        const assign = WORKBENCH_ASSIGN_TEXT[zh ? 'zh' : 'en']
+        backend.on('GET', SESSION, () => signedIn('supervisor', LONG))
+        groups.now = groupsOf([
+          workbenchGroup(1, long, {
+            default: true,
+            members: [workbenchGroupMember(7, LONG), workbenchGroupMember(20, 'y'.repeat(64), false)],
+          }),
+        ])
+        categories.now = categoriesOf([])
+        team.now = teamOf([
+          workbenchTeamMember(7, LONG, { role: 'supervisor' }),
+          workbenchTeamMember(8, 'x'.repeat(64)),
+          workbenchTeamMember(9, staff, { platform_staff: true }),
+          ...WORKBENCH_TEAM.filter((member) => member.id >= 10),
+        ])
+        await opened(page, backend)
+        if (zh) {
+          await accountButton(page, LONG).click()
+          await menuOf(page).getByRole('button', { name: '中文', exact: true }).click()
+          await menuOf(page, true).getByRole('button', { name: IN_ZH.close, exact: true }).click()
+          await expect(page.locator('dialog')).toHaveCount(0)
+        }
+        await accountButton(page, LONG, zh).click()
+        await menuOf(page, zh).getByRole('button', { name: words.set, exact: true }).click()
+        await partOf(page, 'p_groups', zh).click()
+        await expect(cards(page)).toHaveCount(1)
+        await expect(cards(page).getByRole('button')).toHaveText([words.g_members, words.g_rename, words.del])
+        await fitsAcross(page)
+        await oneLine(page, '.wb-settings')
+
+        await cardButton(page, 1, 'g_members', zh).click()
+        const dialog = membersAsk(page, long, zh)
+        await expect(dialog).toBeVisible()
+        await expect(page.locator('.wb-group-ask .wb-picks label')).toHaveCount(7)
+        expect(await shownPeople(page)).toEqual([
+          [staff, true, null, false],
+          ['farah', false, null, false],
+          ['priya', false, null, false],
+          ['sam', false, null, false],
+          [assign.me.replaceAll('{name}', LONG), false, null, true],
+          ['x'.repeat(64), false, null, false],
+          ['y'.repeat(64), false, words.g_off_acc, true],
+        ])
+        const sheet = (await page.locator('.wb-group-ask').boundingBox())!
+        expect(Math.abs(sheet.y + sheet.height - 812)).toBeLessThan(1)
+        const rowsFit = () =>
+          page
+            .locator('.wb-group-ask .wb-pick')
+            .evaluateAll((items) =>
+              items.every(
+                (item) => item.getBoundingClientRect().right <= document.documentElement.clientWidth && item.scrollWidth <= item.clientWidth,
+              ),
+            )
+        expect(await rowsFit()).toBe(true)
+        await dialogFits(page)
+        await oneLine(page, '.wb-group-ask')
+        await expect(page.locator('.wb-group-ask .wb-pick-is')).toHaveCSS('white-space', 'nowrap')
+
+        // Refused, and not read again: g_mem_gone over the list as it was.
+        membering.now = () => MEMBER_GONE
+        team.now = UNREACHABLE
+        await tickOf(page, 8).check()
+        await endButton(page, words.keep).click()
+        await expect(page.locator('.wb-group-ask .wb-notice-err')).toHaveText(words.g_mem_gone)
+        await expect(endButton(page, words.keep)).toBeEnabled()
+        expect(await rowsFit()).toBe(true)
+        await dialogFits(page)
+        await oneLine(page, '.wb-group-ask')
+
+        // Not read.
+        await endButton(page, common(zh).cancel).click()
+        await expect(page.locator('.wb-group-ask')).toHaveCount(0)
+        await cardButton(page, 1, 'g_members', zh).click()
+        await expect(dialog.getByRole('heading', { name: assign.team_bad, exact: true })).toBeVisible()
+        await dialogFits(page)
+        await oneLine(page, '.wb-group-ask')
       })
     }
   })
