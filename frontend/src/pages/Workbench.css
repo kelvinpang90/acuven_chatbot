@@ -2068,3 +2068,202 @@ button.wb-row[aria-current='true'] {
     border-radius: 16px;
   }
 }
+
+/* -- the alerts (CHAT-TASK-119), after assign.css ------------------------------ */
+
+/* Narrow, the bell beside the account button, which gives way first. */
+.wb-tools {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.wb-bell {
+  position: relative;
+  flex: none;
+  box-sizing: border-box;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--wb-control-line);
+  border-radius: 10px;
+  background: var(--wb-control);
+  color: var(--wb-text);
+}
+
+.wb-bell[aria-expanded='true'] {
+  background: var(--wb-control-on);
+}
+
+.wb-count {
+  position: absolute;
+  top: -7px;
+  right: -7px;
+  box-sizing: border-box;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--wb-reply);
+  color: var(--wb-on-accent);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 20px;
+  text-align: center;
+}
+
+/* The browser's modal dialog, which the box fills: from the top right from
+ * 1000 pixels, against the bottom edge narrower, over a veil there only. */
+.wb-alerts {
+  box-sizing: border-box;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--wb-text);
+}
+
+.wb-alerts[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.wb-alerts-pop {
+  width: 400px;
+  max-width: calc(100% - 40px);
+  max-height: calc(100% - 100px);
+  margin: 78px 20px auto auto;
+}
+
+.wb-alerts-pop::backdrop {
+  background: transparent;
+}
+
+.wb-alerts-sheet {
+  width: 100%;
+  max-width: 600px;
+  max-height: 100%;
+  margin: auto auto 0;
+}
+
+.wb-alerts-sheet::backdrop {
+  background: rgba(5, 10, 22, 0.55);
+}
+
+.wb-alerts-box {
+  box-sizing: border-box;
+  flex: 0 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--wb-panel);
+}
+
+.wb-alerts-pop .wb-alerts-box {
+  border: 1px solid var(--wb-control-line);
+  border-radius: 14px;
+  box-shadow: 0 12px 32px rgba(5, 10, 22, 0.22);
+}
+
+.wb-alerts-sheet .wb-alerts-box {
+  border-top: 1px solid var(--wb-line);
+  border-radius: 18px 18px 0 0;
+}
+
+.wb-alerts-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 10px 10px 18px;
+  border-bottom: 1px solid var(--wb-line);
+}
+
+.wb-alerts-head h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-family: inherit;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--wb-text);
+}
+
+.wb-alerts-head .wb-link {
+  flex: none;
+  white-space: nowrap;
+}
+
+.wb-alerts .wb-blank {
+  padding: 34px 28px;
+}
+
+.wb-alert-rows {
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.wb-alert-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Unread: a dot, the ground a shade deeper, the words heavier. */
+.wb-alert {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 64px;
+  padding: 12px 18px;
+  display: flex;
+  gap: 12px;
+  border: 0;
+  border-bottom: 1px solid var(--wb-line);
+  background: transparent;
+  color: var(--wb-text);
+  font-family: inherit;
+  font-size: 15px;
+  line-height: 1.45;
+  text-align: left;
+}
+
+li:last-child > .wb-alert,
+.wb-alert-list > .wb-alert:last-child {
+  border-bottom: 0;
+}
+
+.wb-alert > i {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  margin-top: 7px;
+  border-radius: 50%;
+}
+
+.wb-alert-new {
+  background: var(--wb-control-on);
+  font-weight: 600;
+}
+
+.wb-alert-new > i {
+  background: var(--wb-chip-text);
+}
+
+.wb-alert-words {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.wb-alert-words time {
+  display: block;
+  margin-top: 2px;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--wb-dim);
+}

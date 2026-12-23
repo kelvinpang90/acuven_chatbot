@@ -12,6 +12,7 @@ import {
 import WorkbenchChat from './WorkbenchChat'
 import { Brand, Company, Controls, NoticeBox, type Look, type Notice } from './WorkbenchFrame'
 import WorkbenchList, { Chevron } from './WorkbenchList'
+import { AlertsBell, AlertsPopup, useAlerts } from './WorkbenchNotices'
 import type { PresenceHooks } from './WorkbenchPresence'
 import { replyDesk, type DeskHooks } from './WorkbenchReply'
 
@@ -68,6 +69,11 @@ import { replyDesk, type DeskHooks } from './WorkbenchReply'
 //
 // Since CHAT-TASK-117 the groups the list's latest answer gave go to the chat
 // open, whose dialog sends a chat to one of them.
+//
+// Since CHAT-TASK-119 both headers have the alerts' bell (WorkbenchNotices.tsx),
+// on the narrow one beside the account button; what it shows is kept here, so
+// that it outlasts the header it is in. An alert with a conversation opens it
+// as its row does; narrow, a conversation open covers the header and closes them.
 
 /** What `recheck` found: the same person, the new token in use; the page started over or moved on; not known. */
 export type SessionCheck = 'same' | 'moved' | 'unsure'
@@ -148,6 +154,15 @@ export default function WorkbenchHome({
   const role = session.role === 'supervisor' ? t.lead : t.agent
   const covered = !wide && opened !== null
   const words = WORKBENCH_INBOX_TEXT[look.lang]
+  // What the list checks the session by, given by the list each render.
+  const checker = useRef<() => number | null>(() => null)
+  const alerts = useAlerts(feed, {
+    csrfToken: () => token.current,
+    recheck,
+    checkBy: () => checker.current(),
+    lost: (failure) => lostRef.current(failure),
+    openChat,
+  })
 
   useEffect(() => {
     signedIn.current = session
@@ -200,6 +215,11 @@ export default function WorkbenchHome({
   useEffect(() => {
     if (wide) setMenu(false)
   }, [wide])
+
+  // The alerts go with the header a conversation covers.
+  useEffect(() => {
+    if (covered) alerts.close()
+  })
 
   // Closed, the focus goes back to the button that opened it.
   useEffect(() => {
@@ -261,6 +281,7 @@ export default function WorkbenchHome({
             </span>
             <span className="wb-role">{role}</span>
           </div>
+          <AlertsBell alerts={alerts} lang={look.lang} />
           <Controls look={look} />
           <div className="wb-home-actions">
             <button type="button" className="wb-secondary" disabled={busy} onClick={onPassword}>
@@ -274,20 +295,23 @@ export default function WorkbenchHome({
       ) : (
         <header className="wb-phone-bar">
           <Brand size={36} />
-          <button
-            ref={account}
-            type="button"
-            className="wb-account"
-            aria-haspopup="dialog"
-            aria-expanded={menu}
-            aria-label={accountName(look.lang, session.username)}
-            onClick={() => setMenu(true)}
-          >
-            <span className="wb-account-name" title={session.username}>
-              {session.username}
-            </span>
-            <Chevron />
-          </button>
+          <div className="wb-tools">
+            <AlertsBell alerts={alerts} lang={look.lang} />
+            <button
+              ref={account}
+              type="button"
+              className="wb-account"
+              aria-haspopup="dialog"
+              aria-expanded={menu}
+              aria-label={accountName(look.lang, session.username)}
+              onClick={() => setMenu(true)}
+            >
+              <span className="wb-account-name" title={session.username}>
+                {session.username}
+              </span>
+              <Chevron />
+            </button>
+          </div>
         </header>
       )}
       {notice && <NoticeBox t={t} notice={notice} strip />}
@@ -307,6 +331,7 @@ export default function WorkbenchHome({
           onSignOut={signOut}
         />
       )}
+      {alerts.open && !covered && <AlertsPopup alerts={alerts} lang={look.lang} t={t} wide={wide} />}
       <div ref={pane} className="wb-desk">
         <WorkbenchList
           lang={look.lang}
@@ -320,6 +345,7 @@ export default function WorkbenchHome({
           onLost={onLost}
           presence={presence}
           onGroups={setGroups}
+          checkWith={checker}
         />
         {opened !== null ? (
           <WorkbenchChat

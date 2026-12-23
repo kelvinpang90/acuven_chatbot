@@ -204,7 +204,10 @@ for (const width of [375, 999]) {
     const header = page.locator('header')
     await expect(header).toHaveCount(1)
     await expect(header).toHaveText(`AI Chatbot${LONG}`)
-    await expect(header.getByRole('button')).toHaveCount(1)
+    // Since CHAT-TASK-119 the alerts' bell too, and nothing else.
+    await expect(header.getByRole('button')).toHaveCount(2)
+    await expect(header.getByRole('button').nth(0)).toHaveAccessibleName(WORKBENCH_ASSIGN_TEXT.en.alerts)
+    await expect(header.getByRole('button').nth(1)).toHaveAccessibleName(`${IN_EN.account}: ${LONG}`)
     await expect(accountButton(page, LONG)).toBeVisible()
     await expect(accountButton(page, LONG)).toHaveAttribute('aria-haspopup', 'dialog')
     for (const hidden of [EN.ch_h, 'Password', EN.out, 'English', '中文', EN.to_dark]) {
@@ -232,7 +235,9 @@ for (const width of [375, 999]) {
 
     await listed(page, true)
     await expect(accountButton(page, LONG, true)).toBeVisible()
-    await expect(header.getByRole('button')).toHaveCount(1)
+    await expect(header.getByRole('button')).toHaveCount(2)
+    await expect(header.getByRole('button').nth(0)).toHaveAccessibleName(WORKBENCH_ASSIGN_TEXT.zh.alerts)
+    await expect(header.getByRole('button').nth(1)).toHaveAccessibleName(`${IN_ZH.account}：${LONG}`)
     await expect(page.getByText(LONG, { exact: true })).toHaveCount(1)
     await fitsAcross(page)
     await accountButton(page, LONG, true).click()

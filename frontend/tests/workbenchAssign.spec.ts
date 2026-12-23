@@ -3,7 +3,13 @@ import type { Locator, Page } from '@playwright/test'
 import { WORKBENCH_TEXT } from '../src/i18n/workbench'
 import { WORKBENCH_ASSIGN_TEXT } from '../src/i18n/workbenchAssign'
 import { WORKBENCH_INBOX_TEXT } from '../src/i18n/workbenchInbox'
-import type { WorkbenchConversations, WorkbenchMember, WorkbenchNamed, WorkbenchSummary } from '../src/workbenchApi'
+import type {
+  WorkbenchConversations,
+  WorkbenchMember,
+  WorkbenchNamed,
+  WorkbenchNotice,
+  WorkbenchSummary,
+} from '../src/workbenchApi'
 import {
   WORKBENCH_CHANNELS,
   WORKBENCH_LIST,
@@ -15,6 +21,7 @@ import {
   workbenchEvent,
   workbenchMessage,
   workbenchMoment,
+  workbenchNotice,
   workbenchSummary,
   workbenchUnsent,
   type WorkbenchEventAnswer,
@@ -40,7 +47,9 @@ import { expect, test, type FakeBackend, type Reply } from './fixtures'
 // transfer-nobody-phone. Since CHAT-TASK-118 the assignment records among the
 // messages, held to the README's table and the small grey lines of
 // assign-desktop, assign-desktop-zh, assign-take, assign-timed-out,
-// transfer-done and transfer-done-queue.
+// transfer-done and transfer-done-queue. Since CHAT-TASK-119 the alerts in the
+// header, held to alerts-desktop, alerts-phone, alerts-phone-zh, alerts-empty
+// and alerts-failed.
 
 const SESSION = '/api/workbench/session'
 const CONVERSATIONS = '/api/workbench/conversations'
@@ -3595,6 +3604,770 @@ test.describe('the assignment records', () => {
       await expect(records(page)).toHaveCount(8)
       await expect(records(page).nth(3)).toHaveText(`${LONG.name} 指定给你 · 下午 2:34`)
       await fits(page)
+    })
+  })
+})
+
+// -- the alerts (CHAT-TASK-119) ------------------------------------------------------
+
+const NOTICES = '/api/workbench/notices'
+const SAM = { id: 11, name: 'sam' }
+const MARKED: Reply = { status: 204, empty: true }
+
+function readPath(id: number): string {
+  return `${NOTICES}/${id}/read`
+}
+
+/** The notices marked read, by id, in the order sent. */
+function marks(backend: FakeBackend): number[] {
+  return backend.calls
+    .filter((call) => call.method === 'POST' && call.path.startsWith(`${NOTICES}/`))
+    .map((call) => Number(call.path.split('/')[4]))
+}
+
+/** The queries of the reads of the notices, oldest first. */
+function noticeReads(backend: FakeBackend): Record<string, string>[] {
+  return backend.calls.filter((call) => call.method === 'GET' && call.path === NOTICES).map((call) => call.query)
+}
+
+function noticesOf(notices: WorkbenchNotice[], next: number | null = null): Reply {
+  return { status: 200, body: { notices, next_before: next } }
+}
+
+/** The changes, nothing changed, `n` notices unread. */
+function unread(n: number): Reply {
+  return { status: 200, body: workbenchChanges({ unread_notices: n }) }
+}
+
+/** The one signed in's own: taken back for want of a reply, unread unless said. */
+function yours(id: number, fields: Partial<WorkbenchNotice> = {}): WorkbenchNotice {
+  return workbenchNotice(id, 'reclaimed_from_you', fields)
+}
+
+function bellOf(page: Page) {
+  return page.locator('header .wb-bell')
+}
+
+function popupOf(page: Page, zh = false) {
+  return page.getByRole('dialog', { name: (zh ? AS_ZH : AS_EN).alerts, exact: true })
+}
+
+function noticeRows(page: Page) {
+  return page.locator('.wb-alerts .wb-alert-list button.wb-alert')
+}
+
+function noticeOf(page: Page, id: number) {
+  return page.locator(`.wb-alerts [data-notice="${id}"]`)
+}
+
+function noticeIds(page: Page): Promise<number[]> {
+  return noticeRows(page).evaluateAll((rows) => rows.map((each) => Number(each.getAttribute('data-notice'))))
+}
+
+/** Each alert shown, top to bottom: its sentence and its time. */
+function noticeLines(page: Page): Promise<string[][]> {
+  return noticeRows(page).evaluateAll((rows) =>
+    rows.map((each) => [
+      each.querySelector('.wb-alert-said')?.textContent ?? '',
+      each.querySelector('time')?.textContent ?? '',
+    ]),
+  )
+}
+
+function markAll(page: Page, zh = false) {
+  return popupOf(page, zh).getByRole('button', { name: (zh ? AS_ZH : AS_EN).read_all, exact: true })
+}
+
+/** The bell's number, none at 0 and 99+ past 99, and what a screen reader hears. */
+async function bellSays(page: Page, n: number, zh = false) {
+  const words = zh ? AS_ZH : AS_EN
+  await expect(bellOf(page)).toHaveAttribute('aria-label', n > 0 ? words.alerts_n.replaceAll('{n}', String(n)) : words.alerts)
+  if (n > 0) await expect(bellOf(page).locator('.wb-count')).toHaveText(n > 99 ? '99+' : String(n))
+  else await expect(bellOf(page).locator('.wb-count')).toHaveCount(0)
+}
+
+async function openAlerts(page: Page, zh = false) {
+  await bellOf(page).click()
+  const popup = popupOf(page, zh)
+  await expect(popup).toBeVisible()
+  return popup
+}
+
+test.describe('the alerts', () => {
+  test.use({ timezoneId: 'Asia/Kuala_Lumpur' })
+
+  let answer: { now: Reply | Promise<Reply> }
+  // The pages of the notices, by the `before` asked; '' for the first.
+  let pages: Record<string, Reply | Promise<Reply>>
+
+  // The clock stands at 3 pm; no number assigns chats, and nothing is unread.
+  test.beforeEach(async ({ page, backend }) => {
+    await page.clock.install({ time: new Date(Date.parse(NOW) - 60_000) })
+    await page.clock.pauseAt(new Date(NOW))
+    backend.on('GET', SESSION, () => SIGNED_IN)
+    backend.on('GET', CONVERSATIONS, () => ({ status: 200, body: WORKBENCH_LIST }))
+    for (const each of WORKBENCH_ROWS) {
+      backend.on('GET', chatPath(each.id), () => ({ status: 200, body: workbenchDetail(each, WORKBENCH_MESSAGES) }))
+    }
+    answer = answering(backend, unread(0))
+    pages = { '': noticesOf([]) }
+    backend.on('GET', NOTICES, (request) => pages[new URL(request.url()).searchParams.get('before') ?? ''])
+  })
+
+  // -- the bell -----------------------------------------------------------------------
+
+  test('the bell: no number with none unread, the count, 99+ past 99, and its name, following the changes; with no number assigning or one', async ({
+    page,
+    backend,
+  }) => {
+    await opened(page, backend)
+    await expect(bellOf(page)).toHaveCount(1)
+    await expect(bellOf(page)).toHaveAccessibleName(AS_EN.alerts)
+    await bellSays(page, 0)
+    await expect(bellOf(page)).toHaveAttribute('aria-haspopup', 'dialog')
+    await expect(bellOf(page)).toHaveAttribute('aria-expanded', 'false')
+    await expect(bellOf(page)).toHaveAttribute('title', AS_EN.alerts)
+    await expect(row(page)).toHaveCount(0)
+
+    answer.now = unread(2)
+    await nextAsk(page, backend)
+    await bellSays(page, 2)
+    await expect(bellOf(page)).toHaveAccessibleName('Alerts, 2 unread')
+    await expect(bellOf(page).locator('.wb-count')).toHaveCSS('background-color', rgb(LIGHT['--wb-reply']))
+    answer.now = unread(99)
+    await nextAsk(page, backend)
+    await bellSays(page, 99)
+    answer.now = unread(100)
+    await nextAsk(page, backend)
+    await bellSays(page, 100)
+    await expect(bellOf(page).locator('.wb-count')).toHaveText('99+')
+
+    await page.getByRole('button', { name: '中文', exact: true }).click()
+    await bellSays(page, 100, true)
+    await expect(bellOf(page)).toHaveAccessibleName('提醒，100 条未读')
+    answer.now = unread(0)
+    await nextAsk(page, backend)
+    await bellSays(page, 0, true)
+
+    // A number that assigns chats changes nothing of it.
+    backend.on('GET', CONVERSATIONS, () => list())
+    answer.now = unread(3)
+    await page.reload()
+    await listed(page, true)
+    await nextAsk(page, backend)
+    await bellSays(page, 3, true)
+    // Only looked at: nothing read.
+    expect(noticeReads(backend)).toEqual([])
+    expect(marks(backend)).toEqual([])
+  })
+
+  // -- what they say ----------------------------------------------------------------
+
+  test('each kind its sentence and time, today the time alone and earlier with its day; unread unlike read; kinds not known and names not given not shown; in either language', async ({
+    page,
+    backend,
+  }) => {
+    answer.now = unread(6)
+    pages[''] = noticesOf([
+      workbenchNotice(9, 'queue_waiting', { group: EVENTS, conversation_id: 102 }),
+      workbenchNotice(8, 'reply_timeout', { subject: SAM, conversation_id: 103, created_at: workbenchMoment('14:11') }),
+      workbenchNotice(7, 'a_kind_not_known_yet', { subject: SAM, group: EVENTS }),
+      workbenchNotice(6, 'queue_waiting', { group: { id: 4, name: null } }),
+      workbenchNotice(5, 'reply_timeout'),
+      yours(4, { conversation_id: 104, created_at: workbenchMoment('11:02'), read_at: workbenchMoment('11:30') }),
+      workbenchNotice(3, 'account_changed', {
+        subject: PRIYA,
+        created_at: workbenchMoment('17:40', '2026-12-19'),
+        read_at: workbenchMoment('18:00', '2026-12-19'),
+      }),
+      workbenchNotice(2, 'account_changed', { subject: { id: 12, name: '' } }),
+    ])
+    await opened(page, backend)
+    const popup = await openAlerts(page)
+    await expect(popup.getByRole('heading', { name: AS_EN.alerts, exact: true })).toBeVisible()
+    await expect(bellOf(page)).toHaveAttribute('aria-expanded', 'true')
+    await expect(markAll(page)).toBeVisible()
+    await expect(popup.getByRole('button', { name: IN_EN.close, exact: true })).toBeVisible()
+    await expect.poll(() => noticeLines(page)).toEqual([
+      ['A chat is waiting in the Events queue', '2:16 pm'],
+      ['sam didn’t reply in time, so the chat was taken back', '2:11 pm'],
+      ['You didn’t reply in time, so the chat was taken back and you were set to away', '11:02 am'],
+      ['priya’s account was updated', 'Dec 19, 5:40 pm'],
+    ])
+    expect(await noticeIds(page)).toEqual([9, 8, 4, 3])
+
+    // Unread: a dot a screen reader hears, a deeper ground, heavier words; read, none of it.
+    await expect(popup.locator(`i[role="img"][aria-label="${AS_EN.unread}"]`)).toHaveCount(2)
+    await expect(popup.locator('.wb-alert-new > i[role="img"]')).toHaveCount(2)
+    await expect(popup.locator('.wb-alert:not(.wb-alert-new) > i[aria-hidden="true"]')).toHaveCount(2)
+    for (const id of [9, 8]) {
+      await expect(noticeOf(page, id)).toHaveClass('wb-alert wb-alert-new')
+      await expect(noticeOf(page, id)).toHaveCSS('background-color', rgb(LIGHT['--wb-control-on']))
+      await expect(noticeOf(page, id)).toHaveCSS('font-weight', '600')
+    }
+    for (const id of [4, 3]) {
+      await expect(noticeOf(page, id)).toHaveClass('wb-alert')
+      await expect(noticeOf(page, id)).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+      await expect(noticeOf(page, id)).toHaveCSS('font-weight', '400')
+    }
+
+    // From the top right, as alerts-desktop.
+    const box = (await popup.boundingBox())!
+    const width = page.viewportSize()!.width
+    expect(Math.abs(box.x + box.width - (width - 20))).toBeLessThan(1)
+    expect(box.width).toBeLessThanOrEqual(400)
+
+    await popup.getByRole('button', { name: IN_EN.close, exact: true }).click()
+    await page.getByRole('button', { name: '中文', exact: true }).click()
+    const zh = await openAlerts(page, true)
+    await expect(zh.getByRole('heading', { name: AS_ZH.alerts, exact: true })).toBeVisible()
+    await expect(markAll(page, true)).toBeVisible()
+    await expect(zh.getByRole('button', { name: IN_ZH.close, exact: true })).toBeVisible()
+    await expect.poll(() => noticeLines(page)).toEqual([
+      ['「Events」有对话在排队', '下午 2:16'],
+      ['sam 没有及时回复，对话已收回', '下午 2:11'],
+      ['你没有及时回复，对话已收回，你的状态改成了离开', '上午 11:02'],
+      ['priya 的账号有改动', '12月19日 下午 5:40'],
+    ])
+    await expect(zh.locator(`i[role="img"][aria-label="${AS_ZH.unread}"]`)).toHaveCount(2)
+    // Opening is not reading.
+    expect(marks(backend)).toEqual([])
+    await bellSays(page, 6, true)
+  })
+
+  test('being read, a skeleton; not read, alerts_bad with a retry; nothing, no_alerts; each opening reads the first page again', async ({
+    page,
+    backend,
+  }) => {
+    answer.now = unread(1)
+    await opened(page, backend)
+    await bellSays(page, 1)
+
+    const first = held()
+    pages[''] = first.reply
+    const popup = await openAlerts(page)
+    await expect(popup.locator('[aria-busy="true"] .wb-bone').first()).toBeVisible()
+    await expect(markAll(page)).toHaveCount(0)
+    first.release(UNREACHABLE)
+    await expect(popup.getByRole('heading', { name: AS_EN.alerts_bad, exact: true })).toBeVisible()
+    await expect(popup.getByText(IN_EN.bad_sub, { exact: true })).toBeVisible()
+    await expect(popup.locator('[aria-busy="true"]')).toHaveCount(0)
+    // As alerts-failed: no Mark all as read, though one is unread.
+    await expect(markAll(page)).toHaveCount(0)
+
+    const again = held()
+    pages[''] = again.reply
+    await popup.getByRole('button', { name: EN.retry, exact: true }).click()
+    await expect(popup.locator('[aria-busy="true"] .wb-bone').first()).toBeVisible()
+    await expect(popup.getByText(AS_EN.alerts_bad, { exact: true })).toHaveCount(0)
+    again.release(noticesOf([]))
+    await expect(popup.getByRole('heading', { name: AS_EN.no_alerts, exact: true })).toBeVisible()
+    await expect(popup.getByText(AS_EN.no_alerts_sub, { exact: true })).toBeVisible()
+    await expect(noticeRows(page)).toHaveCount(0)
+    // One unread, though none is listed: Mark all as read is there.
+    await expect(markAll(page)).toBeVisible()
+
+    await popup.getByRole('button', { name: IN_EN.close, exact: true }).click()
+    await expect(popup).toHaveCount(0)
+    pages[''] = noticesOf([yours(9)])
+    await openAlerts(page)
+    await expect(noticeRows(page)).toHaveCount(1)
+    expect(noticeReads(backend)).toEqual([{}, {}, {}])
+    expect(marks(backend)).toEqual([])
+    await bellSays(page, 1)
+  })
+
+  test('Show more reads before next_before and adds after; one not read leaves the button, bad_sub beside it, and pressed again goes on', async ({
+    page,
+    backend,
+  }) => {
+    pages[''] = noticesOf([yours(12), yours(11, { read_at: workbenchMoment('14:20') })], 11)
+    pages['11'] = UNREACHABLE
+    await opened(page, backend)
+    const popup = await openAlerts(page)
+    await expect(noticeRows(page)).toHaveCount(2)
+    const more = popup.getByRole('button', { name: IN_EN.more, exact: true })
+    await more.click()
+    await expect(popup.locator('.wb-more p')).toHaveText(IN_EN.bad_sub)
+    await expect(more).toBeVisible()
+    expect(await noticeIds(page)).toEqual([12, 11])
+
+    const next = held()
+    pages['11'] = next.reply
+    await more.click()
+    await expect(more).toHaveAttribute('aria-disabled', 'true')
+    await more.click({ force: true })
+    next.release(noticesOf([yours(10), workbenchNotice(9, 'account_changed', { subject: PRIYA })]))
+    await expect.poll(() => noticeIds(page)).toEqual([12, 11, 10, 9])
+    await expect(more).toHaveCount(0)
+    await expect(popup.getByText(IN_EN.bad_sub, { exact: true })).toHaveCount(0)
+    expect(noticeReads(backend)).toEqual([{}, { before: '11' }, { before: '11' }])
+  })
+
+  // -- one pressed --------------------------------------------------------------------
+
+  test('pressed: read at once and marked once, with the token and no body; one with a chat closes and opens it, not waiting; one read sends nothing', async ({
+    page,
+    backend,
+  }) => {
+    answer.now = unread(2)
+    pages[''] = noticesOf([
+      workbenchNotice(9, 'queue_waiting', { group: EVENTS, conversation_id: 103 }),
+      workbenchNotice(8, 'account_changed', { subject: PRIYA }),
+      workbenchNotice(7, 'reply_timeout', { subject: SAM, conversation_id: 104, read_at: workbenchMoment('14:30') }),
+    ])
+    const eight = held()
+    const nine = held()
+    backend.on('POST', readPath(8), () => eight.reply)
+    backend.on('POST', readPath(9), () => nine.reply)
+    await opened(page, backend)
+    await bellSays(page, 2)
+    const popup = await openAlerts(page)
+
+    // No chat: marked where it is, the alerts still open.
+    await noticeOf(page, 8).click()
+    await expect(noticeOf(page, 8)).toHaveClass('wb-alert')
+    await bellSays(page, 1)
+    await noticeOf(page, 8).click()
+    await expect(popup).toBeVisible()
+    await settle()
+    expect(marks(backend)).toEqual([8])
+    const sent = backend.calls.find((call) => call.method === 'POST' && call.path === readPath(8))!
+    expect(sent.headers['x-csrf-token']).toBe(WORKBENCH_SESSION.csrf_token)
+    expect(sent.body).toBeNull()
+    eight.release(MARKED)
+
+    // A chat: closed, and the chat opened before the answer comes.
+    await noticeOf(page, 9).click()
+    await expect(popup).toHaveCount(0)
+    await expect(page.locator('.wb-chat-heads h1')).toHaveText('+60100000103')
+    await expect(rowOf(page, 103)).toHaveAttribute('aria-current', 'true')
+    await expect(bellOf(page)).toBeFocused()
+    await bellSays(page, 0)
+    await expect.poll(() => marks(backend)).toEqual([8, 9])
+    nine.release(MARKED)
+
+    // Read already, here or by the backend: nothing sent, the chat opened.
+    await openAlerts(page)
+    await expect(noticeOf(page, 9)).toHaveClass('wb-alert')
+    await expect(noticeOf(page, 8)).toHaveClass('wb-alert')
+    await noticeOf(page, 7).click()
+    await expect(page.locator('.wb-chat-heads h1')).toHaveText('+60100000104')
+    await settle()
+    expect(marks(backend)).toEqual([8, 9])
+  })
+
+  test('a chat no longer to be seen, opened from an alert, says so and leaves the list, as a row’s does', async ({ page, backend }) => {
+    pages[''] = noticesOf([workbenchNotice(9, 'queue_waiting', { group: EVENTS, conversation_id: 104 })])
+    backend.on('POST', readPath(9), () => MARKED)
+    backend.on('GET', chatPath(104), () => ({ status: 404, body: { detail: 'not_found' } }))
+    await opened(page, backend)
+    await openAlerts(page)
+    await noticeOf(page, 9).click()
+    await expect(page.locator('.wb-conversation').getByRole('heading', { name: IN_EN.gone_h, exact: true })).toBeVisible()
+    await expect(rowOf(page, 104)).toHaveCount(0)
+    await expect.poll(() => marks(backend)).toEqual([9])
+  })
+
+  test('a mark that fails is unread again and counted again, nothing said, and may be pressed again; a 404 is read', async ({
+    page,
+    backend,
+  }) => {
+    answer.now = unread(3)
+    pages[''] = noticesOf([yours(9), yours(8), yours(7)])
+    let nine: Reply = UNREACHABLE
+    backend.on('POST', readPath(9), () => nine)
+    backend.on('POST', readPath(8), () => ({ status: 404, body: { detail: 'not_found' } }))
+    backend.on('POST', readPath(7), () => OFFLINE)
+    await opened(page, backend)
+    const popup = await openAlerts(page)
+
+    await noticeOf(page, 9).click()
+    await expect.poll(() => marks(backend)).toEqual([9])
+    await settle()
+    await expect(noticeOf(page, 9)).toHaveClass('wb-alert wb-alert-new')
+    await bellSays(page, 3)
+
+    await noticeOf(page, 8).click()
+    await expect.poll(() => marks(backend)).toEqual([9, 8])
+    await settle()
+    await expect(noticeOf(page, 8)).toHaveClass('wb-alert')
+    await bellSays(page, 2)
+
+    await noticeOf(page, 7).click()
+    await expect.poll(() => marks(backend)).toEqual([9, 8, 7])
+    await settle()
+    await expect(noticeOf(page, 7)).toHaveClass('wb-alert wb-alert-new')
+    await bellSays(page, 2)
+    // Nothing said.
+    await expect(popup.getByRole('alert')).toHaveCount(0)
+    await expect(popup.locator('.wb-blank, .wb-more, p')).toHaveCount(0)
+
+    nine = MARKED
+    await noticeOf(page, 9).click()
+    await expect(noticeOf(page, 9)).toHaveClass('wb-alert')
+    await bellSays(page, 1)
+    await settle()
+    expect(marks(backend)).toEqual([9, 8, 7, 9])
+  })
+
+  test('403 csrf_failed, the same person: unread again, the new token taken, and pressed again it goes with it', async ({
+    page,
+    backend,
+  }) => {
+    let reading: Reply = SIGNED_IN
+    backend.on('GET', SESSION, () => reading)
+    answer.now = unread(1)
+    pages[''] = noticesOf([yours(9)])
+    backend.on('POST', readPath(9), () => MARKED)
+    await opened(page, backend)
+    await openAlerts(page)
+
+    reading = sessionWith({ csrf_token: NEW_TOKEN })
+    backend.csrfToken = NEW_TOKEN
+    await noticeOf(page, 9).click()
+    await expect
+      .poll(() => paths(backend))
+      .toEqual([`GET ${SESSION}`, `GET ${NOTICES}`, `POST ${readPath(9)}`, `GET ${SESSION}`, `GET ${chatPath(101)}`])
+    expect(chatReads(backend, 101).at(-1)).toEqual({ background: '1' })
+    await settle()
+    await expect(noticeOf(page, 9)).toHaveClass('wb-alert wb-alert-new')
+    await bellSays(page, 1)
+
+    await noticeOf(page, 9).click()
+    await expect(noticeOf(page, 9)).toHaveClass('wb-alert')
+    await bellSays(page, 0)
+    await settle()
+    expect(
+      backend.calls.filter((call) => call.path === readPath(9)).map((call) => call.headers['x-csrf-token']),
+    ).toEqual([WORKBENCH_SESSION.csrf_token, NEW_TOKEN])
+  })
+
+  test('a 401 goes to the sign-in, told the session has ended', async ({ page, backend }) => {
+    answer.now = unread(1)
+    pages[''] = noticesOf([yours(9)])
+    backend.on('POST', readPath(9), () => SIGNED_OUT)
+    await opened(page, backend)
+    await openAlerts(page)
+    await noticeOf(page, 9).click()
+    await expect(page.getByRole('heading', { name: EN.in_h })).toBeVisible()
+    await expect(page.getByRole('alert')).toHaveText(EN.expired)
+    await expect(page.locator('dialog')).toHaveCount(0)
+  })
+
+  test('the count goes down at once; the rounds asked before the answer do not put it back, those after do', async ({
+    page,
+    backend,
+  }) => {
+    answer.now = unread(3)
+    pages[''] = noticesOf([yours(9), yours(8), yours(7)])
+    const nine = held()
+    backend.on('POST', readPath(9), () => nine.reply)
+    await opened(page, backend)
+    await bellSays(page, 3)
+    await openAlerts(page)
+    await noticeOf(page, 9).click()
+    await bellSays(page, 2)
+
+    // Asked while it is on its way.
+    await nextAsk(page, backend)
+    await bellSays(page, 2)
+    // Asked before the answer, answered after it.
+    const late = held()
+    answer.now = late.reply
+    await nextAsk(page, backend)
+    nine.release(MARKED)
+    await expect.poll(() => marks(backend)).toEqual([9])
+    await settle()
+    late.release(unread(3))
+    await settle()
+    await bellSays(page, 2)
+
+    // Asked after: the backend's.
+    answer.now = unread(2)
+    await nextAsk(page, backend)
+    await bellSays(page, 2)
+    answer.now = unread(4)
+    await nextAsk(page, backend)
+    await bellSays(page, 4)
+  })
+
+  // -- Mark all as read -----------------------------------------------------------------
+
+  test('Mark all as read: newest first, one at a time, those not shown and the older pages too; off meanwhile, each alert still pressable, none twice', async ({
+    page,
+    backend,
+  }) => {
+    answer.now = unread(5)
+    pages[''] = noticesOf(
+      [
+        workbenchNotice(10, 'queue_waiting', { group: EVENTS }),
+        workbenchNotice(9, 'a_kind_not_known_yet'),
+        workbenchNotice(8, 'account_changed', { subject: PRIYA }),
+        yours(7, { read_at: workbenchMoment('14:20') }),
+      ],
+      7,
+    )
+    pages['7'] = noticesOf([workbenchNotice(6, 'reply_timeout', { subject: SAM }), workbenchNotice(5, 'reply_timeout')])
+    const holds = new Map<number, ReturnType<typeof held>>()
+    for (const id of [10, 9, 8, 6, 5]) {
+      const each = held()
+      holds.set(id, each)
+      backend.on('POST', readPath(id), () => each.reply)
+    }
+    await opened(page, backend)
+    await bellSays(page, 5)
+    const popup = await openAlerts(page)
+    await expect(noticeRows(page)).toHaveCount(3)
+
+    await markAll(page).click()
+    await expect.poll(() => marks(backend)).toEqual([10])
+    await expect(markAll(page)).toHaveAttribute('aria-disabled', 'true')
+    await bellSays(page, 4)
+    // Pressed again meanwhile: nothing more.
+    await markAll(page).click({ force: true })
+    // One pressed by itself still goes.
+    await noticeOf(page, 8).click()
+    await expect.poll(() => marks(backend)).toEqual([10, 8])
+    await bellSays(page, 3)
+
+    holds.get(10)!.release(MARKED)
+    // The one not shown, then, 8 on its way already, the older page.
+    await expect.poll(() => marks(backend)).toEqual([10, 8, 9])
+    await bellSays(page, 2)
+    holds.get(9)!.release(MARKED)
+    await expect.poll(() => marks(backend)).toEqual([10, 8, 9, 6])
+    expect(noticeReads(backend)).toEqual([{}, { before: '7' }])
+    expect(await noticeIds(page)).toEqual([10, 8, 7, 6])
+    await expect(markAll(page)).toHaveAttribute('aria-disabled', 'true')
+    holds.get(6)!.release(MARKED)
+    await expect.poll(() => marks(backend)).toEqual([10, 8, 9, 6, 5])
+    holds.get(8)!.release(MARKED)
+    holds.get(5)!.release(MARKED)
+
+    await bellSays(page, 0)
+    await expect(markAll(page)).toHaveCount(0)
+    await expect(popup.locator('.wb-alert-new')).toHaveCount(0)
+    await expect(popup.getByRole('button', { name: IN_EN.more, exact: true })).toHaveCount(0)
+    await settle()
+    expect(marks(backend)).toEqual([10, 8, 9, 6, 5])
+
+    // The rounds asked after: the backend's.
+    answer.now = unread(0)
+    await nextAsk(page, backend)
+    await bellSays(page, 0)
+  })
+
+  test('Mark all as read stops at one that fails, the rest unread, and may be pressed again; an older page not read stops it too', async ({
+    page,
+    backend,
+  }) => {
+    answer.now = unread(4)
+    pages[''] = noticesOf([yours(9), yours(8), yours(7)], 7)
+    pages['7'] = UNREACHABLE
+    let eight: Reply = UNREACHABLE
+    backend.on('POST', readPath(9), () => MARKED)
+    backend.on('POST', readPath(8), () => eight)
+    backend.on('POST', readPath(7), () => MARKED)
+    backend.on('POST', readPath(6), () => MARKED)
+    await opened(page, backend)
+    const popup = await openAlerts(page)
+
+    await markAll(page).click()
+    await expect.poll(() => marks(backend)).toEqual([9, 8])
+    await expect(markAll(page)).toHaveAttribute('aria-disabled', 'false')
+    await expect(noticeOf(page, 9)).toHaveClass('wb-alert')
+    await expect(noticeOf(page, 8)).toHaveClass('wb-alert wb-alert-new')
+    await expect(noticeOf(page, 7)).toHaveClass('wb-alert wb-alert-new')
+    await bellSays(page, 3)
+    await settle()
+    expect(marks(backend)).toEqual([9, 8])
+    expect(noticeReads(backend)).toEqual([{}])
+    await expect(popup.getByRole('alert')).toHaveCount(0)
+
+    eight = MARKED
+    await markAll(page).click()
+    await expect.poll(() => noticeReads(backend)).toEqual([{}, { before: '7' }])
+    await expect(popup.locator('.wb-more p')).toHaveText(IN_EN.bad_sub)
+    await expect(markAll(page)).toHaveAttribute('aria-disabled', 'false')
+    expect(marks(backend)).toEqual([9, 8, 8, 7])
+    await bellSays(page, 1)
+
+    pages['7'] = noticesOf([yours(6)])
+    await markAll(page).click()
+    await expect.poll(() => marks(backend)).toEqual([9, 8, 8, 7, 6])
+    await bellSays(page, 0)
+    await expect(markAll(page)).toHaveCount(0)
+    expect(noticeReads(backend)).toEqual([{}, { before: '7' }, { before: '7' }])
+  })
+
+  // -- opening and closing ----------------------------------------------------------------
+
+  for (const { how, close } of [
+    {
+      how: 'the close button',
+      close: (page: Page) => popupOf(page).getByRole('button', { name: IN_EN.close, exact: true }).click(),
+    },
+    { how: 'Esc', close: (page: Page) => page.keyboard.press('Escape') },
+    { how: 'a click outside', close: (page: Page) => page.mouse.click(300, 400) },
+  ]) {
+    test(`${how} closes the alerts, and the focus goes back to the bell`, async ({ page, backend }) => {
+      await opened(page, backend)
+      for (let round = 0; round < 2; round += 1) {
+        const popup = await openAlerts(page)
+        await expect(popup.getByRole('heading', { name: AS_EN.no_alerts, exact: true })).toBeVisible()
+        expect(await popup.evaluate((element) => element.contains(document.activeElement))).toBe(true)
+        // A click inside leaves it open.
+        await popup.getByText(AS_EN.no_alerts_sub, { exact: true }).click()
+        await expect(popup).toBeVisible()
+        await close(page)
+        await expect(page.locator('dialog')).toHaveCount(0)
+        await expect(bellOf(page)).toBeFocused()
+        await expect(bellOf(page)).toHaveAttribute('aria-expanded', 'false')
+      }
+      expect(noticeReads(backend)).toEqual([{}, {}])
+    })
+  }
+
+  test('open while the count changes: the first page read again and merged by id, the older kept, one marked here still read; one not read changes nothing', async ({
+    page,
+    backend,
+  }) => {
+    answer.now = unread(2)
+    pages[''] = noticesOf([yours(9), yours(8)], 8)
+    pages['8'] = noticesOf([yours(7, { read_at: workbenchMoment('14:20') }), yours(6, { read_at: workbenchMoment('14:20') })])
+    const nine = held()
+    backend.on('POST', readPath(9), () => nine.reply)
+    await opened(page, backend)
+    const popup = await openAlerts(page)
+    await popup.getByRole('button', { name: IN_EN.more, exact: true }).click()
+    await expect.poll(() => noticeIds(page)).toEqual([9, 8, 7, 6])
+    await noticeOf(page, 9).click()
+    await expect.poll(() => marks(backend)).toEqual([9])
+
+    // The backend does not have the mark yet.
+    pages[''] = noticesOf([workbenchNotice(11, 'queue_waiting', { group: EVENTS }), yours(10), yours(9), yours(8)], 8)
+    answer.now = unread(4)
+    await nextAsk(page, backend)
+    await expect.poll(() => noticeReads(backend)).toEqual([{}, { before: '8' }, {}])
+    await expect.poll(() => noticeIds(page)).toEqual([11, 10, 9, 8, 7, 6])
+    await expect(noticeOf(page, 9)).toHaveClass('wb-alert')
+    await expect(noticeOf(page, 11)).toHaveClass('wb-alert wb-alert-new')
+    await expect(popup.getByRole('button', { name: IN_EN.more, exact: true })).toHaveCount(0)
+    nine.release(MARKED)
+
+    // The same count again: nothing read.
+    await nextAsk(page, backend)
+    expect(noticeReads(backend)).toHaveLength(3)
+
+    // Read again and not read: what is shown stays, nothing said.
+    pages[''] = UNREACHABLE
+    answer.now = unread(5)
+    await nextAsk(page, backend)
+    await expect.poll(() => noticeReads(backend)).toHaveLength(4)
+    await settle()
+    expect(await noticeIds(page)).toEqual([11, 10, 9, 8, 7, 6])
+    await expect(popup.getByText(AS_EN.alerts_bad, { exact: true })).toHaveCount(0)
+    await expect(popup.getByText(IN_EN.bad_sub, { exact: true })).toHaveCount(0)
+
+    // Closed, a change reads nothing.
+    await popup.getByRole('button', { name: IN_EN.close, exact: true }).click()
+    answer.now = unread(1)
+    await nextAsk(page, backend)
+    expect(noticeReads(backend)).toHaveLength(4)
+    await bellSays(page, 1)
+  })
+
+  // -- on a phone ---------------------------------------------------------------------------
+
+  test.describe('on a 375-pixel phone', () => {
+    test.use({ viewport: { width: 375, height: 812 } })
+
+    const LONG_USER = 'w'.repeat(32)
+    const LONG_NAME = { id: 20, name: `colleague-${'n'.repeat(54)}` }
+    const LONG_GROUP = { id: 21, name: `Reservations${' and more'.repeat(6)}` }
+
+    /** Each alert within the screen, across. */
+    async function rowsFit(page: Page) {
+      for (const each of await noticeRows(page).all()) {
+        const rect = (await each.boundingBox())!
+        expect(rect.x).toBeGreaterThanOrEqual(0)
+        expect(rect.x + rect.width).toBeLessThanOrEqual(375)
+      }
+    }
+
+    test('the bell beside the account button, the alerts against the bottom edge; nothing scrolls sideways, in either language', async ({
+      page,
+      backend,
+    }) => {
+      backend.on('GET', SESSION, () => sessionWith({ username: LONG_USER }))
+      answer.now = unread(120)
+      pages[''] = noticesOf(
+        [
+          workbenchNotice(9, 'queue_waiting', { group: LONG_GROUP }),
+          workbenchNotice(8, 'reply_timeout', { subject: LONG_NAME }),
+          yours(7, { created_at: workbenchMoment('10:05', '2026-12-18') }),
+          workbenchNotice(6, 'account_changed', { subject: LONG_NAME, read_at: workbenchMoment('14:20') }),
+        ],
+        6,
+      )
+      await opened(page, backend)
+      const account = page.getByRole('button', { name: `${IN_EN.account}: ${LONG_USER}`, exact: true })
+      await bellSays(page, 120)
+      const bell = (await bellOf(page).boundingBox())!
+      const button = (await account.boundingBox())!
+      expect(bell.x + bell.width).toBeLessThanOrEqual(button.x)
+      expect(button.x + button.width).toBeLessThanOrEqual(375)
+      await fitsAcross(page)
+
+      const popup = await openAlerts(page)
+      await expect(noticeRows(page)).toHaveCount(4)
+      const box = (await popup.boundingBox())!
+      expect(Math.abs(box.y + box.height - 812)).toBeLessThan(1)
+      expect(box.x).toBe(0)
+      expect(box.width).toBe(375)
+      await expect(markAll(page)).toBeVisible()
+      await expect(popup.getByRole('button', { name: IN_EN.more, exact: true })).toBeVisible()
+      await rowsFit(page)
+      await fitsAcross(page)
+      await popup.getByRole('button', { name: IN_EN.close, exact: true }).click()
+      await expect(bellOf(page)).toBeFocused()
+
+      await account.click()
+      await page.getByRole('dialog', { name: IN_EN.account }).getByRole('button', { name: '中文', exact: true }).click()
+      await page.getByRole('dialog', { name: IN_ZH.account }).getByRole('button', { name: IN_ZH.close, exact: true }).click()
+      await bellSays(page, 120, true)
+      await fitsAcross(page)
+      const zh = await openAlerts(page, true)
+      await expect(markAll(page, true)).toBeVisible()
+      await expect.poll(() => noticeLines(page)).toEqual([
+        [`「${LONG_GROUP.name}」有对话在排队`, '下午 2:16'],
+        [`${LONG_NAME.name} 没有及时回复，对话已收回`, '下午 2:16'],
+        ['你没有及时回复，对话已收回，你的状态改成了离开', '12月18日 上午 10:05'],
+        [`${LONG_NAME.name} 的账号有改动`, '下午 2:16'],
+      ])
+      const sheet = (await zh.boundingBox())!
+      expect(Math.abs(sheet.y + sheet.height - 812)).toBeLessThan(1)
+      await rowsFit(page)
+      await fitsAcross(page)
+    })
+
+    test('an alert opens its chat over the list, header and bell and all; back, the focus is on its row', async ({ page, backend }) => {
+      answer.now = unread(1)
+      pages[''] = noticesOf([workbenchNotice(9, 'queue_waiting', { group: EVENTS, conversation_id: 103 })])
+      backend.on('POST', readPath(9), () => MARKED)
+      await opened(page, backend)
+      await openAlerts(page)
+      await noticeOf(page, 9).click()
+      await expect(page.locator('.wb-chat-heads h1')).toHaveText('+60100000103')
+      await expect(page.locator('dialog')).toHaveCount(0)
+      await expect(bellOf(page)).toBeHidden()
+      await expect(page.getByRole('button', { name: IN_EN.back, exact: true })).toBeFocused()
+
+      await page.getByRole('button', { name: IN_EN.back, exact: true }).click()
+      await expect(rowOf(page, 103)).toBeFocused()
+      await bellSays(page, 0)
+      await expect.poll(() => marks(backend)).toEqual([9])
     })
   })
 })

@@ -3,8 +3,8 @@
 //   node --test scripts/acceptance/workbench.test.mjs
 //
 // Needs Chrome and openssl. The made-up page follows what CHAT-TASK-092, 104, 106, 107,
-// 108, 109, 112 and 113 fix about the real one; that the real one is like that is only known
-// from a run against the Demo (local.mjs).
+// 108, 109, 112, 113 and 119 fix about the real one; that the real one is like that is only
+// known from a run against the Demo (local.mjs).
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
@@ -14,7 +14,7 @@ import { join } from 'node:path'
 import process from 'node:process'
 import { after, before, describe, it } from 'node:test'
 import { runOnce } from './local.mjs'
-import { ASSIGNING } from './steps/assignment.mjs'
+import { ALERTS, ASSIGNING, CAUGHT_UP } from './steps/assignment.mjs'
 import { MESSAGES } from './steps/conversations.mjs'
 
 const CHROME = [
@@ -82,6 +82,25 @@ const templates = ({ closes = true, words = 'No templates yet' } = {}) => {
     `<button type="button" aria-label="Close" onclick="${close}">${CROSS}</button><h2>${words}</h2>` +
     `<p>This number has no approved templates.</p><button type="button" onclick="${close}">Close</button></dialog>`
   )
+}
+
+const BELL =
+  '<svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24"><path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 7 2.5 7h-17S6 15 6 9M10 20a2.3 2.3 0 0 0 4 0"></path></svg>'
+
+/**
+ * The page signed in with the alerts' bell, as CHAT-TASK-119 fixes it for an account with none: a button with no
+ * words of its own, named `bell` for a screen reader, which opens the browser's dialog after a moment of reading.
+ * It says `words`, with a cross named Close; `closes`: whether the cross closes it.
+ */
+const alerts = ({ bell = ALERTS, words = CAUGHT_UP, closes = true } = {}) => {
+  const close = closes ? "document.querySelector('#alerts').close()" : ''
+  const rest =
+    `<button type="button" aria-label="${bell}" title="Alerts" ` +
+    `onclick="setTimeout(() => document.querySelector('#alerts').showModal(), 300)">${BELL}</button></header>` +
+    `<dialog id="alerts" aria-label="Alerts"><h2>Alerts</h2><button type="button" aria-label="Close" onclick="${close}">` +
+    `${CROSS}</button><h2>${words}</h2><p>We’ll tell you here when something needs you.</p></dialog>`
+  // Given as the source of the function the page runs, which knows nothing of this file.
+  return workbench(`(username) => '<header><span>' + username + '</span>' + ${JSON.stringify(rest)}`)
 }
 
 /** The chat opened: its number, `texts` in a box too short to show them all at once, and `reply` under them. */
@@ -595,6 +614,31 @@ describe('the acceptance script', { concurrency: 4 }, () => {
     const { lines, changes } = await run({ page: inbox(), steps: ['login', 'check_unassigned'], changesStatus: 503 })
     assert.deepEqual(lines, ['ACCEPTANCE_STEP: login ok', ...failed('check_unassigned', 'assertion_failed')])
     assert.ok(changes >= 2)
+  })
+
+  const NOTICE_STEPS = ['login', 'open_notices']
+
+  it('open_notices passes once Alerts shows You’re all caught up, and Close takes the dialog away', async () => {
+    const { code, lines, logins, opened } = await run({ page: alerts(), steps: NOTICE_STEPS })
+    assert.deepEqual(lines, ['ACCEPTANCE_STEP: login ok', 'ACCEPTANCE_STEP: open_notices ok', 'ACCEPTANCE_VERDICT: PASS'])
+    assert.equal(code, 0)
+    assert.equal(logins.length, 1)
+    assert.equal(opened, 2)
+  })
+
+  it('open_notices fails when Close does not take the dialog away', async () => {
+    const { lines } = await run({ page: alerts({ closes: false }), steps: NOTICE_STEPS })
+    assert.deepEqual(lines, ['ACCEPTANCE_STEP: login ok', ...failed('open_notices', 'assertion_failed')])
+  })
+
+  it('open_notices fails when the alerts do not say You’re all caught up', async () => {
+    const { lines } = await run({ page: alerts({ words: 'We couldn’t load your alerts' }), steps: NOTICE_STEPS })
+    assert.deepEqual(lines, ['ACCEPTANCE_STEP: login ok', ...failed('open_notices', 'assertion_failed')])
+  })
+
+  it('open_notices presses only a button named exactly Alerts', async () => {
+    const { lines } = await run({ page: alerts({ bell: 'Alerts, 1 unread' }), steps: NOTICE_STEPS })
+    assert.deepEqual(lines, ['ACCEPTANCE_STEP: login ok', ...failed('open_notices', 'element_missing')])
   })
 
   it('check_filters fails when Mine still shows the two chats', async () => {
