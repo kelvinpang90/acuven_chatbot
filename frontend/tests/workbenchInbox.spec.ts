@@ -4287,8 +4287,13 @@ test.describe('handing back', () => {
         const number = `+${each.summary.customer_ref}`
         await rowOf(page, number).click()
         await expect(heading(page)).toHaveText(number)
+        // Since CHAT-TASK-116 Transfer, for an agent's own, or Assign, for a supervisor, before it while assigning.
+        const { assigning } = each.summary
+        const mine = each.summary.assignee?.name === USERNAME
+        const words = WORKBENCH_ASSIGN_TEXT.en
+        const moving = !assigning ? [] : role === 'supervisor' ? [words.assign] : mine ? [words.transfer] : []
         if (each[role]) {
-          await expect(headButtons(page)).toHaveText([IN_EN.handback])
+          await expect(headButtons(page)).toHaveText([...moving, IN_EN.handback])
           await expect(handBackButton(page)).toBeEnabled()
         } else {
           await expect(headButtons(page)).toHaveCount(0)

@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs'
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import { WORKBENCH_TEXT } from '../src/i18n/workbench'
 import { WORKBENCH_ASSIGN_TEXT } from '../src/i18n/workbenchAssign'
 import { WORKBENCH_INBOX_TEXT } from '../src/i18n/workbenchInbox'
-import type { WorkbenchConversations, WorkbenchSummary } from '../src/workbenchApi'
+import type { WorkbenchConversations, WorkbenchMember, WorkbenchSummary } from '../src/workbenchApi'
 import {
   WORKBENCH_CHANNELS,
   WORKBENCH_LIST,
@@ -29,7 +29,10 @@ import { expect, test, type FakeBackend, type Reply } from './fixtures'
 // assign-phone, assign-chat-phone and assign-take. Since CHAT-TASK-115 taking a
 // chat, and the chat no longer one's own while writing, held to assign-take,
 // assign-take-phone, assign-take-lost, assign-timed-out, assign-moved-off and
-// assign-chat-phone's reply box.
+// assign-chat-phone's reply box. Since CHAT-TASK-116 transferring and assigning
+// a chat to a colleague, held to transfer-desktop, transfer-desktop-zh,
+// transfer-phone, transfer-loading, transfer-failed, transfer-nobody-phone,
+// transfer-refused, transfer-done, assign-supervisor and assign-actions-phone.
 
 const SESSION = '/api/workbench/session'
 const CONVERSATIONS = '/api/workbench/conversations'
@@ -1757,6 +1760,865 @@ test.describe('taking a chat', () => {
       await expect(alertOf(page)).toHaveText(AS_ZH.claim_lost.replaceAll('{name}', 'alex'))
       await expect(replyBox(page, true)).toHaveAttribute('readonly', '')
       await fits(page)
+    })
+  })
+})
+
+// -- transferring and assigning (CHAT-TASK-116) ------------------------------------
+
+const TEAM = '/api/workbench/team'
+const ZH = WORKBENCH_TEXT.zh
+const PRIYA = { id: 10, name: 'priya' }
+
+function member(id: number, username: string, fields: Partial<WorkbenchMember> = {}): WorkbenchMember {
+  return { id, username, role: 'agent', platform_staff: false, presence: 'online', in_hand: 0, groups: [BOOKINGS], ...fields }
+}
+
+/** The team as the backend gives it, in its order: the one signed in first, away with three chats. */
+const MEMBERS: WorkbenchMember[] = [
+  member(7, USERNAME, { presence: 'away', in_hand: 3 }),
+  member(12, 'acuven-jo', { presence: 'away', platform_staff: true, groups: [BILLING] }),
+  member(8, 'alex', { in_hand: 1, groups: [BOOKINGS, BILLING] }),
+  member(11, 'farah', { presence: 'away' }),
+  member(10, 'priya'),
+  member(13, 'sam', { presence: 'away', groups: [EVENTS] }),
+  member(14, 'nadia', { presence: 'away', in_hand: 2, groups: [] }),
+]
+
+/** As an agent sees them: online first, then the rest in the team's order, without themselves. */
+const AGENT_NAMES = ['alex', 'priya', 'acuven-jo', 'farah', 'sam', 'nadia']
+
+function teamOf(members: WorkbenchMember[] = MEMBERS): Reply {
+  return { status: 200, body: { members } }
+}
+
+type Verb = 'transfer' | 'assign'
+
+function movePath(id: number, verb: Verb): string {
+  return `${chatPath(id)}/${verb}`
+}
+
+function moves(backend: FakeBackend, id: number, verb: Verb) {
+  return backend.calls.filter((call) => call.method === 'POST' && call.path === movePath(id, verb))
+}
+
+function teamReads(backend: FakeBackend): number {
+  return backend.calls.filter((call) => call.method === 'GET' && call.path === TEAM).length
+}
+
+/** The header's buttons, Back and More actions aside. */
+function headButtons(page: Page) {
+  return page.locator('.wb-chat-head .wb-secondary')
+}
+
+function moveButton(page: Page, supervisor = false, zh = false) {
+  const words = zh ? AS_ZH : AS_EN
+  return page.locator('.wb-chat-head').getByRole('button', { name: supervisor ? words.assign : words.transfer, exact: true })
+}
+
+function actsButton(page: Page, zh = false) {
+  return page.locator('.wb-chat-head').getByRole('button', { name: (zh ? AS_ZH : AS_EN).acts, exact: true })
+}
+
+function actsSheet(page: Page, zh = false) {
+  return page.getByRole('dialog', { name: (zh ? AS_ZH : AS_EN).acts, exact: true })
+}
+
+function moveDialog(page: Page, supervisor = false, zh = false) {
+  const words = zh ? AS_ZH : AS_EN
+  return page.getByRole('dialog', { name: supervisor ? words.assign_h : words.transfer_h, exact: true })
+}
+
+function picks(dialog: Locator) {
+  return dialog.locator('.wb-pick')
+}
+
+function pickOf(dialog: Locator, name: string) {
+  return picks(dialog).filter({ hasText: name })
+}
+
+function names(dialog: Locator) {
+  return dialog.locator('.wb-pick-name > span:first-child')
+}
+
+function mainButton(dialog: Locator) {
+  return dialog.locator('.wb-ends .wb-send')
+}
+
+/** The chat open, as `openChat`, with words in the box when given, and the dialog opened from the header. */
+async function openMove(
+  page: Page,
+  backend: FakeBackend,
+  summary: WorkbenchSummary,
+  { supervisor = false, words = '' }: { supervisor?: boolean; words?: string } = {},
+) {
+  const detail = await openChat(page, backend, summary)
+  if (words !== '') await replyBox(page).fill(words)
+  await moveButton(page, supervisor).click()
+  const dialog = moveDialog(page, supervisor)
+  await expect(dialog).toBeVisible()
+  return { dialog, detail }
+}
+
+/** Nothing written down that names the customer or a colleague. */
+async function nothingKept(page: Page) {
+  const kept = await page.evaluate(() =>
+    JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage), window.location.href]),
+  )
+  for (const secret of ['60100000', 'alex', 'priya', 'farah', 'acuven-jo']) expect(kept).not.toContain(secret)
+}
+
+/** Each case: who should see what in the header, Back aside. */
+function moveCases(): { summary: WorkbenchSummary; agent: string[]; supervisor: string[] }[] {
+  return [
+    // With the AI, assigning.
+    { summary: workbenchSummary(601, { assigning: true }), agent: [], supervisor: [AS_EN.assign] },
+    { summary: queued(602, '14:16'), agent: [], supervisor: [AS_EN.assign, IN_EN.handback] },
+    { summary: mineDue(603), agent: [AS_EN.transfer, IN_EN.handback], supervisor: [AS_EN.assign, IN_EN.handback] },
+    {
+      summary: workbenchSummary(604, { state: 'human', assignee: ALEX, group: BOOKINGS, assigning: true }),
+      agent: [],
+      supervisor: [AS_EN.assign, IN_EN.handback],
+    },
+    // Mine, on a number not assigning.
+    {
+      summary: workbenchSummary(605, { state: 'human', assignee: ME, group: BOOKINGS }),
+      agent: [IN_EN.handback],
+      supervisor: [IN_EN.handback],
+    },
+  ]
+}
+
+test.describe('transferring and assigning', () => {
+  test.use({ timezoneId: 'Asia/Kuala_Lumpur' })
+
+  let answer: { now: Reply | Promise<Reply> }
+
+  test.beforeEach(async ({ page, backend }) => {
+    await page.clock.install({ time: new Date(Date.parse(NOW) - 60_000) })
+    await page.clock.pauseAt(new Date(NOW))
+    backend.on('GET', SESSION, () => SIGNED_IN)
+    backend.on('GET', TEAM, () => teamOf())
+    answer = answering(backend, team('online'))
+  })
+
+  // -- the buttons ----------------------------------------------------------------------
+
+  test('Transfer for an agent’s own, Assign for a supervisor’s any, beside Hand back; none while not assigning', async ({
+    page,
+    backend,
+  }) => {
+    const cases = moveCases()
+    for (const role of ['agent', 'supervisor'] as const) {
+      backend.on('GET', SESSION, () => signedInAs(role))
+      await shownWith(page, backend, cases.map((each) => each.summary))
+      for (const each of cases) {
+        await rowOf(page, each.summary.id).click()
+        await expect(page.locator('.wb-chat-heads h1')).toHaveText(`+60100000${each.summary.id}`)
+        if (each[role].length === 0) await expect(headButtons(page)).toHaveCount(0)
+        else await expect(headButtons(page)).toHaveText(each[role])
+        await expect(actsButton(page)).toHaveCount(0)
+      }
+    }
+    expect(teamReads(backend)).toBe(0)
+    expect(paths(backend).filter((each) => each.startsWith('POST'))).toEqual([])
+  })
+
+  // -- the list ---------------------------------------------------------------------------
+
+  test('an agent’s list: online first, then the team’s order, without themselves; chats, groups, Acuven and presence, in either language', async ({
+    page,
+    backend,
+  }) => {
+    const { dialog } = await openMove(page, backend, mineDue(603))
+    await expect(names(dialog)).toHaveText(AGENT_NAMES)
+    await expect(dialog.locator('.wb-pick-about')).toHaveText([
+      '1 chat · Bookings, Billing',
+      'No chats · Bookings',
+      'No chats · Billing',
+      'No chats · Bookings',
+      'No chats · Events',
+      '2 chats',
+    ])
+    await expect(dialog.locator('.wb-pick-is')).toHaveText([AS_EN.online, AS_EN.online, ...Array(4).fill(AS_EN.away)])
+    await expect(dialog.locator('.wb-staff')).toHaveCount(1)
+    await expect(pickOf(dialog, 'acuven-jo').locator('.wb-staff')).toHaveText('Acuven')
+    await expect(pickOf(dialog, 'alex').locator('.wb-presence-dot')).toHaveCSS('background-color', rgb(LIGHT['--wb-passed']))
+    await expect(pickOf(dialog, 'farah').locator('.wb-presence-dot')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+    await expect(dialog.getByRole('radio', { checked: true })).toHaveCount(0)
+    await expect(mainButton(dialog)).toHaveText(AS_EN.transfer)
+    await expect(mainButton(dialog)).toBeDisabled()
+    // No tabs and no queues yet: CHAT-TASK-117's.
+    await expect(dialog.getByText(AS_EN.people, { exact: true })).toHaveCount(0)
+    await expect(dialog.getByText(AS_EN.groups, { exact: true })).toHaveCount(0)
+
+    await dialog.getByRole('button', { name: EN.cancel, exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    await page.getByRole('button', { name: '中文', exact: true }).click()
+    await moveButton(page, false, true).click()
+    const zh = moveDialog(page, false, true)
+    await expect(names(zh)).toHaveText(AGENT_NAMES)
+    await expect(zh.locator('.wb-pick-about')).toHaveText([
+      '手上 1 段 · Bookings、Billing',
+      '手上没有对话 · Bookings',
+      '手上没有对话 · Billing',
+      '手上没有对话 · Bookings',
+      '手上没有对话 · Events',
+      '手上 2 段',
+    ])
+    await expect(zh.locator('.wb-pick-is')).toHaveText([AS_ZH.online, AS_ZH.online, ...Array(4).fill(AS_ZH.away)])
+    await expect(pickOf(zh, 'acuven-jo').locator('.wb-staff')).toHaveText('Acuven')
+    await expect(mainButton(zh)).toHaveText(AS_ZH.transfer)
+    await expect(zh.getByRole('button', { name: ZH.cancel, exact: true })).toBeVisible()
+    // Read again on every opening.
+    expect(teamReads(backend)).toBe(2)
+  })
+
+  test('a supervisor’s list has themselves, written as me, and not whoever has the chat now, in either language', async ({
+    page,
+    backend,
+  }) => {
+    backend.on('GET', SESSION, () => signedInAs('supervisor'))
+    const alexHas = workbenchSummary(604, { state: 'human', assignee: ALEX, group: BOOKINGS, assigning: true })
+    const { dialog } = await openMove(page, backend, alexHas, { supervisor: true })
+    await expect(names(dialog)).toHaveText(['priya', `${USERNAME} (you)`, 'acuven-jo', 'farah', 'sam', 'nadia'])
+    await expect(pickOf(dialog, USERNAME).locator('.wb-pick-about')).toHaveText('3 chats · Bookings')
+    await expect(dialog.locator('.wb-sheet-title')).toHaveText(AS_EN.assign_h)
+    await expect(mainButton(dialog)).toHaveText(AS_EN.assign)
+
+    await dialog.getByRole('button', { name: EN.cancel, exact: true }).click()
+    await page.getByRole('button', { name: '中文', exact: true }).click()
+    await moveButton(page, true, true).click()
+    const zh = moveDialog(page, true, true)
+    await expect(names(zh)).toHaveText(['priya', AS_ZH.me.replace('{name}', USERNAME), 'acuven-jo', 'farah', 'sam', 'nadia'])
+    await expect(pickOf(zh, USERNAME).locator('.wb-pick-about')).toHaveText('手上 3 段 · Bookings')
+    await expect(mainButton(zh)).toHaveText(AS_ZH.assign)
+  })
+
+  test('the team being read is a skeleton; not read, team_bad with a retry; closed before it comes, its answer is dropped', async ({
+    page,
+    backend,
+  }) => {
+    const first = held()
+    let reading: Reply | Promise<Reply> = first.reply
+    backend.on('GET', TEAM, () => reading)
+    const { dialog } = await openMove(page, backend, mineDue(603))
+    await expect(dialog.locator('.wb-picks[aria-busy="true"] .wb-pick')).toHaveCount(3)
+    await expect(mainButton(dialog)).toBeDisabled()
+
+    first.release(UNREACHABLE)
+    await expect(dialog.getByRole('heading', { name: AS_EN.team_bad, exact: true })).toBeVisible()
+    await expect(dialog.getByText(IN_EN.bad_sub, { exact: true })).toBeVisible()
+    await expect(mainButton(dialog)).toBeDisabled()
+    reading = teamOf()
+    await dialog.getByRole('button', { name: EN.retry, exact: true }).click()
+    await expect(names(dialog)).toHaveText(AGENT_NAMES)
+    await dialog.getByRole('button', { name: EN.cancel, exact: true }).click()
+
+    // Closed while the team is on its way: nothing of it shows later.
+    const late = held()
+    reading = late.reply
+    await moveButton(page).click()
+    await expect(dialog.locator('.wb-picks[aria-busy="true"]')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    late.release(teamOf())
+    await settle()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(page.locator('.wb-pick')).toHaveCount(0)
+    expect(teamReads(backend)).toBe(3)
+  })
+
+  test('no one else to pick: no_people alone, and nothing to press; whoever has it, themselves included, is not listed', async ({
+    page,
+    backend,
+  }) => {
+    backend.on('GET', TEAM, () => teamOf([MEMBERS[0]]))
+    const { dialog } = await openMove(page, backend, mineDue(603))
+    await expect(dialog.getByRole('heading', { name: AS_EN.no_people, exact: true })).toBeVisible()
+    await expect(dialog.getByText(AS_EN.no_people_sub, { exact: true })).toHaveCount(0)
+    await expect(picks(dialog)).toHaveCount(0)
+    await expect(mainButton(dialog)).toBeDisabled()
+    await dialog.getByRole('button', { name: EN.cancel, exact: true }).click()
+
+    // A supervisor, the chat theirs: themselves not listed either.
+    backend.on('GET', SESSION, () => signedInAs('supervisor'))
+    const second = await openMove(page, backend, mineDue(603), { supervisor: true })
+    await expect(second.dialog.getByRole('heading', { name: AS_EN.no_people, exact: true })).toBeVisible()
+    await expect(mainButton(second.dialog)).toBeDisabled()
+  })
+
+  // -- sending it -------------------------------------------------------------------------
+
+  test('Transfer: account_id alone, as JSON with the token, sent once, the dialog held meanwhile; done, header, tag and box change, the words copyable', async ({
+    page,
+    backend,
+  }) => {
+    await recordClipboard(page)
+    const summary = mineDue(603)
+    const post = held()
+    backend.on('POST', movePath(603, 'transfer'), () => post.reply)
+    const { dialog } = await openMove(page, backend, summary, { words: HALF })
+
+    // Away chosen: away_warn under the list, and it can go all the same.
+    await pickOf(dialog, 'farah').click()
+    const warn = dialog.getByRole('status')
+    await expect(warn).toHaveText(AS_EN.away_warn.replace('{name}', 'farah'))
+    await expect(warn).toHaveCSS('background-color', rgb(LIGHT['--wb-warn-bg']))
+    const list = (await dialog.locator('fieldset.wb-picks').boundingBox())!
+    expect((await warn.boundingBox())!.y).toBeGreaterThanOrEqual(list.y + list.height)
+    await expect(mainButton(dialog)).toBeEnabled()
+    await pickOf(dialog, 'alex').click()
+    await expect(warn).toHaveCount(0)
+    await expect(pickOf(dialog, 'alex').getByRole('radio')).toBeChecked()
+
+    await mainButton(dialog).dblclick()
+    await expect(mainButton(dialog)).toHaveText(AS_EN.moving)
+    await expect(mainButton(dialog)).toBeDisabled()
+    await mainButton(dialog).click({ force: true })
+    await page.keyboard.press('Escape')
+    await dialog.getByRole('button', { name: EN.cancel, exact: true }).click({ force: true })
+    await dialog.locator('.wb-sheet-head').getByRole('button', { name: IN_EN.close, exact: true }).click({ force: true })
+    await settle()
+    await expect(dialog).toBeVisible()
+    expect(moves(backend, 603, 'transfer')).toHaveLength(1)
+    const [call] = moves(backend, 603, 'transfer')
+    expect(call.body).toEqual({ account_id: 8 })
+    expect(call.headers['content-type']).toBe('application/json')
+    expect(call.headers['x-csrf-token']).toBe(WORKBENCH_SESSION.csrf_token)
+    expect(moves(backend, 603, 'assign')).toHaveLength(0)
+
+    post.release(claimed(takenBy(summary, ALEX)))
+    await expect(dialog).toHaveCount(0)
+    await expect(header(page)).toHaveText(IN_EN.s_who.replace('{name}', 'alex'))
+    await expect(rowOf(page, 603).locator('.wb-badge')).toHaveText(IN_EN.t_who.replace('{name}', 'alex'))
+    const said = composer(page).getByRole('status')
+    await expect(said).toHaveText(AS_EN.moved.replace('{name}', 'alex'))
+    await expect(said).toHaveCSS('background-color', rgb(LIGHT['--wb-ok-bg']))
+    await expect(alertOf(page)).toHaveCount(0)
+    await expect(composer(page).getByText(AS_EN.moved_off.replace('{name}', 'alex'))).toHaveCount(0)
+    await expect(replyBox(page)).toHaveValue(HALF)
+    await expect(replyBox(page)).toHaveAttribute('readonly', '')
+    await expect(sendButton(page)).toHaveCount(0)
+    await expect(headButtons(page)).toHaveCount(0)
+    await copyButton(page).click()
+    await expect.poll(() => copied(page)).toEqual([HALF])
+    await nothingKept(page)
+  })
+
+  test('a 200 with no summary is taken as the colleague chosen’s until the changes give it; nothing written, moved above others', async ({
+    page,
+    backend,
+  }) => {
+    const summary = mineDue(603)
+    backend.on('POST', movePath(603, 'transfer'), () => claimed(null))
+    const { dialog } = await openMove(page, backend, summary)
+    await pickOf(dialog, 'priya').click()
+    await mainButton(dialog).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(header(page)).toHaveText(IN_EN.s_who.replace('{name}', 'priya'))
+    await expect(rowOf(page, 603).locator('.wb-badge')).toHaveText(IN_EN.t_who.replace('{name}', 'priya'))
+    await expect(composer(page).getByRole('status')).toHaveText(AS_EN.moved.replace('{name}', 'priya'))
+    await expect(notes(page)).toHaveText([IN_EN.others.replaceAll('{name}', 'priya')])
+    await expect(replyBox(page)).toHaveCount(0)
+
+    answer.now = giving(takenBy(summary, PRIYA))
+    await nextAsk(page, backend)
+    await expect(header(page)).toHaveText(IN_EN.s_who.replace('{name}', 'priya'))
+    await expect(composer(page).getByRole('status')).toHaveText(AS_EN.moved.replace('{name}', 'priya'))
+  })
+
+  test('Assign, a supervisor: to a colleague, then to themselves, who write on; Assigning meanwhile, and transfer never used', async ({
+    page,
+    backend,
+  }) => {
+    backend.on('GET', SESSION, () => signedInAs('supervisor'))
+    const summary = queued(602, '14:16')
+    const first = held()
+    backend.on('POST', movePath(602, 'assign'), (request) => {
+      const { account_id: to } = request.postDataJSON() as { account_id: number }
+      if (to === ALEX.id) return first.reply
+      return claimed({ ...takenBy(summary), updated_at: workbenchMoment('15:01') })
+    })
+    const { dialog } = await openMove(page, backend, summary, { supervisor: true, words: HALF })
+    await pickOf(dialog, 'alex').click()
+    await mainButton(dialog).click()
+    await expect(mainButton(dialog)).toHaveText(AS_EN.assigning)
+    await expect(mainButton(dialog)).toBeDisabled()
+    first.release(claimed(takenBy(summary, ALEX)))
+    await expect(dialog).toHaveCount(0)
+    await expect(header(page)).toHaveText(IN_EN.s_who.replace('{name}', 'alex'))
+    await expect(composer(page).getByRole('status')).toHaveText(AS_EN.moved.replace('{name}', 'alex'))
+    await expect(replyBox(page)).toHaveValue(HALF)
+    await expect(replyBox(page)).not.toHaveAttribute('readonly')
+    await expect(sendButton(page)).toBeEnabled()
+
+    // To themselves: nothing said, and the box theirs to write on.
+    await moveButton(page, true).click()
+    await expect(names(dialog)).toHaveText(['priya', `${USERNAME} (you)`, 'acuven-jo', 'farah', 'sam', 'nadia'])
+    await pickOf(dialog, USERNAME).click()
+    await expect(dialog.getByRole('status')).toHaveText(AS_EN.away_warn.replace('{name}', USERNAME))
+    await mainButton(dialog).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(header(page)).toHaveText('Reply by 3:10 pm to keep this chat')
+    await expect(composer(page).getByRole('status')).toHaveCount(0)
+    await expect(alertOf(page)).toHaveCount(0)
+    await replyBox(page).press('End')
+    await replyBox(page).pressSequentially(' and more')
+    await expect(replyBox(page)).toHaveValue(`${HALF} and more`)
+    await expect(sendButton(page)).toBeEnabled()
+    expect(moves(backend, 602, 'assign').map((each) => each.body)).toEqual([{ account_id: 8 }, { account_id: 7 }])
+    expect(moves(backend, 602, 'transfer')).toHaveLength(0)
+  })
+
+  test('409 target_is_assignee naming the one signed in is done, and nothing said', async ({ page, backend }) => {
+    backend.on('GET', SESSION, () => signedInAs('supervisor'))
+    const summary = queued(602, '14:16')
+    backend.on('POST', movePath(602, 'assign'), () => refused(409, 'target_is_assignee', takenBy(summary)))
+    const { dialog } = await openMove(page, backend, summary, { supervisor: true, words: HALF })
+    await pickOf(dialog, USERNAME).click()
+    await mainButton(dialog).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(header(page)).toHaveText('Reply by 3:10 pm to keep this chat')
+    await expect(composer(page).getByRole('status')).toHaveCount(0)
+    await expect(alertOf(page)).toHaveCount(0)
+    await expect(replyBox(page)).toHaveValue(HALF)
+  })
+
+  // -- refused, in the dialog ---------------------------------------------------------------
+
+  for (const { name, reply } of [
+    { name: '409 target_disabled', reply: refused(409, 'target_disabled', mineDue(603)) },
+    { name: '409 target_expired', reply: refused(409, 'target_expired', mineDue(603)) },
+    { name: '404 target_not_found', reply: refused(404, 'target_not_found', mineDue(603)) },
+  ]) {
+    test(`${name}: target_gone in red above the list, the team read again without them, the choice cleared`, async ({
+      page,
+      backend,
+    }) => {
+      backend.on('POST', movePath(603, 'transfer'), () => reply)
+      const { dialog } = await openMove(page, backend, mineDue(603))
+      await pickOf(dialog, 'alex').click()
+      await mainButton(dialog).click()
+      const alert = dialog.getByRole('alert')
+      await expect(alert).toHaveText(AS_EN.target_gone.replace('{name}', 'alex'))
+      await expect(alert).toHaveCSS('background-color', rgb(LIGHT['--wb-err-bg']))
+      await expect.poll(() => teamReads(backend)).toBe(2)
+      // The team read again still gives them: not listed all the same.
+      await expect(names(dialog)).toHaveText(AGENT_NAMES.filter((each) => each !== 'alex'))
+      expect((await alert.boundingBox())!.y).toBeLessThan((await picks(dialog).first().boundingBox())!.y)
+      await expect(dialog.getByRole('radio', { checked: true })).toHaveCount(0)
+      await expect(mainButton(dialog)).toBeDisabled()
+      await expect(mainButton(dialog)).toHaveText(AS_EN.transfer)
+      await expect(header(page)).toHaveText('Reply by 2:58 pm to keep this chat')
+
+      backend.on('POST', movePath(603, 'transfer'), () => claimed(takenBy(mineDue(603), PRIYA)))
+      await pickOf(dialog, 'priya').click()
+      await mainButton(dialog).click()
+      await expect(dialog).toHaveCount(0)
+      expect(moves(backend, 603, 'transfer').map((each) => each.body)).toEqual([{ account_id: 8 }, { account_id: 10 }])
+    })
+  }
+
+  test('409 target_is_assignee naming someone else: move_lost says who, the team read again, the choice cleared', async ({
+    page,
+    backend,
+  }) => {
+    const summary = mineDue(603)
+    backend.on('POST', movePath(603, 'transfer'), () => refused(409, 'target_is_assignee', takenBy(summary, PRIYA)))
+    const { dialog } = await openMove(page, backend, summary)
+    await pickOf(dialog, 'alex').click()
+    await mainButton(dialog).click()
+    const alert = dialog.getByRole('alert')
+    await expect(alert).toHaveText(AS_EN.move_lost.replace('{name}', 'priya'))
+    await expect(alert).toHaveCSS('background-color', rgb(LIGHT['--wb-err-bg']))
+    await expect.poll(() => teamReads(backend)).toBe(2)
+    await expect(names(dialog)).toHaveText(AGENT_NAMES.filter((each) => each !== 'priya'))
+    await expect(dialog.getByRole('radio', { checked: true })).toHaveCount(0)
+    await expect(mainButton(dialog)).toBeDisabled()
+    // The dialog stays, who has the chat now said behind it.
+    await expect(header(page)).toHaveText(IN_EN.s_who.replace('{name}', 'priya'))
+    await expect(rowOf(page, 603).locator('.wb-badge')).toHaveText(IN_EN.t_who.replace('{name}', 'priya'))
+  })
+
+  for (const { name, reply, role } of [
+    { name: 'a 503', reply: UNREACHABLE, role: 'agent' },
+    { name: 'no network', reply: OFFLINE, role: 'agent' },
+    { name: '403 supervisor_only', reply: refused(403, 'supervisor_only'), role: 'supervisor' },
+    { name: 'another 409', reply: refused(409, 'round_over', mineDue(603)), role: 'agent' },
+    { name: 'a 200 that is not JSON', reply: { status: 200, text: '<!doctype html>' } as Reply, role: 'agent' },
+    { name: 'a 200 with no summary field', reply: { status: 200, body: {} } as Reply, role: 'agent' },
+    { name: 'no answer in 15 seconds', reply: null, role: 'agent' },
+  ] as const) {
+    test(`${name}: not_moved in red in the dialog, the chat read again, and the same choice sent again when pressed`, async ({
+      page,
+      backend,
+    }) => {
+      const supervisor = role === 'supervisor'
+      const verb: Verb = supervisor ? 'assign' : 'transfer'
+      backend.on('GET', SESSION, () => signedInAs(role))
+      backend.on('POST', movePath(603, verb), () => reply ?? held().reply)
+      const { dialog } = await openMove(page, backend, mineDue(603), { supervisor, words: HALF })
+      await pickOf(dialog, 'alex').click()
+      await mainButton(dialog).click()
+      if (reply === null) {
+        await page.clock.runFor(ANSWER_WAIT - 100)
+        await settle()
+        await expect(mainButton(dialog)).toBeDisabled()
+        await expect(dialog.getByRole('alert')).toHaveCount(0)
+        await page.clock.runFor(100)
+      }
+      const alert = dialog.getByRole('alert')
+      await expect(alert).toHaveText(AS_EN.not_moved)
+      await expect(alert).toHaveCSS('background-color', rgb(LIGHT['--wb-err-bg']))
+      await expect(pickOf(dialog, 'alex').getByRole('radio')).toBeChecked()
+      await expect(mainButton(dialog)).toBeEnabled()
+      await expect(mainButton(dialog)).toHaveText(supervisor ? AS_EN.assign : AS_EN.transfer)
+      await expect.poll(() => chatReads(backend, 603).at(-1)).toEqual({ background: '1' })
+      await expect(replyBox(page)).toHaveValue(HALF)
+
+      const again = held()
+      backend.on('POST', movePath(603, verb), () => again.reply)
+      await mainButton(dialog).click()
+      await expect(alert).toHaveCount(0)
+      again.release(claimed(takenBy(mineDue(603), ALEX)))
+      await expect(dialog).toHaveCount(0)
+      expect(moves(backend, 603, verb).map((each) => each.body)).toEqual([{ account_id: 8 }, { account_id: 8 }])
+    })
+  }
+
+  test('403 csrf_failed, the same person: not_moved, and pressed again it goes with the new token', async ({ page, backend }) => {
+    let reading: Reply = SIGNED_IN
+    backend.on('GET', SESSION, () => reading)
+    backend.on('POST', movePath(603, 'transfer'), () => claimed(takenBy(mineDue(603), ALEX)))
+    const { dialog } = await openMove(page, backend, mineDue(603))
+    await pickOf(dialog, 'alex').click()
+
+    reading = sessionWith({ csrf_token: NEW_TOKEN })
+    backend.csrfToken = NEW_TOKEN
+    await mainButton(dialog).click()
+    await expect(dialog.getByRole('alert')).toHaveText(AS_EN.not_moved)
+    await settle()
+    expect(moves(backend, 603, 'transfer')).toHaveLength(1)
+
+    await mainButton(dialog).click()
+    await expect(dialog).toHaveCount(0)
+    expect(moves(backend, 603, 'transfer').map((call) => call.headers['x-csrf-token'])).toEqual([
+      WORKBENCH_SESSION.csrf_token,
+      NEW_TOKEN,
+    ])
+  })
+
+  // -- no longer one's own ----------------------------------------------------------------------
+
+  const LATE = workbenchEvent(41, { created_at: DUE_AT })
+  const QUEUED_AGAIN: Partial<WorkbenchSummary> = {
+    assignee: null,
+    assigned_at: null,
+    reply_due_at: null,
+    queued_at: DUE_AT,
+    updated_at: DUE_AT,
+  }
+
+  test('409 not_holder, someone else’s, words written: the dialog closes, moved_off, the box read-only with the words', async ({
+    page,
+    backend,
+  }) => {
+    const summary = mineDue(603)
+    const alexHas = { ...takenBy(summary, ALEX), updated_at: workbenchMoment('14:59') }
+    backend.on('POST', movePath(603, 'transfer'), () => refused(409, 'not_holder', alexHas))
+    const { dialog } = await openMove(page, backend, summary, { words: HALF })
+    await pickOf(dialog, 'priya').click()
+    await mainButton(dialog).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(alertOf(page)).toHaveText(AS_EN.moved_off.replace('{name}', 'alex'))
+    await expect(alertOf(page)).toHaveCSS('background-color', rgb(LIGHT['--wb-warn-bg']))
+    await expect(header(page)).toHaveText(IN_EN.s_who.replace('{name}', 'alex'))
+    await expect(rowOf(page, 603).locator('.wb-badge')).toHaveText(IN_EN.t_who.replace('{name}', 'alex'))
+    await expect(replyBox(page)).toHaveValue(HALF)
+    await expect(replyBox(page)).toHaveAttribute('readonly', '')
+    await expect(copyButton(page)).toBeVisible()
+  })
+
+  test('409 not_holder, someone else’s, nothing written: the dialog closes, and others', async ({ page, backend }) => {
+    const summary = mineDue(603)
+    const alexHas = { ...takenBy(summary, ALEX), updated_at: workbenchMoment('14:59') }
+    backend.on('POST', movePath(603, 'transfer'), () => refused(409, 'not_holder', alexHas))
+    const { dialog } = await openMove(page, backend, summary)
+    await pickOf(dialog, 'priya').click()
+    await mainButton(dialog).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(notes(page)).toHaveText([OTHERS])
+    await expect(alertOf(page)).toHaveCount(0)
+    await expect(replyBox(page)).toHaveCount(0)
+  })
+
+  test('409 not_holder, taken back to the queue for want of a reply, words written: the dialog closes, and timed_out', async ({
+    page,
+    backend,
+  }) => {
+    const summary = mineDue(603)
+    const now = { ...summary, ...QUEUED_AGAIN }
+    backend.on('POST', movePath(603, 'transfer'), () => refused(409, 'not_holder', now))
+    const { dialog, detail } = await openMove(page, backend, summary, { words: HALF })
+    detail.now = detailOf(now, [LATE])
+    await pickOf(dialog, 'alex').click()
+    await mainButton(dialog).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(alertOf(page)).toHaveText(AS_EN.timed_out)
+    await expect(alertOf(page)).toHaveCSS('background-color', rgb(LIGHT['--wb-warn-bg']))
+    expect(backgroundReads(backend, 603)).toBeGreaterThan(0)
+    await expect(replyBox(page)).toHaveValue(HALF)
+    await expect(replyBox(page)).toBeEnabled()
+    await expect(takeButton(page)).toBeEnabled()
+  })
+
+  test('409 not_holder with no summary: the dialog closes, not_moved above the box, and the chat read again', async ({
+    page,
+    backend,
+  }) => {
+    backend.on('POST', movePath(603, 'transfer'), () => refused(409, 'not_holder'))
+    const { dialog } = await openMove(page, backend, mineDue(603), { words: HALF })
+    await pickOf(dialog, 'alex').click()
+    await mainButton(dialog).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(alertOf(page)).toHaveText(AS_EN.not_moved)
+    await expect(alertOf(page)).toHaveCSS('background-color', rgb(LIGHT['--wb-err-bg']))
+    await expect.poll(() => chatReads(backend, 603).at(-1)).toEqual({ background: '1' })
+    await expect(replyBox(page)).toHaveValue(HALF)
+  })
+
+  test('a 404: the dialog closes, the chat is no longer to be seen, and its row leaves the list', async ({ page, backend }) => {
+    backend.on('POST', movePath(603, 'transfer'), () => ({ status: 404, body: { detail: 'not_found' } }))
+    const { dialog } = await openMove(page, backend, mineDue(603))
+    await pickOf(dialog, 'alex').click()
+    await mainButton(dialog).click()
+    await expect(page.getByRole('heading', { name: IN_EN.gone_h, exact: true })).toBeVisible()
+    await expect(dialog).toHaveCount(0)
+    await expect(rowOf(page, 603)).toHaveCount(0)
+  })
+
+  test('a 401 goes to the sign-in, told the session has ended', async ({ page, backend }) => {
+    backend.on('POST', movePath(603, 'transfer'), () => SIGNED_OUT)
+    const { dialog } = await openMove(page, backend, mineDue(603))
+    await pickOf(dialog, 'alex').click()
+    await mainButton(dialog).click()
+    await expect(page.getByRole('heading', { name: EN.in_h })).toBeVisible()
+    await expect(page.getByRole('alert')).toHaveText(EN.expired)
+  })
+
+  // -- closing ------------------------------------------------------------------------------
+
+  test('Esc, Cancel and the close button close it, the focus kept in it meanwhile and back on Transfer after', async ({
+    page,
+    backend,
+  }) => {
+    const { dialog } = await openMove(page, backend, mineDue(603))
+    await expect(names(dialog)).toHaveText(AGENT_NAMES)
+    expect(await dialog.evaluate((element) => element.matches(':modal'))).toBe(true)
+    for (let press = 0; press < 3; press += 1) {
+      await page.keyboard.press('Tab')
+      expect(await page.evaluate(() => document.activeElement?.closest('dialog') !== null)).toBe(true)
+    }
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(moveButton(page)).toBeFocused()
+
+    await moveButton(page).click()
+    await pickOf(dialog, 'alex').click()
+    await dialog.getByRole('button', { name: EN.cancel, exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(moveButton(page)).toBeFocused()
+
+    await moveButton(page).click()
+    await dialog.locator('.wb-sheet-head').getByRole('button', { name: IN_EN.close, exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(moveButton(page)).toBeFocused()
+    // Opened again, nothing chosen.
+    await moveButton(page).click()
+    await expect(names(dialog)).toHaveText(AGENT_NAMES)
+    await expect(dialog.getByRole('radio', { checked: true })).toHaveCount(0)
+    expect(teamReads(backend)).toBe(4)
+    expect(paths(backend).filter((each) => each.startsWith('POST'))).toEqual([])
+    await nothingKept(page)
+  })
+
+  test('who has it changing while the dialog is open leaves it open, the list without them, and the backend judging', async ({
+    page,
+    backend,
+  }) => {
+    const summary = mineDue(603)
+    const priyaHas = { ...takenBy(summary, PRIYA), updated_at: workbenchMoment('14:59') }
+    backend.on('POST', movePath(603, 'transfer'), () => refused(409, 'not_holder', priyaHas))
+    const { dialog, detail } = await openMove(page, backend, summary)
+    detail.now = detailOf(priyaHas)
+    answer.now = giving(priyaHas)
+    await nextAsk(page, backend)
+    answer.now = team('online')
+    await expect(header(page)).toHaveText(IN_EN.s_who.replace('{name}', 'priya'))
+    await expect(dialog).toBeVisible()
+    await expect(names(dialog)).toHaveText(AGENT_NAMES.filter((each) => each !== 'priya'))
+    await pickOf(dialog, 'alex').click()
+    await mainButton(dialog).click()
+    await expect(dialog).toHaveCount(0)
+    expect(moves(backend, 603, 'transfer')).toHaveLength(1)
+    await expect(notes(page)).toHaveText([IN_EN.others.replaceAll('{name}', 'priya')])
+  })
+
+  // -- on a phone -----------------------------------------------------------------------------
+
+  test.describe('on a 375-pixel phone', () => {
+    test.use({ viewport: { width: 375, height: 812 } })
+
+    const LONG_NAME = 'a-colleague-whose-username-goes-on-and-on-and-on-and-on'
+    const LONG_GROUP = { id: 5, name: 'Corporate events and large group bookings' }
+
+    function back(page: Page, zh = false) {
+      return page.getByRole('button', { name: (zh ? IN_ZH : IN_EN).back, exact: true })
+    }
+
+    /** The words of each are on one line, and the box within the screen. */
+    async function oneLine(buttons: Locator) {
+      for (const each of await buttons.all()) {
+        const rect = (await each.boundingBox())!
+        expect(rect.x).toBeGreaterThanOrEqual(0)
+        expect(rect.x + rect.width).toBeLessThanOrEqual(375)
+        const single = await each.evaluate((element) => {
+          const range = document.createRange()
+          range.selectNodeContents(element)
+          const tops = new Set([...range.getClientRects()].map((one) => Math.round(one.top)))
+          return tops.size <= 1 && element.scrollWidth <= element.clientWidth
+        })
+        expect(single).toBe(true)
+      }
+    }
+
+    /** Nothing in the dialog scrolls sideways, the page neither, and its buttons are each on one line. */
+    async function fitsDialog(page: Page, dialog: Locator) {
+      const over = await page.evaluate(() =>
+        [document.documentElement, ...document.querySelectorAll('dialog, dialog .wb-sheet, .wb-picks, .wb-pick, .wb-ends')].map(
+          (each) => each.scrollWidth - each.clientWidth,
+        ),
+      )
+      expect(over.length).toBeGreaterThan(3)
+      expect(over.every((each) => each <= 0)).toBe(true)
+      await oneLine(dialog.getByRole('button'))
+    }
+
+    /** Against the bottom edge. */
+    async function atBottom(sheet: Locator) {
+      const box = (await sheet.locator('.wb-sheet').boundingBox())!
+      expect(Math.abs(box.y + box.height - 812)).toBeLessThan(1.5)
+    }
+
+    test('with Transfer or Assign, it and Hand back are in More actions; without, Hand back is as it was', async ({
+      page,
+      backend,
+    }) => {
+      const cases = moveCases()
+      for (const role of ['agent', 'supervisor'] as const) {
+        backend.on('GET', SESSION, () => signedInAs(role))
+        await shownWith(page, backend, cases.map((each) => each.summary))
+        for (const each of cases) {
+          await rowOf(page, each.summary.id).click()
+          await expect(page.locator('.wb-chat-heads h1')).toHaveText(`+60100000${each.summary.id}`)
+          const said = each[role]
+          if (said.includes(AS_EN.transfer) || said.includes(AS_EN.assign)) {
+            await expect(headButtons(page)).toHaveCount(0)
+            await actsButton(page).click()
+            const sheet = actsSheet(page)
+            await expect(sheet.locator('.wb-sheet-title')).toHaveText(`+60100000${each.summary.id}`)
+            await expect(sheet.locator('.wb-secondary')).toHaveText(said)
+            await atBottom(sheet)
+            await page.keyboard.press('Escape')
+            await expect(sheet).toHaveCount(0)
+            await expect(actsButton(page)).toBeFocused()
+          } else {
+            await expect(actsButton(page)).toHaveCount(0)
+            if (said.length === 0) await expect(headButtons(page)).toHaveCount(0)
+            else await expect(headButtons(page)).toHaveText(said)
+          }
+          await back(page).click()
+        }
+      }
+      expect(teamReads(backend)).toBe(0)
+      expect(paths(backend).filter((each) => each.startsWith('POST'))).toEqual([])
+    })
+
+    test('Hand back from More actions works as in the header: once, Handing back meanwhile, the focus back on the button', async ({
+      page,
+      backend,
+    }) => {
+      const summary = mineDue(603)
+      const handed = held()
+      backend.on('POST', `${chatPath(603)}/handback`, () => handed.reply)
+      await openChat(page, backend, summary)
+      await actsButton(page).click()
+      await actsSheet(page).getByRole('button', { name: IN_EN.handback, exact: true }).click()
+      await expect(actsSheet(page)).toHaveCount(0)
+      await expect(actsButton(page)).toBeFocused()
+
+      await actsButton(page).click()
+      const handing = actsSheet(page).getByRole('button', { name: IN_EN.handing, exact: true })
+      await expect(handing).toBeDisabled()
+      await handing.click({ force: true })
+      await expect(actsSheet(page)).toBeVisible()
+      await actsSheet(page).getByRole('button', { name: IN_EN.close, exact: true }).click()
+      await expect(actsButton(page)).toBeFocused()
+      await settle()
+      expect(paths(backend).filter((each) => each.startsWith('POST'))).toEqual([`POST ${chatPath(603)}/handback`])
+
+      const withAi = { ...summary, state: 'ai', assignee: null, assigned_at: null, reply_due_at: null, updated_at: NOW }
+      handed.release(claimed(withAi))
+      await expect(header(page)).toHaveText(IN_EN.s_ai)
+      await expect(alertOf(page)).toHaveText(IN_EN.given)
+      await expect(actsButton(page)).toHaveCount(0)
+      await expect(headButtons(page)).toHaveCount(0)
+    })
+
+    test('Transfer from More actions: the dialog against the bottom edge, fitting across in either language with long names, the focus back on More actions', async ({
+      page,
+      backend,
+    }) => {
+      const long = member(15, LONG_NAME, { presence: 'away', platform_staff: true, groups: [LONG_GROUP, BOOKINGS] })
+      backend.on('GET', TEAM, () => teamOf([...MEMBERS, long]))
+      await openChat(page, backend, mineDue(603))
+      await actsButton(page).click()
+      await actsSheet(page).getByRole('button', { name: AS_EN.transfer, exact: true }).click()
+      const dialog = moveDialog(page)
+      await expect(names(dialog)).toHaveText([...AGENT_NAMES, LONG_NAME])
+      await expect(actsSheet(page)).toHaveCount(0)
+      await atBottom(dialog)
+      await fitsDialog(page, dialog)
+      await pickOf(dialog, LONG_NAME).click()
+      await expect(dialog.getByRole('status')).toHaveText(AS_EN.away_warn.replace('{name}', LONG_NAME))
+      await fitsDialog(page, dialog)
+      await dialog.getByRole('button', { name: EN.cancel, exact: true }).click()
+      await expect(dialog).toHaveCount(0)
+      await expect(actsButton(page)).toBeFocused()
+      expect(await page.locator('.wb-chat-head').evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
+
+      // In Chinese.
+      await back(page).click()
+      await page.getByRole('button', { name: `${IN_EN.account}: ${USERNAME}`, exact: true }).click()
+      await page.getByRole('dialog', { name: IN_EN.account }).getByRole('button', { name: '中文', exact: true }).click()
+      await page.getByRole('dialog', { name: IN_ZH.account }).getByRole('button', { name: IN_ZH.close, exact: true }).click()
+      await rowOf(page, 603).click()
+      await actsButton(page, true).click()
+      const sheet = actsSheet(page, true)
+      await expect(sheet.locator('.wb-secondary')).toHaveText([AS_ZH.transfer, IN_ZH.handback])
+      await oneLine(sheet.getByRole('button'))
+      await sheet.getByRole('button', { name: AS_ZH.transfer, exact: true }).click()
+      const zh = moveDialog(page, false, true)
+      await expect(names(zh)).toHaveText([...AGENT_NAMES, LONG_NAME])
+      await fitsDialog(page, zh)
+      await pickOf(zh, LONG_NAME).click()
+      await expect(zh.getByRole('status')).toHaveText(AS_ZH.away_warn.replace('{name}', LONG_NAME))
+      await expect(mainButton(zh)).toHaveText(AS_ZH.transfer)
+      await fitsDialog(page, zh)
+      await page.keyboard.press('Escape')
+      await expect(zh).toHaveCount(0)
+      await expect(actsButton(page, true)).toBeFocused()
     })
   })
 })

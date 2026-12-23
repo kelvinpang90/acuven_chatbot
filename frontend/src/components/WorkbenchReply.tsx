@@ -6,13 +6,19 @@ import type { WorkbenchInboxText } from '../i18n/workbenchInbox'
 import {
   ALREADY_ASSIGNED,
   CSRF_FAILED,
+  NOT_HOLDER,
   NO_ANSWER,
   NO_ROUND,
   PASSWORD_CHANGE_REQUIRED,
   Refusal,
+  TARGET_DISABLED,
+  TARGET_EXPIRED,
+  TARGET_IS_ASSIGNEE,
+  TARGET_NOT_FOUND,
   TEMPLATE_NOT_AVAILABLE,
   TEMPLATE_PARAMS_INVALID,
   UNREADABLE,
+  assign,
   claim,
   clockTime,
   dayOf,
@@ -21,6 +27,7 @@ import {
   sameDay,
   sendReply,
   sendTemplate,
+  transfer,
   type ChangesFeed,
   type WorkbenchSummary,
   type WorkbenchUnsent,
@@ -134,6 +141,22 @@ import type { SessionCheck } from './WorkbenchHome'
 // as going online or away does (WorkbenchPresence.tsx): the same person is not
 // taken, and nothing pressed again for them; not checked is not taken too, and
 // the next press checks first.
+//
+// Since CHAT-TASK-116 the desk transfers a conversation to a colleague too, and
+// a supervisor assigns one (`move`), one request at a time for each
+// conversation (`moving`), as taking it is: an agent's goes to `transfer`, a
+// supervisor's always to `assign`, the body the colleague's account_id alone,
+// and no answer within 15 seconds is none. A 200 is moved, with the answer's
+// summary; so is 409 target_is_assignee whose summary names the one signed in.
+// 409 target_is_assignee naming someone else is lost to them (move_lost); 409
+// target_disabled, target_expired and 404 target_not_found are the colleague
+// gone (target_gone); 409 not_holder is no longer the one signed in's, its
+// summary not told here but by the chat, which judges from it as from the
+// changes; with none, the chat is read again. 404, 401 and 403
+// password_change_required are as a reply's; 403 csrf_failed checks the session
+// as taking it does. Anything else, 403 supervisor_only, a 5xx, no answer or one
+// not understood included, is not moved, and the chat is read again, with
+// `background`. Nothing is sent again unasked, and the words in the box stay.
 
 /** The most a reply takes once trimmed, in code points, as the backend counts them; a template filled in too. */
 export const REPLY_MAX = 4096
@@ -223,6 +246,9 @@ export interface Desk {
   claiming: boolean
   // A claim refused as csrf_failed, the session not checked since: checked before the next.
   claimCheck: boolean
+  // Being transferred or assigned (CHAT-TASK-116), and, refused as csrf_failed, checked before the next.
+  moving: boolean
+  moveCheck: boolean
 }
 
 const EMPTY: Desk = {
@@ -235,6 +261,8 @@ const EMPTY: Desk = {
   handing: false,
   claiming: false,
   claimCheck: false,
+  moving: false,
+  moveCheck: false,
 }
 
 /**
@@ -245,6 +273,18 @@ export type Claimed = { taken: true; summary: WorkbenchSummary | null } | { take
 
 /** What came of handing back: given back, with the answer's summary, null when it gave none; or not. */
 export type HandedBack = { given: true; summary: WorkbenchSummary | null } | { given: false }
+
+/**
+ * What came of transferring or assigning: moved, with the answer's summary,
+ * null when it gave none; or not, and why: the colleague gone, someone else
+ * having it (`name`), no longer the one signed in's (with the refusal's
+ * summary, not told yet), or anything else.
+ */
+export type Moved =
+  | { moved: true; summary: WorkbenchSummary | null }
+  | { moved: false; why: 'target_gone' | 'not_moved' }
+  | { moved: false; why: 'move_lost'; name: string }
+  | { moved: false; why: 'not_holder'; summary: WorkbenchSummary | null }
 
 /** What the desk needs of the page, read each time it is needed. */
 export interface DeskHooks {
@@ -304,6 +344,13 @@ export interface ReplyDesk {
    * again; to null when the page or the chat has taken the failure in hand.
    */
   claim: (id: number) => Promise<Claimed | null> | null
+  /**
+   * Transfer the conversation to the colleague `accountId`, or assign it to them
+   * as a supervisor, unless that is on its way already (then null). Resolves to
+   * what came of it once `moving` is off again; to null when the page or the
+   * chat has taken the failure in hand.
+   */
+  move: (id: number, accountId: number) => Promise<Moved | null> | null
   attach: (id: number, chat: DeskChat) => () => void
 }
 
@@ -611,6 +658,53 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
     }
   }
 
+  // Transferring or assigning, as the comment at the top says; never rejects.
+  async function moveTo(id: number, accountId: number): Promise<Moved | null> {
+    if (of(id).moveCheck) {
+      const checked = await hooks().recheck(id)
+      if (checked === 'moved') return null
+      if (checked === 'unsure') return { moved: false, why: 'not_moved' }
+      change(id, (desk) => ({ ...desk, moveCheck: false }))
+    }
+    const { csrfToken, supervisor } = hooks()
+    try {
+      const summary = await (supervisor ? assign : transfer)(csrfToken, id, accountId)
+      tell(summary)
+      return { moved: true, summary }
+    } catch (failure) {
+      const status = failure instanceof ApiError ? failure.status : NO_ANSWER
+      const code = failure instanceof ApiError ? failure.message : ''
+      const summary = failure instanceof Refusal ? failure.summary : null
+      if (status === 409 && code === NOT_HOLDER) {
+        if (summary === null) chats.get(id)?.check()
+        return { moved: false, why: 'not_holder', summary }
+      }
+      tell(summary)
+      const holder = summary?.assignee?.name
+      if (status === 409 && code === TARGET_IS_ASSIGNEE && holder) {
+        if (holder === hooks().username) return { moved: true, summary }
+        return { moved: false, why: 'move_lost', name: holder }
+      }
+      const disabled = status === 409 && (code === TARGET_DISABLED || code === TARGET_EXPIRED)
+      if (disabled || (status === 404 && code === TARGET_NOT_FOUND)) return { moved: false, why: 'target_gone' }
+      if (status === 403 && code === CSRF_FAILED) {
+        const checked = await hooks().recheck(id)
+        if (checked === 'moved') return null
+        if (checked === 'unsure') change(id, (desk) => ({ ...desk, moveCheck: true }))
+        return { moved: false, why: 'not_moved' }
+      }
+      if (status === 404) {
+        const chat = chats.get(id)
+        if (chat) chat.gone()
+        else hooks().gone(id)
+        return null
+      }
+      if ((status === 401 || (status === 403 && code === PASSWORD_CHANGE_REQUIRED)) && hooks().lost(failure)) return null
+      chats.get(id)?.check()
+      return { moved: false, why: 'not_moved' }
+    }
+  }
+
   // The chat's replies not sent, by a read numbered `ticket`, joined to the page's own.
   function joinUnsent(pending: Pending[], unsent: WorkbenchUnsent[], ticket: number): Pending[] {
     const given = new Map(unsent.map((reply) => [reply.idempotency_key, reply]))
@@ -736,6 +830,14 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
         return result
       })
     },
+    move(id, accountId) {
+      if (of(id).moving) return null
+      change(id, (desk) => ({ ...desk, moving: true }))
+      return moveTo(id, accountId).then((result) => {
+        change(id, (desk) => ({ ...desk, moving: false }))
+        return result
+      })
+    },
     attach(id, chat) {
       chats.set(id, chat)
       return () => {
@@ -762,18 +864,28 @@ export type HandBackSaid = 'given' | 'not_given'
 
 /**
  * What is said above the reply box of taking it, or of it no longer being the
- * one signed in's while they wrote (CHAT-TASK-115): the first two red, the rest yellow.
+ * one signed in's while they wrote (CHAT-TASK-115): claim_lost and not_taken
+ * red, the rest yellow. Since CHAT-TASK-116 of transferring or assigning it
+ * too: `moved` green, and `not_moved` red, for a refusal once the dialog has closed.
  */
 export type AssignSaid =
-  | { kind: 'claim_lost' | 'moved_off'; name: string }
-  | { kind: 'not_taken' | 'timed_out' | 'timed_out_ai' }
+  | { kind: 'claim_lost' | 'moved_off' | 'moved'; name: string }
+  | { kind: 'not_taken' | 'timed_out' | 'timed_out_ai' | 'not_moved' }
+
+const RED: AssignSaid['kind'][] = ['claim_lost', 'not_taken', 'not_moved']
 
 function AssignNotice({ said, lang }: { said: AssignSaid; lang: WorkbenchLang }) {
   const words = WORKBENCH_ASSIGN_TEXT[lang]
-  const red = said.kind === 'claim_lost' || said.kind === 'not_taken'
   const text = 'name' in said ? words[said.kind].replaceAll('{name}', said.name) : words[said.kind]
+  if (said.kind === 'moved') {
+    return (
+      <div className="wb-notice wb-notice-ok" role="status">
+        {text}
+      </div>
+    )
+  }
   return (
-    <div className={red ? 'wb-notice wb-notice-err' : 'wb-notice wb-notice-warn'} role="alert">
+    <div className={RED.includes(said.kind) ? 'wb-notice wb-notice-err' : 'wb-notice wb-notice-warn'} role="alert">
       {text}
     </div>
   )
@@ -799,7 +911,8 @@ export function windowOpen(desk: Desk, now: number): boolean {
  * queued; with the window closed that line stays, and `shut_sub` goes under
  * it. Off while it is being taken or a reply is on its way, as Send is while
  * it is being taken. Above all of it what `assigned` says (AssignSaid); read-only
- * under `claim_lost` or `moved_off` in place of `taken`.
+ * under `claim_lost` or `moved_off` in place of `taken`, and since CHAT-TASK-116
+ * under `moved` too (transfer-done).
  */
 export function ReplyBox({
   id,
@@ -839,8 +952,9 @@ export function ReplyBox({
   if (!able) {
     const name = summary.assignee?.name
     if (name && trimmed(reply.draft) !== '') {
-      // Lost while taking it, or no longer one's own: that, in place of `taken`.
-      const instead = assigned?.kind === 'claim_lost' || assigned?.kind === 'moved_off' ? told : null
+      // Lost while taking it, no longer one's own, or given to someone else from here: that, in place of `taken`.
+      const kind = assigned?.kind
+      const instead = kind === 'claim_lost' || kind === 'moved_off' || kind === 'moved' ? told : null
       return <Taken name={name} text={reply.draft} words={words} above={handed} instead={instead} />
     }
     return (
