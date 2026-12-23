@@ -14,7 +14,9 @@ import {
   sameDay,
   type ChangesFeed,
   type WorkbenchDetail,
+  type WorkbenchMember,
   type WorkbenchMessage,
+  type WorkbenchNamed,
   type WorkbenchSummary,
 } from '../workbenchApi'
 import {
@@ -27,10 +29,12 @@ import {
   windowOpen,
   type AssignSaid,
   type HandBackSaid,
+  type Moved,
   type Pending,
   type ReplyDesk,
 } from './WorkbenchReply'
 import WorkbenchTemplate from './WorkbenchTemplate'
+import WorkbenchTransfer, { Dots, MoreActions, canMove } from './WorkbenchTransfer'
 
 // One conversation, opened from the list (CHAT-TASK-107), after the boards
 // inbox-desktop, inbox-loading, chat-phone, chat-ai, chat-waiting, chat-other,
@@ -138,6 +142,25 @@ import WorkbenchTemplate from './WorkbenchTemplate'
 //
 // Whatever is said goes with the next reply sent or press of Take, with the
 // chat, and once who has it changes again.
+//
+// Since CHAT-TASK-116 (transfer-*, assign-supervisor, assign-actions-phone) the
+// header has Transfer beside Hand back to AI when the chat, assigning, is an
+// agent's own, and Assign when the one signed in is a supervisor, whoever has
+// it; neither when it is not assigning. Narrower than 1000 pixels, with either,
+// the two go into More actions, one button in the header that opens them from
+// the bottom edge (MoreActions); without, Hand back is as it was. Either opens
+// the dialog to choose a colleague (WorkbenchTransfer.tsx), which stays while
+// it is open whoever the summary kept says has it, the backend judging when it
+// is sent; closed, the focus goes back to what opened it, More actions on a
+// phone. Moved, the dialog closes, and someone else having it now, `moved` is
+// said, green; the answer giving no summary, it is taken as the colleague
+// chosen's, told as an answer's to the list too, until the changes give a later
+// one. Not the one signed in's to reply to any more, the box is as when someone
+// else took it, `moved` in place of `taken`, and nothing else is said of it. 409
+// not_holder closes the dialog too, and its summary is told to the list and
+// heard here as the changes' are, so that what the lines above say of a chat
+// lost while writing is said; with no summary, `not_moved`. A 404 is "no longer
+// yours to see", the dialog going with the chat.
 
 type Shown =
   | { kind: 'loading' }
@@ -267,11 +290,16 @@ function holderOf(summary: WorkbenchSummary): string | null {
 // Taken with no summary given: the one signed in's, changed a millisecond after
 // the one kept, as withTheAi is; their id is not known here, and is told apart by name.
 function withMe(held: WorkbenchSummary, username: string): WorkbenchSummary {
+  return withHolder(held, { id: 0, name: username })
+}
+
+// Moved with no summary given: the colleague chosen's, as withMe.
+function withHolder(held: WorkbenchSummary, holder: WorkbenchNamed): WorkbenchSummary {
   const updated = new Date(Date.parse(held.updated_at) + 1).toISOString()
   return {
     ...held,
     state: held.state === 'ai' ? 'human' : held.state,
-    assignee: { id: 0, name: username },
+    assignee: holder,
     queued_at: null,
     waiting_for_group: false,
     updated_at: updated,
@@ -394,6 +422,14 @@ export default function WorkbenchChat({
   const reading = useRef(0)
   const judging = useRef<{ after: number; since: string | null } | null>(null)
   const me = useRef(username)
+  // Choosing a colleague to move it to, and More actions open (CHAT-TASK-116);
+  // what the focus goes back to once both are closed; a summary told here to be
+  // heard as the changes' are, not as an answer's.
+  const [choosing, setChoosing] = useState(false)
+  const [acting, setActing] = useState(false)
+  const actsButton = useRef<HTMLButtonElement>(null)
+  const backTo = useRef<HTMLElement | null>(null)
+  const unasked = useRef(false)
 
   useEffect(() => {
     lost.current = onLost
@@ -442,6 +478,14 @@ export default function WorkbenchChat({
     opener.current = null
     if (before?.isConnected) before.focus()
   }, [picking])
+
+  // Moving it, or More actions, closed: the same.
+  useEffect(() => {
+    if (choosing || acting) return
+    const before = backTo.current
+    backTo.current = null
+    if (before?.isConnected) before.focus()
+  }, [choosing, acting])
 
   // Covering the list, the chat takes the focus from the row that opened it.
   useEffect(() => {
@@ -561,7 +605,7 @@ export default function WorkbenchChat({
       if (given !== undefined && !isEarlier(given, held) && !sameSummary(given, held)) {
         moved = true
         kept.current = given
-        holderChanged(held, given, answered === true, reading.current)
+        holderChanged(held, given, answered === true && !unasked.current, reading.current)
         setShown((now) => (now.kind === 'ready' ? { ...now, summary: given } : now))
         if (saidOwner.current !== undefined && ownerOf(given) !== saidOwner.current) {
           saidOwner.current = undefined
@@ -712,6 +756,45 @@ export default function WorkbenchChat({
     })
   }
 
+  // Transferring or assigning, as the comment at the top says: the desk sends it
+  // once, and the dialog says what this leaves to it.
+  function moveTo(member: WorkbenchMember): Promise<Moved | null> | null {
+    const asking = desk.move(id, member.id)
+    if (asking === null) return null
+    return asking.then((result) => {
+      if (!mounted.current || result === null) return result
+      if (result.moved) {
+        if (result.summary === null && kept.current !== null) {
+          const holder = { id: member.id, name: member.username }
+          feed.tell({ summaries: [withHolder(kept.current, holder)], tooMany: false, answered: true })
+        }
+        const name = kept.current?.assignee?.name
+        setAssigned(name && name !== me.current ? { kind: 'moved', name } : null)
+        setChoosing(false)
+      } else if (result.why === 'not_holder') {
+        setChoosing(false)
+        if (result.summary === null) {
+          setAssigned({ kind: 'not_moved' })
+        } else {
+          unasked.current = true
+          feed.tell({ summaries: [result.summary], tooMany: false, answered: true })
+          unasked.current = false
+        }
+      }
+      return result
+    })
+  }
+
+  function openMove() {
+    backTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    setChoosing(true)
+  }
+
+  function openActs() {
+    backTo.current = actsButton.current
+    setActing(true)
+  }
+
   function pick(resend: number | null) {
     opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
     setPicking({ resend })
@@ -776,6 +859,14 @@ export default function WorkbenchChat({
     if (!able) setPicking(null)
   }, [able])
   const handable = ready !== null && (reply.handing || canHandBack(ready.summary, username, supervisor))
+  const movable = ready !== null && canMove(ready.summary, username, supervisor)
+  // Narrower than 1000 pixels, where the chat has Back: into More actions.
+  const folded = onBack !== undefined && movable
+  // More actions goes with its button, and does not come back by itself.
+  useEffect(() => {
+    if (!folded) setActing(false)
+  }, [folded])
+  const assignWords = WORKBENCH_ASSIGN_TEXT[lang]
   const open = windowOpen(reply, Date.now())
   const items = ready ? withPending(ready.messages, reply.pending) : []
   const head = ready ? handling(ready.summary, username, lang, words) : null
@@ -802,10 +893,29 @@ export default function WorkbenchChat({
               <p className={head?.due ? 'wb-due' : undefined}>{head?.text}</p>
             </div>
           )}
-          {handable && (
+          {movable && !folded && (
+            <button type="button" className="wb-secondary" aria-haspopup="dialog" onClick={openMove}>
+              {supervisor ? assignWords.assign : assignWords.transfer}
+            </button>
+          )}
+          {handable && !folded && (
             // Not `disabled`, which would take the focus from whoever pressed it.
             <button type="button" className="wb-secondary" aria-disabled={reply.handing} onClick={handBack}>
               {reply.handing ? words.handing : words.handback}
+            </button>
+          )}
+          {folded && (
+            <button
+              ref={actsButton}
+              type="button"
+              className="wb-back"
+              aria-haspopup="dialog"
+              aria-expanded={acting}
+              aria-label={assignWords.acts}
+              title={assignWords.acts}
+              onClick={openActs}
+            >
+              <Dots />
             </button>
           )}
         </header>
@@ -909,6 +1019,37 @@ export default function WorkbenchChat({
           words={words}
           onClose={() => setPicking(null)}
           onRefused={templatesRefused}
+        />
+      )}
+      {ready && folded && acting && (
+        <MoreActions
+          number={phoneNumber(ready.summary.customer_ref)}
+          lang={lang}
+          supervisor={supervisor}
+          handable={handable}
+          handing={reply.handing}
+          onMove={() => {
+            setActing(false)
+            setChoosing(true)
+          }}
+          onHandBack={() => {
+            setActing(false)
+            handBack()
+          }}
+          onClose={() => setActing(false)}
+        />
+      )}
+      {ready && choosing && (
+        <WorkbenchTransfer
+          summary={ready.summary}
+          username={username}
+          supervisor={supervisor}
+          busy={reply.moving}
+          lang={lang}
+          t={t}
+          onMove={moveTo}
+          onClose={() => setChoosing(false)}
+          onLost={(failure) => lost.current(failure)}
         />
       )}
       <div className="wb-live" aria-live="polite">

@@ -16,7 +16,8 @@ import type { WorkbenchLang } from './i18n/workbench'
 // may send, and sending one. Since CHAT-TASK-113 the team the changes give, and
 // going online or away. Since CHAT-TASK-114 the list's queue, by group. Since
 // CHAT-TASK-115 taking a chat, and of a conversation's records the fields the
-// chat reads to tell a chat taken back for want of a reply.
+// chat reads to tell a chat taken back for want of a reply. Since CHAT-TASK-116
+// the team, and transferring or assigning a chat to a colleague.
 //
 // The session is a cookie the page cannot read, so nothing here holds it. No
 // console token either: the workbench signs people in itself, and the director's
@@ -30,6 +31,7 @@ const PASSWORD_PATH = '/api/workbench/password'
 const CONVERSATIONS_PATH = '/api/workbench/conversations'
 const CHANGES_PATH = '/api/workbench/changes'
 const PRESENCE_PATH = '/api/workbench/presence'
+const TEAM_PATH = '/api/workbench/team'
 const CSRF_HEADER = 'X-CSRF-Token'
 
 export type WorkbenchRole = 'agent' | 'supervisor'
@@ -774,10 +776,87 @@ export const ALREADY_ASSIGNED = 'already_assigned'
  */
 export async function claim(csrfToken: string, id: number): Promise<WorkbenchSummary | null> {
   const { status, body } = await act(csrfToken, id, 'claim', undefined, ANSWER_WAIT_MS)
+  return summaryAnswer(status, body)
+}
+
+// A 200 that is to give the summary: it, null when the backend could not read
+// it; no summary field, or one not a summary, is UNREADABLE.
+function summaryAnswer(status: number, body: unknown): WorkbenchSummary | null {
   if (!isObject(body) || !('summary' in body) || !isNullable(body.summary, isSummary)) {
     throw new ApiError(status, UNREADABLE)
   }
   return givenSummary(body)
+}
+
+// -- transferring and assigning (CHAT-TASK-116) ------------------------------------
+
+/** A colleague as the team gives them: `Member` in app/workbench/desk.py. */
+export interface WorkbenchMember {
+  id: number
+  username: string
+  role: string
+  // Acuven's own staff, marked as such.
+  platform_staff: boolean
+  // `online` or `away`.
+  presence: string
+  in_hand: number
+  groups: WorkbenchNamed[]
+}
+
+/** The codes of a transfer or an assignment refused that the page tells apart. */
+export const NOT_HOLDER = 'not_holder'
+export const TARGET_IS_ASSIGNEE = 'target_is_assignee'
+export const TARGET_DISABLED = 'target_disabled'
+export const TARGET_EXPIRED = 'target_expired'
+export const TARGET_NOT_FOUND = 'target_not_found'
+
+function isMember(value: unknown): value is WorkbenchMember {
+  return (
+    isObject(value) &&
+    isId(value.id) &&
+    isString(value.username) &&
+    isString(value.role) &&
+    typeof value.platform_staff === 'boolean' &&
+    isString(value.presence) &&
+    isCount(value.in_hand) &&
+    isListOf(value.groups, isNamed)
+  )
+}
+
+/**
+ * The team, as the backend gives it, in its order: read each time the person
+ * opens the dialog to transfer or assign, which does not count as an
+ * operation. A failure is as the list's.
+ */
+export async function readTeam(waiting: Waiting = {}): Promise<WorkbenchMember[]> {
+  const { status, body } = await readBody(TEAM_PATH, waiting)
+  const members = isObject(body) ? body.members : undefined
+  if (!isListOf(members, isMember)) throw new ApiError(status, UNREADABLE)
+  return members.map(({ id, username, role, platform_staff, presence, in_hand, groups }) => ({
+    id,
+    username,
+    role,
+    platform_staff,
+    presence,
+    in_hand,
+    groups: groups.map((group) => ({ id: group.id, name: group.name })),
+  }))
+}
+
+/**
+ * Transfer the conversation, the one signed in's, to the colleague `accountId`:
+ * the body that one field, as JSON. Answered as taking a chat is, and nothing
+ * is sent again here.
+ */
+export async function transfer(csrfToken: string, id: number, accountId: number): Promise<WorkbenchSummary | null> {
+  const { status, body } = await act(csrfToken, id, 'transfer', { account_id: accountId }, ANSWER_WAIT_MS)
+  return summaryAnswer(status, body)
+}
+
+/** Assign the conversation, a supervisor, to the colleague `accountId`, themselves included; as `transfer`. */
+export async function assign(csrfToken: string, id: number, accountId: number): Promise<WorkbenchSummary | null> {
+  const { status, body } = await act(csrfToken, id, 'assign', { account_id: accountId }, ANSWER_WAIT_MS)
+  return summaryAnswer(status, body)
 }
 
 // -- templates (CHAT-TASK-112) ---------------------------------------------------

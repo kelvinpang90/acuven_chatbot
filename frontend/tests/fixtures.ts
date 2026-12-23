@@ -81,8 +81,8 @@ const WORKBENCH_LOGIN = '/api/workbench/session'
 const WORKBENCH_PASSWORD = '/api/workbench/password'
 const TAKES_JSON = [WORKBENCH_LOGIN, WORKBENCH_PASSWORD]
 // A reply to a conversation (backend/app/routers/workbench_actions.py) takes JSON only too, and so,
-// since CHAT-TASK-112, does a template sent in one.
-const WORKBENCH_REPLY = /^\/api\/workbench\/conversations\/[^/]+\/(reply|template)$/
+// since CHAT-TASK-112, does a template sent in one, and since CHAT-TASK-116 a transfer and an assignment.
+const WORKBENCH_REPLY = /^\/api\/workbench\/conversations\/[^/]+\/(reply|template|transfer|assign)$/
 // Going online or away (backend/app/routers/workbench_desk.py) too, since CHAT-TASK-113.
 const WORKBENCH_PRESENCE = '/api/workbench/presence'
 
