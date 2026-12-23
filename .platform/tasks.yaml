@@ -4090,7 +4090,7 @@ tasks:
       带浏览器验收，步骤 check_no_settings 写在新文件 scripts/acceptance/steps/settings.mjs，登记进 workbench.mjs：验收账号是同事，等页面问成功至少两次变化（108 给 Page 加的方法）之后，页面上没有字恰好是 Settings 的按钮；页面上有读屏名字以 Your account 开头的账号按钮时（窄窗口），先按它打开账号菜单再查一遍，然后按 Close 关上，菜单不见了才算过。只看不改。沿用验收脚本已有的约束。
       页面测试写在新文件 frontend/tests/workbenchSettings.spec.ts，时间用 page.clock 推进。现有各测试的行为与严格程度不变。
       明确不碰：后端、nginx、依赖与锁文件、登录页与改密码页、COPY 开头的四张文案表与画板、docs/、.platform/。预计约 900 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-119
     acceptance_criteria:
