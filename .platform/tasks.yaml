@@ -4466,7 +4466,7 @@ tasks:
       带浏览器验收，只跑已有的步骤，确认没有弄坏；不加新步骤，不改验收脚本。验收账号不是从 CRM 来的，从 CRM 进入这一段由页面测试把关，真机走一遍归那份设计的第 12 节。
       页面测试加在 frontend/tests/workbenchCrm.spec.ts，时间用 page.clock 推进。现有测试里断言问变化的参数只有 since 的，改成也许有 held；给问变化的假答案没有 gone 的，补上空的；别的不放松。fixtures.ts 不用改。
       明确不碰：后端、nginx、依赖与锁文件、登录页的三个框与改密码页、COPY 开头的文案表与画板、验收脚本、docs/、.platform/。预计约 350 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-128
     acceptance_criteria:
