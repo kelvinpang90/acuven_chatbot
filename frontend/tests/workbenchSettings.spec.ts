@@ -3746,6 +3746,58 @@ test.describe('the settings', () => {
       ])
     })
 
+    test('Edit whose answer was lost, then refused for its name and its group: what the first sent is sent each time', async ({
+      page,
+      backend,
+    }) => {
+      const topic = WORKBENCH_TOPICS[1]
+      const replies: Reply[] = [
+        UNREACHABLE,
+        { status: 409, body: { detail: 'name_taken' } },
+        { status: 404, body: { detail: 'group_not_found' } },
+        { status: 200, body: topic },
+      ]
+      backend.on('PATCH', topicPath(12), () => replies.shift()!)
+      await opened(page, backend)
+      await openTopics(page)
+      await topicButton(page, 12, 'edit').click()
+      await topicName(page).fill('Bills')
+      await endButton(page, SET_EN.keep).click()
+      await expect(page.locator('.wb-group-ask .wb-notice-err')).toHaveText(SET_EN.not_kept)
+      await topicName(page).fill('Room bookings')
+      await endButton(page, SET_EN.keep).click()
+      const error = page.locator('.wb-group-ask .wb-field-error')
+      await expect(error).toHaveText(SET_EN.t_taken)
+      await topicName(page).fill(topic.name)
+      await topicGroup(page).selectOption('4')
+      await endButton(page, SET_EN.keep).click()
+      await expect(error).toHaveText(SET_EN.r_gone)
+      await topicGroup(page).selectOption('2')
+      await endButton(page, SET_EN.keep).click()
+      await expect(page.locator('.wb-group-ask')).toHaveCount(0)
+      expect(topicPatches(backend)).toEqual([
+        [12, { name: 'Bills' }],
+        [12, { name: 'Room bookings' }],
+        [12, { name: topic.name, group_id: 4 }],
+        [12, { name: topic.name }],
+      ])
+    })
+
+    test('Edit refused outright, a 422: not_kept; put back as it was, it closes sending nothing', async ({ page, backend }) => {
+      backend.on('PATCH', topicPath(12), () => ({ status: 422, body: { detail: 'invalid_request' } }))
+      await opened(page, backend)
+      await openTopics(page)
+      await topicButton(page, 12, 'edit').click()
+      await topicName(page).fill('Bills')
+      await endButton(page, SET_EN.keep).click()
+      await expect(page.locator('.wb-group-ask .wb-notice-err')).toHaveText(SET_EN.not_kept)
+      await topicName(page).fill('Bills and refunds')
+      await endButton(page, SET_EN.keep).click()
+      await expect(page.locator('.wb-group-ask')).toHaveCount(0)
+      await settle()
+      expect(topicPatches(backend)).toEqual([[12, { name: 'Bills' }]])
+    })
+
     test('an earlier reading coming after a save: what was saved stays', async ({ page, backend }) => {
       let failed = false
       backend.on('PATCH', topicPath(12), () => {
@@ -4155,6 +4207,25 @@ test.describe('the settings', () => {
         await expect(partOf(page, 'p_rules', true)).toBeEnabled()
         if (end === 'not done') await expect(page.locator('.wb-settings .wb-notice-err')).toHaveText(SET_ZH.t_not_moved)
         await expect(language).toBeFocused()
+      })
+    }
+
+    for (const from of ['nowhere', 'another button'] as const) {
+      test(`an arrow pressed without taking the focus, from ${from}: the focus on it all the same`, async ({ page, backend }) => {
+        const first = held()
+        patchesEcho(backend, WORKBENCH_TOPICS)
+        backend.on('PATCH', topicPath(12), () => first.reply)
+        await opened(page, backend)
+        await openTopics(page)
+        const arrow = arrowOf(page, 'Room bookings', 'down')
+        await expect(arrow).toBeEnabled()
+        if (from === 'another button') await topicButton(page, 14, 'edit').focus()
+        else await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
+        await arrow.evaluate((element: HTMLElement) => element.click())
+        await expect(arrow).toBeFocused()
+        first.release({ status: 200, body: { ...WORKBENCH_TOPICS[1], position: 0 } })
+        await expect(partOf(page, 'p_rules')).toBeEnabled()
+        await expect(arrow).toBeFocused()
       })
     }
 

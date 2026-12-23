@@ -46,8 +46,8 @@ import { SettingsBad, SettingsBones, useSettingsChange } from './WorkbenchSettin
 // chosen, or one the answer no longer has, and the main button is off. A new
 // topic sends the three and no position, the backend putting it last; an edit
 // only what changed, and closes sending nothing when nothing did; what an edit
-// not_kept sent may have been saved all the same, so it is sent again even when
-// put back as it was. Done, the answer takes the card's place. 409 name_taken
+// sent that may have been saved all the same, its answer lost, is sent again
+// even when put back as it was. Done, the answer takes the card's place. 409 name_taken
 // is t_taken; 404 group_not_found is r_gone under the group, the groups read
 // again and the choice cleared; 409 too_many_categories reads the part again,
 // and closes when it has ten, t_full saying the rest, else not_kept; a topic no
@@ -348,7 +348,9 @@ export default function WorkbenchTopics({
           return
         }
         if (status !== 409 || code !== TOO_MANY_CATEGORIES) {
-          setAsk({ ...given, tried: changed, said: { ...CLEAR, notKept: true } })
+          // No answer, one not understood or a 5xx: it may have been saved all the same.
+          const unsure = status < 400 || status >= 500
+          setAsk({ ...given, tried: unsure ? changed : given.tried, said: { ...CLEAR, notKept: true } })
           refresh()
           return
         }
@@ -412,6 +414,8 @@ export default function WorkbenchTopics({
     const due = order.flatMap((each, place) => (each.position === place ? [] : [{ id: each.id, place }]))
     setGone(false)
     setNotMoved(false)
+    // Pressed without taking the focus, as some browsers and screen readers do: it takes it.
+    buttons.current.get(arrowKey(topic.id, dir))?.focus()
     focus.current = { to: 'arrow', id: topic.id, dir }
     edit(() => order)
     change.run(async () => {
