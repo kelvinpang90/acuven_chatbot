@@ -19,7 +19,8 @@ import type { WorkbenchLang } from './i18n/workbench'
 // chat reads to tell a chat taken back for want of a reply. Since CHAT-TASK-116
 // the team, and transferring or assigning a chat to a colleague. Since
 // CHAT-TASK-117 transferring one to a group. Since CHAT-TASK-118 the fields of a
-// record the chat writes among the messages.
+// record the chat writes among the messages. Since CHAT-TASK-119 the notices:
+// how many are unread, as the changes give it, a page of them, and one marked read.
 //
 // The session is a cookie the page cannot read, so nothing here holds it. No
 // console token either: the workbench signs people in itself, and the director's
@@ -34,6 +35,7 @@ const CONVERSATIONS_PATH = '/api/workbench/conversations'
 const CHANGES_PATH = '/api/workbench/changes'
 const PRESENCE_PATH = '/api/workbench/presence'
 const TEAM_PATH = '/api/workbench/team'
+const NOTICES_PATH = '/api/workbench/notices'
 const CSRF_HEADER = 'X-CSRF-Token'
 
 export type WorkbenchRole = 'agent' | 'supervisor'
@@ -581,8 +583,7 @@ export interface WorkbenchColleague {
 /**
  * What changed since the moment given back: GET /changes, without `held`
  * (that is L-T7's). Of the answer the page keeps what it follows now, the team
- * since CHAT-TASK-113; the notices are W-19's, though an answer without them
- * is not read.
+ * since CHAT-TASK-113 and the notices unread since CHAT-TASK-119.
  */
 export interface WorkbenchChanges {
   // To give back as `since` next time, as it is.
@@ -591,6 +592,7 @@ export interface WorkbenchChanges {
   conversations: WorkbenchSummary[]
   too_many: boolean
   colleagues: WorkbenchColleague[]
+  unread_notices: number
 }
 
 function isCount(value: unknown): value is number {
@@ -626,6 +628,7 @@ function changed(body: unknown): WorkbenchChanges | null {
     conversations: conversations.map(summaryOf),
     too_many,
     colleagues: colleagues.map(({ id, username, presence, in_hand }) => ({ id, username, presence, in_hand })),
+    unread_notices,
   }
 }
 
@@ -648,6 +651,8 @@ export interface Heard {
   // and the feed's `mark` taken just before it was asked.
   colleagues?: WorkbenchColleague[]
   asked?: number
+  // Given by a round of the changes only (CHAT-TASK-119): how many notices are unread.
+  notices?: number
 }
 
 /**
@@ -990,6 +995,101 @@ export async function setPresence(csrfToken: string, presence: WorkbenchPresence
     const now = isObject(body) ? body.presence : undefined
     if (now !== 'online' && now !== 'away') throw new ApiError(response.status, UNREADABLE)
     return now
+  } finally {
+    window.clearTimeout(timer)
+  }
+}
+
+// -- the notices (CHAT-TASK-119) -------------------------------------------------
+
+/**
+ * One of the viewer's notices (5.10): `Notice` in app/workbench/desk.py. Its
+ * kind is taken as any text: one not known is not shown.
+ */
+export interface WorkbenchNotice {
+  id: number
+  kind: string
+  conversation_id: number | null
+  group: WorkbenchNamed | null
+  // The colleague it is about.
+  subject: WorkbenchNamed | null
+  created_at: string
+  read_at: string | null
+}
+
+/** A page of notices, the largest id first: `NoticePage` in app/workbench/desk.py. */
+export interface WorkbenchNotices {
+  notices: WorkbenchNotice[]
+  // The id to page back from; null on the last.
+  next_before: number | null
+}
+
+function isNotice(value: unknown): value is WorkbenchNotice {
+  return (
+    isObject(value) &&
+    isId(value.id) &&
+    isString(value.kind) &&
+    isNullable(value.conversation_id, isId) &&
+    isNullable(value.group, isNamed) &&
+    isNullable(value.subject, isNamed) &&
+    isMoment(value.created_at) &&
+    isNullable(value.read_at, isMoment)
+  )
+}
+
+/**
+ * A page of the notices, from the newest or, with `before`, from before that
+ * notice's id; which is no operation. A failure is as the list's.
+ */
+export async function readNotices(before: number | null, waiting: Waiting = {}): Promise<WorkbenchNotices> {
+  const query = before === null ? '' : `?${new URLSearchParams({ before: String(before) })}`
+  const { status, body } = await readBody(`${NOTICES_PATH}${query}`, waiting)
+  const notices = isObject(body) ? body.notices : undefined
+  const next = isObject(body) ? body.next_before : undefined
+  if (!isListOf(notices, isNotice) || !isNullable(next, isId)) throw new ApiError(status, UNREADABLE)
+  const named = (given: WorkbenchNamed | null) => given && { id: given.id, name: given.name }
+  return {
+    notices: notices.map((notice) => ({
+      id: notice.id,
+      kind: notice.kind,
+      conversation_id: notice.conversation_id,
+      group: named(notice.group),
+      subject: named(notice.subject),
+      created_at: notice.created_at,
+      read_at: notice.read_at,
+    })),
+    next_before: next as number | null,
+  }
+}
+
+/**
+ * Mark the notice read, without a body: 204. A refusal is an ApiError with its
+ * status and code, 404 not_found for one not the viewer's; no answer within
+ * ANSWER_WAIT_MS, or none at all, one with status 0, and any other 2xx one with
+ * UNREADABLE. Nothing is sent again here.
+ */
+export async function markNoticeRead(csrfToken: string, id: number): Promise<void> {
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), ANSWER_WAIT_MS)
+  try {
+    let response: Response
+    try {
+      response = await fetch(`${NOTICES_PATH}/${id}/read`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { [CSRF_HEADER]: csrfToken },
+        signal: controller.signal,
+      })
+    } catch {
+      throw new ApiError(NO_ANSWER, 'network_error')
+    }
+    if (response.status === 204) return
+    const body: unknown = await response.json().catch(() => undefined)
+    if (controller.signal.aborted) throw new ApiError(NO_ANSWER, 'network_error')
+    const detail = isObject(body) ? body.detail : undefined
+    if (!response.ok && typeof detail === 'string') throw new ApiError(response.status, detail)
+    throw new ApiError(response.status, UNREADABLE)
   } finally {
     window.clearTimeout(timer)
   }

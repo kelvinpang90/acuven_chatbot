@@ -16,6 +16,7 @@ import type {
   WorkbenchConversations,
   WorkbenchDetail,
   WorkbenchMessage,
+  WorkbenchNotice,
   WorkbenchSession,
   WorkbenchSummary,
   WorkbenchUnsent,
@@ -329,12 +330,26 @@ export function workbenchUnsent(id: number, fields: Partial<WorkbenchUnsent> = {
   }
 }
 
-/** GET /changes as the backend answers it: the notices and `gone` too, which the inbox does not show yet. */
+/** GET /changes as the backend answers it: `marked_seen` and `gone` too, which the inbox does not show yet. */
 export type WorkbenchChangesAnswer = WorkbenchChanges & {
   colleagues: { id: number; username: string; presence: string; in_hand: number }[]
   unread_notices: number
   marked_seen: boolean
   gone: number[]
+}
+
+/** One notice, every field as GET /notices gives it: unread, about no conversation, written at 2:16 pm on the list's day. */
+export function workbenchNotice(id: number, kind: string, fields: Partial<WorkbenchNotice> = {}): WorkbenchNotice {
+  return {
+    id,
+    kind,
+    conversation_id: null,
+    group: null,
+    subject: null,
+    created_at: workbenchMoment('14:16'),
+    read_at: null,
+    ...fields,
+  }
 }
 
 /** The changes read at 3 pm on the list's day: by default nothing changed, and one colleague online. */

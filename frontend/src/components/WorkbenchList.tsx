@@ -82,6 +82,10 @@ import WorkbenchPresence, { type PresenceHooks } from './WorkbenchPresence'
 //
 // Since CHAT-TASK-117 the groups of the latest answer that worked are told to
 // the page too (`onGroups`), for the chat's dialog to send one to a group.
+//
+// Since CHAT-TASK-119 each round tells how many notices are unread (the feed's
+// `notices`), and the page is given what the session is checked by (`checkWith`),
+// for the alerts in the header.
 
 type Filter = 'all' | 'waiting' | 'team' | 'mine' | 'queue'
 
@@ -252,6 +256,7 @@ export default function WorkbenchList({
   onLost,
   presence,
   onGroups,
+  checkWith,
 }: {
   lang: WorkbenchLang
   t: WorkbenchText
@@ -271,6 +276,8 @@ export default function WorkbenchList({
   presence: PresenceHooks
   /** The groups of the latest answer that worked, each time one comes. */
   onGroups?: (groups: WorkbenchNamed[]) => void
+  /** Given, each render, what the session is checked by: the conversation open, else the first row, else none. */
+  checkWith?: { current: () => number | null }
 }) {
   const words = WORKBENCH_INBOX_TEXT[lang]
   const assign = WORKBENCH_ASSIGN_TEXT[lang]
@@ -310,6 +317,7 @@ export default function WorkbenchList({
     connection.current = onConnection
     toldGroups.current = onGroups
     present.current = { shown, query, username, selected }
+    if (checkWith) checkWith.current = checkBy
   })
 
   /** The conversation open, else the first row shown, else none: what the session is checked by. */
@@ -452,9 +460,9 @@ export default function WorkbenchList({
         return stopped ? 'dropped' : refused(failure)
       }
       if (stopped) return 'dropped'
-      const { read_at: readAt, conversations, too_many: tooMany, colleagues } = changes
+      const { read_at: readAt, conversations, too_many: tooMany, colleagues, unread_notices: notices } = changes
       feed.readAt = readAt
-      feed.tell({ summaries: conversations, tooMany, colleagues, asked })
+      feed.tell({ summaries: conversations, tooMany, colleagues, asked, notices })
       const { query: wanted, username: me } = present.current
       const given = stillThere(conversations, began)
       setShown((shown) => merged(shown, given, wanted, me))
