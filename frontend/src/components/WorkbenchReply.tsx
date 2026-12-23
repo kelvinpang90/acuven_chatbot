@@ -1,7 +1,9 @@
+import { useRef } from 'react'
 import { ApiError } from '../api'
 import type { WorkbenchLang } from '../i18n/workbench'
 import type { WorkbenchInboxText } from '../i18n/workbenchInbox'
 import {
+  CSRF_FAILED,
   NO_ANSWER,
   PASSWORD_CHANGE_REQUIRED,
   Refusal,
@@ -13,7 +15,9 @@ import {
   sendReply,
   type ChangesFeed,
   type WorkbenchSummary,
+  type WorkbenchUnsent,
 } from '../workbenchApi'
+import type { SessionCheck } from './WorkbenchHome'
 
 // Replying to the customer (CHAT-TASK-109), after the boards inbox-desktop,
 // chat-phone, chat-ai, chat-waiting, chat-waiting-phone, chat-other,
@@ -48,12 +52,42 @@ import {
 // - 422 text_too_long, text_empty: the words go back in the box, the first
 //   with too_long.
 // - 404: the chat is no longer to be seen, as on reading it. 401 and 403
-//   password_change_required are the page's (`lost`). Anything else, not_holder
-//   and csrf_failed among them: Not sent, and the chat read again.
+//   password_change_required are the page's (`lost`). Anything else: Not sent,
+//   and the chat read again.
 //
 // Words going back in the box go before what was written meanwhile, on a line
 // of their own. A summary any answer gives is told as the changes' are, to the
 // list and the chat's header.
+//
+// Since CHAT-TASK-110 (D-28, D-31, sections 5.11 and 8):
+//
+// - The replies not sent the chat gives -- the one signed in's of the last 24
+//   hours -- join the page's own, by key, one of each: `pending` as Sending,
+//   `failed` as Not sent, `unknown` as can't tell, the backend's moment theirs.
+//   The chat's word goes, save for one on its way again, which stays Sending.
+//   One only the page holds stays as it was.
+// - Following the result: after no answer, 409 reply_pending (Sending) and 409
+//   reply_unknown, the chat is read again at once, with `background`, and after
+//   every answer to the changes, until the chat gives the key, for a minute at
+//   most: on a chat already the person's, the backend writes none of this on
+//   the conversation's row, and the changes do not tell it. While the chat
+//   gives one `pending`, it is read after every answer to the changes too, its
+//   turning `unknown` not being told either. Once the backend has said it has
+//   the key -- reply_pending, or the chat giving it -- a read begun after that
+//   which works and does not give it lets go of it: within 24 hours it went,
+//   past them it is no longer given. One the backend never said it had is held
+//   on to until Send again gets `sent`. One still Sending when the minute is up
+//   is no_answer, with Send again.
+// - Taken first: 409 not_holder, or another 409 whose summary says the person
+//   may not reply, with a summary naming who has it: the box is read-only, the
+//   words in it (with what was written meanwhile, after them), `taken` above
+//   and Copy text; the reply goes, and the words with the chat when it closes.
+//   Sent before under its key, it stays, Not sent, and its words do not go
+//   back. No one named: Not sent, and the chat read again.
+// - 403 csrf_failed: the page checks the session (`recheck`, WorkbenchHome's).
+//   The same person: Not sent, with Send again, under the new token. Not
+//   checked: Not sent, and Send again checks first. Someone else: the page
+//   starts over, and nothing here is left.
 
 /** The most a reply takes once trimmed, in code points, as the backend counts them. */
 export const REPLY_MAX = 4096
@@ -70,6 +104,9 @@ function tooLong(text: string): boolean {
   return [...text].length > REPLY_MAX
 }
 
+/** How long the result of a reply not answered is followed (CHAT-TASK-110). */
+export const FOLLOW_MS = 60_000
+
 export type PendingState = 'sending' | 'sent' | 'failed' | 'maybe' | 'no_answer'
 
 /** A reply the page holds on to: on its way, sent and not yet in the chat, or not sent. */
@@ -79,15 +116,30 @@ export interface Pending {
   key: string
   // Trimmed.
   text: string
-  // When it was first sent, by this machine's clock.
+  // When it was first sent: by this machine's clock, or the backend's once the chat gives it.
   at: string
   state: PendingState
   // Sent at least once under this key.
   tried: boolean
   // key_taken: sent again, it takes a new key.
   renew: boolean
-  // Sent: the reads numbered up to this one had begun before the answer.
+  // The reads numbered up to this one had begun before its latest answer.
   readsBefore: number
+  // On its way now, or the session being checked for it.
+  flying: boolean
+  // The backend has said it has the key: reads numbered after this one tell
+  // what came of it. Null when it never has.
+  known: number | null
+  // What the chat last gave for it; null before it gave anything.
+  listed: WorkbenchUnsent['status'] | null
+  // Read for after each answer to the changes, until the chat gives it.
+  chasing: boolean
+  // The minute it is followed for, by number; 0 for none.
+  following: number
+  // That minute is up: a `pending` given is no_answer.
+  overdue: boolean
+  // Refused as csrf_failed, the session not checked since: checked before it goes again.
+  recheck: boolean
 }
 
 /** One conversation's reply box and replies, as the page holds them. */
@@ -114,12 +166,18 @@ export interface DeskHooks {
   lost: (failure: unknown) => boolean
   /** The conversation answered 404, and no chat of it is open. */
   gone: (id: number) => void
+  username: string
+  supervisor: boolean
+  /** The session read again and the person checked by the conversation given: WorkbenchHome's. */
+  recheck: (conversation: number) => Promise<SessionCheck>
 }
 
 /** The chat open, while it is. */
 export interface DeskChat {
-  /** Read the latest page again, with `background`. */
+  /** Read the latest page again, with `background`, and once more 10 seconds later. */
   refresh: () => void
+  /** Read the latest page again, with `background`, once. */
+  check: () => void
   /** No longer to be seen. */
   gone: () => void
 }
@@ -136,8 +194,10 @@ export interface ReplyDesk {
   reuse: (id: number, pendingId: number) => void
   /** A number for a read of the latest page about to begin. */
   ticket: () => number
-  /** That read worked: the window it gave, and the replies sent that it shows. */
-  seen: (id: number, ticket: number, window: string | null) => void
+  /** That read worked: the window it gave, its replies not sent, and so the replies sent that it shows. */
+  seen: (id: number, ticket: number, window: string | null, unsent: WorkbenchUnsent[] | null) => void
+  /** Whether the chat is to be read after every answer to the changes, a reply's result being followed. */
+  wants: (id: number) => boolean
   attach: (id: number, chat: DeskChat) => () => void
 }
 
@@ -149,14 +209,56 @@ function later(window: string, after: string | null): boolean {
   return after === null || Date.parse(window) > Date.parse(after)
 }
 
+// What the chat's word for a reply is shown as.
+function stateOf(status: WorkbenchUnsent['status'], overdue: boolean): PendingState {
+  if (status === 'failed') return 'failed'
+  if (status === 'unknown') return 'maybe'
+  return overdue ? 'no_answer' : 'sending'
+}
+
+function sameFields(pending: Pending, fields: Partial<Pending>): boolean {
+  return Object.entries(fields).every(([name, value]) => pending[name as keyof Pending] === value)
+}
+
+function sameList(one: Pending[], other: Pending[]): boolean {
+  return one.length === other.length && one.every((each, index) => each === other[index])
+}
+
+/** Who has it, when the summary says the person may not reply to it; null when it does not, or names no one. */
+export function takenBy(summary: WorkbenchSummary, username: string, supervisor: boolean): string | null {
+  if (canReply(summary, username, supervisor)) return null
+  return summary.assignee?.name || null
+}
+
 export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
   const desks = new Map<number, Desk>()
   const listeners = new Set<() => void>()
   const chats = new Map<number, DeskChat>()
   let reads = 0
   let made = 0
+  let minutes = 0
 
   const of = (id: number) => desks.get(id) ?? EMPTY
+
+  const find = (id: number, pendingId: number) => of(id).pending.find((each) => each.id === pendingId)
+
+  function held(fields: Pick<Pending, 'key' | 'text' | 'at' | 'state'> & Partial<Pending>): Pending {
+    made += 1
+    return {
+      id: made,
+      tried: false,
+      renew: false,
+      readsBefore: 0,
+      flying: false,
+      known: null,
+      listed: null,
+      chasing: false,
+      following: 0,
+      overdue: false,
+      recheck: false,
+      ...fields,
+    }
+  }
 
   function change(id: number, edit: (desk: Desk) => Desk) {
     const before = of(id)
@@ -192,15 +294,20 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
     if (summary !== null) hooks().feed.tell({ summaries: [summary], tooMany: false, answered: true })
   }
 
+  // Its answer came: no longer on its way, and the reads begun so far told nothing of it.
+  function answered(id: number, pendingId: number, fields: Partial<Pending>, more: Partial<Desk> = {}) {
+    edit(id, pendingId, { flying: false, readsBefore: reads, ...fields }, { busy: false, ...more })
+  }
+
   function submit(id: number, pendingId: number) {
-    const given = of(id).pending.find((each) => each.id === pendingId)
+    const given = find(id, pendingId)
     if (given === undefined) return
     const first = !given.tried
-    edit(id, pendingId, { state: 'sending', tried: true }, { busy: true })
+    const fresh = { chasing: false, following: 0, overdue: false }
+    edit(id, pendingId, { state: 'sending', tried: true, flying: true, ...fresh }, { busy: true })
     sendReply(hooks().csrfToken, id, given.text, given.key).then(
       ({ status, summary }) => {
-        if (status === 'sent') edit(id, pendingId, { state: 'sent', readsBefore: reads }, { busy: false })
-        else edit(id, pendingId, { state: status === 'failed' ? 'failed' : 'maybe' }, { busy: false })
+        answered(id, pendingId, { state: status === 'sent' ? 'sent' : status === 'failed' ? 'failed' : 'maybe' })
         tell(summary)
         if (status === 'sent') chats.get(id)?.refresh()
       },
@@ -211,23 +318,63 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
     )
   }
 
+  // Its result followed for a minute: the chat read at once, then after every answer to the changes.
+  function follow(id: number, pendingId: number) {
+    minutes += 1
+    const minute = minutes
+    edit(id, pendingId, { chasing: true, following: minute, overdue: false })
+    window.setTimeout(() => {
+      const given = find(id, pendingId)
+      if (given === undefined || given.following !== minute) return
+      const still = given.state === 'sending' && !given.flying
+      edit(id, pendingId, { chasing: false, overdue: true, ...(still ? { state: 'no_answer' as const } : {}) })
+    }, FOLLOW_MS)
+    chats.get(id)?.check()
+  }
+
+  // The session checked, after a csrf_failed: sent again under the new token
+  // when `then` says so, the same person found; else Not sent, with Send again.
+  function confirm(id: number, pendingId: number, then: boolean) {
+    edit(id, pendingId, { state: 'sending', flying: true }, { busy: true })
+    hooks()
+      .recheck(id)
+      .then((result) => {
+        // The page has started over, or moved on.
+        if (result === 'moved') return
+        if (result === 'same' && then) {
+          edit(id, pendingId, { recheck: false })
+          submit(id, pendingId)
+          return
+        }
+        answered(id, pendingId, { state: 'failed', recheck: result === 'unsure' })
+      })
+  }
+
   function refused(id: number, pendingId: number, first: boolean, failure: unknown) {
     const status = failure instanceof ApiError ? failure.status : NO_ANSWER
     const code = failure instanceof ApiError ? failure.message : ''
-    const idle = { busy: false }
-    const failed = (more: Partial<Pending> = {}) => edit(id, pendingId, { state: 'failed', ...more }, idle)
-    if (status === NO_ANSWER || status >= 500 || code === UNREADABLE || (status === 409 && code === 'reply_pending')) {
-      edit(id, pendingId, { state: 'no_answer' }, idle)
+    const summary = failure instanceof Refusal ? failure.summary : null
+    const failed = (fields: Partial<Pending> = {}, more: Partial<Desk> = {}) =>
+      answered(id, pendingId, { state: 'failed', ...fields }, more)
+    if (status === NO_ANSWER || status >= 500 || code === UNREADABLE) {
+      answered(id, pendingId, { state: 'no_answer' })
+      follow(id, pendingId)
+      return
+    }
+    if (status === 409 && code === 'reply_pending') {
+      answered(id, pendingId, { state: 'sending', known: reads })
+      follow(id, pendingId)
       return
     }
     if (status === 409 && code === 'reply_unknown') {
-      edit(id, pendingId, { state: 'maybe' }, idle)
+      answered(id, pendingId, { state: 'maybe' })
+      follow(id, pendingId)
       return
     }
     if (status === 409 && code === 'window_closed') {
       const shut = { after: of(id).window ?? null }
-      if (first) putBack(id, pendingId, { ...idle, shut })
-      else edit(id, pendingId, { state: 'failed' }, { ...idle, shut })
+      if (first) putBack(id, pendingId, { busy: false, shut })
+      else failed({}, { shut })
       return
     }
     if (status === 409 && code === 'key_taken') {
@@ -235,7 +382,21 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
       return
     }
     if (status === 422 && (code === 'text_too_long' || code === 'text_empty')) {
-      putBack(id, pendingId, { ...idle, refusedLong: code === 'text_too_long' })
+      putBack(id, pendingId, { busy: false, refusedLong: code === 'text_too_long' })
+      return
+    }
+    if (status === 409 && summary !== null) {
+      const { username, supervisor } = hooks()
+      const who = code === 'not_holder' ? (summary.assignee?.name ?? null) : takenBy(summary, username, supervisor)
+      if (who) {
+        // Never sent under its key: nothing was kept, and its words go back.
+        if (first) putBack(id, pendingId, { busy: false })
+        else failed()
+        return
+      }
+    }
+    if (status === 403 && code === CSRF_FAILED) {
+      confirm(id, pendingId, false)
       return
     }
     if (status === 404) {
@@ -246,11 +407,56 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
       return
     }
     if (status === 401 || (status === 403 && code === PASSWORD_CHANGE_REQUIRED)) {
-      edit(id, pendingId, { state: 'no_answer' }, idle)
+      answered(id, pendingId, { state: 'no_answer' })
       if (hooks().lost(failure)) return
     }
     failed()
     chats.get(id)?.refresh()
+  }
+
+  // The chat's replies not sent, by a read numbered `ticket`, joined to the page's own.
+  function joinUnsent(pending: Pending[], unsent: WorkbenchUnsent[], ticket: number): Pending[] {
+    const given = new Map(unsent.map((reply) => [reply.idempotency_key, reply]))
+    const kept: Pending[] = []
+    for (const each of pending) {
+      const reply = given.get(each.key)
+      given.delete(each.key)
+      // Told nothing new by a read begun before its latest answer, on its way again, or sent.
+      const stale = each.flying || each.state === 'sent' || ticket <= each.readsBefore
+      if (reply === undefined) {
+        const settled = each.known !== null && ticket > each.known
+        if (!stale && settled) continue
+        kept.push(each)
+        continue
+      }
+      const known = each.known ?? ticket
+      const fields: Partial<Pending> = stale
+        ? { known }
+        : {
+            known,
+            state: stateOf(reply.status, each.overdue),
+            text: reply.body ?? each.text,
+            at: reply.created_at,
+            listed: reply.status,
+            chasing: false,
+            tried: true,
+          }
+      kept.push(sameFields(each, fields) ? each : { ...each, ...fields })
+    }
+    for (const reply of given.values()) {
+      kept.push(
+        held({
+          key: reply.idempotency_key,
+          text: reply.body ?? '',
+          at: reply.created_at,
+          state: stateOf(reply.status, false),
+          tried: true,
+          known: ticket,
+          listed: reply.status,
+        }),
+      )
+    }
+    return kept
   }
 
   return {
@@ -268,17 +474,7 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
       const desk = of(id)
       const text = trimmed(desk.draft)
       if (desk.busy || text === '' || tooLong(text)) return
-      made += 1
-      const pending: Pending = {
-        id: made,
-        key: crypto.randomUUID(),
-        text,
-        at: new Date().toISOString(),
-        state: 'sending',
-        tried: false,
-        renew: false,
-        readsBefore: 0,
-      }
+      const pending = held({ key: crypto.randomUUID(), text, at: new Date().toISOString(), state: 'sending' })
       change(id, (now) => ({ ...now, draft: '', refusedLong: false, pending: [...now.pending, pending] }))
       submit(id, pending.id)
     },
@@ -286,8 +482,11 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
       const desk = of(id)
       const given = desk.pending.find((each) => each.id === pendingId)
       if (desk.busy || given === undefined || (given.state !== 'failed' && given.state !== 'no_answer')) return
-      if (given.renew) edit(id, pendingId, { key: crypto.randomUUID(), renew: false, tried: false })
-      submit(id, pendingId)
+      if (given.renew) {
+        edit(id, pendingId, { key: crypto.randomUUID(), renew: false, tried: false, known: null, listed: null })
+      }
+      if (given.recheck) confirm(id, pendingId, true)
+      else submit(id, pendingId)
     },
     reuse(id, pendingId) {
       const given = of(id).pending.find((each) => each.id === pendingId)
@@ -298,13 +497,17 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
       reads += 1
       return reads
     },
-    seen(id, ticket, window) {
+    seen(id, ticket, window, unsent) {
       change(id, (desk) => {
         const open = desk.shut !== null && window !== null && later(window, desk.shut.after)
-        const pending = desk.pending.filter((each) => each.state !== 'sent' || ticket <= each.readsBefore)
-        if (window === desk.window && !open && pending.length === desk.pending.length) return desk
+        const joinedUp = unsent === null ? desk.pending : joinUnsent(desk.pending, unsent, ticket)
+        const pending = joinedUp.filter((each) => each.state !== 'sent' || ticket <= each.readsBefore)
+        if (window === desk.window && !open && sameList(pending, desk.pending)) return desk
         return { ...desk, window, shut: open ? null : desk.shut, pending }
       })
+    },
+    wants(id) {
+      return of(id).pending.some((each) => each.chasing || each.listed === 'pending')
     },
     attach(id, chat) {
       chats.set(id, chat)
@@ -329,7 +532,8 @@ export function windowOpen(desk: Desk, now: number): boolean {
 /**
  * The reply box: above it what replying does, or why it is closed; under it
  * until when, and Send. With the window closed the box is there but off, its
- * words kept. Not the one signed in's to reply: only `others`.
+ * words kept. Not the one signed in's to reply: only `others`, or, with words
+ * in the box and someone named, the box read-only under `taken` (chat-taken).
  */
 export function ReplyBox({
   id,
@@ -351,6 +555,8 @@ export function ReplyBox({
   words: WorkbenchInboxText
 }) {
   if (!able) {
+    const name = summary.assignee?.name
+    if (name && trimmed(reply.draft) !== '') return <Taken name={name} text={reply.draft} words={words} />
     return (
       <footer className="wb-composer">
         <p className="wb-compose-note">{words.others.replaceAll('{name}', summary.assignee?.name ?? '')}</p>
@@ -406,6 +612,47 @@ export function ReplyBox({
           </button>
         </div>
       )}
+    </footer>
+  )
+}
+
+/**
+ * Someone else got there first (chat-taken): what was written, read-only, and
+ * a button that copies all of it. The clipboard wants a secure page; elsewhere
+ * the words are selected and copied as the browser always could.
+ */
+function Taken({ name, text, words }: { name: string; text: string; words: WorkbenchInboxText }) {
+  const box = useRef<HTMLTextAreaElement>(null)
+
+  function copy() {
+    const byHand = () => {
+      const area = box.current
+      if (area === null) return
+      area.select()
+      document.execCommand('copy')
+    }
+    if (!window.isSecureContext || navigator.clipboard === undefined) byHand()
+    else navigator.clipboard.writeText(text).catch(byHand)
+  }
+
+  return (
+    <footer className="wb-composer">
+      <div className="wb-notice wb-notice-err" role="alert">
+        {words.taken.replaceAll('{name}', name)}
+      </div>
+      <textarea
+        ref={box}
+        className="wb-compose-box"
+        aria-label={words.write}
+        placeholder={words.write}
+        value={text}
+        readOnly
+      />
+      <div className="wb-compose-acts">
+        <button type="button" className="wb-secondary" onClick={copy}>
+          {words.copy}
+        </button>
+      </div>
     </footer>
   )
 }

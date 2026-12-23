@@ -18,6 +18,7 @@ import type {
   WorkbenchMessage,
   WorkbenchSession,
   WorkbenchSummary,
+  WorkbenchUnsent,
 } from '../src/workbenchApi'
 
 export const CUSTOMER = { key: '60120000001', name: 'Test Customer' }
@@ -270,11 +271,21 @@ export const WORKBENCH_MESSAGES: WorkbenchMessage[] = [
   workbenchMessage(505, { body: 'Perfect. What time can we check in?', created_at: workbenchMoment('14:21') }),
 ]
 
-/** GET /conversations/{id} as the backend answers it: on the first page the records, the window and the replies not sent too. */
+/** GET /conversations/{id} as the backend answers it: on the first page the records too. */
 export type WorkbenchDetailAnswer = WorkbenchDetail & {
   events: unknown[] | null
-  window_closes_at: string | null
-  unsent: unknown[] | null
+}
+
+/** One of the replies not sent a first page gives: the one signed in's, failed, written at 2:30 pm. */
+export function workbenchUnsent(id: number, fields: Partial<WorkbenchUnsent> = {}): WorkbenchUnsent {
+  return {
+    id,
+    idempotency_key: `00000000-0000-4000-8000-${String(id).padStart(12, '0')}`,
+    body: `Reply number ${id}`,
+    status: 'failed',
+    created_at: workbenchMoment('14:30'),
+    ...fields,
+  }
 }
 
 /** GET /changes as the backend answers it: the team, the notices and `gone` too, which the inbox does not show yet. */
