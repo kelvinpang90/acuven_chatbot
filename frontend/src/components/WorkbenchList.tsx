@@ -4,6 +4,7 @@ import { WORKBENCH_ASSIGN_TEXT } from '../i18n/workbenchAssign'
 import { WORKBENCH_INBOX_TEXT, type WorkbenchInboxText } from '../i18n/workbenchInbox'
 import {
   ANSWER_WAIT_MS,
+  HELD_MOST,
   clockTime,
   dayOf,
   isToday,
@@ -86,6 +87,19 @@ import WorkbenchPresence, { type PresenceHooks } from './WorkbenchPresence'
 // Since CHAT-TASK-119 each round tells how many notices are unread (the feed's
 // `notices`), and the page is given what the session is checked by (`checkWith`),
 // for the alerts in the header.
+//
+// Since CHAT-TASK-129 (DESIGN_CRM_LINK.md 6.3, and 15, 13 and 14) each round
+// gives `held`: the chat open, unless the latest answer that worked names its
+// number as one that assigns chats, or it is shown gone already (`lostOf`); and
+// the rows on a number that does not. More than HELD_MOST, the chat open goes
+// every time and the rows take turns: of those not given yet this lap, the
+// first ones in the list's order now, and once all have been given the lap
+// starts again; fewer left than there is room for, only those, and the next
+// round starts a new lap. A round counts as given once its answer could be
+// read, whatever came of a reading whole after it. The answer's `gone` is dealt
+// with before the rest of it, a `too_many` round's too: those rows are taken
+// out, and the chat open, when among them, shows it gone (WorkbenchChat.tsx).
+// One given back later, its owner changed again, comes back as any change does.
 
 type Filter = 'all' | 'waiting' | 'team' | 'mine' | 'queue'
 
@@ -244,6 +258,37 @@ function merged(shown: Shown, given: WorkbenchSummary[], query: Query, username:
   return rows === shown.rows ? shown : { ...shown, rows }
 }
 
+/**
+ * What a round gives as `held`, as the comment at the top says, and of it the
+ * rows taking their turn, to count as given this `lap` once the answer is read.
+ * `openChannel` undefined is a number not known, which goes as one not named.
+ */
+function holding(
+  rows: WorkbenchSummary[],
+  channels: WorkbenchChannel[],
+  open: number | null,
+  openChannel: number | undefined,
+  lap: Set<number>,
+): { held: number[]; turns: number[] } {
+  const always =
+    open !== null && !channels.some((each) => each.id === openChannel && each.assignment_enabled) ? [open] : []
+  const unassigned = new Set(channels.filter((each) => !each.assignment_enabled).map((each) => each.id))
+  const others = [...new Set(rows.filter((row) => unassigned.has(row.channel_id)).map((row) => row.id))].filter(
+    (id) => id !== open,
+  )
+  if (always.length + others.length <= HELD_MOST) {
+    lap.clear()
+    return { held: [...always, ...others], turns: [] }
+  }
+  let left = others.filter((id) => !lap.has(id))
+  if (left.length === 0) {
+    lap.clear()
+    left = others
+  }
+  const turns = left.slice(0, HELD_MOST - always.length)
+  return { held: [...always, ...turns], turns }
+}
+
 export default function WorkbenchList({
   lang,
   t,
@@ -257,6 +302,7 @@ export default function WorkbenchList({
   presence,
   onGroups,
   checkWith,
+  lostOf,
 }: {
   lang: WorkbenchLang
   t: WorkbenchText
@@ -278,6 +324,8 @@ export default function WorkbenchList({
   onGroups?: (groups: WorkbenchNamed[]) => void
   /** Given, each render, what the session is checked by: the conversation open, else the first row, else none. */
   checkWith?: { current: () => number | null }
+  /** Whether the conversation is shown no longer to be seen: the chat open then is not held. */
+  lostOf?: (id: number) => boolean
 }) {
   const words = WORKBENCH_INBOX_TEXT[lang]
   const assign = WORKBENCH_ASSIGN_TEXT[lang]
@@ -310,13 +358,13 @@ export default function WorkbenchList({
   const lost = useRef(onLost)
   const connection = useRef(onConnection)
   const toldGroups = useRef(onGroups)
-  const present = useRef({ shown, query, username, selected, gone })
+  const present = useRef({ shown, query, username, selected, gone, channels, lostOf })
 
   useEffect(() => {
     lost.current = onLost
     connection.current = onConnection
     toldGroups.current = onGroups
-    present.current = { shown, query, username, selected, gone }
+    present.current = { shown, query, username, selected, gone, channels, lostOf }
     if (checkWith) checkWith.current = checkBy
   })
 
@@ -402,6 +450,8 @@ export default function WorkbenchList({
     let failures = 0
     // A reading whole that failed, to try again next round.
     let owed = false
+    // The rows given as `held` this lap, past HELD_MOST (CHAT-TASK-129).
+    const lap = new Set<number>()
     let timer = 0
     let stopped = false
 
@@ -457,15 +507,33 @@ export default function WorkbenchList({
       turn.current += 1
       const began = turn.current
       const asked = feed.mark()
+      const { shown: now, channels: named, selected: open, lostOf: shownLost } = present.current
+      const rows = now.kind === 'ready' ? now.rows : []
+      const chat = open !== null && shownLost?.(open) ? null : open
+      const openChannel =
+        chat === null ? undefined : (rows.find((row) => row.id === chat)?.channel_id ?? feed.channelOf.get(chat))
+      const { held: holds, turns } = holding(rows, named, chat, openChannel, lap)
       try {
-        changes = await readChanges(since, waiting)
+        changes = await readChanges(since, holds, waiting)
       } catch (failure) {
         return stopped ? 'dropped' : refused(failure)
       }
       if (stopped) return 'dropped'
-      const { read_at: readAt, conversations, too_many: tooMany, colleagues, unread_notices: notices } = changes
+      for (const id of turns) lap.add(id)
+      const { read_at: readAt, conversations, too_many: tooMany, colleagues, unread_notices: notices, gone: out } = changes
+      // Gone first: out of the rows, and from an answer asked for before it (CHAT-TASK-129).
+      if (out.length > 0) {
+        turn.current += 1
+        for (const id of out) goneAt.current.set(id, turn.current)
+        const leaving = new Set(out)
+        setShown((shown) =>
+          shown.kind === 'ready' && shown.rows.some((row) => leaving.has(row.id))
+            ? { ...shown, rows: shown.rows.filter((row) => !leaving.has(row.id)) }
+            : shown,
+        )
+      }
       feed.readAt = readAt
-      feed.tell({ summaries: conversations, tooMany, colleagues, asked, notices })
+      feed.tell({ summaries: conversations, tooMany, colleagues, asked, notices, gone: out })
       const { query: wanted, username: me } = present.current
       const given = stillThere(conversations, began)
       setShown((shown) => merged(shown, given, wanted, me))

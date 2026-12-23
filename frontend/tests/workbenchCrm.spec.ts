@@ -33,6 +33,9 @@ import { expect, test, type FakeBackend, type Reply } from './fixtures'
 // not_found; the words in the box kept read-only, to be copied, until another
 // chat or the list; not read again, nor opened again by itself; a reply on its
 // way, the dialogs and the answers that come late.
+//
+// Since CHAT-TASK-129 the changes asked with `held`, past 200 in turns, and
+// their `gone`: the rows taken out, and the chat open among them shown gone.
 
 const SESSION = '/api/workbench/session'
 const CRM_LOGIN = '/api/workbench/session/crm'
@@ -1541,6 +1544,248 @@ test.describe('the chat open no longer to be seen', () => {
     await goneByChanges(page, backend, changes, state, alexHas)
     await kept(page, words)
     await expect(chat(page).getByText(IN_EN.taken.replace('{name}', 'alex'), { exact: true })).toHaveCount(0)
+  })
+
+  // -- told by the changes (CHAT-TASK-129) -------------------------------------------------------
+
+  test.describe('told by the changes', () => {
+    // Number 1 does not assign chats, number 2 does.
+    const ONE_ASSIGNING = [
+      { id: 1, display_number: '60100000001', assignment_enabled: false },
+      { id: 2, display_number: '60100000002', assignment_enabled: true },
+    ]
+    const ON_ONE = '101,102,103,106,107,105'
+
+    function changesAsked(backend: FakeBackend): Record<string, string>[] {
+      return backend.calls.filter((call) => call.method === 'GET' && call.path === CHANGES).map((call) => call.query)
+    }
+
+    /** The `held` of each round asked, null where none was given. */
+    function heldOf(backend: FakeBackend): (string | null)[] {
+      return changesAsked(backend).map((query) => query.held ?? null)
+    }
+
+    /** `from` down to `to`, both included. */
+    function down(from: number, to: number): number[] {
+      return Array.from({ length: from - to + 1 }, (_, index) => from - index)
+    }
+
+    function listRows(page: Page) {
+      return page.locator('.wb-rows li')
+    }
+
+    test('held: the chat open first, though not in the list, and the rows on a number that does not assign, each once; not one shown gone', async ({
+      page,
+      backend,
+    }) => {
+      backend.on('GET', CONVERSATIONS, { ...WORKBENCH_LIST, channels: ONE_ASSIGNING })
+      arriving(backend)
+      backend.on('GET', chatPath(104), () => opened(WORKBENCH_ROWS[3]))
+      const changes = changing(backend)
+      await page.goto(`/workbench#crm=${TOKEN}`)
+      await expect(heading(page)).toHaveText('+60100000999')
+      await listed(page)
+
+      // 999 said gone: shown gone, and held no more.
+      changes.now = workbenchChanges({ gone: [999] })
+      await nextAsk(page, backend)
+      await expect(goneTitle(page)).toBeVisible()
+      changes.now = workbenchChanges()
+      await nextAsk(page, backend)
+
+      // 104 is on the number that assigns: not held, open or not.
+      await rowOf(page, '+60100000104').click()
+      await expect(heading(page)).toHaveText('+60100000104')
+      await nextAsk(page, backend)
+      // 103 open: first, and once.
+      await rowOf(page, '+60100000103').click()
+      await expect(heading(page)).toHaveText('+60100000103')
+      await nextAsk(page, backend)
+      expect(heldOf(backend)).toEqual([`999,${ON_ONE}`, ON_ONE, ON_ONE, '103,101,102,106,107,105'])
+    })
+
+    for (const [channel, given] of [
+      [2, false],
+      [3, true],
+    ] as const) {
+      test(`the chat open, not in the list, on ${given ? 'a number the list does not name: held' : 'a number that assigns: not held'}`, async ({
+        page,
+        backend,
+      }) => {
+        backend.on('GET', CONVERSATIONS, { ...WORKBENCH_LIST, channels: ONE_ASSIGNING })
+        arriving(backend)
+        backend.on('GET', chatPath(999), () => opened({ ...cameFor(), channel_id: channel }))
+        changing(backend)
+        await page.goto(`/workbench#crm=${TOKEN}`)
+        await expect(heading(page)).toHaveText('+60100000999')
+        await listed(page)
+        await nextAsk(page, backend)
+        expect(heldOf(backend)).toEqual([given ? `999,${ON_ONE}` : ON_ONE])
+      })
+    }
+
+    test('none to hold, every number assigning chats: held not given, the chat open or not', async ({ page, backend }) => {
+      const channels = WORKBENCH_LIST.channels.map((each) => ({ ...each, assignment_enabled: true }))
+      backend.on('GET', CONVERSATIONS, { ...WORKBENCH_LIST, channels })
+      backend.on('GET', chatPath(104), () => opened(WORKBENCH_ROWS[3]))
+      changing(backend)
+      await page.goto('/workbench')
+      await listed(page)
+      await nextAsk(page, backend)
+      await rowOf(page, '+60100000104').click()
+      await expect(heading(page)).toHaveText('+60100000104')
+      await nextAsk(page, backend)
+      expect(changesAsked(backend).map((query) => Object.keys(query))).toEqual([['since'], ['since']])
+    })
+
+    test('more than 200: the chat open every time, the rest in turns, through a reordering, rows taken out and a round failed', async ({
+      page,
+      backend,
+    }) => {
+      const many = down(1250, 1001).map((id) => workbenchSummary(id))
+      backend.on('GET', CONVERSATIONS, { ...WORKBENCH_LIST, conversations: many })
+      backend.on('GET', chatPath(1100), () => opened(workbenchSummary(1100)))
+      const answers: Reply[] = [
+        {
+          status: 200,
+          body: workbenchChanges({
+            conversations: [workbenchSummary(1010, { last_message_at: workbenchMoment('14:30'), updated_at: workbenchMoment('14:30') })],
+            gone: [1200, 1060],
+          }),
+        },
+        UNREACHABLE,
+      ]
+      backend.on('GET', CHANGES, () => answers.shift() ?? { status: 200, body: workbenchChanges() })
+      await page.goto('/workbench')
+      await rowOf(page, '+601000001100').click()
+      await expect(heading(page)).toHaveText('+601000001100')
+
+      await nextAsk(page, backend)
+      await expect(listRows(page).first()).toContainText('+601000001010')
+      await expect(rowOf(page, '+601000001200')).toHaveCount(0)
+      await expect(rowOf(page, '+601000001060')).toHaveCount(0)
+      // The second fails; the third gives the same again; the fourth starts a new lap.
+      for (let round = 0; round < 3; round += 1) await nextAsk(page, backend)
+
+      const given = heldOf(backend).map((each) => each!.split(',').map(Number))
+      expect(given).toHaveLength(4)
+      for (const each of given) {
+        expect(each.length).toBeLessThanOrEqual(200)
+        expect(each[0]).toBe(1100)
+        expect(new Set(each).size).toBe(each.length)
+      }
+      expect(given[0]).toEqual([1100, ...down(1250, 1101), ...down(1099, 1051)])
+      // Only those left of the lap, in the list's order now: 1010 first.
+      const rest = [1100, 1010, ...down(1050, 1011), ...down(1009, 1001)]
+      expect(given[1]).toEqual(rest)
+      expect(given[2]).toEqual(rest)
+      expect(new Set([...given[0], ...given[1]]).size).toBe(250)
+      expect(given[3]).toEqual(
+        [
+          1100,
+          1010,
+          ...down(1250, 1201),
+          ...down(1199, 1101),
+          ...down(1099, 1061),
+          ...down(1059, 1011),
+          ...down(1009, 1001),
+        ].slice(0, 200),
+      )
+    })
+
+    test('gone: its rows leave the list, the chat open not among them stays; a too_many round too; an answer without it fails', async ({
+      page,
+      backend,
+    }) => {
+      chatOf(backend)
+      const changes = changing(backend)
+      const whole: { now: Reply | Promise<Reply> } = { now: { status: 200, body: WORKBENCH_LIST } }
+      backend.on('GET', CONVERSATIONS, () => whole.now)
+      await openMine(page)
+
+      changes.now = workbenchChanges({ gone: [103, 104] })
+      await nextAsk(page, backend)
+      await expect(rowOf(page, '+60100000103')).toHaveCount(0)
+      await expect(rowOf(page, '+60100000104')).toHaveCount(0)
+      await expect(listRows(page)).toHaveCount(5)
+      await expect(heading(page)).toHaveText('+60100000101')
+      await expect(goneTitle(page)).toHaveCount(0)
+
+      // too_many: taken out before the list is read whole again.
+      const slow = held()
+      whole.now = slow.reply
+      changes.now = workbenchChanges({ too_many: true, gone: [102] })
+      await nextAsk(page, backend)
+      changes.now = workbenchChanges()
+      await expect(rowOf(page, '+60100000102')).toHaveCount(0)
+      await expect(listRows(page)).toHaveCount(4)
+      const left = { ...WORKBENCH_LIST, conversations: WORKBENCH_ROWS.filter((row) => ![102, 103, 104].includes(row.id)) }
+      whole.now = { status: 200, body: left }
+      slow.release({ status: 200, body: left })
+      await expect(listRows(page)).toHaveCount(4)
+      await expect(heading(page)).toHaveText('+60100000101')
+
+      // No gone, then one not of ids: two failures, the band up, and nothing of them merged.
+      const later = { ...WORKBENCH_ROWS[6], last_message_at: workbenchMoment('14:50'), updated_at: workbenchMoment('14:50') }
+      changes.now = { ...workbenchChanges({ conversations: [later] }), gone: undefined }
+      await nextAsk(page, backend)
+      changes.now = { ...workbenchChanges({ conversations: [later] }), gone: ['106'] }
+      await nextAsk(page, backend)
+      await expect(page.getByText(IN_EN.lost, { exact: true })).toBeVisible()
+      await expect(listRows(page).first()).toContainText('+60100000101')
+      changes.now = workbenchChanges()
+      await nextAsk(page, backend)
+      await expect(page.getByText(IN_EN.lost, { exact: true })).toHaveCount(0)
+    })
+
+    for (const words of [KEPT, '']) {
+      test(`the chat open said gone, ${words ? 'words in its box: crm-taken' : 'its box empty: chat-gone'}; given back, its row returns and opens when clicked`, async ({
+        page,
+        backend,
+      }) => {
+        chatOf(backend)
+        const changes = changing(backend)
+        await openMine(page)
+        if (words) await boxOf(page).fill(words)
+        changes.now = workbenchChanges({ gone: [101] })
+        await nextAsk(page, backend)
+        changes.now = workbenchChanges()
+        if (words) await kept(page, words)
+        else {
+          await expect(goneTitle(page)).toBeVisible()
+          await expect(chat(page).locator('textarea')).toHaveCount(0)
+        }
+        await expect(rowOf(page, '+60100000101')).toHaveCount(0)
+        await nextAsk(page, backend)
+        expect(heldOf(backend)[1]?.split(',')).not.toContain('101')
+
+        await backAgain(page, backend, changes)
+        await settle()
+        await expect(goneTitle(page)).toBeVisible()
+        await rowOf(page, '+60100000101').click()
+        await expect(heading(page)).toHaveText('+60100000101')
+        await expect(boxOf(page)).toHaveValue(words)
+        await expect(boxOf(page)).toBeEditable()
+        expect(chatReads(backend, 101).filter((query) => query.background === undefined)).toHaveLength(2)
+      })
+    }
+
+    test('an answer come once another chat was opened closes only the one it says', async ({ page, backend }) => {
+      chatOf(backend)
+      const slow = held()
+      const answers: Promise<Reply>[] = [slow.reply]
+      backend.on('GET', CHANGES, () => answers.shift() ?? { status: 200, body: workbenchChanges() })
+      await openMine(page)
+      await nextAsk(page, backend)
+      expect(heldOf(backend)[0]?.split(',')[0]).toBe('101')
+      await rowOf(page, '+60100000103').click()
+      await expect(heading(page)).toHaveText('+60100000103')
+      slow.release({ status: 200, body: workbenchChanges({ gone: [101] }) })
+      await expect(rowOf(page, '+60100000101')).toHaveCount(0)
+      await settle()
+      await expect(heading(page)).toHaveText('+60100000103')
+      await expect(goneTitle(page)).toHaveCount(0)
+    })
   })
 
   test.describe('on a 375-pixel phone', () => {

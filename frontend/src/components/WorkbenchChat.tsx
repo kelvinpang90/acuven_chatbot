@@ -203,6 +203,10 @@ import WorkbenchTransfer, { Dots, MoreActions, canMove, type Chosen } from './Wo
 // (KeptBox), the words someone else's having made it read-only too; the focus
 // in the box stays there, and a box that comes after does not take it. Shown
 // gone, it is not the chat open: the session is checked by the list's first row.
+//
+// Since CHAT-TASK-129 a round of the changes whose `gone` has it is as a 404,
+// and the first read still on its way is dropped; its channel, once read, is
+// left on the feed for the list's `held`.
 
 type Shown =
   | { kind: 'loading' }
@@ -607,6 +611,7 @@ export default function WorkbenchChat({
       (detail) => {
         if (mine !== asked.current) return
         desk.seen(id, ticket, detail.window_closes_at, detail.unsent)
+        feed.channelOf.set(id, detail.summary.channel_id)
         fromBottom.current = 0
         kept.current = detail.summary
         setShown({
@@ -701,8 +706,14 @@ export default function WorkbenchChat({
         refused(new ApiError(404, 'not_found'), () => {})
       },
     })
-    const unlisten = feed.listen(({ summaries, tooMany, answered }) => {
+    const unlisten = feed.listen(({ summaries, tooMany, answered, gone: out }) => {
       setTick((count) => count + 1)
+      // Said gone by the changes (CHAT-TASK-129), before anything else they say: as a 404, a first read on its way dropped.
+      if (out?.includes(id) && desk.of(id).lost === null) {
+        asked.current += 1
+        refused(new ApiError(404, 'not_found'), () => {})
+        return
+      }
       const given = summaries.find((summary) => summary.id === id)
       const held = kept.current
       if (held === null) {

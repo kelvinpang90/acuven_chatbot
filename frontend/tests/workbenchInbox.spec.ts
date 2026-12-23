@@ -1851,6 +1851,21 @@ function asks(backend: FakeBackend): Record<string, string>[] {
   return backend.calls.filter((call) => call.method === 'GET' && call.path === CHANGES).map((call) => call.query)
 }
 
+/** A query of the changes without its `held`, which CHAT-TASK-129 may add: ids joined by commas, when given. */
+function sinceOnly(query: Record<string, string>): Record<string, string> {
+  const { held, ...rest } = query
+  if (held !== undefined) expect(held).toMatch(/^[1-9]\d*(,[1-9]\d*)*$/)
+  return rest
+}
+
+/** A query as it was written, without its `held`: the ids encoded, joined by %2C. */
+function writtenSince(search: string): string {
+  const [since, ...rest] = search.split('&')
+  for (const each of rest) expect(each).toMatch(/^held=[1-9]\d*(%2C[1-9]\d*)*$/)
+  expect(rest.length).toBeLessThanOrEqual(1)
+  return since
+}
+
 /** The changes answered with what `now` is when each is asked; `sent`, the query of each as it was written. */
 function answering(backend: FakeBackend, first: Reply | Promise<Reply> = changed()) {
   const answer = { now: first, sent: [] as string[] }
@@ -1940,7 +1955,7 @@ test.describe('following the changes', () => {
     await settle()
     expect(asks(backend)).toEqual([])
     await page.clock.runFor(1)
-    await expect.poll(() => asks(backend)).toEqual([{ since: WORKBENCH_LIST.read_at }])
+    await expect.poll(() => asks(backend).map(sinceOnly)).toEqual([{ since: WORKBENCH_LIST.read_at }])
 
     // No other while it has no answer, short of the 15 seconds it is given.
     await page.clock.runFor(ANSWER_WAIT - 1_000)
@@ -1956,10 +1971,10 @@ test.describe('following the changes', () => {
     expect(asks(backend)).toHaveLength(1)
     await page.clock.runFor(1)
     await expect.poll(() => asks(backend).length).toBe(2)
-    expect(asks(backend)[1]).toEqual({ since: readAt(1) })
+    expect(sinceOnly(asks(backend)[1])).toEqual({ since: readAt(1) })
     // The + encoded, so that it is not taken for a space.
-    expect(answer.sent[0]).toBe(`?since=${encodeURIComponent(WORKBENCH_LIST.read_at)}`)
-    expect(answer.sent[1]).toBe('?since=2026-12-20T15%3A01%3A00.250%2B08%3A00')
+    expect(writtenSince(answer.sent[0])).toBe(`?since=${encodeURIComponent(WORKBENCH_LIST.read_at)}`)
+    expect(writtenSince(answer.sent[1])).toBe('?since=2026-12-20T15%3A01%3A00.250%2B08%3A00')
 
     // A failure leaves since where it was; the next answer moves it on.
     answer.now = UNREACHABLE
@@ -1975,7 +1990,7 @@ test.describe('following the changes', () => {
       readAt(2),
       readAt(3),
     ])
-    for (const query of asks(backend)) expect(Object.keys(query)).toEqual(['since'])
+    for (const query of asks(backend)) expect(Object.keys(sinceOnly(query))).toEqual(['since'])
     await expect(page.getByRole('status')).toHaveCount(0)
   })
 
@@ -2179,7 +2194,7 @@ test.describe('following the changes', () => {
     await expect(rows(page)).toHaveCount(40)
     expect(await scrolled()).toBe(there)
     await untilAsked(page, backend, 2)
-    expect(asks(backend)[1]).toEqual({ since: readAt(1) })
+    expect(sinceOnly(asks(backend)[1])).toEqual({ since: readAt(1) })
 
     // Not read whole: the rows stay, and since stays where it was.
     first = () => UNREACHABLE

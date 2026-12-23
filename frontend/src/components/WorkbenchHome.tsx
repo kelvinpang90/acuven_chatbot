@@ -119,6 +119,10 @@ import WorkbenchSettings, { LeaveAsk, NotLead, type SettingsHooks } from './Work
 // opened again, from its row back in the list, it is as any other (`reopen`).
 // While it is shown gone it is not the chat open: `recheck`, given it, checks by
 // the list's first row instead, and with none starts over, the words with it.
+//
+// Since CHAT-TASK-129 the list asks the desk whether the chat open is shown
+// gone, which it then does not hold; one the changes say is gone the chat
+// shows gone as a 404 (WorkbenchChat.tsx), and the rest leave the list.
 
 /** What `recheck` found: the same person, the new token in use; the page started over or moved on; not known. */
 export type SessionCheck = 'same' | 'moved' | 'unsure'
@@ -564,6 +568,7 @@ export default function WorkbenchHome({
             presence={presence}
             onGroups={setGroups}
             checkWith={checker}
+            lostOf={(id) => desk.of(id).lost !== null}
           />
           {opened !== null ? (
             <WorkbenchChat
