@@ -441,7 +441,7 @@ def _database_of(url, worker):
 
 
 @pytest.fixture
-def mysql_url():
+def mysql_url(monkeypatch):
     """The throwaway MySQL the integration tests write to.
 
     Skipped on a laptop without one, so the full suite still runs there. Under CI
@@ -450,9 +450,15 @@ def mysql_url():
 
     Run in parallel (pytest-xdist), each process has a database of its own, named
     after the URL's: these tests empty the one they are given.
+
+    Without TLS: the server is on this machine, and PyMySQL otherwise reads every
+    CA certificate and shakes hands at each of the suite's many thousand
+    connections, which was about 10 ms each and a quarter of the job. The app's own
+    way of connecting, TLS where the server has it, is held by the deploy rehearsal.
     """
     url = os.environ.get("CHATBOT_TEST_MYSQL_URL", "")
     if url:
+        monkeypatch.setattr("pymysql.connections.SSL_ENABLED", False)
         worker = os.environ.get("PYTEST_XDIST_WORKER")
         return _database_of(url, worker) if worker else url
     if os.environ.get("CI"):
