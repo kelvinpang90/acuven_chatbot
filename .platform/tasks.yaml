@@ -4327,7 +4327,7 @@ tasks:
       只给本人：GET /team、/changes、对话与操作的应答都不加。它不进日志、异常的文字；CurrentSession 的 repr 也不显示它。
       不改数据库结构，不需要迁移；前端现在不认得多出来的项，直接忽略，先上线没有影响。
       明确不碰：前端、nginx、依赖、登录的核对与锁定、docs/、.platform/。预计约 150 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-097
     acceptance_criteria:
