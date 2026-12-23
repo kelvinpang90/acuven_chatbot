@@ -3,7 +3,7 @@
 //   node --test scripts/acceptance/workbench.test.mjs
 //
 // Needs Chrome and openssl. The made-up page follows what CHAT-TASK-092, 104, 106, 107,
-// 108, 109 and 112 fix about the real one; that the real one is like that is only known
+// 108, 109, 112 and 113 fix about the real one; that the real one is like that is only known
 // from a run against the Demo (local.mjs).
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -14,6 +14,7 @@ import { join } from 'node:path'
 import process from 'node:process'
 import { after, before, describe, it } from 'node:test'
 import { runOnce } from './local.mjs'
+import { ASSIGNING } from './steps/assignment.mjs'
 import { MESSAGES } from './steps/conversations.mjs'
 
 const CHROME = [
@@ -97,18 +98,21 @@ const LOST = 'Connection lost. New messages may be missing while we reconnect.'
  * shell reads them from the page, as it runs there. As CHAT-TASK-108 fixes it, the shell asks for the changes 3
  * seconds after each answer, and shows `LOST` under the header after two failures in a row until one works;
  * `lost` shows it all along, and `forget` takes the chat's last message away with each answer that works once
- * the chat has been open a second.
+ * the chat has been open a second. `drawn` is put above the filters with each answer that works, as the row online
+ * or away of CHAT-TASK-113 would be, from the changes.
  */
-function inbox({ all = CHATS, mine = NOTHING, chat = said(MESSAGES), lost = false, forget = false } = {}) {
+function inbox({ all = CHATS, mine = NOTHING, chat = said(MESSAGES), lost = false, forget = false, drawn = '' } = {}) {
   const shell = (username) => {
     setTimeout(() => window.follow(), 3000)
     return (
       `<header><span>${username}</span></header>${window.band ? `<div role="status">${window.lostWords}</div>` : ''}` +
+      '<div id="top"></div>' +
       `<button type="button" onclick="pick('All')">All</button><button type="button" onclick="pick('Mine')">Mine</button>` +
       `<main>${window.views.All}</main>`
     )
   }
   return `${workbench(shell)}<script>
+  window.drawn = ${JSON.stringify(drawn)}
   window.views = ${JSON.stringify({ All: all, Mine: mine })}
   window.chat = ${JSON.stringify(chat)}
   window.band = ${JSON.stringify(lost)}
@@ -129,6 +133,7 @@ function inbox({ all = CHATS, mine = NOTHING, chat = said(MESSAGES), lost = fals
   window.follow = async () => {
     const answer = await fetch('/api/workbench/changes?since=2026-12-20T15%3A00%3A00.000%2B08%3A00').catch(() => null)
     failures = answer && answer.ok ? 0 : failures + 1
+    if (failures === 0) document.querySelector('#top').innerHTML = window.drawn
     const header = document.querySelector('header')
     const band = document.querySelector('#lost')
     if (failures >= 2 && !band) header.insertAdjacentHTML('afterend', '<div id="lost" role="status">' + window.lostWords + '</div>')
@@ -557,6 +562,39 @@ describe('the acceptance script', { concurrency: 4 }, () => {
       'ACCEPTANCE_STEP: open_conversation ok',
       ...failed('check_templates', 'element_missing'),
     ])
+  })
+
+  it('check_unassigned passes once the changes have been answered twice, and no button says what assignment would', async () => {
+    // Words near the six, which are not them, pass too.
+    const drawn = '<p>Go online</p><button type="button">Queues</button><button type="button">Assign this chat</button>'
+    const steps = ['login', 'open_conversations', 'check_unassigned']
+    const { code, lines, logins, changes } = await run({ page: inbox({ drawn }), steps })
+    assert.deepEqual(lines, [
+      'ACCEPTANCE_STEP: login ok',
+      'ACCEPTANCE_STEP: open_conversations ok',
+      'ACCEPTANCE_STEP: check_unassigned ok',
+      'ACCEPTANCE_VERDICT: PASS',
+    ])
+    assert.equal(code, 0)
+    assert.equal(logins.length, 1)
+    assert.ok(changes >= 2)
+  })
+
+  it('check_unassigned fails on a button that says any of the six, a button element or a role, laid out or not', async () => {
+    assert.equal(ASSIGNING.length, 6)
+    for (const [index, words] of ASSIGNING.entries()) {
+      const drawn =
+        index % 2 === 0 ? `<button type="button"> ${words} </button>` : `<span role="button" hidden>${words}</span>`
+      const { lines, changes } = await run({ page: inbox({ drawn }), steps: ['login', 'check_unassigned'] })
+      assert.deepEqual(lines, ['ACCEPTANCE_STEP: login ok', ...failed('check_unassigned', 'assertion_failed')], words)
+      assert.ok(changes >= 2)
+    }
+  })
+
+  it('check_unassigned fails when the changes are answered 503', async () => {
+    const { lines, changes } = await run({ page: inbox(), steps: ['login', 'check_unassigned'], changesStatus: 503 })
+    assert.deepEqual(lines, ['ACCEPTANCE_STEP: login ok', ...failed('check_unassigned', 'assertion_failed')])
+    assert.ok(changes >= 2)
   })
 
   it('check_filters fails when Mine still shows the two chats', async () => {

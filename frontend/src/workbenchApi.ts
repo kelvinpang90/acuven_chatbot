@@ -13,7 +13,8 @@ import type { WorkbenchLang } from './i18n/workbench'
 // the conversation's 24-hour window closes. Since CHAT-TASK-110 the replies
 // not sent that the conversation gives. Since CHAT-TASK-111 handing a
 // conversation back to the AI. Since CHAT-TASK-112 the templates a conversation
-// may send, and sending one.
+// may send, and sending one. Since CHAT-TASK-113 the team the changes give, and
+// going online or away.
 //
 // The session is a cookie the page cannot read, so nothing here holds it. No
 // console token either: the workbench signs people in itself, and the director's
@@ -26,6 +27,7 @@ const SESSION_PATH = '/api/workbench/session'
 const PASSWORD_PATH = '/api/workbench/password'
 const CONVERSATIONS_PATH = '/api/workbench/conversations'
 const CHANGES_PATH = '/api/workbench/changes'
+const PRESENCE_PATH = '/api/workbench/presence'
 const CSRF_HEADER = 'X-CSRF-Token'
 
 export type WorkbenchRole = 'agent' | 'supervisor'
@@ -504,10 +506,20 @@ export async function readConversation(
 
 // -- the changes (CHAT-TASK-108) -------------------------------------------------
 
+/** A colleague as the changes give them: `Colleague` in app/workbench/desk.py. */
+export interface WorkbenchColleague {
+  id: number
+  username: string
+  // `online` or `away`.
+  presence: string
+  in_hand: number
+}
+
 /**
  * What changed since the moment given back: GET /changes, without `held`
- * (that is L-T7's). Of the answer the page keeps what it follows now; the
- * team and the notices are W-19's, though an answer without them is not read.
+ * (that is L-T7's). Of the answer the page keeps what it follows now, the team
+ * since CHAT-TASK-113; the notices are W-19's, though an answer without them
+ * is not read.
  */
 export interface WorkbenchChanges {
   // To give back as `since` next time, as it is.
@@ -515,13 +527,14 @@ export interface WorkbenchChanges {
   // Empty when `too_many`.
   conversations: WorkbenchSummary[]
   too_many: boolean
+  colleagues: WorkbenchColleague[]
 }
 
 function isCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 }
 
-function isColleague(value: unknown): value is Fields {
+function isColleague(value: unknown): value is WorkbenchColleague {
   return (
     isObject(value) &&
     isId(value.id) &&
@@ -545,7 +558,12 @@ function changed(body: unknown): WorkbenchChanges | null {
   ) {
     return null
   }
-  return { read_at, conversations: conversations.map(summaryOf), too_many }
+  return {
+    read_at,
+    conversations: conversations.map(summaryOf),
+    too_many,
+    colleagues: colleagues.map(({ id, username, presence, in_hand }) => ({ id, username, presence, in_hand })),
+  }
 }
 
 /** The changes since `since`, a `read_at` given before, sent encoded, its `+` included. A failure is as the list's. */
@@ -563,6 +581,10 @@ export interface Heard {
   // Given by the answer to something the person did, a reply say, and not by
   // the list's own reads: the list merges these too (CHAT-TASK-109).
   answered?: boolean
+  // Given by a round of the changes only (CHAT-TASK-113): the team it gave,
+  // and the feed's `mark` taken just before it was asked.
+  colleagues?: WorkbenchColleague[]
+  asked?: number
 }
 
 /**
@@ -574,11 +596,18 @@ export interface ChangesFeed {
   tell: (heard: Heard) => void
   /** The server's `read_at` last given, by its clock and not this machine's; null before the list is read. */
   readAt: string | null
+  /** One more at each call, for the page's life: what came before what, a round asked or a status changed. */
+  mark: () => number
 }
 
 export function changesFeed(): ChangesFeed {
   const listeners = new Set<(heard: Heard) => void>()
+  let marks = 0
   return {
+    mark: () => {
+      marks += 1
+      return marks
+    },
     listen(hear) {
       listeners.add(hear)
       return () => {
@@ -745,6 +774,49 @@ export async function sendTemplate(
 ): Promise<ReplyDone> {
   const { status: code, body } = await act(csrfToken, id, 'template', { template_id: templateId, params, key })
   return replyDone(code, body)
+}
+
+// -- online or away (CHAT-TASK-113) ----------------------------------------------
+
+/** Whether chats come to the one signed in by themselves (5.8). */
+export type WorkbenchPresence = 'online' | 'away'
+
+/**
+ * Go online or away: PUT /presence, its body the one field. A 200 is the
+ * presence as it now is, `openings` not read; a refusal is an ApiError with
+ * its status and code, a 5xx included; no answer within ANSWER_WAIT_MS, or
+ * none at all, one with status 0, and a 2xx that gives no presence one with
+ * UNREADABLE. Nothing is sent again here.
+ */
+export async function setPresence(csrfToken: string, presence: WorkbenchPresence): Promise<WorkbenchPresence> {
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), ANSWER_WAIT_MS)
+  try {
+    let response: Response
+    try {
+      response = await fetch(PRESENCE_PATH, {
+        method: 'PUT',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json', [CSRF_HEADER]: csrfToken },
+        body: JSON.stringify({ presence }),
+        signal: controller.signal,
+      })
+    } catch {
+      throw new ApiError(NO_ANSWER, 'network_error')
+    }
+    const body: unknown = await response.json().catch(() => undefined)
+    if (controller.signal.aborted) throw new ApiError(NO_ANSWER, 'network_error')
+    if (!response.ok) {
+      const detail = isObject(body) ? body.detail : undefined
+      throw new ApiError(response.status, typeof detail === 'string' ? detail : '')
+    }
+    const now = isObject(body) ? body.presence : undefined
+    if (now !== 'online' && now !== 'away') throw new ApiError(response.status, UNREADABLE)
+    return now
+  } finally {
+    window.clearTimeout(timer)
+  }
 }
 
 // -- what the inbox writes as the README says ------------------------------------

@@ -5,6 +5,7 @@ import { ANSWER_WAIT_MS, changesFeed, readConversation, readSession, type Workbe
 import WorkbenchChat from './WorkbenchChat'
 import { Brand, Company, Controls, NoticeBox, type Look, type Notice } from './WorkbenchFrame'
 import WorkbenchList, { Chevron } from './WorkbenchList'
+import type { PresenceHooks } from './WorkbenchPresence'
 import { replyDesk, type DeskHooks } from './WorkbenchReply'
 
 // What a signed-in person sees (CHAT-TASK-092): who they are and, since
@@ -54,6 +55,9 @@ import { replyDesk, type DeskHooks } from './WorkbenchReply'
 // starts over. Any other failure changes nothing, the old token kept
 // (`unsure`). How the person is told apart, and starting over, are decided
 // and done here alone; whoever calls only reads the result.
+//
+// Since CHAT-TASK-113 the row online or away, at the top of the list, checks
+// the session with `recheck` too (WorkbenchPresence.tsx).
 
 /** What `recheck` found: the same person, the new token in use; the page started over or moved on; not known. */
 export type SessionCheck = 'same' | 'moved' | 'unsure'
@@ -124,6 +128,8 @@ export default function WorkbenchHome({
     recheck,
   })
   const [desk] = useState(() => replyDesk(() => ({ ...hooks.current, csrfToken: token.current })))
+  // What the row online or away needs: the token as it is now, and `recheck`, which reads only refs.
+  const [presence] = useState<PresenceHooks>(() => ({ csrfToken: () => token.current, recheck }))
   const [disconnected, setDisconnected] = useState(false)
   const pane = useRef<HTMLDivElement>(null)
   // The conversation just closed with the back button, whose row gets the focus.
@@ -301,6 +307,7 @@ export default function WorkbenchHome({
           onOpen={openChat}
           onConnection={setDisconnected}
           onLost={onLost}
+          presence={presence}
         />
         {opened !== null ? (
           <WorkbenchChat

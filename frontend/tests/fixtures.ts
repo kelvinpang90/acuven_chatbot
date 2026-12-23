@@ -83,6 +83,8 @@ const TAKES_JSON = [WORKBENCH_LOGIN, WORKBENCH_PASSWORD]
 // A reply to a conversation (backend/app/routers/workbench_actions.py) takes JSON only too, and so,
 // since CHAT-TASK-112, does a template sent in one.
 const WORKBENCH_REPLY = /^\/api\/workbench\/conversations\/[^/]+\/(reply|template)$/
+// Going online or away (backend/app/routers/workbench_desk.py) too, since CHAT-TASK-113.
+const WORKBENCH_PRESENCE = '/api/workbench/presence'
 
 // What reads and does not change anything.
 const READS = ['GET', 'HEAD', 'OPTIONS']
@@ -147,11 +149,10 @@ export const test = base.extend<{ backend: FakeBackend }>({
           if (!login && !READS.includes(request.method()) && headers['x-csrf-token'] !== backend.csrfToken) {
             return route.fulfill({ status: 403, json: { detail: 'csrf_failed' } })
           }
-          if (
-            request.method() === 'POST' &&
-            (TAKES_JSON.includes(url.pathname) || WORKBENCH_REPLY.test(url.pathname)) &&
-            mediaType(headers) !== 'application/json'
-          ) {
+          const takesJson =
+            (request.method() === 'POST' && (TAKES_JSON.includes(url.pathname) || WORKBENCH_REPLY.test(url.pathname))) ||
+            (request.method() === 'PUT' && url.pathname === WORKBENCH_PRESENCE)
+          if (takesJson && mediaType(headers) !== 'application/json') {
             return route.fulfill({ status: 415, json: { detail: 'unsupported_media_type' } })
           }
         } else if (token !== TOKEN && url.pathname !== PUBLIC) {
