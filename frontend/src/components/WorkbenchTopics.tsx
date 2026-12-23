@@ -45,12 +45,13 @@ import { SettingsBad, SettingsBones, useSettingsChange } from './WorkbenchSettin
 // taking none; empty, null. The group from the browser's own drop-down: none
 // chosen, or one the answer no longer has, and the main button is off. A new
 // topic sends the three and no position, the backend putting it last; an edit
-// only what changed, and closes sending nothing when nothing did. Done, the
-// answer takes the card's place. 409 name_taken is t_taken; 404
-// group_not_found is r_gone under the group, the groups read again and the
-// choice cleared; 409 too_many_categories reads the part again, and closes when
-// it has ten, t_full saying the rest, else not_kept; a topic no longer there
-// (404 not_found) closes, `gone` above the list, read again; anything else
+// only what changed, and closes sending nothing when nothing did; what an edit
+// not_kept sent may have been saved all the same, so it is sent again even when
+// put back as it was. Done, the answer takes the card's place. 409 name_taken
+// is t_taken; 404 group_not_found is r_gone under the group, the groups read
+// again and the choice cleared; 409 too_many_categories reads the part again,
+// and closes when it has ten, t_full saying the rest, else not_kept; a topic no
+// longer there (404 not_found) closes, `gone` above the list, read again; anything else
 // not_kept, what was typed kept, the part read again behind it. Delete asks
 // t_del_h first; 204, its card goes.
 //
@@ -63,7 +64,8 @@ import { SettingsBad, SettingsBones, useSettingsChange } from './WorkbenchSettin
 // card's place. One not done stops it: the part read again shows the order as
 // it is now, under t_not_moved; not read, set_bad. The focus stays on the same
 // arrow of the card moved, the other one when that can no longer be pressed;
-// the card gone, neither to be pressed or the part not read, on p_topics.
+// the card gone, neither to be pressed or the part not read, on p_topics. Moved
+// elsewhere by the person meanwhile, it stays there.
 
 interface Both {
   groups: WorkbenchGroup[]
@@ -84,8 +86,17 @@ interface Said {
 
 const CLEAR: Said = { name: null, description: false, group: false, notKept: false }
 
-// `group`: the id chosen, as the drop-down holds it; '' for none.
-type EditAsk = { kind: 'edit'; topic: WorkbenchCategory | null; name: string; description: string; group: string; said: Said }
+// `group`: the id chosen, as the drop-down holds it; '' for none. `tried`: what
+// an edit sent without knowing whether it was saved.
+type EditAsk = {
+  kind: 'edit'
+  topic: WorkbenchCategory | null
+  name: string
+  description: string
+  group: string
+  tried: CategoryChange
+  said: Said
+}
 type DeleteAsk = { kind: 'delete'; topic: WorkbenchCategory; notKept: boolean }
 type Ask = EditAsk | DeleteAsk
 
@@ -135,6 +146,8 @@ export default function WorkbenchTopics({
   const sending = useRef(false)
   // One more at each change to the list here: a reading again begun before it is not taken.
   const stamp = useRef(0)
+  // One more each time the groups alone are read: a reading again begun before it leaves them.
+  const groupsStamp = useRef(0)
   const opener = useRef<string | null>(null)
   const focus = useRef<Focus | null>(null)
   const buttons = useRef(new Map<string, HTMLButtonElement>())
@@ -168,17 +181,21 @@ export default function WorkbenchTopics({
   }, [attempt])
 
   // The focus where it is to go, once the dialog is closed; an arrow's kept
-  // while the order is on its way, the card moved in the page meanwhile.
+  // while the order is on its way, the card moved in the page meanwhile, unless
+  // it is on something else that can be pressed: the person moved it there.
   useEffect(() => {
     const want = focus.current
     if (want === null || ask !== null) return
     if (want.to === 'arrow') {
       const same = buttons.current.get(arrowKey(want.id, want.dir))
+      const at = document.activeElement
+      const kept = at !== null && at !== document.body && !at.matches(':disabled')
       if (held) {
-        if (same && document.activeElement !== same) same.focus()
+        if (!kept) same?.focus()
         return
       }
       focus.current = null
+      if (kept) return
       const other = buttons.current.get(arrowKey(want.id, want.dir === 'up' ? 'down' : 'up'))
       const next = [same, other].find((each) => each?.isConnected && !each.disabled)
       if (next) next.focus()
@@ -216,9 +233,12 @@ export default function WorkbenchTopics({
   /** The part read again behind the list, which stays as it is when not read. */
   function refresh() {
     const mine = (stamp.current += 1)
+    const groupsMine = groupsStamp.current
     readBoth({ wait: ANSWER_WAIT_MS }).then(
       (fresh) => {
-        if (change.here() && stamp.current === mine) setRead({ kind: 'ready', ...fresh })
+        if (!change.here() || stamp.current !== mine) return
+        const newer = groupsStamp.current !== groupsMine
+        setRead((now) => ({ kind: 'ready', ...fresh, ...(newer && now.kind === 'ready' ? { groups: now.groups } : {}) }))
       },
       (failure: unknown) => {
         if (change.here()) change.lost(failure)
@@ -252,7 +272,7 @@ export default function WorkbenchTopics({
 
   function pressNew() {
     if (full || noGroups) return
-    open({ kind: 'edit', topic: null, name: '', description: '', group: '', said: CLEAR }, 'new')
+    open({ kind: 'edit', topic: null, name: '', description: '', group: '', tried: {}, said: CLEAR }, 'new')
   }
 
   /** The group chosen, when the answer has it. */
@@ -281,9 +301,10 @@ export default function WorkbenchTopics({
     const topic = given.topic
     const changed: CategoryChange = {}
     if (topic !== null) {
-      if (fields.name !== topic.name) changed.name = fields.name
-      if (fields.description !== topic.description) changed.description = fields.description
-      if (fields.group_id !== topic.group.id) changed.group_id = fields.group_id
+      const { tried } = given
+      if (fields.name !== topic.name || 'name' in tried) changed.name = fields.name
+      if (fields.description !== topic.description || 'description' in tried) changed.description = fields.description
+      if (fields.group_id !== topic.group.id || 'group_id' in tried) changed.group_id = fields.group_id
       if (Object.keys(changed).length === 0) {
         close()
         return
@@ -314,7 +335,9 @@ export default function WorkbenchTopics({
           setAsk({ ...given, group: '', said: { ...CLEAR, group: true } })
           try {
             const fresh = await readGroups({ wait: ANSWER_WAIT_MS })
-            if (change.here()) setRead((now) => (now.kind === 'ready' ? { ...now, groups: fresh } : now))
+            if (!change.here()) return
+            groupsStamp.current += 1
+            setRead((now) => (now.kind === 'ready' ? { ...now, groups: fresh } : now))
           } catch (failure) {
             if (change.here()) change.lost(failure)
           }
@@ -325,7 +348,7 @@ export default function WorkbenchTopics({
           return
         }
         if (status !== 409 || code !== TOO_MANY_CATEGORIES) {
-          setAsk({ ...given, said: { ...CLEAR, notKept: true } })
+          setAsk({ ...given, tried: changed, said: { ...CLEAR, notKept: true } })
           refresh()
           return
         }
@@ -686,6 +709,7 @@ export default function WorkbenchTopics({
                         name: topic.name,
                         description: topic.description ?? '',
                         group: String(topic.group.id),
+                        tried: {},
                         said: CLEAR,
                       },
                       `edit-${topic.id}`,
