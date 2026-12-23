@@ -1,15 +1,17 @@
-import { useRef } from 'react'
+import { useRef, type ReactNode } from 'react'
 import { ApiError } from '../api'
 import type { WorkbenchLang } from '../i18n/workbench'
 import type { WorkbenchInboxText } from '../i18n/workbenchInbox'
 import {
   CSRF_FAILED,
   NO_ANSWER,
+  NO_ROUND,
   PASSWORD_CHANGE_REQUIRED,
   Refusal,
   UNREADABLE,
   clockTime,
   dayOf,
+  handBack,
   isToday,
   sameDay,
   sendReply,
@@ -88,6 +90,16 @@ import type { SessionCheck } from './WorkbenchHome'
 //   The same person: Not sent, with Send again, under the new token. Not
 //   checked: Not sent, and Send again checks first. Someone else: the page
 //   starts over, and nothing here is left.
+//
+// Since CHAT-TASK-111 the desk hands a conversation back to the AI too, one
+// request at a time for each conversation (`handing`), so that a double click,
+// or the chat closed and opened again meanwhile, sends it once. A 200, and 409
+// no_round (with the AI already), are given back, with the answer's summary;
+// a summary any answer gives is told as a reply's is. 404, 401 and 403
+// password_change_required are as a reply's. 403 csrf_failed checks the
+// session as a reply's does: the same person, or not checked, is not given
+// back. Anything else, no answer included, is not given back. Nothing is sent
+// again unasked, and the words in the box are left as they are.
 
 /** The most a reply takes once trimmed, in code points, as the backend counts them. */
 export const REPLY_MAX = 4096
@@ -154,9 +166,22 @@ export interface Desk {
   shut: { after: string | null } | null
   // Refused as too long, until the words are changed.
   refusedLong: boolean
+  // Being handed back to the AI.
+  handing: boolean
 }
 
-const EMPTY: Desk = { draft: '', pending: [], busy: false, window: undefined, shut: null, refusedLong: false }
+const EMPTY: Desk = {
+  draft: '',
+  pending: [],
+  busy: false,
+  window: undefined,
+  shut: null,
+  refusedLong: false,
+  handing: false,
+}
+
+/** What came of handing back: given back, with the answer's summary, null when it gave none; or not. */
+export type HandedBack = { given: true; summary: WorkbenchSummary | null } | { given: false }
 
 /** What the desk needs of the page, read each time it is needed. */
 export interface DeskHooks {
@@ -198,6 +223,12 @@ export interface ReplyDesk {
   seen: (id: number, ticket: number, window: string | null, unsent: WorkbenchUnsent[] | null) => void
   /** Whether the chat is to be read after every answer to the changes, a reply's result being followed. */
   wants: (id: number) => boolean
+  /**
+   * Hand the conversation back, unless it is being handed back already (then
+   * null). Resolves to what came of it once `handing` is off again; to null
+   * when the page or the chat has taken the failure in hand.
+   */
+  handBack: (id: number) => Promise<HandedBack | null> | null
   attach: (id: number, chat: DeskChat) => () => void
 }
 
@@ -414,6 +445,32 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
     chats.get(id)?.refresh()
   }
 
+  // Handing back, as the comment at the top says; never rejects.
+  async function handOver(id: number): Promise<HandedBack | null> {
+    try {
+      const summary = await handBack(hooks().csrfToken, id)
+      tell(summary)
+      return { given: true, summary }
+    } catch (failure) {
+      const status = failure instanceof ApiError ? failure.status : NO_ANSWER
+      const code = failure instanceof ApiError ? failure.message : ''
+      const summary = failure instanceof Refusal ? failure.summary : null
+      tell(summary)
+      if (status === 409 && code === NO_ROUND) return { given: true, summary }
+      if (status === 403 && code === CSRF_FAILED) {
+        return (await hooks().recheck(id)) === 'moved' ? null : { given: false }
+      }
+      if (status === 404) {
+        const chat = chats.get(id)
+        if (chat) chat.gone()
+        else hooks().gone(id)
+        return null
+      }
+      if ((status === 401 || (status === 403 && code === PASSWORD_CHANGE_REQUIRED)) && hooks().lost(failure)) return null
+      return { given: false }
+    }
+  }
+
   // The chat's replies not sent, by a read numbered `ticket`, joined to the page's own.
   function joinUnsent(pending: Pending[], unsent: WorkbenchUnsent[], ticket: number): Pending[] {
     const given = new Map(unsent.map((reply) => [reply.idempotency_key, reply]))
@@ -509,6 +566,14 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
     wants(id) {
       return of(id).pending.some((each) => each.chasing || each.listed === 'pending')
     },
+    handBack(id) {
+      if (of(id).handing) return null
+      change(id, (desk) => ({ ...desk, handing: true }))
+      return handOver(id).then((result) => {
+        change(id, (desk) => ({ ...desk, handing: false }))
+        return result
+      })
+    },
     attach(id, chat) {
       chats.set(id, chat)
       return () => {
@@ -524,6 +589,15 @@ export function canReply(summary: WorkbenchSummary, username: string, supervisor
   return !summary.assigning || assignee === null || assignee.name === username || supervisor
 }
 
+/** Whether the one signed in may hand it back: not with the AI, and nobody assigning, or theirs, or a supervisor. */
+export function canHandBack(summary: WorkbenchSummary, username: string, supervisor: boolean): boolean {
+  if (summary.state === 'ai') return false
+  return !summary.assigning || summary.assignee?.name === username || supervisor
+}
+
+/** What came of handing back, said above the reply box. */
+export type HandBackSaid = 'given' | 'not_given'
+
 /** Whether the window is open now: a moment given, not reached, and not refused as closed since. */
 export function windowOpen(desk: Desk, now: number): boolean {
   return desk.shut === null && typeof desk.window === 'string' && now < Date.parse(desk.window)
@@ -534,6 +608,8 @@ export function windowOpen(desk: Desk, now: number): boolean {
  * until when, and Send. With the window closed the box is there but off, its
  * words kept. Not the one signed in's to reply: only `others`, or, with words
  * in the box and someone named, the box read-only under `taken` (chat-taken).
+ * Above all of it what came of handing back, when it is to be said
+ * (chat-handed-back, chat-handback-failed); given back, it stands for take_ai.
  */
 export function ReplyBox({
   id,
@@ -542,6 +618,7 @@ export function ReplyBox({
   summary,
   able,
   open,
+  said = null,
   lang,
   words,
 }: {
@@ -551,14 +628,21 @@ export function ReplyBox({
   summary: WorkbenchSummary
   able: boolean
   open: boolean
+  said?: HandBackSaid | null
   lang: WorkbenchLang
   words: WorkbenchInboxText
 }) {
+  const handed = said && (
+    <div className={said === 'given' ? 'wb-notice wb-notice-ok' : 'wb-notice wb-notice-err'} role="alert">
+      {said === 'given' ? words.given : words.not_given}
+    </div>
+  )
   if (!able) {
     const name = summary.assignee?.name
-    if (name && trimmed(reply.draft) !== '') return <Taken name={name} text={reply.draft} words={words} />
+    if (name && trimmed(reply.draft) !== '') return <Taken name={name} text={reply.draft} words={words} above={handed} />
     return (
       <footer className="wb-composer">
+        {handed}
         <p className="wb-compose-note">{words.others.replaceAll('{name}', summary.assignee?.name ?? '')}</p>
       </footer>
     )
@@ -568,6 +652,7 @@ export function ReplyBox({
   const ready = open && !reply.busy && text !== '' && !long
   let note: string | null = null
   if (!open) note = words.shut_sub
+  else if (said === 'given') note = null
   else if (summary.state === 'ai') note = words.take_ai
   else if (summary.state === 'requested' && summary.assignee === null) note = words.take_wait
   let until = ''
@@ -583,6 +668,7 @@ export function ReplyBox({
 
   return (
     <footer className="wb-composer">
+      {handed}
       {long && (
         <div className="wb-notice wb-notice-err" role="alert">
           {words.too_long}
@@ -621,7 +707,17 @@ export function ReplyBox({
  * a button that copies all of it. The clipboard wants a secure page; elsewhere
  * the words are selected and copied as the browser always could.
  */
-function Taken({ name, text, words }: { name: string; text: string; words: WorkbenchInboxText }) {
+function Taken({
+  name,
+  text,
+  words,
+  above,
+}: {
+  name: string
+  text: string
+  words: WorkbenchInboxText
+  above: ReactNode
+}) {
   const box = useRef<HTMLTextAreaElement>(null)
 
   function copy() {
@@ -637,6 +733,7 @@ function Taken({ name, text, words }: { name: string; text: string; words: Workb
 
   return (
     <footer className="wb-composer">
+      {above}
       <div className="wb-notice wb-notice-err" role="alert">
         {words.taken.replaceAll('{name}', name)}
       </div>

@@ -11,7 +11,8 @@ import type { WorkbenchLang } from './i18n/workbench'
 // wait 15 seconds for an answer and no longer. Since CHAT-TASK-109 a reply,
 // whose rules are backend/app/routers/workbench_actions.py's, and the moment
 // the conversation's 24-hour window closes. Since CHAT-TASK-110 the replies
-// not sent that the conversation gives.
+// not sent that the conversation gives. Since CHAT-TASK-111 handing a
+// conversation back to the AI.
 //
 // The session is a cookie the page cannot read, so nothing here holds it. No
 // console token either: the workbench signs people in itself, and the director's
@@ -617,25 +618,23 @@ function givenSummary(body: unknown): WorkbenchSummary | null {
   return isObject(body) && isSummary(body.summary) ? summaryOf(body.summary) : null
 }
 
-/**
- * Reply `text`, under the idempotency key `key` (D-18): the same key sent
- * again sends nothing twice. A 200 is what came of it; a refusal is a Refusal,
- * its status and code, a 5xx included; no answer within REPLY_WAIT_MS, or none
- * at all, is an ApiError with status 0, and a 200 that is not a reply's answer
- * one with UNREADABLE. Nothing is sent again here.
- */
-export async function sendReply(csrfToken: string, id: number, text: string, key: string): Promise<ReplyDone> {
+// An operation on a conversation, POST /conversations/{id}/<name>: `json` as
+// its body, or none at all, and then no media type either. The answer's status
+// and body when it is a 2xx; else a Refusal, a 5xx included; no answer within
+// REPLY_WAIT_MS, or none at all, is an ApiError with status 0.
+async function act(csrfToken: string, id: number, name: string, json?: object): Promise<{ status: number; body: unknown }> {
   const controller = new AbortController()
   const timer = window.setTimeout(() => controller.abort(), REPLY_WAIT_MS)
   try {
     let response: Response
     try {
-      response = await fetch(`${CONVERSATIONS_PATH}/${id}/reply`, {
+      response = await fetch(`${CONVERSATIONS_PATH}/${id}/${name}`, {
         method: 'POST',
         credentials: 'same-origin',
         cache: 'no-store',
-        headers: { 'Content-Type': 'application/json', [CSRF_HEADER]: csrfToken },
-        body: JSON.stringify({ text, key }),
+        headers:
+          json === undefined ? { [CSRF_HEADER]: csrfToken } : { 'Content-Type': 'application/json', [CSRF_HEADER]: csrfToken },
+        ...(json === undefined ? {} : { body: JSON.stringify(json) }),
         signal: controller.signal,
       })
     } catch {
@@ -647,12 +646,39 @@ export async function sendReply(csrfToken: string, id: number, text: string, key
       const detail = isObject(body) ? body.detail : undefined
       throw new Refusal(response.status, typeof detail === 'string' ? detail : '', givenSummary(body))
     }
-    const status = isObject(body) ? body.status : undefined
-    if (status !== 'sent' && status !== 'failed' && status !== 'unknown') throw new ApiError(response.status, UNREADABLE)
-    return { status: status as ReplyStatus, summary: givenSummary(body) }
+    return { status: response.status, body }
   } finally {
     window.clearTimeout(timer)
   }
+}
+
+/**
+ * Reply `text`, under the idempotency key `key` (D-18): the same key sent
+ * again sends nothing twice. A 200 is what came of it; a refusal is a Refusal,
+ * its status and code, a 5xx included; no answer within REPLY_WAIT_MS, or none
+ * at all, is an ApiError with status 0, and a 200 that is not a reply's answer
+ * one with UNREADABLE. Nothing is sent again here.
+ */
+export async function sendReply(csrfToken: string, id: number, text: string, key: string): Promise<ReplyDone> {
+  const { status: code, body } = await act(csrfToken, id, 'reply', { text, key })
+  const status = isObject(body) ? body.status : undefined
+  if (status !== 'sent' && status !== 'failed' && status !== 'unknown') throw new ApiError(code, UNREADABLE)
+  return { status: status as ReplyStatus, summary: givenSummary(body) }
+}
+
+// -- handing back (CHAT-TASK-111) ------------------------------------------------
+
+/** The code of a refusal to hand back a conversation that has no round: it is with the AI already. */
+export const NO_ROUND = 'no_round'
+
+/**
+ * Hand the conversation back to the AI, without a body. A 200 is done, with
+ * the summary as it is after, null when the backend could not read it; a
+ * refusal is a Refusal, and no answer as a reply's. Nothing is sent again here.
+ */
+export async function handBack(csrfToken: string, id: number): Promise<WorkbenchSummary | null> {
+  const { body } = await act(csrfToken, id, 'handback')
+  return givenSummary(body)
 }
 
 // -- what the inbox writes as the README says ------------------------------------
