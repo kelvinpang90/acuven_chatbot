@@ -4637,7 +4637,7 @@ tasks:
       消息不分渠道种类都删，只有一种例外：对话行（customer_conversation，按 channel_id 与 customer_ref 对上）的 crm_pushed 为真的，消息不删。生产实例现在不接 CRM，不该有这样的行；没有对话行的、没有渠道或没有顾客标识的，都当作没推过，照删。推过的要在选取的语句里就排除，不能取出来再跳过，否则它们会占满每一批、挡住后面的。因此没删的到期消息有多少行，另外数出来，大于 0 就记一行 error，只写数目，说明是推过 CRM 的消息、要先按设计第 6 节做好通知。工具调用不看这个标记，照删。
       怎么删：与第 1 至 6 类相同，普通读取出编号，一批最多 500 行、一批一个短事务、经 operations.transaction 按编号删，删的语句里再带一次同样的条件；每类一天最多 20 批；共用整次的 30 秒；没做完的留到明天并在日志里说；一类出错别的照做。不同的是取编号的语句：另加一个条件，早于各租户与默认值里最晚的那个到期时刻，并按 created_at、id 排序，这样才用得上 idx_created（tool_calls 的由 CHAT-TASK-134 加）。现有各类的语句不改。
       model_usage 一行不动、一列不改（Kelvin 2026-12-24 定），包括里面的顾客号码。
-      改掉模块说明里「从不删 chat_messages 与其它审计表」那一段，以及对推过 CRM 的对话行「留给将来那个任务」的说法：Demo 上这样的行一直留着（设计 K-1）。crm_events.py 开头「还没有任务删 chat_messages」一句仍说得通，不改。
+      改掉模块说明里「从不删 chat_messages 与其它审计表」那一段，以及对推过 CRM 的对话行「留给将来那个任务」的说法：Demo 上这样的行一直留着（设计 K-1）。backend/app/services/crm_events.py 开头「还没有任务删 chat_messages」那一句也改准：每日清理在生产实例上删，跳过推过 CRM 的，所以仍没有任务调用这个入队函数；这个文件只改这一句说明，不改代码。
       删了不能撤回，条件宁可少删。现在线上没有生产实例，合并后线上行为不变。
       明确不碰：前七类的规则与次序、通知 CRM 的函数、对话行的删除条件、数据库结构与迁移、模型、配置项、部署配置、页面。预计含测试约 500 行。
     status: ready
@@ -4655,6 +4655,7 @@ tasks:
       - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration；测试的结果不随跑的时刻与时区变；现有的清理测试除了说明这两类的地方不用改
     allowed_change_paths:
       - backend/app/workbench/retention.py
+      - backend/app/services/crm_events.py
       - backend/tests/test_workbench_retention.py
       - backend/tests/test_workbench_retention_db.py
     allowed_commands:
