@@ -23,7 +23,8 @@ import type { WorkbenchLang } from './i18n/workbench'
 // how many are unread, as the changes give it, a page of them, and one marked read.
 // Since CHAT-TASK-120 the supervisor's groups, whose are
 // backend/app/routers/workbench_manage.py's. Since CHAT-TASK-121 the
-// assignment's settings, read and saved.
+// assignment's settings, read and saved. Since CHAT-TASK-122 a group created,
+// renamed and deleted, and the categories read.
 //
 // The session is a cookie the page cannot read, so nothing here holds it. No
 // console token either: the workbench signs people in itself, and the director's
@@ -1141,12 +1142,133 @@ export async function readGroups(waiting: Waiting = {}): Promise<WorkbenchGroup[
   const { status, body } = await readBody(GROUPS_PATH, waiting)
   const groups = isObject(body) ? body.groups : undefined
   if (!isListOf(groups, isGroup)) throw new ApiError(status, UNREADABLE)
-  return groups.map((group) => ({
+  return groups.map(groupOf)
+}
+
+function groupOf(group: WorkbenchGroup): WorkbenchGroup {
+  return {
     id: group.id,
     name: group.name,
     default: group.default,
     members: group.members.map(({ id, username, enabled }) => ({ id, username, enabled })),
-  }))
+  }
+}
+
+// -- the groups' changes and the categories (CHAT-TASK-122) ------------------------
+
+const CATEGORIES_PATH = '/api/workbench/categories'
+
+/** The codes of a group's change refused that the page tells apart. */
+export const NOT_FOUND = 'not_found'
+export const NAME_TAKEN = 'name_taken'
+export const DEFAULT_GROUP = 'default_group'
+export const GROUP_HAS_CATEGORIES = 'group_has_categories'
+export const NO_DEFAULT_GROUP = 'no_default_group'
+
+/** A category as GET /categories gives it, with only what the groups read of it: its name and its group. */
+export interface WorkbenchCategory {
+  id: number
+  name: string
+  group: { id: number; name: string }
+}
+
+function isCategory(value: unknown): value is WorkbenchCategory {
+  return (
+    isObject(value) &&
+    isId(value.id) &&
+    isString(value.name) &&
+    isNullable(value.description, isString) &&
+    isObject(value.group) &&
+    isId(value.group.id) &&
+    isString(value.group.name) &&
+    typeof value.position === 'number' &&
+    Number.isSafeInteger(value.position)
+  )
+}
+
+/**
+ * The categories, in the menu's order: read with the groups, which is no
+ * operation. A failure is as the list's, UNREADABLE for an answer with a field
+ * missing or of another type.
+ */
+export async function readCategories(waiting: Waiting = {}): Promise<WorkbenchCategory[]> {
+  const { status, body } = await readBody(CATEGORIES_PATH, waiting)
+  const categories = isObject(body) ? body.categories : undefined
+  if (!isListOf(categories, isCategory)) throw new ApiError(status, UNREADABLE)
+  return categories.map(({ id, name, group }) => ({ id, name, group: { id: group.id, name: group.name } }))
+}
+
+// A change of the groups: `json` as its body, or none at all, and then no media
+// type either. The status and body of a 2xx; else an ApiError with its status
+// and code, a 5xx included; no answer within ANSWER_WAIT_MS, or none at all,
+// one with status 0.
+async function manage(
+  csrfToken: string,
+  method: string,
+  path: string,
+  json?: object,
+): Promise<{ status: number; body: unknown }> {
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), ANSWER_WAIT_MS)
+  try {
+    let response: Response
+    try {
+      response = await fetch(path, {
+        method,
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers:
+          json === undefined ? { [CSRF_HEADER]: csrfToken } : { 'Content-Type': 'application/json', [CSRF_HEADER]: csrfToken },
+        ...(json === undefined ? {} : { body: JSON.stringify(json) }),
+        signal: controller.signal,
+      })
+    } catch {
+      throw new ApiError(NO_ANSWER, 'network_error')
+    }
+    if (response.status === 204) return { status: 204, body: undefined }
+    const body: unknown = await response.json().catch(() => undefined)
+    if (controller.signal.aborted) throw new ApiError(NO_ANSWER, 'network_error')
+    if (!response.ok) {
+      const detail = isObject(body) ? body.detail : undefined
+      throw new ApiError(response.status, typeof detail === 'string' ? detail : '')
+    }
+    return { status: response.status, body }
+  } finally {
+    window.clearTimeout(timer)
+  }
+}
+
+// A 2xx that is to be the group: it, or UNREADABLE.
+function groupAnswer(status: number, body: unknown): WorkbenchGroup {
+  if (!isGroup(body)) throw new ApiError(status, UNREADABLE)
+  return groupOf(body)
+}
+
+/**
+ * Create a group named `name`, the body that one field: the group, 201. A
+ * refusal is an ApiError with its status and code, 409 name_taken and 422
+ * among them; no answer, status 0. Nothing is sent again here.
+ */
+export async function createGroup(csrfToken: string, name: string): Promise<WorkbenchGroup> {
+  const { status, body } = await manage(csrfToken, 'POST', GROUPS_PATH, { name })
+  return groupAnswer(status, body)
+}
+
+/** Rename the group `id`: the group, 200; as creating one, and 404 not_found for one no longer there. */
+export async function renameGroup(csrfToken: string, id: number, name: string): Promise<WorkbenchGroup> {
+  const { status, body } = await manage(csrfToken, 'PATCH', `${GROUPS_PATH}/${id}`, { name })
+  return groupAnswer(status, body)
+}
+
+/**
+ * Delete the group `id`, without a body or a media type: 204. A refusal is an
+ * ApiError with its status and code: 404 not_found, 409 default_group,
+ * group_has_categories or no_default_group; no answer, status 0, and any other
+ * 2xx UNREADABLE. Nothing is sent again here.
+ */
+export async function deleteGroup(csrfToken: string, id: number): Promise<void> {
+  const { status } = await manage(csrfToken, 'DELETE', `${GROUPS_PATH}/${id}`)
+  if (status !== 204) throw new ApiError(status, UNREADABLE)
 }
 
 // -- the assignment's settings (CHAT-TASK-121) ------------------------------------
