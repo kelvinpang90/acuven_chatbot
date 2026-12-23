@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import { WORKBENCH_TEXT } from '../src/i18n/workbench'
 import { WORKBENCH_INBOX_TEXT } from '../src/i18n/workbenchInbox'
 import type {
@@ -35,7 +35,8 @@ import { expect, test, type FakeBackend, type Reply } from './fixtures'
 // chat-ai, chat-waiting, chat-other, chat-phone-app, chat-failed and chat-gone.
 // The list and the chat following the changes (CHAT-TASK-108), held to the
 // board inbox-lost, the time moved by Playwright's clock. Replying to the
-// customer (CHAT-TASK-109), and what came of a reply (CHAT-TASK-110), at the end.
+// customer (CHAT-TASK-109), what came of a reply (CHAT-TASK-110), and handing
+// back to the AI (CHAT-TASK-111), at the end.
 
 const SESSION = '/api/workbench/session'
 const PASSWORD = '/api/workbench/password'
@@ -4168,6 +4169,404 @@ test.describe('what came of a reply', () => {
       expect(box.x + box.width).toBeLessThanOrEqual(375)
       const copy = (await copyButton(page).boundingBox())!
       expect(copy.x + copy.width).toBeLessThanOrEqual(375)
+    })
+  })
+})
+
+// -- handing back (CHAT-TASK-111) ---------------------------------------------------
+
+// Handing the conversation back to the AI from the chat's header, held to the
+// boards inbox-desktop, chat-phone, chat-phone-zh, chat-handing-back,
+// chat-handed-back and chat-handback-failed, the time moved by Playwright's clock.
+
+// +60100000101 with the AI, as the backend gives it once handed back.
+const BACK_WITH_AI: WorkbenchSummary = {
+  ...WORKBENCH_ROWS[0],
+  state: 'ai',
+  assignee: null,
+  group: null,
+  updated_at: workbenchMoment('15:01'),
+}
+
+function handbackPath(id: number): string {
+  return `${chatPath(id)}/handback`
+}
+
+function handbackCalls(backend: FakeBackend, id = 101) {
+  return backend.calls.filter((call) => call.method === 'POST' && call.path === handbackPath(id))
+}
+
+/** Handing back answered with what `now` is when each comes. */
+function handingBack(backend: FakeBackend, first: Reply | Promise<Reply>, id = 101) {
+  const answer = { now: first }
+  backend.on('POST', handbackPath(id), () => answer.now)
+  return answer
+}
+
+/** A 200 to handing back, as the backend gives it. */
+function handedBack(summary: WorkbenchSummary | null = BACK_WITH_AI): Reply {
+  return { status: 200, body: { summary } }
+}
+
+function handBackButton(page: Page, zh = false) {
+  return chat(page).locator('.wb-chat-head').getByRole('button', { name: (zh ? IN_ZH : IN_EN).handback, exact: true })
+}
+
+function handingButton(page: Page, zh = false) {
+  return chat(page).locator('.wb-chat-head').getByRole('button', { name: (zh ? IN_ZH : IN_EN).handing, exact: true })
+}
+
+/** The header's buttons, Back aside. */
+function headButtons(page: Page) {
+  return chat(page).locator('.wb-chat-head .wb-secondary')
+}
+
+function tagOfRow(page: Page, number = '+60100000101') {
+  return rowOf(page, number).locator('.wb-badge-text')
+}
+
+/** What came of handing back: above the reply box, in its colour. */
+async function saysHanded(page: Page, text: string, tone: string) {
+  const alert = chat(page).locator('.wb-composer').getByRole('alert')
+  await expect(alert).toHaveText(text)
+  await expect(alert).toHaveCSS('background-color', rgb(LIGHT[tone]))
+  const box = (await replyBox(page).boundingBox())!
+  expect((await alert.boundingBox())!.y).toBeLessThan(box.y)
+}
+
+/** The button's words are all on one line, and all of them show. */
+function oneLine(button: Locator): Promise<boolean> {
+  return button.evaluate((element) => {
+    const range = document.createRange()
+    range.selectNodeContents(element)
+    const tops = new Set([...range.getClientRects()].map((rect) => Math.round(rect.top)))
+    return tops.size === 1 && element.scrollWidth <= element.clientWidth
+  })
+}
+
+test.describe('handing back', () => {
+  test.use({ timezoneId: 'Asia/Kuala_Lumpur' })
+
+  // The clock stands at 3 pm, and moves only when a test moves it.
+  test.beforeEach(async ({ page, backend }) => {
+    await page.clock.install({ time: new Date(Date.parse(NOW) - 60_000) })
+    await page.clock.pauseAt(new Date(NOW))
+    backend.on('GET', SESSION, () => SIGNED_IN)
+    backend.on('GET', chatPath(101), () => opened(WORKBENCH_ROWS[0], WORKBENCH_MESSAGES))
+  })
+
+  test('who may hand back: the button in the header or not, by the summary, for an agent and for a supervisor', async ({
+    page,
+    backend,
+  }) => {
+    const mine = { ...WORKBENCH_ROWS[0], assigning: true }
+    const waiting = { ...WORKBENCH_ROWS[1], assigning: true }
+    const alexHas = { ...WORKBENCH_ROWS[3], assigning: true }
+    // No one assigning on its channel: anyone hands back a round going on, a colleague's too.
+    const roundOn = workbenchSummary(108, { state: 'human', assignee: ALEX, assigning: false })
+    const cases: { summary: WorkbenchSummary; agent: boolean; supervisor: boolean }[] = [
+      { summary: WORKBENCH_ROWS[2], agent: false, supervisor: false },
+      { summary: waiting, agent: false, supervisor: true },
+      { summary: mine, agent: true, supervisor: true },
+      { summary: alexHas, agent: false, supervisor: true },
+      { summary: roundOn, agent: true, supervisor: true },
+    ]
+    backend.on('GET', CONVERSATIONS, () => only(...cases.map((each) => each.summary)))
+    for (const { summary } of cases) backend.on('GET', chatPath(summary.id), () => opened(summary, WORKBENCH_MESSAGES))
+
+    for (const role of ['agent', 'supervisor'] as const) {
+      backend.on('GET', SESSION, () => signedInAs(USERNAME, role))
+      await page.goto('/workbench')
+      await listed(page)
+      for (const each of cases) {
+        const number = `+${each.summary.customer_ref}`
+        await rowOf(page, number).click()
+        await expect(heading(page)).toHaveText(number)
+        if (each[role]) {
+          await expect(headButtons(page)).toHaveText([IN_EN.handback])
+          await expect(handBackButton(page)).toBeEnabled()
+        } else {
+          await expect(headButtons(page)).toHaveCount(0)
+        }
+      }
+    }
+    expect(handbackCalls(backend)).toHaveLength(0)
+  })
+
+  test('pressed, it hands back at once and once: off and Handing back meanwhile, whoever the changes say has it', async ({
+    page,
+    backend,
+  }) => {
+    const answer = answering(backend)
+    const slow = held()
+    handingBack(backend, slow.reply)
+    await openChat(page)
+    await expect(headButtons(page)).toHaveText([IN_EN.handback])
+    await replyBox(page).fill('Half written')
+    await handBackButton(page).dblclick()
+    await expect(handingButton(page)).toBeDisabled()
+    // Not asked again.
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await handingButton(page).click({ force: true })
+    expect(await missingPaths(page, 'chat-handing-back')).toEqual([])
+
+    // The changes say alex has it meanwhile: still Handing back, and off.
+    const alexHas = { ...WORKBENCH_ROWS[0], assignee: ALEX, assigning: true, updated_at: workbenchMoment('15:00') }
+    answer.now = changed({ conversations: [alexHas] })
+    await untilAsked(page, backend, 1)
+    answer.now = changed()
+    await expect(handledBy(page)).toHaveText(IN_EN.s_who.replace('{name}', 'alex'))
+    await expect(headButtons(page)).toHaveText([IN_EN.handing])
+    await expect(handingButton(page)).toBeDisabled()
+    await settle()
+
+    // Once, with no body and so no media type, and with the anti-forgery header.
+    const calls = handbackCalls(backend)
+    expect(calls).toHaveLength(1)
+    expect(calls[0].body).toBeNull()
+    expect(calls[0].headers['content-type']).toBeUndefined()
+    expect(calls[0].headers['x-csrf-token']).toBe(WORKBENCH_SESSION.csrf_token)
+    expect(calls[0].query).toEqual({})
+
+    // Answered: by the latest summary, the answer's.
+    const response = page.waitForResponse((each) => new URL(each.url()).pathname === handbackPath(101))
+    slow.release(handedBack())
+    await response
+    await expect(handledBy(page)).toHaveText(IN_EN.s_ai)
+    await expect(tagOfRow(page)).toHaveText(IN_EN.t_ai)
+    await expect(headButtons(page)).toHaveCount(0)
+    await saysHanded(page, IN_EN.given, '--wb-ok-bg')
+    await expect(noteOf(page)).toHaveCount(0)
+    await expect(replyBox(page)).toBeEnabled()
+    await expect(replyBox(page)).toHaveValue('Half written')
+    expect(await missingPaths(page, 'chat-handed-back')).toEqual([])
+    await settle()
+    expect(handbackCalls(backend)).toHaveLength(1)
+  })
+
+  const GIVEN_BACK: { name: string; reply: Reply }[] = [
+    { name: '409 no_round', reply: refusedAs(409, 'no_round', BACK_WITH_AI) },
+    { name: '409 no_round with no summary', reply: refusedAs(409, 'no_round') },
+    { name: 'a 200 with no summary', reply: handedBack(null) },
+  ]
+
+  for (const { name, reply } of GIVEN_BACK) {
+    test(`${name} is given back too: with AI until the changes give later, said until they name someone else`, async ({
+      page,
+      backend,
+    }) => {
+      const answer = answering(backend)
+      handingBack(backend, reply)
+      await openChat(page)
+      await replyBox(page).fill('Half written')
+      await handBackButton(page).click()
+      await saysHanded(page, IN_EN.given, '--wb-ok-bg')
+      await expect(handledBy(page)).toHaveText(IN_EN.s_ai)
+      await expect(tagOfRow(page)).toHaveText(IN_EN.t_ai)
+      await expect(headButtons(page)).toHaveCount(0)
+      // Read again, the chat as it was before handing back: earlier, and not taken.
+      await expect.poll(() => chatReads(backend, 101)).toEqual([{}, { background: '1' }])
+      await settle()
+      await expect(handledBy(page)).toHaveText(IN_EN.s_ai)
+      await expect(tagOfRow(page)).toHaveText(IN_EN.t_ai)
+
+      // Later, still nobody's: still said.
+      const nobody = { ...BACK_WITH_AI, updated_at: workbenchMoment('15:02') }
+      answer.now = changed({ conversations: [nobody] })
+      await untilAsked(page, backend, 1)
+      answer.now = changed()
+      await settle()
+      await saysHanded(page, IN_EN.given, '--wb-ok-bg')
+
+      // Then alex has it: no longer said, and the words are still there.
+      const alexHas = { ...WORKBENCH_ROWS[0], assignee: ALEX, assigning: true, updated_at: workbenchMoment('15:03') }
+      answer.now = changed({ conversations: [alexHas] })
+      await nextAsk(page, backend)
+      answer.now = changed()
+      await expect(handledBy(page)).toHaveText(IN_EN.s_who.replace('{name}', 'alex'))
+      await expect(chat(page).getByText(IN_EN.given)).toHaveCount(0)
+      await expect(replyBox(page)).toHaveValue('Half written')
+      expect(handbackCalls(backend)).toHaveLength(1)
+    })
+  }
+
+  const NOT_GIVEN: { name: string; reply: Reply }[] = [
+    { name: '503', reply: UNREACHABLE },
+    { name: 'no answer', reply: { offline: true } },
+    { name: 'another 409', reply: refusedAs(409, 'not_assigning', WORKBENCH_ROWS[0]) },
+  ]
+
+  for (const { name, reply } of NOT_GIVEN) {
+    test(`${name}: not given back, said in red, the words kept, and pressed again it is sent again`, async ({
+      page,
+      backend,
+    }) => {
+      const answer = handingBack(backend, reply)
+      await openChat(page)
+      await replyBox(page).fill('Half written')
+      await handBackButton(page).click()
+      await saysHanded(page, IN_EN.not_given, '--wb-err-bg')
+      await expect(handledBy(page)).toHaveText(IN_EN.s_you)
+      await expect(tagOfRow(page)).toHaveText(IN_EN.t_you)
+      await expect(headButtons(page)).toHaveText([IN_EN.handback])
+      await expect(handBackButton(page)).toBeEnabled()
+      await expect(replyBox(page)).toHaveValue('Half written')
+      expect(await missingPaths(page, 'chat-handback-failed')).toEqual([])
+
+      answer.now = handedBack()
+      await handBackButton(page).click()
+      await saysHanded(page, IN_EN.given, '--wb-ok-bg')
+      await expect(tagOfRow(page)).toHaveText(IN_EN.t_ai)
+      await expect(replyBox(page)).toHaveValue('Half written')
+      expect(handbackCalls(backend)).toHaveLength(2)
+    })
+  }
+
+  test('what was said goes once a reply is sent, and with the chat; the words in the box stay', async ({
+    page,
+    backend,
+  }) => {
+    handingBack(backend, UNREACHABLE)
+    replying(backend, replied('sent'))
+    backend.on('GET', chatPath(103), () => opened(WORKBENCH_ROWS[2], WORKBENCH_MESSAGES))
+    await openChat(page)
+    await handBackButton(page).click()
+    await saysHanded(page, IN_EN.not_given, '--wb-err-bg')
+    await replyBox(page).fill('Half written')
+
+    // Another chat, and back.
+    await rowOf(page, '+60100000103').click()
+    await expect(heading(page)).toHaveText('+60100000103')
+    await rowOf(page, '+60100000101').click()
+    await expect(heading(page)).toHaveText('+60100000101')
+    await expect(replyBox(page)).toHaveValue('Half written')
+    await expect(chat(page).getByRole('alert')).toHaveCount(0)
+
+    // A reply sent.
+    await handBackButton(page).click()
+    await saysHanded(page, IN_EN.not_given, '--wb-err-bg')
+    await expect(replyBox(page)).toHaveValue('Half written')
+    await sendButton(page).click()
+    await expect(chat(page).getByRole('alert')).toHaveCount(0)
+    await expect.poll(() => replyCalls(backend).length).toBe(1)
+    expect(sentBodies(backend)[0].text).toBe('Half written')
+    expect(handbackCalls(backend)).toHaveLength(2)
+  })
+
+  test('403 csrf_failed, the same person: not given back, and pressed again it goes with the new token', async ({
+    page,
+    backend,
+  }) => {
+    let reading: Reply = SIGNED_IN
+    backend.on('GET', SESSION, () => reading)
+    handingBack(backend, handedBack())
+    await openChat(page)
+
+    // Signed in again in another tab, as the same person.
+    reading = sessionWith({ csrf_token: NEW_TOKEN })
+    backend.csrfToken = NEW_TOKEN
+    await replyBox(page).fill('Half written')
+    await handBackButton(page).click()
+    await saysHanded(page, IN_EN.not_given, '--wb-err-bg')
+    expect(paths(backend)).toEqual([
+      `GET ${SESSION}`,
+      `GET ${chatPath(101)}`,
+      `POST ${handbackPath(101)}`,
+      `GET ${SESSION}`,
+      `GET ${chatPath(101)}`,
+    ])
+    await expect(heading(page)).toHaveText('+60100000101')
+    await expect(handBackButton(page)).toBeEnabled()
+    await expect(replyBox(page)).toHaveValue('Half written')
+
+    await handBackButton(page).click()
+    await saysHanded(page, IN_EN.given, '--wb-ok-bg')
+    const tokens = handbackCalls(backend).map((call) => call.headers['x-csrf-token'])
+    expect(tokens).toEqual([WORKBENCH_SESSION.csrf_token, NEW_TOKEN])
+    await expect(replyBox(page)).toHaveValue('Half written')
+  })
+
+  test('handing back answered 404 says the chat is no longer to be seen, and its row leaves the list', async ({
+    page,
+    backend,
+  }) => {
+    handingBack(backend, NOT_FOUND)
+    await openChat(page)
+    await handBackButton(page).click()
+    await expect(chat(page).getByRole('heading', { name: IN_EN.gone_h, exact: true })).toBeVisible()
+    await expect(page.getByText('+60100000101', { exact: true })).toHaveCount(0)
+  })
+
+  test('handing back answered 401 goes to the sign-in, told the session has ended', async ({ page, backend }) => {
+    handingBack(backend, SIGNED_OUT)
+    await openChat(page)
+    await handBackButton(page).click()
+    await expect(page.getByRole('heading', { name: EN.in_h })).toBeVisible()
+    await expect(page.getByRole('alert')).toHaveText(EN.expired)
+  })
+
+  test.describe('on a 375-pixel phone', () => {
+    test.use({ viewport: { width: 375, height: 812 } })
+
+    test('the header fits across, its button on one line, in either language, handing back too, as the boards', async ({
+      page,
+      backend,
+    }) => {
+      const colleague = 'a-colleague-whose-username-goes-on-and-on-and-on'
+      const hidden = `MY.${'0'.repeat(48)}`
+      const long = workbenchSummary(108, { customer_ref: hidden, state: 'human', assignee: { id: 9, name: colleague } })
+      backend.on('GET', CONVERSATIONS, () => only(long, ...WORKBENCH_ROWS))
+      backend.on('GET', chatPath(108), () => opened(long, WORKBENCH_MESSAGES))
+      const slow = held()
+      handingBack(backend, slow.reply)
+      await page.goto('/workbench')
+      await listed(page)
+
+      const across = async (button: Locator) => {
+        await expect(button).toBeVisible()
+        await fitsAcross(page)
+        const head = chat(page).locator('.wb-chat-head')
+        expect(await head.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
+        const box = (await button.boundingBox())!
+        expect(box.x).toBeGreaterThanOrEqual(0)
+        expect(box.x + box.width).toBeLessThanOrEqual(375)
+        expect(await oneLine(button)).toBe(true)
+      }
+
+      const switchTo = async (zh: boolean) => {
+        await accountButton(page, USERNAME, !zh).click()
+        await menuOf(page, !zh).getByRole('button', { name: zh ? '中文' : 'English', exact: true }).click()
+        await menuOf(page, zh).getByRole('button', { name: (zh ? IN_ZH : IN_EN).close, exact: true }).click()
+        await listed(page, zh)
+      }
+
+      for (const zh of [false, true]) {
+        if (zh) await switchTo(true)
+        for (const number of ['+60100000101', hidden]) {
+          await rowOf(page, number).click()
+          await expect(heading(page)).toHaveText(number)
+          await across(handBackButton(page, zh))
+          if (number === '+60100000101') expect(await missingPaths(page, zh ? 'chat-phone-zh' : 'chat-phone')).toEqual([])
+          await backButton(page, zh).click()
+        }
+      }
+
+      // Handing back, in Chinese; opened again in English, it still is.
+      await rowOf(page, '+60100000101').click()
+      await handBackButton(page, true).click()
+      await across(handingButton(page, true))
+      await backButton(page, true).click()
+      await switchTo(false)
+      await rowOf(page, '+60100000101').click()
+      await across(handingButton(page))
+      await expect(handingButton(page)).toBeDisabled()
+
+      const response = page.waitForResponse((each) => new URL(each.url()).pathname === handbackPath(101))
+      slow.release(handedBack())
+      await response
+      await expect(handledBy(page)).toHaveText(IN_EN.s_ai)
+      await expect(headButtons(page)).toHaveCount(0)
+      expect(handbackCalls(backend)).toHaveLength(1)
     })
   })
 })

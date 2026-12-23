@@ -15,14 +15,26 @@ import {
   type WorkbenchMessage,
   type WorkbenchSummary,
 } from '../workbenchApi'
-import { ReplyBox, Unsent, canReply, takenBy, trimmed, windowOpen, type Pending, type ReplyDesk } from './WorkbenchReply'
+import {
+  ReplyBox,
+  Unsent,
+  canHandBack,
+  canReply,
+  takenBy,
+  trimmed,
+  windowOpen,
+  type HandBackSaid,
+  type Pending,
+  type ReplyDesk,
+} from './WorkbenchReply'
 
 // One conversation, opened from the list (CHAT-TASK-107), after the boards
 // inbox-desktop, inbox-loading, chat-phone, chat-ai, chat-waiting, chat-other,
 // chat-phone-app, chat-failed and chat-gone, and the rules in
 // docs/design/workbench/README.md: the header says whose number and who has it
 // now, and the messages follow, oldest first. Replying is CHAT-TASK-109's, at
-// the end of this comment; handing back and the assignment records are later tasks'.
+// the end of this comment, and handing back CHAT-TASK-111's after it; the
+// assignment records are a later task's.
 //
 // The page mounts one of these for each conversation opened, so an answer for
 // the one before never lands here; nor does one that comes once this has gone.
@@ -70,6 +82,18 @@ import { ReplyBox, Unsent, canReply, takenBy, trimmed, windowOpen, type Pending,
 // not sent with it, and the chat is read again after an answer to the changes
 // that changed nothing too, while the desk follows a reply's result. Words
 // shown read-only because someone else got there first go when the chat does.
+//
+// Since CHAT-TASK-111 (chat-handing-back, chat-handed-back,
+// chat-handback-failed) the header has Hand back to AI when the summary kept
+// is not with the AI and nobody is assigning, or it is the one signed in's, or
+// they are a supervisor. Pressed, it hands back at once, without asking again;
+// meanwhile it is off and says Handing back, whatever the changes say of who
+// has it, and once answered goes by the summary kept. Given back, `given` is
+// above the reply box; when the answer gave no summary the chat takes it as
+// with the AI and nobody's, told as an answer's to the list too, until the
+// changes give a later one. Not given back, `not_given`, and the button is
+// there to press again. Either goes once a reply is sent, with the chat, or when
+// the changes then say someone else has it, or nobody; the words in the box stay.
 
 type Shown =
   | { kind: 'loading' }
@@ -173,6 +197,19 @@ function sameSummary(one: WorkbenchSummary, other: WorkbenchSummary): boolean {
   return JSON.stringify(one) === JSON.stringify(other)
 }
 
+/** The colleague who has it, by id; null for nobody. */
+function ownerOf(summary: WorkbenchSummary): number | null {
+  return summary.assignee?.id ?? null
+}
+
+// Handed back with no summary given: with the AI and nobody's, changed a
+// millisecond after the one kept, so that this one, given again late, is earlier
+// and dropped, and any the changes give after the handing back is not.
+function withTheAi(held: WorkbenchSummary): WorkbenchSummary {
+  const updated = new Date(Date.parse(held.updated_at) + 1).toISOString()
+  return { ...held, state: 'ai', assignee: null, updated_at: updated }
+}
+
 /** Whether it changed so shortly before the last answer, or after it, that what it changed for may not be written yet. */
 function justChanged(summary: WorkbenchSummary, readAt: string | null): boolean {
   return readAt !== null && Date.parse(readAt) - Date.parse(summary.updated_at) < AGAIN_AFTER_MS
@@ -255,6 +292,11 @@ export default function WorkbenchChat({
   const taken =
     shown.kind === 'ready' && takenBy(shown.summary, username, supervisor) !== null && trimmed(reply.draft) !== ''
   const showingTaken = useRef(taken)
+  // What came of handing back, said above the box; and who had it then, which
+  // the changes saying otherwise takes it away. Undefined when nothing is said.
+  const [said, setSaid] = useState<HandBackSaid | null>(null)
+  const saidOwner = useRef<number | null | undefined>(undefined)
+  const mounted = useRef(true)
 
   useEffect(() => {
     lost.current = onLost
@@ -262,6 +304,21 @@ export default function WorkbenchChat({
     present.current = shown
     showingTaken.current = taken
   })
+
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+
+  // A reply sent, or sent again, takes away what was said of handing back.
+  const sendingReply = reply.busy
+  useEffect(() => {
+    if (!sendingReply) return
+    saidOwner.current = undefined
+    setSaid(null)
+  }, [sendingReply])
 
   useEffect(
     () => () => {
@@ -396,6 +453,10 @@ export default function WorkbenchChat({
         moved = true
         kept.current = given
         setShown((now) => (now.kind === 'ready' ? { ...now, summary: given } : now))
+        if (saidOwner.current !== undefined && ownerOf(given) !== saidOwner.current) {
+          saidOwner.current = undefined
+          setSaid(null)
+        }
       }
       if (moved) changed()
       else if (failed || desk.wants(id)) readAgain()
@@ -479,6 +540,24 @@ export default function WorkbenchChat({
     if (area !== null) fromBottom.current = area.scrollHeight - area.clientHeight - area.scrollTop
   }
 
+  // Handing back, as the comment at the top says: the desk sends it once.
+  function handBack() {
+    const asking = desk.handBack(id)
+    if (asking === null) return
+    saidOwner.current = undefined
+    setSaid(null)
+    asking.then((result) => {
+      if (!mounted.current || result === null) return
+      if (result.given && result.summary === null && kept.current !== null) {
+        feed.tell({ summaries: [withTheAi(kept.current)], tooMany: false, answered: true })
+      }
+      const held = kept.current
+      if (held === null) return
+      saidOwner.current = ownerOf(held)
+      setSaid(result.given ? 'given' : 'not_given')
+    })
+  }
+
   function retry() {
     kept.current = null
     setShown({ kind: 'loading' })
@@ -517,6 +596,7 @@ export default function WorkbenchChat({
 
   const ready = shown.kind === 'ready' ? shown : null
   const able = ready !== null && canReply(ready.summary, username, supervisor)
+  const handable = ready !== null && (reply.handing || canHandBack(ready.summary, username, supervisor))
   const open = windowOpen(reply, Date.now())
   const items = ready ? withPending(ready.messages, reply.pending) : []
   return (
@@ -541,6 +621,12 @@ export default function WorkbenchChat({
               <h1 id={title}>{phoneNumber(ready.summary.customer_ref)}</h1>
               <p>{handling(ready.summary, username, lang, words)}</p>
             </div>
+          )}
+          {handable && (
+            // Not `disabled`, which would take the focus from whoever pressed it.
+            <button type="button" className="wb-secondary" aria-disabled={reply.handing} onClick={handBack}>
+              {reply.handing ? words.handing : words.handback}
+            </button>
           )}
         </header>
       )}
@@ -625,6 +711,7 @@ export default function WorkbenchChat({
           summary={ready.summary}
           able={able}
           open={open}
+          said={said}
           lang={lang}
           words={words}
         />
