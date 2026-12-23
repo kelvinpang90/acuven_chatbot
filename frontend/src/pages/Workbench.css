@@ -1542,6 +1542,150 @@ button.wb-row[aria-current='true'] {
   }
 }
 
+/* -- templates (CHAT-TASK-112), after inbox.css ------------------------------ */
+
+/* Narrower than 1000 pixels, until when on a line of its own, and the buttons under it (chat-phone). */
+@media (max-width: 999px) {
+  .wb-compose-until {
+    flex-basis: 100%;
+  }
+}
+
+/* Choosing a template: the account menu's dialog, against the bottom edge
+ * narrower than 1000 pixels and in the middle from there; what does not fit
+ * scrolls inside it. */
+.wb-template {
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.wb-template .wb-sheet {
+  min-width: 0;
+}
+
+.wb-sheet-title {
+  margin: 0;
+  min-width: 0;
+  font-family: inherit;
+  font-size: 20px;
+  line-height: 1.3;
+  font-weight: 600;
+  color: var(--wb-text);
+}
+
+/* As wide as their words, not the sheet's width as in the account menu. */
+.wb-template .wb-secondary {
+  width: auto;
+}
+
+.wb-template .wb-blank {
+  padding: 12px;
+}
+
+.wb-tpl-bones {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.wb-choices {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.wb-choice {
+  box-sizing: border-box;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px;
+  border: 1px solid var(--wb-control-line);
+  border-radius: 10px;
+  font-size: 15px;
+  color: var(--wb-text);
+}
+
+.wb-choice-on {
+  border-color: var(--wb-accent);
+  background: var(--wb-control-on);
+  font-weight: 600;
+}
+
+.wb-choice input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--wb-accent);
+}
+
+.wb-choice-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.wb-choice-lang {
+  flex: none;
+  margin-left: auto;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--wb-dim);
+}
+
+/* Two blanks side by side where they fit; one under another where they do not. */
+.wb-blanks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.wb-blanks > * {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.wb-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid var(--wb-line);
+  border-radius: 12px;
+  background: var(--wb-bg);
+}
+
+.wb-preview-says {
+  font-size: 13px;
+  color: var(--wb-dim);
+}
+
+.wb-preview-bubble {
+  align-self: flex-end;
+  max-width: 92%;
+  padding: 10px 14px;
+  border: 1px solid var(--wb-ask-line);
+  border-radius: 16px 16px 4px 16px;
+  background: var(--wb-chip);
+  color: var(--wb-text);
+  font-size: 15px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.wb-ends {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
 /* -- from 1000 pixels: the desktop boards ---------------------------------- */
 
 @media (min-width: 1000px) {
@@ -1649,5 +1793,16 @@ button.wb-row[aria-current='true'] {
 
   .wb-composer {
     padding: 14px 22px 16px;
+  }
+
+  .wb-template {
+    margin: auto;
+    max-height: calc(100% - 48px);
+  }
+
+  .wb-template .wb-sheet {
+    padding: 24px;
+    border-bottom: 1px solid var(--wb-line);
+    border-radius: 16px;
   }
 }

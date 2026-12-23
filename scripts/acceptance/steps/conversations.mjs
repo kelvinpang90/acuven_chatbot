@@ -2,6 +2,7 @@
 // `open_conversation`: one of them opened (CHAT-TASK-107).
 // `check_follows`: the chat opened follows the changes (CHAT-TASK-108).
 // `check_reply_closed`: the chat opened cannot be replied to in words (CHAT-TASK-109).
+// `check_templates`: the chat opened has no template to send (CHAT-TASK-112).
 //
 // The acceptance tenant has two made-up chats, ZZ.ACCEPT0001 and ZZ.ACCEPT0002,
 // left with AI (DESIGN_BROWSER_ACCEPTANCE.md, step 2). There may be more, so
@@ -13,6 +14,8 @@
 // and nothing else. Following it only watches: the page asks for the changes
 // itself, and the step counts the answers that worked by their status alone.
 // The reply box is only looked at: nothing is typed in it, and nothing pressed.
+// Use a template is pressed, which only reads the templates (an operation, as
+// opening a chat is); then the dialog's Close, and nothing else.
 import { fail } from '../lib/protocol.mjs'
 
 const PAGE = '/workbench'
@@ -48,6 +51,14 @@ const LOST = 'Connection lost. New messages may be missing while we reconnect.'
 const REPLY_BOX = 'Write a reply…'
 const SEND = 'Send'
 const REPLY_WAIT_MS = 30_000
+
+// The button that opens the dialog, what it says with no template, and the button under that, word for word
+// (`use_tpl`, `tpl_none` and `close` in COPY-INBOX.md). The acceptance tenant has registered no template.
+const USE_TEMPLATE = 'Use a template'
+const NO_TEMPLATES = 'No templates yet'
+const CLOSE = 'Close'
+const TEMPLATES_WAIT_MS = 30_000
+const CLOSE_WAIT_MS = 5_000
 
 export async function openConversations(page) {
   // The sign-in leaves the page open, and the Worker takes its screenshot of that step now: opening the
@@ -118,6 +129,24 @@ export async function checkReplyClosed(page) {
   if (box !== 'disabled') throw fail('assertion_failed')
   if ((await page.run(canPress, SEND)) !== false) throw fail('assertion_failed')
   page.checkNothingThrew()
+}
+
+// On the chat open_conversation left open: press the one Use a template laid out, wait for No templates yet, then
+// press the one Close that says so; the dialog must then be gone, and its words with it.
+export async function checkTemplates(page) {
+  const offered = await page.until(() => page.run(canPress, USE_TEMPLATE), TEMPLATES_WAIT_MS)
+  page.checkNothingThrew()
+  if (offered === undefined) throw fail('element_missing')
+  await pick(page, USE_TEMPLATE)
+
+  const none = await page.until(() => page.run(isShown, NO_TEMPLATES), TEMPLATES_WAIT_MS)
+  page.checkNothingThrew()
+  if (none === undefined) throw fail('assertion_failed')
+
+  await pick(page, CLOSE)
+  const closed = await page.until(() => page.run(dialogGone, NO_TEMPLATES), CLOSE_WAIT_MS)
+  page.checkNothingThrew()
+  if (closed === undefined) throw fail('assertion_failed')
 }
 
 async function openList(page) {
@@ -217,6 +246,17 @@ function canPress(words) {
       !button.disabled &&
       button.getAttribute('aria-disabled') !== 'true',
   )
+}
+
+/** Runs in the page. True once no dialog is laid out, open or not, and `words` no longer show. */
+function dialogGone(words) {
+  const dialogs = [...document.querySelectorAll('dialog, [role="dialog"], [role="alertdialog"]')].filter(
+    (element) => element.getClientRects().length > 0,
+  )
+  const shown = [...document.body.querySelectorAll('*')].some(
+    (element) => element.childElementCount === 0 && element.textContent.trim() === words && element.getClientRects().length > 0,
+  )
+  return dialogs.length === 0 && !shown
 }
 
 /** Runs in the page. True once no number shows and `words` do. */

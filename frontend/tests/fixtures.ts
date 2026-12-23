@@ -80,8 +80,9 @@ const WORKBENCH = '/api/workbench/'
 const WORKBENCH_LOGIN = '/api/workbench/session'
 const WORKBENCH_PASSWORD = '/api/workbench/password'
 const TAKES_JSON = [WORKBENCH_LOGIN, WORKBENCH_PASSWORD]
-// A reply to a conversation (backend/app/routers/workbench_actions.py) takes JSON only too.
-const WORKBENCH_REPLY = /^\/api\/workbench\/conversations\/[^/]+\/reply$/
+// A reply to a conversation (backend/app/routers/workbench_actions.py) takes JSON only too, and so,
+// since CHAT-TASK-112, does a template sent in one.
+const WORKBENCH_REPLY = /^\/api\/workbench\/conversations\/[^/]+\/(reply|template)$/
 
 // What reads and does not change anything.
 const READS = ['GET', 'HEAD', 'OPTIONS']

@@ -12,7 +12,8 @@ import type { WorkbenchLang } from './i18n/workbench'
 // whose rules are backend/app/routers/workbench_actions.py's, and the moment
 // the conversation's 24-hour window closes. Since CHAT-TASK-110 the replies
 // not sent that the conversation gives. Since CHAT-TASK-111 handing a
-// conversation back to the AI.
+// conversation back to the AI. Since CHAT-TASK-112 the templates a conversation
+// may send, and sending one.
 //
 // The session is a cookie the page cannot read, so nothing here holds it. No
 // console token either: the workbench signs people in itself, and the director's
@@ -661,6 +662,11 @@ async function act(csrfToken: string, id: number, name: string, json?: object): 
  */
 export async function sendReply(csrfToken: string, id: number, text: string, key: string): Promise<ReplyDone> {
   const { status: code, body } = await act(csrfToken, id, 'reply', { text, key })
+  return replyDone(code, body)
+}
+
+// A 200 to a reply or a template: what came of it, or UNREADABLE.
+function replyDone(code: number, body: unknown): ReplyDone {
   const status = isObject(body) ? body.status : undefined
   if (status !== 'sent' && status !== 'failed' && status !== 'unknown') throw new ApiError(code, UNREADABLE)
   return { status: status as ReplyStatus, summary: givenSummary(body) }
@@ -679,6 +685,66 @@ export const NO_ROUND = 'no_round'
 export async function handBack(csrfToken: string, id: number): Promise<WorkbenchSummary | null> {
   const { body } = await act(csrfToken, id, 'handback')
   return givenSummary(body)
+}
+
+// -- templates (CHAT-TASK-112) ---------------------------------------------------
+
+/** One template the conversation may send (D-29): `Template` in app/workbench/views.py. Its blanks are `{{1}}` on. */
+export interface WorkbenchTemplate {
+  id: number
+  name: string
+  language: string
+  body: string
+  slot_count: number
+}
+
+/** The codes of a template refused as it was chosen: sent again as it is, it would be refused again. */
+export const TEMPLATE_NOT_AVAILABLE = 'template_not_available'
+export const TEMPLATE_PARAMS_INVALID = 'template_params_invalid'
+
+function isTemplate(value: unknown): value is WorkbenchTemplate {
+  return (
+    isObject(value) &&
+    isId(value.id) &&
+    isString(value.name) &&
+    isString(value.language) &&
+    isString(value.body) &&
+    isCount(value.slot_count)
+  )
+}
+
+/**
+ * The templates the conversation may send, read when the person wants one
+ * (D-29), and so without `background`: the backend counts it as something they
+ * did. A failure is as the list's: 404 not_found for a conversation not seen.
+ */
+export async function readTemplates(id: number): Promise<WorkbenchTemplate[]> {
+  const { status, body } = await readBody(`${CONVERSATIONS_PATH}/${id}/templates`)
+  const templates = isObject(body) ? body.templates : undefined
+  if (!isListOf(templates, isTemplate)) throw new ApiError(status, UNREADABLE)
+  return templates.map(({ id: given, name, language, body: text, slot_count }) => ({
+    id: given,
+    name,
+    language,
+    body: text,
+    slot_count,
+  }))
+}
+
+/**
+ * Send the template `templateId` with `params`, its blanks in order, under the
+ * idempotency key `key`, the window open or not. Answered as a reply is, and
+ * nothing is sent again here.
+ */
+export async function sendTemplate(
+  csrfToken: string,
+  id: number,
+  templateId: number,
+  params: string[],
+  key: string,
+): Promise<ReplyDone> {
+  const { status: code, body } = await act(csrfToken, id, 'template', { template_id: templateId, params, key })
+  return replyDone(code, body)
 }
 
 // -- what the inbox writes as the README says ------------------------------------

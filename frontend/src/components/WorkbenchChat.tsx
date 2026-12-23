@@ -27,6 +27,7 @@ import {
   type Pending,
   type ReplyDesk,
 } from './WorkbenchReply'
+import WorkbenchTemplate from './WorkbenchTemplate'
 
 // One conversation, opened from the list (CHAT-TASK-107), after the boards
 // inbox-desktop, inbox-loading, chat-phone, chat-ai, chat-waiting, chat-other,
@@ -94,6 +95,18 @@ import {
 // changes give a later one. Not given back, `not_given`, and the button is
 // there to press again. Either goes once a reply is sent, with the chat, or when
 // the changes then say someone else has it, or nobody; the words in the box stay.
+//
+// Since CHAT-TASK-112 (template-desktop, template-phone, template-none) the
+// reply box has Use a template, which opens the dialog to choose one
+// (WorkbenchTemplate.tsx), there while the box is; closed, the focus goes back
+// to what opened it, when it is still there. A reply not sent has Send again
+// whenever the one signed in may reply, and what it does goes by what the page
+// holds of it: one whose template was refused as chosen chooses one anew; one
+// the page holds as a template sends the same template again; one in words, or
+// one only the chat gave, the page opened again since, goes by D-31: its words
+// while the window is open, and closed, a template chosen for it, under its key,
+// once it is failed; with no answer, its words again, the key asking whether it
+// went. Either way a template sent for it takes its place.
 
 type Shown =
   | { kind: 'loading' }
@@ -297,6 +310,9 @@ export default function WorkbenchChat({
   const [said, setSaid] = useState<HandBackSaid | null>(null)
   const saidOwner = useRef<number | null | undefined>(undefined)
   const mounted = useRef(true)
+  // Choosing a template: for a new reply, or for the one not sent given; null when not.
+  const [picking, setPicking] = useState<{ resend: number | null } | null>(null)
+  const opener = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
     lost.current = onLost
@@ -335,6 +351,14 @@ export default function WorkbenchChat({
     const timer = window.setTimeout(() => setTick((count) => count + 1), Math.min(left, LONGEST_TIMER_MS))
     return () => window.clearTimeout(timer)
   }, [closes, tick])
+
+  // The dialog closed: the focus back where it was, if that is still there.
+  useEffect(() => {
+    if (picking !== null) return
+    const before = opener.current
+    opener.current = null
+    if (before?.isConnected) before.focus()
+  }, [picking])
 
   // Covering the list, the chat takes the focus from the row that opened it.
   useEffect(() => {
@@ -558,6 +582,27 @@ export default function WorkbenchChat({
     })
   }
 
+  function pick(resend: number | null) {
+    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    setPicking({ resend })
+  }
+
+  // Send again, as the comment at the top says.
+  function resendOf(pending: Pending, open: boolean) {
+    const choose = pending.pick || (pending.template === null && !open && pending.state === 'failed')
+    if (choose) pick(pending.id)
+    else desk.resend(id, pending.id)
+  }
+
+  // The templates not read: true when that was the chat's or the page's to take in hand.
+  function templatesRefused(failure: unknown): boolean {
+    let handled = true
+    refused(failure, () => {
+      handled = false
+    })
+    return handled
+  }
+
   function retry() {
     kept.current = null
     setShown({ kind: 'loading' })
@@ -596,6 +641,10 @@ export default function WorkbenchChat({
 
   const ready = shown.kind === 'ready' ? shown : null
   const able = ready !== null && canReply(ready.summary, username, supervisor)
+  // No longer the one signed in's to reply: the dialog goes with the box, and does not come back with it.
+  useEffect(() => {
+    if (!able) setPicking(null)
+  }, [able])
   const handable = ready !== null && (reply.handing || canHandBack(ready.summary, username, supervisor))
   const open = windowOpen(reply, Date.now())
   const items = ready ? withPending(ready.messages, reply.pending) : []
@@ -683,8 +732,6 @@ export default function WorkbenchChat({
               )
             }
             const { pending } = item
-            // Not with the window closed, save one that may have gone: its key asks whether it did.
-            const resend = able && (open || pending.state === 'no_answer')
             return (
               <Fragment key={`reply-${pending.id}`}>
                 {day}
@@ -693,9 +740,11 @@ export default function WorkbenchChat({
                   lang={lang}
                   words={words}
                   busy={reply.busy}
-                  resend={resend}
+                  resend={able}
                   reuse={able}
-                  onResend={() => desk.resend(id, pending.id)}
+                  onResend={() => {
+                    if (!reply.busy) resendOf(pending, open)
+                  }}
                   onReuse={() => desk.reuse(id, pending.id)}
                 />
               </Fragment>
@@ -714,6 +763,19 @@ export default function WorkbenchChat({
           said={said}
           lang={lang}
           words={words}
+          onTemplate={() => pick(null)}
+        />
+      )}
+      {able && picking && (
+        <WorkbenchTemplate
+          id={id}
+          desk={desk}
+          busy={reply.busy}
+          resend={picking.resend}
+          t={t}
+          words={words}
+          onClose={() => setPicking(null)}
+          onRefused={templatesRefused}
         />
       )}
       <div className="wb-live" aria-live="polite">

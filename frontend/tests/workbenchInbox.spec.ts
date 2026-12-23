@@ -6,6 +6,7 @@ import type {
   WorkbenchConversations,
   WorkbenchMessage,
   WorkbenchSummary,
+  WorkbenchTemplate,
   WorkbenchUnsent,
 } from '../src/workbenchApi'
 import {
@@ -35,8 +36,8 @@ import { expect, test, type FakeBackend, type Reply } from './fixtures'
 // chat-ai, chat-waiting, chat-other, chat-phone-app, chat-failed and chat-gone.
 // The list and the chat following the changes (CHAT-TASK-108), held to the
 // board inbox-lost, the time moved by Playwright's clock. Replying to the
-// customer (CHAT-TASK-109), what came of a reply (CHAT-TASK-110), and handing
-// back to the AI (CHAT-TASK-111), at the end.
+// customer (CHAT-TASK-109), what came of a reply (CHAT-TASK-110), handing back
+// to the AI (CHAT-TASK-111) and sending a template (CHAT-TASK-112), at the end.
 
 const SESSION = '/api/workbench/session'
 const PASSWORD = '/api/workbench/password'
@@ -2981,7 +2982,8 @@ test.describe('replying', () => {
       // What closed means, and not what replying would do.
       await expect(noteOf(page)).toHaveText([IN_EN.shut_sub])
       await expect(sendButton(page)).toHaveCount(0)
-      await expect(chat(page).getByRole('button', { name: IN_EN.use_tpl })).toHaveCount(0)
+      // In its place, the main button (CHAT-TASK-112).
+      await expect(chat(page).getByRole('button', { name: IN_EN.use_tpl })).toHaveClass('wb-send')
     }
     expect(await missingPaths(page, 'chat-closed')).toEqual([])
   })
@@ -3037,7 +3039,7 @@ test.describe('replying', () => {
     expect(replyCalls(backend)).toHaveLength(1)
   })
 
-  test('refused as closed after no answer: kept as not sent, its words not back; closed, only no_answer goes again', async ({
+  test('refused as closed after no answer: kept as not sent, its words not back; closed, no_answer goes again in words', async ({
     page,
     backend,
   }) => {
@@ -3063,12 +3065,13 @@ test.describe('replying', () => {
     await expect(replyBox(page)).toHaveValue('Half written')
     await expect(unsent(page)).toHaveCount(2)
     await expect(saidOf(page, 1)).toHaveText(`3:00 pm · ${IN_EN.failed}`)
-    await expect(unsent(page).nth(1).getByRole('button')).toHaveCount(0)
-    await expect(resendButton(page)).toHaveCount(1)
+    // Not sent, closed: Send again chooses a template for it (CHAT-TASK-112), at the test of that.
+    await expect(unsent(page).nth(1).getByRole('button')).toHaveText([IN_EN.resend])
+    await expect(resendButton(page)).toHaveCount(2)
     await expect(unsent(page).nth(0).getByRole('button', { name: IN_EN.resend, exact: true })).toBeEnabled()
 
     answer.now = replied('sent')
-    await resendButton(page).click()
+    await unsent(page).nth(0).getByRole('button', { name: IN_EN.resend, exact: true }).click()
     await expect.poll(() => replyCalls(backend).length).toBe(4)
     const bodies = sentBodies(backend)
     expect(bodies[2]).toEqual(bodies[1])
@@ -4567,6 +4570,625 @@ test.describe('handing back', () => {
       await expect(handledBy(page)).toHaveText(IN_EN.s_ai)
       await expect(headButtons(page)).toHaveCount(0)
       expect(handbackCalls(backend)).toHaveLength(1)
+    })
+  })
+})
+
+// -- sending a template (CHAT-TASK-112) ---------------------------------------------
+
+// Choosing a template, filling in its blanks and sending it, from the reply box
+// and from a reply not sent, held to the boards inbox-desktop, chat-phone,
+// chat-closed, chat-closed-phone, template-desktop, template-phone and
+// template-none, the time moved by Playwright's clock.
+
+// The boards' two, and one with no blank.
+const FOLLOW_UP: WorkbenchTemplate = {
+  id: 31,
+  name: 'follow_up',
+  language: 'en',
+  body: 'Hi, you asked us about {{1}}. Is there anything else you’d like to know? Just reply here and {{2}} will help.',
+  slot_count: 2,
+}
+const ROOM_READY: WorkbenchTemplate = {
+  id: 32,
+  name: 'room_ready',
+  language: 'en',
+  body: 'Your room is ready, {{1}}.',
+  slot_count: 1,
+}
+const SEE_YOU: WorkbenchTemplate = { id: 33, name: 'see_you', language: 'ms', body: 'See you soon!', slot_count: 0 }
+const FOLLOWED_UP =
+  'Hi, you asked us about airport pick-ups. Is there anything else you’d like to know? Just reply here and Mei Ling will help.'
+
+interface TemplateBody {
+  template_id: number
+  params: string[]
+  key: string
+}
+
+function templatesPath(id: number): string {
+  return `${chatPath(id)}/templates`
+}
+
+function templatePath(id: number): string {
+  return `${chatPath(id)}/template`
+}
+
+function templateReads(backend: FakeBackend, id = 101) {
+  return backend.calls.filter((call) => call.method === 'GET' && call.path === templatesPath(id))
+}
+
+function templateCalls(backend: FakeBackend, id = 101) {
+  return backend.calls.filter((call) => call.method === 'POST' && call.path === templatePath(id))
+}
+
+function templateBodies(backend: FakeBackend, id = 101): TemplateBody[] {
+  return templateCalls(backend, id).map((call) => call.body as TemplateBody)
+}
+
+function offered(...templates: WorkbenchTemplate[]): Reply {
+  return { status: 200, body: { templates } }
+}
+
+/** The templates read answered with what `now` is when each read comes. */
+function offering(backend: FakeBackend, first: Reply | Promise<Reply> = offered(FOLLOW_UP, ROOM_READY, SEE_YOU), id = 101) {
+  const answer = { now: first }
+  backend.on('GET', templatesPath(id), () => answer.now)
+  return answer
+}
+
+/** A template sent answered with what `now` is when each comes. */
+function sendingTemplates(backend: FakeBackend, first: Reply | Promise<Reply> = replied('sent'), id = 101) {
+  const answer = { now: first }
+  backend.on('POST', templatePath(id), () => answer.now)
+  return answer
+}
+
+function picker(page: Page, zh = false) {
+  return page.getByRole('dialog', { name: (zh ? IN_ZH : IN_EN).tpl_h, exact: true })
+}
+
+function templateButton(page: Page, zh = false) {
+  return chat(page).getByRole('button', { name: (zh ? IN_ZH : IN_EN).use_tpl, exact: true })
+}
+
+function blank(page: Page, n: number, zh = false) {
+  const words = zh ? IN_ZH : IN_EN
+  return picker(page, zh).getByLabel(words.tpl_val.replace('{n}', String(n)), { exact: true })
+}
+
+function choice(page: Page, name: string) {
+  return picker(page).getByRole('radio', { name })
+}
+
+function preview(page: Page) {
+  return picker(page).locator('.wb-preview-bubble')
+}
+
+/** The preview as it is written, white space and all. */
+function previewText(page: Page): Promise<string | null> {
+  return preview(page).textContent()
+}
+
+function sendTemplateButton(page: Page, zh = false) {
+  return picker(page, zh).getByRole('button', { name: (zh ? IN_ZH : IN_EN).tpl_send, exact: true })
+}
+
+function needs(page: Page) {
+  return picker(page).getByText(IN_EN.tpl_need, { exact: true })
+}
+
+/** Use a template pressed on the chat open, and the templates read, the first one chosen. */
+async function choose(page: Page, first = FOLLOW_UP) {
+  await templateButton(page).click()
+  await expect(picker(page)).toBeVisible()
+  await expect(choice(page, first.name)).toBeChecked()
+}
+
+/** A first page of +60100000101 whose window has closed, with `unsent` its replies not sent. */
+function closedWith(unsent: WorkbenchUnsent[], messages = WORKBENCH_MESSAGES): Reply {
+  return { status: 200, body: { ...workbenchDetail(WORKBENCH_ROWS[0], messages), window_closes_at: null, unsent } }
+}
+
+test.describe('sending a template', () => {
+  test.use({ timezoneId: 'Asia/Kuala_Lumpur' })
+
+  // The clock stands at 3 pm, and moves only when a test moves it.
+  test.beforeEach(async ({ page, backend }) => {
+    await page.clock.install({ time: new Date(Date.parse(NOW) - 60_000) })
+    await page.clock.pauseAt(new Date(NOW))
+    backend.on('GET', SESSION, () => SIGNED_IN)
+    backend.on('GET', chatPath(101), () => opened(WORKBENCH_ROWS[0], WORKBENCH_MESSAGES))
+  })
+
+  test('Use a template: beside Send while the window is open, the main button once closed, only with the box', async ({
+    page,
+    backend,
+  }) => {
+    const alexHas = { ...WORKBENCH_ROWS[3], assigning: true }
+    backend.on('GET', CONVERSATIONS, () => only(...WORKBENCH_ROWS.slice(0, 3), alexHas))
+    backend.on('GET', chatPath(103), () => closingAt(WORKBENCH_ROWS[2], null))
+    backend.on('GET', chatPath(104), () => opened(alexHas, WORKBENCH_MESSAGES))
+    await openChat(page)
+    const acts = chat(page).locator('.wb-compose-acts button')
+    await expect(acts).toHaveText([IN_EN.use_tpl, IN_EN.send])
+    await expect(templateButton(page)).toHaveClass('wb-secondary')
+    await expect(templateButton(page)).toBeEnabled()
+
+    await rowOf(page, '+60100000103').click()
+    await expect(heading(page)).toHaveText('+60100000103')
+    await expect(replyBox(page)).toBeDisabled()
+    await expect(acts).toHaveText([IN_EN.use_tpl])
+    await expect(templateButton(page)).toHaveClass('wb-send')
+    expect(await missingPaths(page, 'chat-closed')).toEqual([])
+
+    await rowOf(page, '+60100000104').click()
+    await expect(heading(page)).toHaveText('+60100000104')
+    await expect(noteOf(page)).toHaveText(OTHERS)
+    await expect(templateButton(page)).toHaveCount(0)
+    // Nothing read until it is pressed (D-29).
+    expect(templateReads(backend)).toHaveLength(0)
+    expect(templateReads(backend, 103)).toHaveLength(0)
+  })
+
+  test('choosing: the first to start with, a field for each blank kept by its place, the preview filled at once', async ({
+    page,
+    backend,
+  }) => {
+    offering(backend)
+    await openChat(page)
+    await choose(page)
+    // Read as the person's own, in the middle of the page, the rest of it out of reach.
+    expect(templateReads(backend).map((call) => call.query)).toEqual([{}])
+    expect(await picker(page).evaluate((element) => element.matches(':modal'))).toBe(true)
+    const box = (await picker(page).boundingBox())!
+    const view = page.viewportSize()!
+    expect(Math.abs(box.x + box.width / 2 - view.width / 2)).toBeLessThan(2)
+    expect(Math.abs(box.y + box.height / 2 - view.height / 2)).toBeLessThan(2)
+
+    await expect(picker(page).locator('.wb-choice-name')).toHaveText(['follow_up', 'room_ready', 'see_you'])
+    await expect(picker(page).locator('.wb-choice-lang')).toHaveText(['en', 'en', 'ms'])
+    await expect(picker(page).locator('input:not([type="radio"])')).toHaveCount(2)
+    await expect(blank(page, 1)).toHaveValue('')
+    await expect(blank(page, 2)).toHaveValue('')
+    await expect.poll(() => previewText(page)).toBe(FOLLOW_UP.body)
+    await expect(picker(page).getByText(IN_EN.tpl_pre, { exact: true })).toBeVisible()
+
+    // Each run of white space inside a blank is one space, none around it.
+    await blank(page, 1).fill('  airport \t   pick-ups \u0085')
+    await blank(page, 2).fill('\u001fMei　\u001c Ling ')
+    await expect.poll(() => previewText(page)).toBe(FOLLOWED_UP)
+    const first = await blank(page, 1).inputValue()
+    const second = await blank(page, 2).inputValue()
+    expect(await missingPaths(page, 'template-desktop')).toEqual([])
+
+    // Another template: what is written stays by its place.
+    await choice(page, ROOM_READY.name).check()
+    await expect(choice(page, FOLLOW_UP.name)).not.toBeChecked()
+    await expect(picker(page).locator('input:not([type="radio"])')).toHaveCount(1)
+    await expect(blank(page, 1)).toHaveValue(first)
+    await expect.poll(() => previewText(page)).toBe('Your room is ready, airport pick-ups.')
+    await choice(page, SEE_YOU.name).check()
+    await expect(picker(page).locator('input:not([type="radio"])')).toHaveCount(0)
+    await expect.poll(() => previewText(page)).toBe(SEE_YOU.body)
+    await choice(page, FOLLOW_UP.name).check()
+    await expect(blank(page, 1)).toHaveValue(first)
+    await expect(blank(page, 2)).toHaveValue(second)
+    await expect.poll(() => previewText(page)).toBe(FOLLOWED_UP)
+
+    // A placeholder written in a blank is not filled in turn; a blank left empty shows as its placeholder.
+    await blank(page, 1).fill('{{2}}')
+    await blank(page, 2).fill('')
+    const braces = FOLLOW_UP.body.replace('{{1}}', '{{2}}')
+    await expect.poll(() => previewText(page)).toBe(braces)
+    await blank(page, 2).fill('Mei Ling')
+    await expect.poll(() => previewText(page)).toBe(braces.replace(/\{\{2\}\}(?= will)/, 'Mei Ling'))
+    // Read once, however often another is chosen.
+    expect(templateReads(backend)).toHaveLength(1)
+    expect(templateCalls(backend)).toHaveLength(0)
+  })
+
+  test('a blank left empty is not sent and says so under it; a blank takes 1024 characters; past 4096 nothing goes', async ({
+    page,
+    backend,
+  }) => {
+    const longNote: WorkbenchTemplate = {
+      id: 34,
+      name: 'long_note',
+      language: 'en',
+      body: '{{1}} {{2}} {{3}} {{4}}',
+      slot_count: 4,
+    }
+    offering(backend, offered(FOLLOW_UP, longNote))
+    sendingTemplates(backend)
+    await openChat(page)
+    await choose(page)
+    await blank(page, 1).fill('airport pick-ups')
+    // Nothing but white space is empty.
+    await blank(page, 2).fill(' \t\u0085\u001f ')
+    await sendTemplateButton(page).click()
+    await expect(needs(page)).toHaveCount(1)
+    await expect(needs(page)).toHaveCSS('color', rgb(LIGHT['--wb-error']))
+    await expect(blank(page, 2)).toHaveAttribute('aria-invalid', 'true')
+    await expect(blank(page, 1)).toHaveAttribute('aria-invalid', 'false')
+    await expect(blank(page, 2)).toBeFocused()
+    const field = (await blank(page, 2).boundingBox())!
+    const need = (await needs(page).boundingBox())!
+    expect(need.y).toBeGreaterThanOrEqual(field.y + field.height)
+    expect(Math.abs(need.x - field.x)).toBeLessThan(1)
+    await expect(picker(page)).toBeVisible()
+    await settle()
+    expect(templateCalls(backend)).toHaveLength(0)
+    await blank(page, 2).fill('Mei Ling')
+    await expect(needs(page)).toHaveCount(0)
+
+    // 1024 to a blank, counted in code points; the rest is not taken.
+    await blank(page, 1).fill('x'.repeat(1025))
+    await expect(blank(page, 1)).toHaveValue('x'.repeat(1024))
+    const most = '😀'.repeat(1024)
+    await blank(page, 1).fill(`${most}😀`)
+    await expect(blank(page, 1)).toHaveValue(most)
+
+    // Filled in, 4099: too long, and nothing goes.
+    await choice(page, longNote.name).check()
+    for (const n of [2, 3, 4]) await blank(page, n).fill(most)
+    await expect(picker(page).getByRole('alert')).toHaveText(IN_EN.too_long)
+    await expect(picker(page).getByRole('alert')).toHaveCSS('background-color', rgb(LIGHT['--wb-err-bg']))
+    await expect(sendTemplateButton(page)).toHaveAttribute('aria-disabled', 'true')
+    await sendTemplateButton(page).click({ force: true })
+    await settle()
+    expect(templateCalls(backend)).toHaveLength(0)
+    await expect(picker(page)).toBeVisible()
+
+    // 4096 go, whole.
+    const less = '😀'.repeat(1021)
+    await blank(page, 4).fill(less)
+    await expect(picker(page).getByRole('alert')).toHaveCount(0)
+    await sendTemplateButton(page).click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect.poll(() => templateCalls(backend).length).toBe(1)
+    expect(templateBodies(backend)[0]).toEqual({
+      template_id: longNote.id,
+      params: [most, most, most, less],
+      key: expect.stringMatching(UUID),
+    })
+  })
+
+  test('while read a skeleton; not read, bad_sub and Try again; none, as the board; Esc, the cross, Close and Cancel close it', async ({
+    page,
+    backend,
+  }) => {
+    const slow = held()
+    const answer = offering(backend, slow.reply)
+    await openChat(page)
+    await templateButton(page).click()
+    await expect(picker(page)).toBeVisible()
+    await expect(picker(page).locator('[aria-busy="true"] .wb-bone')).toHaveCount(3)
+    const response = page.waitForResponse((each) => new URL(each.url()).pathname === templatesPath(101))
+    slow.release(UNREACHABLE)
+    await response
+    await expect(picker(page).getByText(IN_EN.bad_sub, { exact: true })).toBeVisible()
+    await expect(picker(page).locator('.wb-bone')).toHaveCount(0)
+
+    answer.now = offered()
+    await picker(page).getByRole('button', { name: EN.retry, exact: true }).click()
+    await expect(picker(page).getByRole('heading', { name: IN_EN.tpl_none, exact: true })).toBeVisible()
+    await expect(picker(page).getByText(IN_EN.tpl_none_sub, { exact: true })).toBeVisible()
+    await expect(picker(page).getByRole('radio')).toHaveCount(0)
+    await expect(sendTemplateButton(page)).toHaveCount(0)
+    expect(await missingPaths(page, 'template-none')).toEqual([])
+    expect(templateReads(backend)).toHaveLength(2)
+
+    // Close, under the words: gone, and the focus back on the button.
+    await picker(page).locator('.wb-ends').getByRole('button', { name: IN_EN.close, exact: true }).click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(templateButton(page)).toBeFocused()
+
+    // Read again every time it opens.
+    answer.now = offered(FOLLOW_UP)
+    await choose(page)
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(templateButton(page)).toBeFocused()
+    await choose(page)
+    await picker(page).locator('.wb-sheet-head').getByRole('button', { name: IN_EN.close, exact: true }).click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await choose(page)
+    await picker(page).getByRole('button', { name: EN.cancel, exact: true }).click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(templateButton(page)).toBeFocused()
+    expect(templateReads(backend)).toHaveLength(5)
+    expect(templateCalls(backend)).toHaveLength(0)
+  })
+
+  test('sent, the window open or closed: the template, its blanks and a key, as JSON with the header, and shown filled in', async ({
+    page,
+    backend,
+  }) => {
+    backend.on('GET', chatPath(101), (request) =>
+      inBackground(request)
+        ? opened(WORKBENCH_ROWS[0], [...WORKBENCH_MESSAGES, echoOf(FOLLOWED_UP)])
+        : opened(WORKBENCH_ROWS[0], WORKBENCH_MESSAGES),
+    )
+    backend.on('GET', chatPath(103), () => closingAt(WORKBENCH_ROWS[2], null))
+    offering(backend)
+    offering(backend, offered(SEE_YOU, FOLLOW_UP), 103)
+    const slow = held()
+    sendingTemplates(backend, slow.reply)
+    sendingTemplates(backend, replied('sent'), 103)
+    await openChat(page)
+    await replyBox(page).fill('Half written')
+    await choose(page)
+    await blank(page, 1).fill('  airport \t  pick-ups ')
+    await blank(page, 2).fill('Mei\u001f\u0085Ling')
+    await sendTemplateButton(page).click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(unsent(page)).toHaveCount(1)
+    await expect(unsent(page).locator('.wb-bubble')).toHaveText(FOLLOWED_UP)
+    await expect(unsent(page).locator('.wb-said')).toHaveText(IN_EN.sending)
+    await expect(replyBox(page)).toHaveValue('Half written')
+
+    // One at a time: meanwhile nothing more goes.
+    await choose(page)
+    await choice(page, SEE_YOU.name).check()
+    await expect(sendTemplateButton(page)).toHaveAttribute('aria-disabled', 'true')
+    await sendTemplateButton(page).click({ force: true })
+    await page.keyboard.press('Escape')
+    await expect(sendButton(page)).toBeDisabled()
+    await settle()
+    const calls = templateCalls(backend)
+    expect(calls).toHaveLength(1)
+    expect(calls[0].body).toEqual({
+      template_id: FOLLOW_UP.id,
+      params: ['airport pick-ups', 'Mei Ling'],
+      key: expect.stringMatching(UUID),
+    })
+    expect(calls[0].headers['content-type']).toBe('application/json')
+    expect(calls[0].headers['x-csrf-token']).toBe(WORKBENCH_SESSION.csrf_token)
+    expect(calls[0].query).toEqual({})
+    expect(replyCalls(backend)).toHaveLength(0)
+
+    // Sent: once the chat is read again it has it, one message.
+    slow.release(replied('sent'))
+    await expect.poll(() => chatReads(backend, 101)).toEqual([{}, { background: '1' }])
+    await settle()
+    await expect(unsent(page)).toHaveCount(0)
+    expect(await bubblesSaying(page, FOLLOWED_UP)).toBe(1)
+    await expect(replyBox(page)).toHaveValue('Half written')
+
+    // The window closed: the same, with no blank.
+    await rowOf(page, '+60100000103').click()
+    await expect(heading(page)).toHaveText('+60100000103')
+    await expect(replyBox(page)).toBeDisabled()
+    await choose(page, SEE_YOU)
+    await expect(picker(page).locator('.wb-blanks')).toHaveCount(0)
+    await expect.poll(() => previewText(page)).toBe(SEE_YOU.body)
+    await sendTemplateButton(page).click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect.poll(() => templateCalls(backend, 103).length).toBe(1)
+    const [closed] = templateBodies(backend, 103)
+    expect(closed).toEqual({ template_id: SEE_YOU.id, params: [], key: expect.stringMatching(UUID) })
+    expect(closed.key).not.toBe(templateBodies(backend)[0].key)
+    expect(replyCalls(backend, 103)).toHaveLength(0)
+  })
+
+  test('no answer: Send again sends the same template, blanks and key, though the chat has since given it as failed', async ({
+    page,
+    backend,
+  }) => {
+    // The window closed, and the template, once sent, given back as failed.
+    backend.on('GET', chatPath(101), (request) =>
+      closedWith(
+        inBackground(request)
+          ? templateBodies(backend)
+              .slice(0, 1)
+              .map((body) =>
+                workbenchUnsent(900, { idempotency_key: body.key, body: FOLLOWED_UP, status: 'failed', created_at: NOW }),
+              )
+          : [],
+      ),
+    )
+    offering(backend)
+    const answer = sendingTemplates(backend, { offline: true })
+    await openChat(page)
+    await expect(replyBox(page)).toBeDisabled()
+    await choose(page)
+    await blank(page, 1).fill('airport pick-ups')
+    await blank(page, 2).fill('Mei Ling')
+    await sendTemplateButton(page).click()
+    // Read at once after no answer (CHAT-TASK-110), which gives it as failed.
+    await expect.poll(() => chatReads(backend, 101).length).toBe(2)
+    await expect(saidOf(page)).toHaveText(`3:00 pm · ${IN_EN.failed}`)
+    await expect(unsent(page).locator('.wb-bubble')).toHaveText(FOLLOWED_UP)
+
+    // Sent again, no answer again; then sent.
+    await resendButton(page).click()
+    await expect.poll(() => templateCalls(backend).length).toBe(2)
+    await expect(resendButton(page)).toBeEnabled()
+    answer.now = replied('sent')
+    await resendButton(page).click()
+    await expect.poll(() => templateCalls(backend).length).toBe(3)
+    const [first, ...again] = templateBodies(backend)
+    expect(first).toEqual({ template_id: FOLLOW_UP.id, params: ['airport pick-ups', 'Mei Ling'], key: expect.stringMatching(UUID) })
+    for (const each of again) expect(each).toEqual(first)
+    // Never chosen anew.
+    expect(templateReads(backend)).toHaveLength(1)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    expect(replyCalls(backend)).toHaveLength(0)
+  })
+
+  for (const code of ['template_not_available', 'template_params_invalid']) {
+    test(`409 ${code}: Not sent, nothing in the box, and Send again chooses a template anew, under the same key`, async ({
+      page,
+      backend,
+    }) => {
+      backend.on('GET', chatPath(101), (request) =>
+        inBackground(request)
+          ? opened(WORKBENCH_ROWS[0], [...WORKBENCH_MESSAGES, echoOf(SEE_YOU.body)])
+          : opened(WORKBENCH_ROWS[0], WORKBENCH_MESSAGES),
+      )
+      offering(backend)
+      const answer = sendingTemplates(backend, refusedAs(409, code, WORKBENCH_ROWS[0]))
+      await openChat(page)
+      await replyBox(page).fill('Half written')
+      await choose(page)
+      await blank(page, 1).fill('airport pick-ups')
+      await blank(page, 2).fill('Mei Ling')
+      await sendTemplateButton(page).click()
+      await expect(saidOf(page)).toHaveText(`3:00 pm · ${IN_EN.failed}`)
+      await expect(unsent(page).locator('.wb-bubble')).toHaveText(FOLLOWED_UP)
+      await expect(replyBox(page)).toHaveValue('Half written')
+      await expect(page.getByRole('dialog')).toHaveCount(0)
+      await settle()
+      expect(templateCalls(backend)).toHaveLength(1)
+
+      answer.now = replied('sent')
+      await resendButton(page).click()
+      await expect(choice(page, FOLLOW_UP.name)).toBeChecked()
+      expect(templateCalls(backend)).toHaveLength(1)
+      await choice(page, SEE_YOU.name).check()
+      await sendTemplateButton(page).click()
+      await expect.poll(() => templateCalls(backend).length).toBe(2)
+      const [first, again] = templateBodies(backend)
+      expect(again).toEqual({ template_id: SEE_YOU.id, params: [], key: first.key })
+      // In its place: one left once sent.
+      await expect.poll(() => chatReads(backend, 101)).toEqual([{}, { background: '1' }])
+      await settle()
+      await expect(unsent(page)).toHaveCount(0)
+      expect(await bubblesSaying(page, SEE_YOU.body)).toBe(1)
+      expect(await bubblesSaying(page, FOLLOWED_UP)).toBe(0)
+      await expect(replyBox(page)).toHaveValue('Half written')
+      expect(replyCalls(backend)).toHaveLength(0)
+    })
+  }
+
+  test('closed, a reply in words not sent has Send again, which sends a template under its key; sent, only it is left', async ({
+    page,
+    backend,
+  }) => {
+    const given = workbenchUnsent(1, { body: CHECK_IN, status: 'failed', created_at: workbenchMoment('14:20') })
+    let latest = closedWith([given])
+    backend.on('GET', chatPath(101), (request) => (inBackground(request) ? latest : closedWith([given])))
+    offering(backend)
+    sendingTemplates(backend, replied('sent'))
+    await openChat(page)
+    await expect(replyBox(page)).toBeDisabled()
+    await expect(saidOf(page)).toHaveText(`2:20 pm · ${IN_EN.failed}`)
+    await expect(unsent(page).getByRole('button')).toHaveText([IN_EN.resend])
+
+    latest = closedWith([], [...WORKBENCH_MESSAGES, echoOf(FOLLOWED_UP)])
+    await resendButton(page).click()
+    await expect(picker(page)).toBeVisible()
+    await expect(choice(page, FOLLOW_UP.name)).toBeChecked()
+    await blank(page, 1).fill('airport pick-ups')
+    await blank(page, 2).fill('Mei Ling')
+    await sendTemplateButton(page).click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect.poll(() => templateCalls(backend).length).toBe(1)
+    expect(templateBodies(backend)).toEqual([
+      { template_id: FOLLOW_UP.id, params: ['airport pick-ups', 'Mei Ling'], key: given.idempotency_key },
+    ])
+    expect(replyCalls(backend)).toHaveLength(0)
+    await expect.poll(() => chatReads(backend, 101)).toEqual([{}, { background: '1' }])
+    await settle()
+    await expect(unsent(page)).toHaveCount(0)
+    expect(await bubblesSaying(page, FOLLOWED_UP)).toBe(1)
+    expect(await bubblesSaying(page, CHECK_IN)).toBe(0)
+  })
+
+  test('the templates answered 404 say the chat is no longer to be seen, and its row leaves the list', async ({
+    page,
+    backend,
+  }) => {
+    offering(backend, NOT_FOUND)
+    await openChat(page)
+    await templateButton(page).click()
+    await expect(chat(page).getByRole('heading', { name: IN_EN.gone_h, exact: true })).toBeVisible()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(page.getByText('+60100000101', { exact: true })).toHaveCount(0)
+  })
+
+  test('the templates answered 401 go to the sign-in, told the session has ended', async ({ page, backend }) => {
+    offering(backend, SIGNED_OUT)
+    await openChat(page)
+    await templateButton(page).click()
+    await expect(page.getByRole('heading', { name: EN.in_h })).toBeVisible()
+    await expect(page.getByRole('alert')).toHaveText(EN.expired)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+  })
+
+  test.describe('on a 375-pixel phone', () => {
+    test.use({ viewport: { width: 375, height: 812 } })
+
+    test('the dialog against the bottom and the reply box fit across, the buttons on one line, in either language', async ({
+      page,
+      backend,
+    }) => {
+      const long = `${'w'.repeat(300)} ${'长'.repeat(200)}`
+      const wordy = { ...FOLLOW_UP, name: `a_template_whose_name_goes_${'on_and_'.repeat(12)}on` }
+      backend.on('GET', chatPath(103), () => closingAt(WORKBENCH_ROWS[2], null))
+      for (const id of [101, 103]) offering(backend, offered(wordy, ROOM_READY, SEE_YOU), id)
+      await page.goto('/workbench')
+      await listed(page)
+
+      const switchTo = async (zh: boolean) => {
+        await accountButton(page, USERNAME, !zh).click()
+        await menuOf(page, !zh).getByRole('button', { name: zh ? '中文' : 'English', exact: true }).click()
+        await menuOf(page, zh).getByRole('button', { name: (zh ? IN_ZH : IN_EN).close, exact: true }).click()
+        await listed(page, zh)
+      }
+
+      const fits = async (part: Locator) => {
+        expect(await part.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
+        const box = (await part.boundingBox())!
+        expect(box.x).toBeGreaterThanOrEqual(0)
+        expect(box.x + box.width).toBeLessThanOrEqual(375)
+      }
+
+      const across = async (zh: boolean, closed: boolean) => {
+        const words = zh ? IN_ZH : IN_EN
+        const look = zh ? ZH : EN
+        await fitsAcross(page)
+        await fits(chat(page).locator('.wb-composer'))
+        const acts = chat(page).locator('.wb-compose-acts button')
+        await expect(acts).toHaveText(closed ? [words.use_tpl] : [words.use_tpl, words.send])
+        for (const button of await acts.all()) {
+          await fits(button)
+          expect(await oneLine(button)).toBe(true)
+        }
+        if (closed && !zh) expect(await missingPaths(page, 'chat-closed-phone')).toEqual([])
+
+        await templateButton(page, zh).click()
+        const dialog = picker(page, zh)
+        await expect(dialog.getByRole('radio').first()).toBeChecked()
+        await blank(page, 1, zh).fill(long)
+        await dialog.getByRole('button', { name: words.tpl_send, exact: true }).click()
+        await expect(dialog.getByText(words.tpl_need, { exact: true })).toBeVisible()
+        await fitsAcross(page)
+        await fits(dialog)
+        const box = (await dialog.boundingBox())!
+        expect(Math.abs(box.y + box.height - 812)).toBeLessThan(1)
+        for (const name of [words.tpl_send, look.cancel]) {
+          const button = dialog.getByRole('button', { name, exact: true })
+          await fits(button)
+          expect(await oneLine(button)).toBe(true)
+        }
+        if (closed && !zh) expect(await missingPaths(page, 'template-phone')).toEqual([])
+        await page.keyboard.press('Escape')
+        await expect(page.getByRole('dialog')).toHaveCount(0)
+      }
+
+      for (const zh of [false, true]) {
+        if (zh) await switchTo(true)
+        for (const number of ['+60100000101', '+60100000103']) {
+          await rowOf(page, number).click()
+          await expect(heading(page)).toHaveText(number)
+          await across(zh, number === '+60100000103')
+          await backButton(page, zh).click()
+        }
+      }
+      expect(templateCalls(backend)).toHaveLength(0)
+      expect(templateCalls(backend, 103)).toHaveLength(0)
     })
   })
 })
