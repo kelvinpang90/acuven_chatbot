@@ -1412,6 +1412,22 @@ button.wb-row[aria-current='true'] {
   color: var(--wb-dim);
 }
 
+/* An assignment record among the messages: small grey words, centred; a long name broken anywhere, the time never. */
+.wb-event {
+  align-self: center;
+  min-width: 0;
+  max-width: 92%;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--wb-dim);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.wb-event time {
+  white-space: nowrap;
+}
+
 .wb-msg {
   min-width: 0;
   max-width: 84%;

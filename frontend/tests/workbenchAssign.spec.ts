@@ -13,8 +13,10 @@ import {
   workbenchChanges,
   workbenchDetail,
   workbenchEvent,
+  workbenchMessage,
   workbenchMoment,
   workbenchSummary,
+  workbenchUnsent,
   type WorkbenchEventAnswer,
 } from './data'
 import { expect, test, type FakeBackend, type Reply } from './fixtures'
@@ -35,7 +37,10 @@ import { expect, test, type FakeBackend, type Reply } from './fixtures'
 // transfer-refused, transfer-done, assign-supervisor and assign-actions-phone.
 // Since CHAT-TASK-117 sending a chat to a group, held to transfer-queue,
 // transfer-done-queue, and the tabs of transfer-desktop, transfer-phone and
-// transfer-nobody-phone.
+// transfer-nobody-phone. Since CHAT-TASK-118 the assignment records among the
+// messages, held to the README's table and the small grey lines of
+// assign-desktop, assign-desktop-zh, assign-take, assign-timed-out,
+// transfer-done and transfer-done-queue.
 
 const SESSION = '/api/workbench/session'
 const CONVERSATIONS = '/api/workbench/conversations'
@@ -3071,6 +3076,525 @@ test.describe('transferring and assigning', () => {
       await page.keyboard.press('Escape')
       await expect(zh).toHaveCount(0)
       await expect(actsButton(page, true)).toBeFocused()
+    })
+  })
+})
+
+// -- the assignment records (CHAT-TASK-118) ----------------------------------------
+
+const LEAD = { id: 9, name: 'boss' }
+const NAMELESS = { id: 13, name: null }
+
+/** A record of round 1, by the system with no reason unless said, at `at`. */
+function rec(id: number, at: string, kind: string, fields: Partial<WorkbenchEventAnswer> = {}): WorkbenchEventAnswer {
+  return workbenchEvent(id, {
+    kind,
+    from_account: null,
+    actor_kind: 'system',
+    reason: null,
+    created_at: at,
+    ...fields,
+  })
+}
+
+/** `n` minutes past 2:30 pm today. */
+function past(n: number): string {
+  return workbenchMoment(`14:${30 + n}`)
+}
+
+/** A record's line at `n` minutes past 2:30 pm, in either language. */
+function says(n: number, en: string, zh: string): { en: string; zh: string } {
+  return { en: `${en} · 2:${30 + n} pm`, zh: `${zh} · 下午 2:${30 + n}` }
+}
+
+function records(page: Page) {
+  return page.locator('.wb-conversation .wb-event')
+}
+
+function threadOf(page: Page) {
+  return page.locator('.wb-conversation .wb-thread')
+}
+
+/** The thread as it reads, top to bottom: `# day`, `= record`, `! reply not sent`, else a message's words. */
+function threadOrder(page: Page): Promise<string[]> {
+  return threadOf(page).evaluate((element) =>
+    [...element.querySelectorAll('.wb-day, .wb-msg, .wb-event')].map((child) => {
+      if (child.classList.contains('wb-day')) return `# ${child.textContent}`
+      if (child.classList.contains('wb-event')) return `= ${child.textContent}`
+      const words = child.querySelector('.wb-bubble')?.textContent ?? ''
+      return child.classList.contains('wb-unsent') ? `! ${words}` : words
+    }),
+  )
+}
+
+function atTheBottom(page: Page): Promise<boolean> {
+  return threadOf(page).evaluate((element) => Math.abs(element.scrollHeight - element.clientHeight - element.scrollTop) <= 1)
+}
+
+/** A first page of `summary` with `messages` and `events`. */
+function pageOf(
+  summary: WorkbenchSummary,
+  messages: ReturnType<typeof workbenchMessage>[],
+  events: WorkbenchEventAnswer[],
+  fields: Record<string, unknown> = {},
+): Reply {
+  return { status: 200, body: { ...workbenchDetail(summary, messages), events, ...fields } }
+}
+
+async function inChinese(page: Page) {
+  await page.getByRole('button', { name: '中文', exact: true }).click()
+  await expect(replyBox(page, true)).toBeVisible()
+}
+
+// Each row of the README's table, in its order, with the names it fills in.
+const TABLE: { row: string; events: WorkbenchEventAnswer[]; said: { en: string; zh: string }[] }[] = [
+  {
+    row: 'round_started by the system: e_ask; by anyone else, nothing',
+    events: [rec(1, past(1), 'round_started'), rec(2, past(2), 'round_started', { actor_kind: 'agent', actor_account: ALEX })],
+    said: [says(1, 'Customer asked for a person', '顾客要找真人')],
+  },
+  {
+    row: 'menu_sent: e_menu',
+    events: [rec(1, past(1), 'menu_sent')],
+    said: [says(1, 'AI asked what it’s about', 'AI 问了是哪一类问题')],
+  },
+  {
+    row: 'group_set: e_group, the group to_group; with no group, or one with no name, nothing',
+    events: [
+      rec(1, past(1), 'group_set', { to_group: BOOKINGS, reason: 'menu_choice' }),
+      rec(2, past(2), 'group_set'),
+      rec(3, past(3), 'group_set', { to_group: { id: 4, name: null } }),
+    ],
+    said: [says(1, 'Sorted into Bookings', '归到「Bookings」')],
+  },
+  {
+    row: 'queued: e_queue; right after e_move_q of the same round and moment, not again; with no group’s name, nothing',
+    events: [
+      rec(1, past(1), 'queued', { to_group: BOOKINGS }),
+      rec(2, past(2), 'transferred', { actor_kind: 'agent', actor_account: ALEX, from_account: ALEX, to_group: BILLING }),
+      rec(3, past(2), 'queued', { to_group: BILLING }),
+      // Its move not written, for want of a name: written.
+      rec(4, past(3), 'transferred', { actor_kind: 'agent', actor_account: NAMELESS, to_group: BILLING }),
+      rec(5, past(3), 'queued', { to_group: BILLING }),
+      // Another round: written.
+      rec(6, past(4), 'transferred', { actor_kind: 'agent', actor_account: ALEX, to_group: BOOKINGS }),
+      rec(7, past(4), 'queued', { round_no: 2, to_group: BOOKINGS }),
+      rec(8, past(5), 'queued', { to_group: { id: 4, name: null } }),
+    ],
+    said: [
+      says(1, 'No one was free, so it joined the Bookings queue', '没有同事有空，进入「Bookings」排队'),
+      says(2, 'alex moved this to the Billing queue', 'alex 转到了「Billing」'),
+      says(3, 'No one was free, so it joined the Billing queue', '没有同事有空，进入「Billing」排队'),
+      says(4, 'alex moved this to the Bookings queue', 'alex 转到了「Bookings」'),
+      says(4, 'No one was free, so it joined the Bookings queue', '没有同事有空，进入「Bookings」排队'),
+    ],
+  },
+  {
+    row: 'assigned by auto: e_auto, to someone or to the one signed in; to nobody named, nothing',
+    events: [
+      rec(1, past(1), 'assigned', { actor_kind: 'auto', to_account: ALEX, reason: 'round_robin' }),
+      rec(2, past(2), 'assigned', { actor_kind: 'auto', to_account: ME, reason: 'least_busy' }),
+      rec(3, past(3), 'assigned', { actor_kind: 'auto' }),
+      rec(4, past(4), 'assigned', { actor_kind: 'auto', to_account: NAMELESS }),
+    ],
+    said: [says(1, 'Assigned to alex', '分给了 alex'), says(2, 'Assigned to you', '分给了你')],
+  },
+  {
+    row: 'assigned as a claim or a takeover: e_take, the one signed in opening the sentence; by nobody named, nothing',
+    events: [
+      rec(1, past(1), 'assigned', { actor_kind: 'agent', actor_account: ALEX, to_account: ALEX, reason: 'claim' }),
+      rec(2, past(2), 'assigned', { actor_kind: 'agent', actor_account: ME, to_account: ME, reason: 'takeover' }),
+      rec(3, past(3), 'assigned', { actor_kind: 'agent', to_account: ALEX, reason: 'claim' }),
+    ],
+    said: [says(1, 'alex took this chat', 'alex 接手了'), says(2, 'You took this chat', '你接手了')],
+  },
+  {
+    row: 'assigned or transferred by a supervisor to themselves: e_take',
+    events: [
+      rec(1, past(1), 'assigned', { actor_kind: 'supervisor', actor_account: LEAD, to_account: LEAD }),
+      rec(2, past(2), 'transferred', { actor_kind: 'supervisor', actor_account: ME, from_account: ALEX, to_account: ME }),
+    ],
+    said: [says(1, 'boss took this chat', 'boss 接手了'), says(2, 'You took this chat', '你接手了')],
+  },
+  {
+    row: 'assigned otherwise: e_assign, the one signed in either side, an admin number; a name missing, nothing',
+    events: [
+      rec(1, past(1), 'assigned', { actor_kind: 'supervisor', actor_account: LEAD, to_account: ALEX }),
+      rec(2, past(2), 'assigned', { actor_kind: 'supervisor', actor_account: LEAD, to_account: ME }),
+      rec(3, past(3), 'assigned', { actor_kind: 'supervisor', actor_account: ME, to_account: ALEX }),
+      rec(4, past(4), 'assigned', { actor_kind: 'admin_number', to_account: ALEX }),
+      rec(5, past(5), 'assigned', { actor_kind: 'supervisor', actor_account: LEAD }),
+      rec(6, past(6), 'assigned', { actor_kind: 'supervisor', to_account: ALEX, reason: 'not_known_yet' }),
+    ],
+    said: [
+      says(1, 'boss assigned this to alex', 'boss 指定给 alex'),
+      says(2, 'boss assigned this to you', 'boss 指定给你'),
+      says(3, 'You assigned this to alex', '你指定给 alex'),
+      says(4, 'An admin number assigned this to alex', '管理号码 指定给 alex'),
+    ],
+  },
+  {
+    row: 'transferred to a colleague: e_move, the one signed in either side; by nobody named, nothing',
+    events: [
+      rec(1, past(1), 'transferred', { actor_kind: 'agent', actor_account: ME, from_account: ME, to_account: ALEX }),
+      rec(2, past(2), 'transferred', { actor_kind: 'agent', actor_account: ALEX, from_account: ALEX, to_account: ME }),
+      rec(3, past(3), 'transferred', { actor_kind: 'agent', actor_account: NAMELESS, to_account: ALEX }),
+    ],
+    said: [says(1, 'You transferred this to alex', '你转给了 alex'), says(2, 'alex transferred this to you', 'alex 转给了你')],
+  },
+  {
+    row: 'transferred to a group: e_move_q; a group with no name, nothing',
+    events: [
+      rec(1, past(1), 'transferred', { actor_kind: 'agent', actor_account: ALEX, to_group: BOOKINGS }),
+      rec(2, past(2), 'transferred', { actor_kind: 'agent', actor_account: ME, to_group: BILLING }),
+      rec(3, past(3), 'transferred', { actor_kind: 'agent', actor_account: ME, to_group: { id: 4, name: null } }),
+    ],
+    said: [
+      says(1, 'alex moved this to the Bookings queue', 'alex 转到了「Bookings」'),
+      says(2, 'You moved this to the Billing queue', '你转到了「Billing」'),
+    ],
+  },
+  {
+    row: 'reclaimed for want of a reply: e_late, whoever it was taken from; from nobody named, nothing',
+    events: [
+      rec(1, past(1), 'reclaimed', { actor_kind: 'timeout', from_account: ME, reason: 'reply_timeout' }),
+      rec(2, past(2), 'reclaimed', { actor_kind: 'timeout', from_account: ALEX, reason: 'reply_timeout' }),
+      rec(3, past(3), 'reclaimed', { actor_kind: 'timeout', reason: 'reply_timeout' }),
+    ],
+    said: [says(1, 'You didn’t reply in time', '你没有及时回复'), says(2, 'alex didn’t reply in time', 'alex 没有及时回复')],
+  },
+  {
+    row: 'reclaimed otherwise, and unassigned: e_off; from nobody named, nothing',
+    events: [
+      rec(1, past(1), 'reclaimed', { actor_kind: 'timeout', from_account: ALEX, reason: 'idle_expired' }),
+      rec(2, past(2), 'unassigned', { from_account: ME, reason: 'account_disabled' }),
+      rec(3, past(3), 'unassigned', { reason: 'switch_off' }),
+    ],
+    said: [says(1, 'No longer assigned to alex', '不再归 alex'), says(2, 'No longer assigned to you', '不再归你')],
+  },
+  {
+    row: 'round_ended, handed back, or by an admin number’s command: e_back; by nobody named, nothing',
+    events: [
+      rec(1, past(1), 'round_ended', { actor_kind: 'agent', actor_account: ME, reason: 'handback' }),
+      rec(2, past(2), 'round_ended', { actor_kind: 'admin_number', reason: 'bot_command' }),
+      rec(3, past(3), 'round_ended', { actor_kind: 'supervisor', actor_account: LEAD, reason: 'handback' }),
+      rec(4, past(4), 'round_ended', { actor_kind: 'agent', reason: 'handback' }),
+    ],
+    said: [
+      says(1, 'You handed this back to AI', '你交还给了 AI'),
+      says(2, 'An admin number handed this back to AI', '管理号码 交还给了 AI'),
+      says(3, 'boss handed this back to AI', 'boss 交还给了 AI'),
+    ],
+  },
+  {
+    row: 'round_ended otherwise, #bot from the phone included: e_end',
+    events: [
+      rec(1, past(1), 'round_ended', { reason: 'bot_command' }),
+      rec(2, past(2), 'round_ended', { actor_kind: 'timeout', reason: 'idle_expired' }),
+      rec(3, past(3), 'round_ended', { reason: 'a_reason_not_known_yet' }),
+    ],
+    said: [says(1, 'Back with AI', '回到 AI'), says(2, 'Back with AI', '回到 AI'), says(3, 'Back with AI', '回到 AI')],
+  },
+]
+
+test.describe('the assignment records', () => {
+  test.use({ timezoneId: 'Asia/Kuala_Lumpur' })
+
+  let answer: { now: Reply | Promise<Reply> }
+
+  test.beforeEach(async ({ page, backend }) => {
+    await page.clock.install({ time: new Date(Date.parse(NOW) - 60_000) })
+    await page.clock.pauseAt(new Date(NOW))
+    backend.on('GET', SESSION, () => SIGNED_IN)
+    answer = answering(backend, team('online'))
+  })
+
+  /** The summary kept changed at `at`, the chat read again with `detail.now`. */
+  async function readAgain(page: Page, backend: FakeBackend, summary: WorkbenchSummary, at: string) {
+    const reads = backgroundReads(backend, summary.id)
+    answer.now = giving({ ...summary, updated_at: at })
+    await nextAsk(page, backend)
+    answer.now = team('online')
+    await expect.poll(() => backgroundReads(backend, summary.id)).toBeGreaterThan(reads)
+    await settle()
+  }
+
+  // -- what each says -----------------------------------------------------------------
+
+  for (const { row, events, said } of TABLE) {
+    test(`${row}, in either language`, async ({ page, backend }) => {
+      const summary = mineDue(431)
+      await openChat(page, backend, summary, { now: detailOf(summary, events) })
+      await expect(records(page)).toHaveText(said.map((each) => each.en))
+      await inChinese(page)
+      await expect(records(page)).toHaveText(said.map((each) => each.zh))
+    })
+  }
+
+  test('a round the phone began does not say the customer asked, one they asked for does; kinds not known are not shown, nor fail', async ({
+    page,
+    backend,
+  }) => {
+    const summary = mineDue(432)
+    const events = [
+      rec(1, past(1), 'round_started'),
+      rec(2, past(1), 'phone_reply'),
+      rec(3, past(3), 'round_started', { round_no: 2 }),
+      rec(4, past(4), 'phone_reply', { round_no: 2 }),
+      rec(5, past(5), 'origin_changed', { round_no: 2 }),
+      rec(6, past(6), 'a_kind_not_known_yet', { round_no: 2, actor_kind: 'an_actor_not_known', reason: 'nor_this' }),
+      // The same moment, another round's reply from the phone.
+      rec(7, past(7), 'round_started', { round_no: 3 }),
+      rec(8, past(7), 'phone_reply', { round_no: 4 }),
+    ]
+    await openChat(page, backend, summary, { now: detailOf(summary, events) })
+    await expect(records(page)).toHaveText([
+      says(3, 'Customer asked for a person', '').en,
+      says(7, 'Customer asked for a person', '').en,
+    ])
+    await expect(page.locator('.wb-conversation .wb-bubble')).toHaveCount(WORKBENCH_MESSAGES.length)
+    await expect(page.locator('.wb-conversation .wb-blank')).toHaveCount(0)
+    await inChinese(page)
+    await expect(records(page)).toHaveText([says(3, '', '顾客要找真人').zh, says(7, '', '顾客要找真人').zh])
+  })
+
+  // -- where they go ------------------------------------------------------------------
+
+  test('by moment among the messages: at the same moment the messages, then the records by id, then the replies not sent', async ({
+    page,
+    backend,
+  }) => {
+    const summary = mineDue(441)
+    const at = (time: string) => workbenchMoment(time)
+    const events = [
+      rec(72, at('14:14'), 'group_set', { to_group: BOOKINGS }),
+      rec(71, at('14:14'), 'menu_sent'),
+      rec(73, at('14:20'), 'queued', { to_group: BOOKINGS }),
+    ]
+    const unsent = [workbenchUnsent(1, { created_at: at('14:14') })]
+    await openChat(page, backend, summary, { now: pageOf(summary, WORKBENCH_MESSAGES, events, { unsent }) })
+    const [first, second, third, fourth, fifth] = WORKBENCH_MESSAGES.map((message) => message.body)
+    await expect.poll(() => threadOrder(page)).toEqual([
+      `# ${IN_EN.today}`,
+      first,
+      second,
+      third,
+      '= AI asked what it’s about · 2:14 pm',
+      '= Sorted into Bookings · 2:14 pm',
+      '! Reply number 1',
+      fourth,
+      '= No one was free, so it joined the Bookings queue · 2:20 pm',
+      fifth,
+    ])
+  })
+
+  test('the days are headed with the records counted, one earlier than every message included when there are none earlier', async ({
+    page,
+    backend,
+  }) => {
+    const summary = mineDue(442)
+    const messages = [
+      workbenchMessage(1, { created_at: workbenchMoment('10:00', '2026-12-19') }),
+      workbenchMessage(2, { created_at: workbenchMoment('09:00') }),
+    ]
+    const events = [
+      rec(81, workbenchMoment('16:00', '2026-12-18'), 'menu_sent'),
+      rec(82, workbenchMoment('23:50', '2026-12-19'), 'group_set', { to_group: BOOKINGS }),
+      rec(83, workbenchMoment('08:00'), 'queued', { to_group: BOOKINGS }),
+    ]
+    await openChat(page, backend, summary, { now: pageOf(summary, messages, events) })
+    await expect.poll(() => threadOrder(page)).toEqual([
+      '# Friday, Dec 18',
+      '= AI asked what it’s about · 4:00 pm',
+      '# Saturday, Dec 19',
+      'Message number 1',
+      '= Sorted into Bookings · 11:50 pm',
+      `# ${IN_EN.today}`,
+      '= No one was free, so it joined the Bookings queue · 8:00 am',
+      'Message number 2',
+    ])
+    await inChinese(page)
+    await expect.poll(() => threadOrder(page)).toEqual([
+      '# 12月18日 星期五',
+      '= AI 问了是哪一类问题 · 下午 4:00',
+      '# 12月19日 星期六',
+      'Message number 1',
+      '= 归到「Bookings」 · 下午 11:50',
+      `# ${IN_ZH.today}`,
+      '= 没有同事有空，进入「Bookings」排队 · 上午 8:00',
+      'Message number 2',
+    ])
+  })
+
+  test('with earlier messages not shown, a record earlier than the first shown waits for them; paging back leaves the records as they are', async ({
+    page,
+    backend,
+  }) => {
+    const summary = mineDue(443)
+    const latest = [11, 12, 13].map((id) => workbenchMessage(id, { created_at: workbenchMoment(`14:1${id - 10}`) }))
+    const earlier = [workbenchMessage(1, { created_at: workbenchMoment('12:00') })]
+    const events = [rec(91, workbenchMoment('13:00'), 'menu_sent'), rec(92, past(1), 'group_set', { to_group: BOOKINGS })]
+    backend.on('GET', CONVERSATIONS, () => list({ conversations: [summary] }))
+    backend.on('GET', chatPath(443), (request) =>
+      new URL(request.url()).searchParams.has('before')
+        ? { status: 200, body: workbenchDetail(summary, earlier, false, true) }
+        : pageOf(summary, latest, events, { has_older: true }),
+    )
+    await page.goto('/workbench')
+    await rowOf(page, 443).click()
+    await expect(page.locator('.wb-conversation .wb-bubble')).toHaveCount(3)
+    await expect(records(page)).toHaveText(['Sorted into Bookings · 2:31 pm'])
+
+    await page.getByRole('button', { name: IN_EN.older, exact: true }).click()
+    await expect(page.locator('.wb-conversation .wb-bubble')).toHaveCount(4)
+    await expect.poll(() => threadOrder(page)).toEqual([
+      `# ${IN_EN.today}`,
+      'Message number 1',
+      '= AI asked what it’s about · 1:00 pm',
+      'Message number 11',
+      'Message number 12',
+      'Message number 13',
+      '= Sorted into Bookings · 2:31 pm',
+    ])
+    expect(chatReads(backend, 443).filter((query) => 'before' in query)).toEqual([{ before: '11' }])
+  })
+
+  // -- read again -------------------------------------------------------------------------
+
+  test('read again: merged by id, the later of one id kept, none twice; one no longer given stays until the chat is opened again', async ({
+    page,
+    backend,
+  }) => {
+    const summary = mineDue(451)
+    const other = mineDue(453)
+    const detail = { now: detailOf(summary, [rec(91, past(1), 'menu_sent')]) }
+    backend.on('GET', CONVERSATIONS, () => list({ conversations: [summary, other] }))
+    backend.on('GET', chatPath(451), () => detail.now)
+    backend.on('GET', chatPath(453), () => detailOf(other))
+    await page.goto('/workbench')
+    await rowOf(page, 451).click()
+    await expect(page.locator('.wb-chat-heads h1')).toHaveText('+60100000451')
+    await expect(records(page)).toHaveText(['AI asked what it’s about · 2:31 pm'])
+
+    detail.now = detailOf(summary, [
+      rec(91, past(1), 'group_set', { to_group: BOOKINGS }),
+      rec(92, past(2), 'queued', { to_group: BOOKINGS }),
+    ])
+    await readAgain(page, backend, summary, past(3))
+    await expect(records(page)).toHaveText([
+      'Sorted into Bookings · 2:31 pm',
+      'No one was free, so it joined the Bookings queue · 2:32 pm',
+    ])
+
+    // The first two no longer given, past the 100 or deleted: they stay.
+    detail.now = detailOf(summary, [rec(93, past(4), 'round_ended', { reason: 'idle_expired' })])
+    await readAgain(page, backend, summary, past(4))
+    await expect(records(page)).toHaveText([
+      'Sorted into Bookings · 2:31 pm',
+      'No one was free, so it joined the Bookings queue · 2:32 pm',
+      'Back with AI · 2:34 pm',
+    ])
+
+    // Another opened, then this one again: only what the backend gives now.
+    await rowOf(page, 453).click()
+    await expect(page.locator('.wb-chat-heads h1')).toHaveText('+60100000453')
+    await expect(records(page)).toHaveCount(0)
+    await rowOf(page, 451).click()
+    await expect(page.locator('.wb-chat-heads h1')).toHaveText('+60100000451')
+    await expect(records(page)).toHaveText(['Back with AI · 2:34 pm'])
+  })
+
+  test('a record that comes follows the bottom one who was there, leaves one reading further up, and is not said nor counted as a message', async ({
+    page,
+    backend,
+  }) => {
+    const summary = mineDue(452)
+    const messages = Array.from({ length: 30 }, (_, index) => workbenchMessage(index + 1))
+    const detail = await openChat(page, backend, summary, { now: pageOf(summary, messages, []) })
+    await expect(page.locator('.wb-conversation .wb-bubble')).toHaveCount(30)
+    await expect.poll(() => atTheBottom(page)).toBe(true)
+    const said = page.locator('.wb-conversation [aria-live="polite"]')
+    await expect(said).toHaveCount(1)
+
+    // At the bottom: taken to it.
+    detail.now = pageOf(summary, messages, [rec(101, past(1), 'menu_sent')])
+    await readAgain(page, backend, summary, past(1))
+    await expect(records(page)).toHaveText(['AI asked what it’s about · 2:31 pm'])
+    await expect.poll(() => atTheBottom(page)).toBe(true)
+
+    // Reading further up: the place stays.
+    await threadOf(page).evaluate((element) => {
+      element.scrollTop = 0
+    })
+    detail.now = pageOf(summary, messages, [rec(101, past(1), 'menu_sent'), rec(102, past(2), 'group_set', { to_group: BOOKINGS })])
+    await readAgain(page, backend, summary, past(2))
+    await expect(records(page)).toHaveCount(2)
+    expect(await threadOf(page).evaluate((element) => element.scrollTop)).toBe(0)
+
+    // Neither said nor counted.
+    await expect(said.locator('p')).toHaveCount(0)
+    await expect(page.locator('.wb-conversation .wb-msg')).toHaveCount(30)
+    for (const each of await records(page).all()) await expect(each).toHaveAttribute('aria-live', 'off')
+  })
+
+  // -- on a phone -------------------------------------------------------------------------
+
+  test.describe('on a 375-pixel phone', () => {
+    test.use({ viewport: { width: 375, height: 812 } })
+
+    const LONG = { id: 20, name: `colleague-${'n'.repeat(54)}` }
+    const LONG_QUEUE = { id: 21, name: `Reservations${' and more'.repeat(6)}` }
+
+    /** Nothing scrolls sideways, each record within the screen and its time on one line. */
+    async function fits(page: Page) {
+      const over = await page.evaluate(() =>
+        [document.documentElement, document.querySelector('.wb-page'), document.querySelector('.wb-conversation .wb-thread')].map(
+          (each) => (each ? each.scrollWidth - each.clientWidth : null),
+        ),
+      )
+      expect(over).toEqual([0, 0, 0])
+      for (const each of await records(page).all()) {
+        const rect = (await each.boundingBox())!
+        expect(rect.x).toBeGreaterThanOrEqual(0)
+        expect(rect.x + rect.width).toBeLessThanOrEqual(375)
+      }
+      const times = await records(page)
+        .locator('time')
+        .evaluateAll((all) =>
+          all.map((element) => {
+            const range = document.createRange()
+            range.selectNodeContents(element)
+            return new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size
+          }),
+        )
+      expect(times.length).toBeGreaterThan(0)
+      expect(times.every((count) => count === 1)).toBe(true)
+    }
+
+    test('long names and every sentence fit across, the times unbroken, in either language', async ({ page, backend }) => {
+      const summary = mineDue(461)
+      const events = [
+        rec(1, past(1), 'round_started'),
+        rec(2, past(2), 'group_set', { to_group: LONG_QUEUE }),
+        rec(3, past(3), 'queued', { to_group: LONG_QUEUE }),
+        rec(4, past(4), 'assigned', { actor_kind: 'supervisor', actor_account: LONG, to_account: ME }),
+        rec(5, past(5), 'transferred', { actor_kind: 'agent', actor_account: ME, to_account: LONG }),
+        rec(6, past(6), 'transferred', { actor_kind: 'agent', actor_account: LONG, to_group: LONG_QUEUE }),
+        rec(7, past(7), 'reclaimed', { actor_kind: 'timeout', from_account: LONG, reason: 'reply_timeout' }),
+        rec(8, past(8), 'round_ended', { actor_kind: 'admin_number', reason: 'bot_command' }),
+      ]
+      await openChat(page, backend, summary, { now: detailOf(summary, events) })
+      await expect(records(page)).toHaveCount(8)
+      await fits(page)
+
+      await page.getByRole('button', { name: IN_EN.back, exact: true }).click()
+      await page.getByRole('button', { name: `${IN_EN.account}: ${USERNAME}`, exact: true }).click()
+      await page.getByRole('dialog', { name: IN_EN.account }).getByRole('button', { name: '中文', exact: true }).click()
+      await page.getByRole('dialog', { name: IN_ZH.account }).getByRole('button', { name: IN_ZH.close, exact: true }).click()
+      await rowOf(page, 461).click()
+      await expect(records(page)).toHaveCount(8)
+      await expect(records(page).nth(3)).toHaveText(`${LONG.name} 指定给你 · 下午 2:34`)
+      await fits(page)
     })
   })
 })
