@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react'
 import { ApiError } from '../api'
+import { WORKBENCH_CRM_TEXT } from '../i18n/workbenchCrm'
 import { accountName, WORKBENCH_INBOX_TEXT } from '../i18n/workbenchInbox'
 import { WORKBENCH_SETTINGS_TEXT } from '../i18n/workbenchSettings'
 import {
@@ -100,6 +101,18 @@ import WorkbenchSettings, { LeaveAsk, NotLead, type SettingsHooks } from './Work
 // the session again (`demoted`): no longer a supervisor, or the session not
 // read, the settings and the question go, the header is a colleague's from then
 // on, and the page says so (settings-not-lead), with a button back to the chats.
+//
+// Since CHAT-TASK-127 the page may come in from the CRM (WorkbenchCrm.tsx): the
+// conversation it came for is opened at once (`start`), as a row is, whether in
+// the list or not; or, the one it came for not seen, the list says `not_opened`,
+// a yellow band under `lost`, until any conversation is opened or another
+// notice comes. An account bound to a CRM user (crm-chat-*, crm-menu-phone) has
+// no password, so no button to change one, wide or narrow; narrow, the header
+// of a conversation open says, last, who is signed in (`as_me`). And `recheck`
+// tells people apart by the CRM user first: both bound to the same one is the
+// same person, the new token taken whatever the conversation says, so that
+// words half written stay; only one bound, or two different ones, someone
+// else; neither, as CHAT-TASK-110 has it.
 
 /** What `recheck` found: the same person, the new token in use; the page started over or moved on; not known. */
 export type SessionCheck = 'same' | 'moved' | 'unsure'
@@ -120,6 +133,8 @@ export default function WorkbenchHome({
   look,
   session,
   brought = null,
+  start = null,
+  notOpened = false,
   onPassword,
   onSignOut,
   onLost,
@@ -129,6 +144,10 @@ export default function WorkbenchHome({
   look: Look
   session: WorkbenchSession
   brought?: Notice | null
+  /** The conversation to open first: the one come for from the CRM. */
+  start?: number | null
+  /** Come from the CRM for a conversation that could not be opened. */
+  notOpened?: boolean
   onPassword: () => void
   /** Resolves true once the page has moved on, false when signing out could not be confirmed. */
   onSignOut: () => Promise<boolean>
@@ -148,7 +167,10 @@ export default function WorkbenchHome({
   const sending = useRef(false)
   const account = useRef<HTMLButtonElement>(null)
   const refocus = useRef(false)
-  const [opened, setOpened] = useState<number | null>(null)
+  const [opened, setOpened] = useState<number | null>(start)
+  const [missed, setMissed] = useState(notOpened)
+  // Bound to a CRM user: no password to change.
+  const fromCrm = session.crm_user_ref !== null
   const [gone, setGone] = useState<{ id: number } | null>(null)
   // One more each time a conversation found gone is opened again, its row being back.
   const [visit, setVisit] = useState(0)
@@ -198,6 +220,7 @@ export default function WorkbenchHome({
   const settingsCover = inSettings && !wide
   const words = WORKBENCH_INBOX_TEXT[look.lang]
   const setWords = WORKBENCH_SETTINGS_TEXT[look.lang]
+  const crmWords = WORKBENCH_CRM_TEXT[look.lang]
   // What the list checks the session by, given by the list each render.
   const checker = useRef<() => number | null>(() => null)
   const alerts = useAlerts(feed, {
@@ -244,7 +267,21 @@ export default function WorkbenchHome({
     } catch (failure) {
       return lostRef.current(failure) ? 'moved' : 'unsure'
     }
-    if (fresh.username !== before.username || fresh.must_change_password || conversation === null) {
+    if (fresh.must_change_password) {
+      restart.current()
+      return 'moved'
+    }
+    // Bound to a CRM user, either of them: the same one is the same person, whatever the conversation.
+    if (before.crm_user_ref !== null || fresh.crm_user_ref !== null) {
+      if (before.crm_user_ref !== fresh.crm_user_ref) {
+        restart.current()
+        return 'moved'
+      }
+      token.current = fresh.csrf_token
+      renewed.current(fresh)
+      return 'same'
+    }
+    if (fresh.username !== before.username || conversation === null) {
       restart.current()
       return 'moved'
     }
@@ -377,6 +414,7 @@ export default function WorkbenchHome({
   function openChat(id: number) {
     setSettings(false)
     setNotLead(false)
+    setMissed(false)
     if (id !== opened) setOpened(id)
     else if (gone?.id === id) setVisit((count) => count + 1)
     if (gone?.id === id) setGone(null)
@@ -397,6 +435,7 @@ export default function WorkbenchHome({
     sending.current = false
     setBusy(false)
     closeMenu()
+    setMissed(false)
     setNotice('not_out')
   }
 
@@ -436,9 +475,11 @@ export default function WorkbenchHome({
           <AlertsBell alerts={alerts} lang={look.lang} />
           <Controls look={look} />
           <div className="wb-home-actions">
-            <button type="button" className="wb-secondary" disabled={busy} onClick={() => guard(onPassword)}>
-              {t.ch_h}
-            </button>
+            {!fromCrm && (
+              <button type="button" className="wb-secondary" disabled={busy} onClick={() => guard(onPassword)}>
+                {t.ch_h}
+              </button>
+            )}
             <button type="button" className="wb-secondary" disabled={busy} onClick={() => guard(() => void signOut())}>
               {t.out}
             </button>
@@ -472,6 +513,11 @@ export default function WorkbenchHome({
           {words.lost}
         </div>
       )}
+      {missed && !notice && (
+        <div className="wb-notice wb-notice-warn wb-notice-strip" role="alert">
+          {crmWords.not_opened}
+        </div>
+      )}
       {menu && !wide && (
         <AccountMenu
           look={look}
@@ -480,7 +526,7 @@ export default function WorkbenchHome({
           busy={busy}
           onClose={closeMenu}
           onSettings={supervisor ? openSettings : undefined}
-          onPassword={() => guard(onPassword)}
+          onPassword={fromCrm ? undefined : () => guard(onPassword)}
           onSignOut={() => guard(() => void signOut())}
         />
       )}
@@ -519,6 +565,7 @@ export default function WorkbenchHome({
               desk={desk}
               groups={groups}
               onBack={wide ? undefined : backToList}
+              asMe={wide || !fromCrm ? undefined : session.username}
               onGone={(id) => setGone({ id })}
               onLost={onLost}
             />
@@ -579,7 +626,8 @@ function AccountMenu({
   onClose: () => void
   /** A supervisor's only. */
   onSettings?: () => void
-  onPassword: () => void
+  /** Not for an account come from the CRM, which has no password. */
+  onPassword?: () => void
   onSignOut: () => void
 }) {
   const { t } = look
@@ -616,9 +664,11 @@ function AccountMenu({
             {WORKBENCH_SETTINGS_TEXT[look.lang].set}
           </button>
         )}
-        <button type="button" className="wb-secondary" disabled={busy} onClick={onPassword}>
-          {t.ch_h}
-        </button>
+        {onPassword && (
+          <button type="button" className="wb-secondary" disabled={busy} onClick={onPassword}>
+            {t.ch_h}
+          </button>
+        )}
         <button type="button" className="wb-secondary" disabled={busy} onClick={onSignOut}>
           {t.out}
         </button>

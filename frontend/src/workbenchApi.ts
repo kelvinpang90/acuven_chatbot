@@ -27,6 +27,8 @@ import type { WorkbenchLang } from './i18n/workbench'
 // renamed and deleted, and the categories read. Since CHAT-TASK-123 a group's
 // members given whole, and the username of the session last given. Since
 // CHAT-TASK-124 the categories whole, and a category created, changed and deleted.
+// Since CHAT-TASK-127 the CRM user the session's account is bound to, and
+// logging in with the one-time token the CRM signed.
 //
 // The session is a cookie the page cannot read, so nothing here holds it. No
 // console token either: the workbench signs people in itself, and the director's
@@ -54,6 +56,8 @@ export interface WorkbenchSession {
   expires_at: string
   // Kept in memory only, for the requests that change something (CHAT-TASK-104).
   csrf_token: string
+  // The CRM user the account is bound to, null for none (CHAT-TASK-126): only compared, never shown.
+  crm_user_ref: string | null
 }
 
 export interface LoginFields {
@@ -90,17 +94,26 @@ export const UNREADABLE = 'unreadable_answer'
 function described(body: unknown): WorkbenchSession | null {
   if (typeof body !== 'object' || body === null) return null
   const given = body as Record<string, unknown>
-  const { username, role, must_change_password, expires_at, csrf_token } = given
+  const { username, role, must_change_password, expires_at, csrf_token, crm_user_ref } = given
   if (
     typeof username !== 'string' ||
     (role !== 'agent' && role !== 'supervisor') ||
     typeof must_change_password !== 'boolean' ||
     typeof expires_at !== 'string' ||
-    typeof csrf_token !== 'string'
+    typeof csrf_token !== 'string' ||
+    !('crm_user_ref' in given) ||
+    (crm_user_ref !== null && typeof crm_user_ref !== 'string')
   ) {
     return null
   }
-  return { username, role: role as WorkbenchRole, must_change_password, expires_at, csrf_token }
+  return {
+    username,
+    role: role as WorkbenchRole,
+    must_change_password,
+    expires_at,
+    csrf_token,
+    crm_user_ref: crm_user_ref as string | null,
+  }
 }
 
 // A failure is an ApiError with the status and the `detail` code: status 0 when
@@ -145,6 +158,57 @@ export function logIn(fields: LoginFields): Promise<WorkbenchSession> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ tenant: fields.tenant, username: fields.username, password: fields.password }),
   })
+}
+
+// -- logging in from the CRM (CHAT-TASK-127) --------------------------------------
+
+/** What logging in from the CRM gives: the session, and the conversation to open, null for none. */
+export interface CrmLogin {
+  session: WorkbenchSession
+  open_conversation: number | null
+}
+
+/**
+ * Log in with the CRM's one-time token, the body that one field, as JSON, and
+ * no anti-forgery header: there is no session yet. 401 and 422 for a token
+ * refused, 429 locked out, 404 when the workbench is off; no answer within
+ * ANSWER_WAIT_MS, or none at all, status 0, and a 2xx that is not the session
+ * with its `open_conversation` UNREADABLE. Nothing is sent again here: the
+ * token works once, and may have been used by a request whose answer was lost.
+ */
+export async function logInFromCrm(token: string): Promise<CrmLogin> {
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), ANSWER_WAIT_MS)
+  try {
+    let response: Response
+    try {
+      response = await fetch(`${SESSION_PATH}/crm`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token }),
+        signal: controller.signal,
+      })
+    } catch {
+      throw new ApiError(NO_ANSWER, 'network_error')
+    }
+    const body: unknown = await response.json().catch(() => undefined)
+    if (controller.signal.aborted) throw new ApiError(NO_ANSWER, 'network_error')
+    if (!response.ok) {
+      const detail = isObject(body) ? body.detail : undefined
+      throw new ApiError(response.status, typeof detail === 'string' ? detail : '')
+    }
+    const session = described(body)
+    const opening = isObject(body) ? body.open_conversation : undefined
+    if (session === null || !isObject(body) || !('open_conversation' in body) || !isNullable(opening, isId)) {
+      throw new ApiError(response.status, UNREADABLE)
+    }
+    signedInName = session.username
+    return { session, open_conversation: opening as number | null }
+  } finally {
+    window.clearTimeout(timer)
+  }
 }
 
 // A request answered 204 with no body when it worked. Status 0 when the network

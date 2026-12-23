@@ -2,6 +2,7 @@ import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, useSyncE
 import { ApiError } from '../api'
 import type { WorkbenchLang, WorkbenchText } from '../i18n/workbench'
 import { WORKBENCH_ASSIGN_TEXT } from '../i18n/workbenchAssign'
+import { WORKBENCH_CRM_TEXT, withName } from '../i18n/workbenchCrm'
 import { WORKBENCH_INBOX_TEXT, type WorkbenchInboxText } from '../i18n/workbenchInbox'
 import {
   ANSWER_WAIT_MS,
@@ -185,6 +186,11 @@ import WorkbenchTransfer, { Dots, MoreActions, canMove, type Chosen } from './Wo
 // shown either, until those come. A record is a note beside the messages: one
 // that comes is not said to a screen reader, nor counted as a message, and
 // follows to the bottom one who was there as messages do.
+//
+// Since CHAT-TASK-127 (crm-chat-phone, crm-chat-phone-zh, crm-chat-long-phone),
+// narrow, for an account come from the CRM, the header says last who is signed
+// in (`as_me`), as the line above it, cut short and whole in its title: reading,
+// failed and gone too, the title `inbox` until the number is known.
 
 type Shown =
   | { kind: 'loading' }
@@ -427,6 +433,7 @@ export default function WorkbenchChat({
   desk,
   groups = [],
   onBack,
+  asMe,
   onGone,
   onLost,
 }: {
@@ -444,6 +451,12 @@ export default function WorkbenchChat({
   groups?: WorkbenchNamed[]
   /** Below 1000 pixels, where the chat covers the list: back to it. */
   onBack?: () => void
+  /**
+   * Narrow, an account come from the CRM: the username signed in, said last in
+   * the header whatever the chat shows (CHAT-TASK-127), the title `inbox` while
+   * the number is not known.
+   */
+  asMe?: string
   /** The conversation answered 404: no longer the viewer's to see. */
   onGone: (id: number) => void
   /** True when the page has taken the failure in hand and is moving on; the chat then does nothing. */
@@ -1018,11 +1031,18 @@ export default function WorkbenchChat({
               <BackArrow />
             </button>
           )}
-          {shown.kind === 'loading' && <span className="wb-bone" style={{ width: 190, height: 20 }} />}
-          {ready && (
+          {shown.kind === 'loading' && asMe === undefined && (
+            <span className="wb-bone" style={{ width: 190, height: 20 }} />
+          )}
+          {(ready || asMe !== undefined) && (
             <div className="wb-chat-heads">
-              <h1 id={title}>{phoneNumber(ready.summary.customer_ref)}</h1>
-              <p className={head?.due ? 'wb-due' : undefined}>{head?.text}</p>
+              <h1 id={title}>{ready ? phoneNumber(ready.summary.customer_ref) : t.inbox}</h1>
+              {ready && <p className={head?.due ? 'wb-due' : undefined}>{head?.text}</p>}
+              {asMe !== undefined && (
+                <p className="wb-as-me" title={asMe}>
+                  {withName(WORKBENCH_CRM_TEXT[lang].as_me, asMe)}
+                </p>
+              )}
             </div>
           )}
           {movable && !folded && (

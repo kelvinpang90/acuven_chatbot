@@ -155,6 +155,8 @@ export const WORKBENCH_SESSION: WorkbenchSession = {
   must_change_password: false,
   expires_at: '2026-12-19T22:00:00.000+08:00',
   csrf_token: 'made-up-csrf-token',
+  // Signed in with a password, not from the CRM (CHAT-TASK-126).
+  crm_user_ref: null,
 }
 
 /** A moment as the workbench writes it, in Kuala Lumpur, on the day the list tests take for today: `workbenchMoment('14:09')`. */

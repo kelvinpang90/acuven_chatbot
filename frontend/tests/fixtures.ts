@@ -79,7 +79,10 @@ const WORKBENCH = '/api/workbench/'
 // dependency does there; the login has none to check.
 const WORKBENCH_LOGIN = '/api/workbench/session'
 const WORKBENCH_PASSWORD = '/api/workbench/password'
-const TAKES_JSON = [WORKBENCH_LOGIN, WORKBENCH_PASSWORD]
+// Since CHAT-TASK-127 the login with the CRM's token, which has no anti-forgery header to check either.
+const WORKBENCH_CRM_LOGIN = '/api/workbench/session/crm'
+const LOGINS = [WORKBENCH_LOGIN, WORKBENCH_CRM_LOGIN]
+const TAKES_JSON = [WORKBENCH_LOGIN, WORKBENCH_PASSWORD, WORKBENCH_CRM_LOGIN]
 // A reply to a conversation (backend/app/routers/workbench_actions.py) takes JSON only too, and so,
 // since CHAT-TASK-112, does a template sent in one, and since CHAT-TASK-116 a transfer and an assignment.
 const WORKBENCH_REPLY = /^\/api\/workbench\/conversations\/[^/]+\/(reply|template|transfer|assign)$/
@@ -148,7 +151,7 @@ export const test = base.extend<{ backend: FakeBackend }>({
           if (headers['x-console-token'] !== undefined) {
             problems.push(`the console token went to ${request.method()} ${url.pathname}`)
           }
-          const login = request.method() === 'POST' && url.pathname === WORKBENCH_LOGIN
+          const login = request.method() === 'POST' && LOGINS.includes(url.pathname)
           if (!login && !READS.includes(request.method()) && headers['x-csrf-token'] !== backend.csrfToken) {
             return route.fulfill({ status: 403, json: { detail: 'csrf_failed' } })
           }

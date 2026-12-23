@@ -3071,3 +3071,37 @@ li:last-child > .wb-alert,
 .wb-set-lost {
   flex-direction: column;
 }
+
+/* -- from the CRM (CHAT-TASK-127): crm-switch-*, crm-link-*, crm-paused-phone - */
+
+/* A username in a sentence breaks anywhere rather than widen the card. */
+.wb-crm-name {
+  overflow-wrap: anywhere;
+}
+
+.wb-crm-acts {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wb-crm-acts .wb-secondary {
+  width: 100%;
+  padding: 8px 16px;
+}
+
+/* Switching: both buttons off, as they were drawn. */
+.wb-crm-acts button:disabled {
+  opacity: 0.6;
+}
+
+.wb-crm-acts .wb-primary:disabled {
+  background: var(--wb-accent);
+  box-shadow: 0 6px 24px var(--wb-glow);
+}
+
+/* Stay signed in as {name}: the one button whose words, a username in them, may wrap. */
+.wb-crm-acts .wb-crm-stay {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
