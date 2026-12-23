@@ -28,7 +28,8 @@ import type { WorkbenchLang } from './i18n/workbench'
 // members given whole, and the username of the session last given. Since
 // CHAT-TASK-124 the categories whole, and a category created, changed and deleted.
 // Since CHAT-TASK-127 the CRM user the session's account is bound to, and
-// logging in with the one-time token the CRM signed.
+// logging in with the one-time token the CRM signed. Since CHAT-TASK-129 the
+// changes' `held` and `gone`.
 //
 // The session is a cookie the page cannot read, so nothing here holds it. No
 // console token either: the workbench signs people in itself, and the director's
@@ -661,9 +662,10 @@ export interface WorkbenchColleague {
 }
 
 /**
- * What changed since the moment given back: GET /changes, without `held`
- * (that is L-T7's). Of the answer the page keeps what it follows now, the team
- * since CHAT-TASK-113 and the notices unread since CHAT-TASK-119.
+ * What changed since the moment given back: GET /changes. Of the answer the
+ * page keeps what it follows now, the team since CHAT-TASK-113, the notices
+ * unread since CHAT-TASK-119, and since CHAT-TASK-129 the conversations held
+ * that the viewer no longer sees.
  */
 export interface WorkbenchChanges {
   // To give back as `since` next time, as it is.
@@ -673,7 +675,12 @@ export interface WorkbenchChanges {
   too_many: boolean
   colleagues: WorkbenchColleague[]
   unread_notices: number
+  // Of the ids given as `held`, those not seen now; given when `too_many` too.
+  gone: number[]
 }
+
+/** The most ids `held` takes (DESIGN_CRM_LINK.md 6.3). */
+export const HELD_MOST = 200
 
 function isCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
@@ -709,12 +716,21 @@ function changed(body: unknown): WorkbenchChanges | null {
     too_many,
     colleagues: colleagues.map(({ id, username, presence, in_hand }) => ({ id, username, presence, in_hand })),
     unread_notices,
+    gone: [...gone],
   }
 }
 
-/** The changes since `since`, a `read_at` given before, sent encoded, its `+` included. A failure is as the list's. */
-export async function readChanges(since: string, waiting: Waiting = {}): Promise<WorkbenchChanges> {
-  const { status, body } = await readBody(`${CHANGES_PATH}?${new URLSearchParams({ since })}`, waiting)
+/**
+ * The changes since `since`, a `read_at` given before, sent encoded, its `+`
+ * included; `held`, the ids of the conversations the page has in hand on
+ * channels that may be linked to the CRM, joined by commas, and not sent when
+ * there are none. A failure is as the list's; an answer without `gone`, or
+ * with one that is not a list of ids, UNREADABLE.
+ */
+export async function readChanges(since: string, held: number[], waiting: Waiting = {}): Promise<WorkbenchChanges> {
+  const params = new URLSearchParams({ since })
+  if (held.length > 0) params.set('held', held.join(','))
+  const { status, body } = await readBody(`${CHANGES_PATH}?${params}`, waiting)
   const changes = changed(body)
   if (changes === null) throw new ApiError(status, UNREADABLE)
   return changes
@@ -733,6 +749,8 @@ export interface Heard {
   asked?: number
   // Given by a round of the changes only (CHAT-TASK-119): how many notices are unread.
   notices?: number
+  // Given by a round of the changes only (CHAT-TASK-129): the ids held that are no longer seen.
+  gone?: number[]
 }
 
 /**
@@ -746,6 +764,8 @@ export interface ChangesFeed {
   readAt: string | null
   /** One more at each call, for the page's life: what came before what, a round asked or a status changed. */
   mark: () => number
+  /** The channel of each conversation the chat has read, which never changes: for `held` (CHAT-TASK-129). */
+  channelOf: Map<number, number>
 }
 
 export function changesFeed(): ChangesFeed {
@@ -766,6 +786,7 @@ export function changesFeed(): ChangesFeed {
       for (const hear of [...listeners]) hear(heard)
     },
     readAt: null,
+    channelOf: new Map(),
   }
 }
 

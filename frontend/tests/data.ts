@@ -337,7 +337,7 @@ export function workbenchUnsent(id: number, fields: Partial<WorkbenchUnsent> = {
   }
 }
 
-/** GET /changes as the backend answers it: `marked_seen` and `gone` too, which the inbox does not show yet. */
+/** GET /changes as the backend answers it: `marked_seen` too, which the inbox does not show yet; `gone` it reads since CHAT-TASK-129. */
 export type WorkbenchChangesAnswer = WorkbenchChanges & {
   colleagues: { id: number; username: string; presence: string; in_hand: number }[]
   unread_notices: number
