@@ -69,7 +69,7 @@ import { SettingsBad, SettingsBones, useSettingsChange } from './WorkbenchSettin
 //
 // Delete: the default group says g_stuck_default and Go to Assignment; one that
 // categories go to, g_stuck_topics with their names, in the answer's order, and
-// only Close until the topics are done (CHAT-TASK-124); both, only the default.
+// Go to Topics (CHAT-TASK-124); both, only the default.
 // Neither, g_del_h asks first, saying the default group takes its queue, or
 // g_del_sub_no without one; deleted, its card goes. Refused as default_group or
 // group_has_categories, someone has just changed them: the part is read again
@@ -115,14 +115,19 @@ function isSpace(character: string): boolean {
   return /^\s$/u.test(character) || MORE_SPACES.includes(character.codePointAt(0)!)
 }
 
-/** The name as sent, trimmed; null when written badly. */
-function cleanName(text: string): string | null {
+/** The text's code points, its first and last whitespace off as the backend trims (CHAT-TASK-124 trims a topic so too). */
+export function trimmedPoints(text: string): string[] {
   const points = [...text]
   let start = 0
   let end = points.length
   while (start < end && isSpace(points[start])) start += 1
   while (end > start && isSpace(points[end - 1])) end -= 1
-  const kept = points.slice(start, end)
+  return points.slice(start, end)
+}
+
+/** The name as sent, trimmed; null when written badly. */
+function cleanName(text: string): string | null {
+  const kept = trimmedPoints(text)
   if (kept.length < 1 || kept.length > NAME_MOST) return null
   let inARow = 0
   for (const character of kept) {
@@ -140,7 +145,7 @@ function stuckOf(group: WorkbenchGroup, categories: WorkbenchCategory[]): Stuck 
 }
 
 /** The words with each `{key}` filled in, in one pass: a name holding braces is left as it is. */
-function filled(words: string, fill: Record<string, string>): string {
+export function filled(words: string, fill: Record<string, string>): string {
   return words.replace(/\{(\w+)\}/g, (all, key: string) => fill[key] ?? all)
 }
 
@@ -153,12 +158,15 @@ export default function WorkbenchGroups({
   t,
   onLost,
   onRules,
+  onTopics,
 }: {
   lang: WorkbenchLang
   t: WorkbenchText
   onLost: (failure: unknown) => boolean
   /** To the assignment, where the default group is chosen. */
   onRules: () => void
+  /** To the topics, where a topic is given another group. */
+  onTopics: () => void
 }) {
   const words = WORKBENCH_SETTINGS_TEXT[lang]
   const inbox = WORKBENCH_INBOX_TEXT[lang]
@@ -460,11 +468,9 @@ export default function WorkbenchGroups({
           <button type="button" className="wb-secondary" onClick={close}>
             {inbox.close}
           </button>
-          {stuck.why !== 'topics' && (
-            <button type="button" className="wb-primary" onClick={onRules}>
-              {words.g_to_rules}
-            </button>
-          )}
+          <button type="button" className="wb-primary" onClick={stuck.why === 'topics' ? onTopics : onRules}>
+            {stuck.why === 'topics' ? words.g_to_topics : words.g_to_rules}
+          </button>
         </div>
       </GroupAsk>
     )
@@ -583,9 +589,9 @@ export default function WorkbenchGroups({
 /**
  * A group's dialog: the browser's own modal one, in the middle from 1000 pixels
  * and against the bottom edge narrower. Esc and the close button close it,
- * except while what it sent is on its way (`held`).
+ * except while what it sent is on its way (`held`). A topic's too (CHAT-TASK-124).
  */
-function GroupAsk({
+export function GroupAsk({
   lang,
   title,
   busy,
