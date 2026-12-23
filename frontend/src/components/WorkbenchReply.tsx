@@ -6,6 +6,7 @@ import type { WorkbenchInboxText } from '../i18n/workbenchInbox'
 import {
   ALREADY_ASSIGNED,
   CSRF_FAILED,
+  GROUP_NOT_FOUND,
   NOT_HOLDER,
   NO_ANSWER,
   NO_ROUND,
@@ -28,6 +29,7 @@ import {
   sendReply,
   sendTemplate,
   transfer,
+  transferToGroup,
   type ChangesFeed,
   type WorkbenchSummary,
   type WorkbenchUnsent,
@@ -157,6 +159,12 @@ import type { SessionCheck } from './WorkbenchHome'
 // as taking it does. Anything else, 403 supervisor_only, a 5xx, no answer or one
 // not understood included, is not moved, and the chat is read again, with
 // `background`. Nothing is sent again unasked, and the words in the box stay.
+//
+// Since CHAT-TASK-117 the desk sends one to a group too (`move` with a group),
+// to `transfer` whoever is signed in, `assign` taking no group, the body the
+// group's group_id alone; answered as to a colleague, but for 404
+// group_not_found, the group gone (group_gone), the chat not read again. 409
+// already_in_group is as anything else: not moved, and the chat read again.
 
 /** The most a reply takes once trimmed, in code points, as the backend counts them; a template filled in too. */
 export const REPLY_MAX = 4096
@@ -278,13 +286,16 @@ export type HandedBack = { given: true; summary: WorkbenchSummary | null } | { g
  * What came of transferring or assigning: moved, with the answer's summary,
  * null when it gave none; or not, and why: the colleague gone, someone else
  * having it (`name`), no longer the one signed in's (with the refusal's
- * summary, not told yet), or anything else.
+ * summary, not told yet), the group gone, or anything else.
  */
 export type Moved =
   | { moved: true; summary: WorkbenchSummary | null }
-  | { moved: false; why: 'target_gone' | 'not_moved' }
+  | { moved: false; why: 'target_gone' | 'group_gone' | 'not_moved' }
   | { moved: false; why: 'move_lost'; name: string }
   | { moved: false; why: 'not_holder'; summary: WorkbenchSummary | null }
+
+/** Whom it is moved to: a colleague's account, or a group's queue. */
+export type MoveTarget = { account: number } | { group: number }
 
 /** What the desk needs of the page, read each time it is needed. */
 export interface DeskHooks {
@@ -345,12 +356,12 @@ export interface ReplyDesk {
    */
   claim: (id: number) => Promise<Claimed | null> | null
   /**
-   * Transfer the conversation to the colleague `accountId`, or assign it to them
-   * as a supervisor, unless that is on its way already (then null). Resolves to
-   * what came of it once `moving` is off again; to null when the page or the
-   * chat has taken the failure in hand.
+   * Transfer the conversation to the colleague given, or assign it to them as a
+   * supervisor, or transfer it to the group given, unless that is on its way
+   * already (then null). Resolves to what came of it once `moving` is off
+   * again; to null when the page or the chat has taken the failure in hand.
    */
-  move: (id: number, accountId: number) => Promise<Moved | null> | null
+  move: (id: number, target: MoveTarget) => Promise<Moved | null> | null
   attach: (id: number, chat: DeskChat) => () => void
 }
 
@@ -659,7 +670,7 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
   }
 
   // Transferring or assigning, as the comment at the top says; never rejects.
-  async function moveTo(id: number, accountId: number): Promise<Moved | null> {
+  async function moveTo(id: number, target: MoveTarget): Promise<Moved | null> {
     if (of(id).moveCheck) {
       const checked = await hooks().recheck(id)
       if (checked === 'moved') return null
@@ -668,7 +679,10 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
     }
     const { csrfToken, supervisor } = hooks()
     try {
-      const summary = await (supervisor ? assign : transfer)(csrfToken, id, accountId)
+      const summary =
+        'group' in target
+          ? await transferToGroup(csrfToken, id, target.group)
+          : await (supervisor ? assign : transfer)(csrfToken, id, target.account)
       tell(summary)
       return { moved: true, summary }
     } catch (failure) {
@@ -687,6 +701,7 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
       }
       const disabled = status === 409 && (code === TARGET_DISABLED || code === TARGET_EXPIRED)
       if (disabled || (status === 404 && code === TARGET_NOT_FOUND)) return { moved: false, why: 'target_gone' }
+      if (status === 404 && code === GROUP_NOT_FOUND) return { moved: false, why: 'group_gone' }
       if (status === 403 && code === CSRF_FAILED) {
         const checked = await hooks().recheck(id)
         if (checked === 'moved') return null
@@ -830,10 +845,10 @@ export function replyDesk(hooks: () => DeskHooks): ReplyDesk {
         return result
       })
     },
-    move(id, accountId) {
+    move(id, target) {
       if (of(id).moving) return null
       change(id, (desk) => ({ ...desk, moving: true }))
-      return moveTo(id, accountId).then((result) => {
+      return moveTo(id, target).then((result) => {
         change(id, (desk) => ({ ...desk, moving: false }))
         return result
       })
@@ -867,17 +882,22 @@ export type HandBackSaid = 'given' | 'not_given'
  * one signed in's while they wrote (CHAT-TASK-115): claim_lost and not_taken
  * red, the rest yellow. Since CHAT-TASK-116 of transferring or assigning it
  * too: `moved` green, and `not_moved` red, for a refusal once the dialog has closed.
+ * Since CHAT-TASK-117 of sending it to a group: `moved_q` green, and
+ * `to_queue_phone` yellow, the group's name in each.
  */
 export type AssignSaid =
   | { kind: 'claim_lost' | 'moved_off' | 'moved'; name: string }
+  | { kind: 'moved_q' | 'to_queue_phone'; group: string }
   | { kind: 'not_taken' | 'timed_out' | 'timed_out_ai' | 'not_moved' }
 
 const RED: AssignSaid['kind'][] = ['claim_lost', 'not_taken', 'not_moved']
 
 function AssignNotice({ said, lang }: { said: AssignSaid; lang: WorkbenchLang }) {
   const words = WORKBENCH_ASSIGN_TEXT[lang]
-  const text = 'name' in said ? words[said.kind].replaceAll('{name}', said.name) : words[said.kind]
-  if (said.kind === 'moved') {
+  let text = words[said.kind]
+  if ('name' in said) text = text.replaceAll('{name}', said.name)
+  if ('group' in said) text = text.replaceAll('{group}', said.group)
+  if (said.kind === 'moved' || said.kind === 'moved_q') {
     return (
       <div className="wb-notice wb-notice-ok" role="status">
         {text}

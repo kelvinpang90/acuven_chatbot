@@ -1,7 +1,14 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react'
 import { ApiError } from '../api'
 import { accountName, WORKBENCH_INBOX_TEXT } from '../i18n/workbenchInbox'
-import { ANSWER_WAIT_MS, changesFeed, readConversation, readSession, type WorkbenchSession } from '../workbenchApi'
+import {
+  ANSWER_WAIT_MS,
+  changesFeed,
+  readConversation,
+  readSession,
+  type WorkbenchNamed,
+  type WorkbenchSession,
+} from '../workbenchApi'
 import WorkbenchChat from './WorkbenchChat'
 import { Brand, Company, Controls, NoticeBox, type Look, type Notice } from './WorkbenchFrame'
 import WorkbenchList, { Chevron } from './WorkbenchList'
@@ -58,6 +65,9 @@ import { replyDesk, type DeskHooks } from './WorkbenchReply'
 //
 // Since CHAT-TASK-113 the row online or away, at the top of the list, checks
 // the session with `recheck` too (WorkbenchPresence.tsx).
+//
+// Since CHAT-TASK-117 the groups the list's latest answer gave go to the chat
+// open, whose dialog sends a chat to one of them.
 
 /** What `recheck` found: the same person, the new token in use; the page started over or moved on; not known. */
 export type SessionCheck = 'same' | 'moved' | 'unsure'
@@ -111,6 +121,7 @@ export default function WorkbenchHome({
   // One more each time a conversation found gone is opened again, its row being back.
   const [visit, setVisit] = useState(0)
   const [feed] = useState(changesFeed)
+  const [groups, setGroups] = useState<WorkbenchNamed[]>([])
   // The anti-forgery token to send: the session's, or the one `recheck` found, at once.
   const token = useRef(session.csrf_token)
   const signedIn = useRef(session)
@@ -308,6 +319,7 @@ export default function WorkbenchHome({
           onConnection={setDisconnected}
           onLost={onLost}
           presence={presence}
+          onGroups={setGroups}
         />
         {opened !== null ? (
           <WorkbenchChat
@@ -319,6 +331,7 @@ export default function WorkbenchHome({
             supervisor={session.role === 'supervisor'}
             feed={feed}
             desk={desk}
+            groups={groups}
             onBack={wide ? undefined : backToList}
             onGone={(id) => setGone({ id })}
             onLost={onLost}

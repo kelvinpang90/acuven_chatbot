@@ -3,7 +3,7 @@ import type { Locator, Page } from '@playwright/test'
 import { WORKBENCH_TEXT } from '../src/i18n/workbench'
 import { WORKBENCH_ASSIGN_TEXT } from '../src/i18n/workbenchAssign'
 import { WORKBENCH_INBOX_TEXT } from '../src/i18n/workbenchInbox'
-import type { WorkbenchConversations, WorkbenchMember, WorkbenchSummary } from '../src/workbenchApi'
+import type { WorkbenchConversations, WorkbenchMember, WorkbenchNamed, WorkbenchSummary } from '../src/workbenchApi'
 import {
   WORKBENCH_CHANNELS,
   WORKBENCH_LIST,
@@ -33,6 +33,9 @@ import { expect, test, type FakeBackend, type Reply } from './fixtures'
 // a chat to a colleague, held to transfer-desktop, transfer-desktop-zh,
 // transfer-phone, transfer-loading, transfer-failed, transfer-nobody-phone,
 // transfer-refused, transfer-done, assign-supervisor and assign-actions-phone.
+// Since CHAT-TASK-117 sending a chat to a group, held to transfer-queue,
+// transfer-done-queue, and the tabs of transfer-desktop, transfer-phone and
+// transfer-nobody-phone.
 
 const SESSION = '/api/workbench/session'
 const CONVERSATIONS = '/api/workbench/conversations'
@@ -1845,6 +1848,11 @@ function mainButton(dialog: Locator) {
   return dialog.locator('.wb-ends .wb-send')
 }
 
+/** The dialog's tab of that name: people or groups (CHAT-TASK-117). */
+function tabOf(dialog: Locator, name: string) {
+  return dialog.locator('.wb-tabs').getByRole('button', { name, exact: true })
+}
+
 /** The chat open, as `openChat`, with words in the box when given, and the dialog opened from the header. */
 async function openMove(
   page: Page,
@@ -1948,9 +1956,10 @@ test.describe('transferring and assigning', () => {
     await expect(dialog.getByRole('radio', { checked: true })).toHaveCount(0)
     await expect(mainButton(dialog)).toHaveText(AS_EN.transfer)
     await expect(mainButton(dialog)).toBeDisabled()
-    // No tabs and no queues yet: CHAT-TASK-117's.
-    await expect(dialog.getByText(AS_EN.people, { exact: true })).toHaveCount(0)
-    await expect(dialog.getByText(AS_EN.groups, { exact: true })).toHaveCount(0)
+    // On people, the first of the two tabs (CHAT-TASK-117).
+    await expect(dialog.locator('.wb-tabs button')).toHaveText([AS_EN.people, AS_EN.groups])
+    await expect(tabOf(dialog, AS_EN.people)).toHaveAttribute('aria-pressed', 'true')
+    await expect(tabOf(dialog, AS_EN.groups)).toHaveAttribute('aria-pressed', 'false')
 
     await dialog.getByRole('button', { name: EN.cancel, exact: true }).click()
     await expect(dialog).toHaveCount(0)
@@ -2029,14 +2038,14 @@ test.describe('transferring and assigning', () => {
     expect(teamReads(backend)).toBe(3)
   })
 
-  test('no one else to pick: no_people alone, and nothing to press; whoever has it, themselves included, is not listed', async ({
+  test('no one else to pick: no_people and no_people_sub, and nothing to press; whoever has it, themselves included, is not listed', async ({
     page,
     backend,
   }) => {
     backend.on('GET', TEAM, () => teamOf([MEMBERS[0]]))
     const { dialog } = await openMove(page, backend, mineDue(603))
     await expect(dialog.getByRole('heading', { name: AS_EN.no_people, exact: true })).toBeVisible()
-    await expect(dialog.getByText(AS_EN.no_people_sub, { exact: true })).toHaveCount(0)
+    await expect(dialog.getByText(AS_EN.no_people_sub, { exact: true })).toBeVisible()
     await expect(picks(dialog)).toHaveCount(0)
     await expect(mainButton(dialog)).toBeDisabled()
     await dialog.getByRole('button', { name: EN.cancel, exact: true }).click()
@@ -2465,6 +2474,395 @@ test.describe('transferring and assigning', () => {
     await expect(notes(page)).toHaveText([IN_EN.others.replaceAll('{name}', 'priya')])
   })
 
+  // -- to a group (CHAT-TASK-117) ------------------------------------------------------------
+
+  const FRONT_DESK = { id: 4, name: 'Front desk' }
+  // A group with no name given is not listed: it could not be told from another.
+  const QUEUES: WorkbenchNamed[] = [BOOKINGS, BILLING, EVENTS, FRONT_DESK, { id: 9, name: null }]
+  const QUEUE_NAMES = ['Bookings', 'Billing', 'Events', 'Front desk']
+  const IN_BILLING: Partial<WorkbenchSummary> = {
+    assignee: null,
+    assigned_at: null,
+    reply_due_at: null,
+    group: BILLING,
+    queued_at: NOW,
+    updated_at: NOW,
+  }
+
+  /** The list giving `groups` and `rows`, the first opened, words in its box when given, and the dialog opened on groups. */
+  async function openQueues(
+    page: Page,
+    backend: FakeBackend,
+    rows: WorkbenchSummary[],
+    { supervisor = false, words = '', groups = QUEUES }: { supervisor?: boolean; words?: string; groups?: WorkbenchNamed[] } = {},
+  ) {
+    const [first] = rows
+    backend.on('GET', CONVERSATIONS, () => list({ conversations: rows, groups }))
+    for (const each of rows) backend.on('GET', chatPath(each.id), () => detailOf(each))
+    await page.goto('/workbench')
+    await rowOf(page, first.id).click()
+    await expect(page.locator('.wb-chat-heads h1')).toHaveText(`+60100000${first.id}`)
+    if (words !== '') await replyBox(page).fill(words)
+    await moveButton(page, supervisor).click()
+    const dialog = moveDialog(page, supervisor)
+    await expect(dialog).toBeVisible()
+    await expect(dialog.locator('[aria-busy="true"]')).toHaveCount(0)
+    await tabOf(dialog, AS_EN.groups).click()
+    return dialog
+  }
+
+  test('two tabs, people first each time; changing tab clears the choice and what was refused; tabs and choices by keyboard', async ({
+    page,
+    backend,
+  }) => {
+    backend.on('POST', movePath(603, 'transfer'), () => UNREACHABLE)
+    const { dialog } = await openMove(page, backend, mineDue(603))
+    const people = tabOf(dialog, AS_EN.people)
+    const queues = tabOf(dialog, AS_EN.groups)
+    await expect(people).toHaveAttribute('aria-pressed', 'true')
+    await pickOf(dialog, 'alex').click()
+    await mainButton(dialog).click()
+    await expect(dialog.getByRole('alert')).toHaveText(AS_EN.not_moved)
+
+    await queues.click()
+    await expect(queues).toHaveAttribute('aria-pressed', 'true')
+    await expect(people).toHaveAttribute('aria-pressed', 'false')
+    await expect(dialog.getByRole('alert')).toHaveCount(0)
+    await expect(names(dialog)).toHaveText(['Bookings', 'Billing'])
+    await expect(dialog.getByRole('radio', { checked: true })).toHaveCount(0)
+    await expect(dialog.getByRole('status')).toHaveCount(0)
+    await expect(mainButton(dialog)).toBeDisabled()
+    await pickOf(dialog, 'Billing').click()
+    await expect(mainButton(dialog)).toBeEnabled()
+
+    // Back by keyboard: nothing chosen there either.
+    await people.focus()
+    await page.keyboard.press('Enter')
+    await expect(people).toHaveAttribute('aria-pressed', 'true')
+    await expect(names(dialog)).toHaveText(AGENT_NAMES)
+    await expect(dialog.getByRole('radio', { checked: true })).toHaveCount(0)
+    await expect(mainButton(dialog)).toBeDisabled()
+    await dialog.getByRole('radio').first().focus()
+    await page.keyboard.press('Space')
+    await expect(pickOf(dialog, 'alex').getByRole('radio')).toBeChecked()
+    await queues.focus()
+    await page.keyboard.press('Space')
+    await expect(queues).toHaveAttribute('aria-pressed', 'true')
+    await expect(dialog.getByRole('radio', { checked: true })).toHaveCount(0)
+    await dialog.getByRole('radio').first().focus()
+    await page.keyboard.press('Space')
+    await expect(pickOf(dialog, 'Bookings').getByRole('radio')).toBeChecked()
+    await page.keyboard.press('ArrowDown')
+    await expect(pickOf(dialog, 'Billing').getByRole('radio')).toBeChecked()
+    await expect(dialog.getByRole('status')).toHaveText(AS_EN.to_queue.replace('{group}', 'Billing'))
+    await expect(mainButton(dialog)).toBeEnabled()
+
+    // Closed and opened again: on people, nothing chosen.
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await moveButton(page).click()
+    await expect(people).toHaveAttribute('aria-pressed', 'true')
+    await expect(names(dialog)).toHaveText(AGENT_NAMES)
+    await expect(dialog.getByRole('radio', { checked: true })).toHaveCount(0)
+    expect(moves(backend, 603, 'transfer')).toHaveLength(1)
+  })
+
+  test('each group with how many of the whole team are online in it, the one signed in included; none online, and none in it, g_off; in either language', async ({
+    page,
+    backend,
+  }) => {
+    const dialog = await openQueues(page, backend, [mineDue(603)])
+    await expect(names(dialog)).toHaveText(QUEUE_NAMES)
+    await expect(dialog.locator('.wb-pick-is')).toHaveText([
+      AS_EN.g_on.replace('{n}', '2'),
+      AS_EN.g_on.replace('{n}', '1'),
+      AS_EN.g_off,
+      AS_EN.g_off,
+    ])
+    await expect(pickOf(dialog, 'Bookings').locator('.wb-presence-dot')).toHaveCSS('background-color', rgb(LIGHT['--wb-passed']))
+    await expect(pickOf(dialog, 'Events').locator('.wb-presence-dot')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+    await expect(dialog.getByRole('radio', { checked: true })).toHaveCount(0)
+    await expect(mainButton(dialog)).toBeDisabled()
+    await expect(mainButton(dialog)).toHaveText(AS_EN.transfer)
+
+    // Online themselves, in Bookings and Events: counted there, though not listed among people.
+    const me = member(7, USERNAME, { in_hand: 3, groups: [BOOKINGS, EVENTS] })
+    backend.on('GET', TEAM, () => teamOf([me, ...MEMBERS.slice(1)]))
+    await dialog.getByRole('button', { name: EN.cancel, exact: true }).click()
+    await page.getByRole('button', { name: '中文', exact: true }).click()
+    await moveButton(page, false, true).click()
+    const zh = moveDialog(page, false, true)
+    await expect(zh.locator('.wb-tabs button')).toHaveText([AS_ZH.people, AS_ZH.groups])
+    await expect(tabOf(zh, AS_ZH.people)).toHaveAttribute('aria-pressed', 'true')
+    await expect(names(zh)).toHaveText(AGENT_NAMES)
+    await tabOf(zh, AS_ZH.groups).click()
+    await expect(names(zh)).toHaveText(QUEUE_NAMES)
+    await expect(zh.locator('.wb-pick-is')).toHaveText([
+      AS_ZH.g_on.replace('{n}', '3'),
+      AS_ZH.g_on.replace('{n}', '1'),
+      AS_ZH.g_on.replace('{n}', '1'),
+      AS_ZH.g_off,
+    ])
+    await pickOf(zh, 'Front desk').click()
+    await expect(zh.getByRole('status')).toHaveText(AS_ZH.to_queue.replace('{group}', 'Front desk'))
+    await expect(mainButton(zh)).toHaveText(AS_ZH.transfer)
+  })
+
+  test('the chat’s own group is not listed while nobody has it, and is while someone does, to put it back in that queue', async ({
+    page,
+    backend,
+  }) => {
+    backend.on('GET', SESSION, () => signedInAs('supervisor'))
+    const waiting = queued(602, '14:16')
+    const alexHas = workbenchSummary(604, { state: 'human', assignee: ALEX, group: BOOKINGS, assigning: true })
+    const dialog = await openQueues(page, backend, [waiting, alexHas], { supervisor: true })
+    await expect(names(dialog)).toHaveText(QUEUE_NAMES.filter((each) => each !== 'Bookings'))
+    await dialog.getByRole('button', { name: EN.cancel, exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+
+    await rowOf(page, 604).click()
+    await expect(page.locator('.wb-chat-heads h1')).toHaveText('+60100000604')
+    await moveButton(page, true).click()
+    await tabOf(dialog, AS_EN.groups).click()
+    await expect(names(dialog)).toHaveText(QUEUE_NAMES)
+    await pickOf(dialog, 'Bookings').click()
+    await expect(dialog.getByRole('status')).toHaveText(AS_EN.to_queue.replace('{group}', 'Bookings'))
+    await expect(mainButton(dialog)).toBeEnabled()
+  })
+
+  test('a group chosen: to_queue under the list; to_queue_phone, yellow, once someone replied from the phone', async ({
+    page,
+    backend,
+  }) => {
+    const phoned = mineDue(606, { phone_touched: true, reply_due_at: null })
+    const dialog = await openQueues(page, backend, [mineDue(603), phoned])
+    await pickOf(dialog, 'Billing').click()
+    const note = dialog.getByRole('status')
+    await expect(note).toHaveText(AS_EN.to_queue.replace('{group}', 'Billing'))
+    await expect(note).toHaveCSS('color', rgb(LIGHT['--wb-dim']))
+    const list = (await dialog.locator('fieldset.wb-picks').boundingBox())!
+    expect((await note.boundingBox())!.y).toBeGreaterThanOrEqual(list.y + list.height)
+    await expect(mainButton(dialog)).toBeEnabled()
+    await dialog.getByRole('button', { name: EN.cancel, exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+
+    await rowOf(page, 606).click()
+    await expect(page.locator('.wb-chat-heads h1')).toHaveText('+60100000606')
+    await moveButton(page).click()
+    await tabOf(dialog, AS_EN.groups).click()
+    await pickOf(dialog, 'Events').click()
+    await expect(note).toHaveText(AS_EN.to_queue_phone.replace('{group}', 'Events'))
+    await expect(note).toHaveCSS('background-color', rgb(LIGHT['--wb-warn-bg']))
+    await expect(mainButton(dialog)).toBeEnabled()
+    expect(paths(backend).filter((each) => each.startsWith('POST'))).toEqual([])
+  })
+
+  test('the team not read: both tabs say team_bad, with a retry; read, the groups are listed', async ({ page, backend }) => {
+    let reading: Reply = UNREACHABLE
+    backend.on('GET', TEAM, () => reading)
+    const { dialog } = await openMove(page, backend, mineDue(603))
+    const bad = dialog.getByRole('heading', { name: AS_EN.team_bad, exact: true })
+    await expect(bad).toBeVisible()
+    await tabOf(dialog, AS_EN.groups).click()
+    await expect(bad).toBeVisible()
+    await expect(dialog.getByText(IN_EN.bad_sub, { exact: true })).toBeVisible()
+    await expect(picks(dialog)).toHaveCount(0)
+    await expect(mainButton(dialog)).toBeDisabled()
+    reading = teamOf()
+    await dialog.getByRole('button', { name: EN.retry, exact: true }).click()
+    await expect(names(dialog)).toHaveText(['Bookings', 'Billing'])
+    await expect(tabOf(dialog, AS_EN.groups)).toHaveAttribute('aria-pressed', 'true')
+    await expect(bad).toHaveCount(0)
+  })
+
+  const OUTCOMES: {
+    name: string
+    supervisor: boolean
+    summary: WorkbenchSummary
+    after: WorkbenchSummary
+    said: { text: string; tone: string } | null
+    readOnly: boolean
+    head: string
+  }[] = [
+    {
+      name: 'into the queue: moved_q, green, and the words still the one signed in’s to send',
+      supervisor: false,
+      summary: mineDue(603),
+      after: { ...mineDue(603), ...IN_BILLING },
+      said: { text: AS_EN.moved_q.replace('{group}', 'Billing'), tone: '--wb-ok-bg' },
+      readOnly: false,
+      head: AS_EN.s_queue.replace('{group}', 'Billing').replace('{time}', '3:00 pm'),
+    },
+    {
+      name: 'given there and then to someone free: moved, green, the words read-only',
+      supervisor: false,
+      summary: mineDue(603),
+      after: { ...takenBy(mineDue(603), ALEX), group: BILLING },
+      said: { text: AS_EN.moved.replace('{name}', 'alex'), tone: '--wb-ok-bg' },
+      readOnly: true,
+      head: IN_EN.s_who.replace('{name}', 'alex'),
+    },
+    {
+      name: 'a supervisor’s, given there and then to themselves: nothing said, and they write on',
+      supervisor: true,
+      summary: queued(602, '14:16'),
+      after: { ...takenBy(queued(602, '14:16')), group: BILLING },
+      said: null,
+      readOnly: false,
+      head: 'Reply by 3:10 pm to keep this chat',
+    },
+    {
+      name: 'replied to from the phone, so held there: to_queue_phone, yellow',
+      supervisor: false,
+      summary: mineDue(603, { phone_touched: true, reply_due_at: null }),
+      after: { ...mineDue(603, { phone_touched: true }), ...IN_BILLING, queued_at: null },
+      said: { text: AS_EN.to_queue_phone.replace('{group}', 'Billing'), tone: '--wb-warn-bg' },
+      readOnly: false,
+      head: IN_EN.s_wait.replaceAll('{time}', '2:16 pm'),
+    },
+  ]
+
+  for (const each of OUTCOMES) {
+    test(`to a group, group_id alone to transfer, sent once; ${each.name}`, async ({ page, backend }) => {
+      backend.on('GET', SESSION, () => signedInAs(each.supervisor ? 'supervisor' : 'agent'))
+      const { id } = each.summary
+      const post = held()
+      backend.on('POST', movePath(id, 'transfer'), () => post.reply)
+      const dialog = await openQueues(page, backend, [each.summary], { supervisor: each.supervisor, words: HALF })
+      await pickOf(dialog, 'Billing').click()
+      await mainButton(dialog).dblclick()
+      await expect(mainButton(dialog)).toHaveText(each.supervisor ? AS_EN.assigning : AS_EN.moving)
+      await expect(mainButton(dialog)).toBeDisabled()
+      await expect(tabOf(dialog, AS_EN.people)).toBeDisabled()
+      await settle()
+      await expect(dialog).toBeVisible()
+      const calls = moves(backend, id, 'transfer')
+      expect(calls).toHaveLength(1)
+      expect(calls[0].body).toEqual({ group_id: BILLING.id })
+      expect(calls[0].headers['content-type']).toBe('application/json')
+      expect(calls[0].headers['x-csrf-token']).toBe(WORKBENCH_SESSION.csrf_token)
+      expect(moves(backend, id, 'assign')).toHaveLength(0)
+
+      post.release(claimed(each.after))
+      await expect(dialog).toHaveCount(0)
+      await expect(header(page)).toHaveText(each.head)
+      const notice = composer(page).locator('.wb-notice')
+      if (each.said === null) {
+        await expect(notice).toHaveCount(0)
+      } else {
+        await expect(notice).toHaveText(each.said.text)
+        await expect(notice).toHaveCSS('background-color', rgb(LIGHT[each.said.tone]))
+      }
+      await expect(replyBox(page)).toHaveValue(HALF)
+      if (each.readOnly) {
+        await expect(replyBox(page)).toHaveAttribute('readonly', '')
+        await expect(sendButton(page)).toHaveCount(0)
+      } else {
+        await expect(replyBox(page)).not.toHaveAttribute('readonly')
+        await expect(sendButton(page)).toBeEnabled()
+      }
+    })
+  }
+
+  test('to a group, a 200 with no summary: moved_q, and taken as nobody’s in that queue until the changes give it', async ({
+    page,
+    backend,
+  }) => {
+    const summary = mineDue(603)
+    backend.on('POST', movePath(603, 'transfer'), () => claimed(null))
+    const dialog = await openQueues(page, backend, [summary], { words: HALF })
+    await pickOf(dialog, 'Billing').click()
+    await mainButton(dialog).click()
+    await expect(dialog).toHaveCount(0)
+    const said = composer(page).getByRole('status')
+    await expect(said).toHaveText(AS_EN.moved_q.replace('{group}', 'Billing'))
+    await expect(header(page)).toHaveText(AS_EN.s_queue.replace('{group}', 'Billing').replace('{time}', '2:20 pm'))
+    await expect(replyBox(page)).toHaveValue(HALF)
+    await expect(sendButton(page)).toBeEnabled()
+
+    answer.now = giving({ ...summary, ...IN_BILLING })
+    await nextAsk(page, backend)
+    await expect(header(page)).toHaveText(AS_EN.s_queue.replace('{group}', 'Billing').replace('{time}', '3:00 pm'))
+    await expect(said).toHaveText(AS_EN.moved_q.replace('{group}', 'Billing'))
+  })
+
+  test('to a group, 404 group_not_found: not_moved in red, the group no longer listed and the choice cleared; another then goes', async ({
+    page,
+    backend,
+  }) => {
+    backend.on('POST', movePath(603, 'transfer'), (request) => {
+      const { group_id: to } = request.postDataJSON() as { group_id: number }
+      if (to === BILLING.id) return refused(404, 'group_not_found', mineDue(603))
+      return claimed({ ...mineDue(603), ...IN_BILLING, group: EVENTS })
+    })
+    const dialog = await openQueues(page, backend, [mineDue(603)], { words: HALF })
+    await pickOf(dialog, 'Billing').click()
+    await mainButton(dialog).click()
+    const alert = dialog.getByRole('alert')
+    await expect(alert).toHaveText(AS_EN.not_moved)
+    await expect(alert).toHaveCSS('background-color', rgb(LIGHT['--wb-err-bg']))
+    await expect(names(dialog)).toHaveText(['Bookings', 'Events', 'Front desk'])
+    expect((await alert.boundingBox())!.y).toBeLessThan((await picks(dialog).first().boundingBox())!.y)
+    await expect(dialog.getByRole('radio', { checked: true })).toHaveCount(0)
+    await expect(dialog.getByRole('status')).toHaveCount(0)
+    await expect(mainButton(dialog)).toBeDisabled()
+    await expect(header(page)).toHaveText('Reply by 2:58 pm to keep this chat')
+    await expect(replyBox(page)).toHaveValue(HALF)
+
+    await pickOf(dialog, 'Events').click()
+    await mainButton(dialog).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(composer(page).getByRole('status')).toHaveText(AS_EN.moved_q.replace('{group}', 'Events'))
+    expect(moves(backend, 603, 'transfer').map((call) => call.body)).toEqual([{ group_id: 2 }, { group_id: 3 }])
+  })
+
+  for (const { name, reply } of [
+    { name: '409 already_in_group', reply: refused(409, 'already_in_group', mineDue(603)) },
+    { name: 'a 503', reply: UNREACHABLE },
+    { name: 'no network', reply: OFFLINE },
+  ]) {
+    test(`to a group, ${name}: not_moved in red in the dialog, the chat read again, and the same group sent again when pressed`, async ({
+      page,
+      backend,
+    }) => {
+      backend.on('POST', movePath(603, 'transfer'), () => reply)
+      const dialog = await openQueues(page, backend, [mineDue(603)], { words: HALF })
+      await pickOf(dialog, 'Billing').click()
+      await mainButton(dialog).click()
+      const alert = dialog.getByRole('alert')
+      await expect(alert).toHaveText(AS_EN.not_moved)
+      await expect(alert).toHaveCSS('background-color', rgb(LIGHT['--wb-err-bg']))
+      await expect(names(dialog)).toHaveText(QUEUE_NAMES)
+      await expect(pickOf(dialog, 'Billing').getByRole('radio')).toBeChecked()
+      await expect(mainButton(dialog)).toBeEnabled()
+      await expect(mainButton(dialog)).toHaveText(AS_EN.transfer)
+      await expect.poll(() => chatReads(backend, 603).at(-1)).toEqual({ background: '1' })
+      await expect(replyBox(page)).toHaveValue(HALF)
+
+      backend.on('POST', movePath(603, 'transfer'), () => claimed({ ...mineDue(603), ...IN_BILLING }))
+      await mainButton(dialog).click()
+      await expect(dialog).toHaveCount(0)
+      await expect(composer(page).getByRole('status')).toHaveText(AS_EN.moved_q.replace('{group}', 'Billing'))
+      expect(moves(backend, 603, 'transfer').map((call) => call.body)).toEqual([{ group_id: 2 }, { group_id: 2 }])
+    })
+  }
+
+  test('to a group, 409 not_holder, someone else’s, words written: the dialog closes, moved_off, the words kept', async ({
+    page,
+    backend,
+  }) => {
+    const alexHas = { ...takenBy(mineDue(603), ALEX), updated_at: workbenchMoment('14:59') }
+    backend.on('POST', movePath(603, 'transfer'), () => refused(409, 'not_holder', alexHas))
+    const dialog = await openQueues(page, backend, [mineDue(603)], { words: HALF })
+    await pickOf(dialog, 'Billing').click()
+    await mainButton(dialog).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(alertOf(page)).toHaveText(AS_EN.moved_off.replace('{name}', 'alex'))
+    await expect(header(page)).toHaveText(IN_EN.s_who.replace('{name}', 'alex'))
+    await expect(replyBox(page)).toHaveValue(HALF)
+    await expect(replyBox(page)).toHaveAttribute('readonly', '')
+  })
+
   // -- on a phone -----------------------------------------------------------------------------
 
   test.describe('on a 375-pixel phone', () => {
@@ -2614,6 +3012,60 @@ test.describe('transferring and assigning', () => {
       await fitsDialog(page, zh)
       await pickOf(zh, LONG_NAME).click()
       await expect(zh.getByRole('status')).toHaveText(AS_ZH.away_warn.replace('{name}', LONG_NAME))
+      await expect(mainButton(zh)).toHaveText(AS_ZH.transfer)
+      await fitsDialog(page, zh)
+      await page.keyboard.press('Escape')
+      await expect(zh).toHaveCount(0)
+      await expect(actsButton(page, true)).toBeFocused()
+    })
+
+    test('to a group from More actions: the tabs, and a long group’s name with what is said of it, fit across in either language', async ({
+      page,
+      backend,
+    }) => {
+      const long = member(15, LONG_NAME, { presence: 'away', groups: [LONG_GROUP] })
+      backend.on('GET', TEAM, () => teamOf([...MEMBERS, long]))
+      const summary = mineDue(603, { phone_touched: true, reply_due_at: null })
+      backend.on('GET', CONVERSATIONS, () => list({ conversations: [summary], groups: [BILLING, LONG_GROUP] }))
+      backend.on('GET', chatPath(603), () => detailOf(summary))
+      await page.goto('/workbench')
+      await rowOf(page, 603).click()
+      await actsButton(page).click()
+      await actsSheet(page).getByRole('button', { name: AS_EN.transfer, exact: true }).click()
+      const dialog = moveDialog(page)
+      await expect(names(dialog)).toHaveText([...AGENT_NAMES, LONG_NAME])
+      await expect(tabOf(dialog, AS_EN.people)).toHaveAttribute('aria-pressed', 'true')
+      await atBottom(dialog)
+      await fitsDialog(page, dialog)
+      await tabOf(dialog, AS_EN.groups).click()
+      await expect(names(dialog)).toHaveText(['Billing', LONG_GROUP.name])
+      await expect(pickOf(dialog, LONG_GROUP.name).locator('.wb-pick-is')).toHaveText(AS_EN.g_off)
+      await fitsDialog(page, dialog)
+      await pickOf(dialog, LONG_GROUP.name).click()
+      await expect(dialog.getByRole('status')).toHaveText(AS_EN.to_queue_phone.replace('{group}', LONG_GROUP.name))
+      await atBottom(dialog)
+      await fitsDialog(page, dialog)
+      await page.keyboard.press('Escape')
+      await expect(dialog).toHaveCount(0)
+      await expect(actsButton(page)).toBeFocused()
+
+      // In Chinese.
+      await back(page).click()
+      await page.getByRole('button', { name: `${IN_EN.account}: ${USERNAME}`, exact: true }).click()
+      await page.getByRole('dialog', { name: IN_EN.account }).getByRole('button', { name: '中文', exact: true }).click()
+      await page.getByRole('dialog', { name: IN_ZH.account }).getByRole('button', { name: IN_ZH.close, exact: true }).click()
+      await rowOf(page, 603).click()
+      await actsButton(page, true).click()
+      await actsSheet(page, true).getByRole('button', { name: AS_ZH.transfer, exact: true }).click()
+      const zh = moveDialog(page, false, true)
+      await expect(names(zh)).toHaveText([...AGENT_NAMES, LONG_NAME])
+      await fitsDialog(page, zh)
+      await tabOf(zh, AS_ZH.groups).click()
+      await expect(names(zh)).toHaveText(['Billing', LONG_GROUP.name])
+      await expect(pickOf(zh, 'Billing').locator('.wb-pick-is')).toHaveText(AS_ZH.g_on.replace('{n}', '1'))
+      await fitsDialog(page, zh)
+      await pickOf(zh, LONG_GROUP.name).click()
+      await expect(zh.getByRole('status')).toHaveText(AS_ZH.to_queue_phone.replace('{group}', LONG_GROUP.name))
       await expect(mainButton(zh)).toHaveText(AS_ZH.transfer)
       await fitsDialog(page, zh)
       await page.keyboard.press('Escape')

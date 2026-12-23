@@ -1906,6 +1906,25 @@ button.wb-row[aria-current='true'] {
   color: var(--wb-dim);
 }
 
+/* People and groups (CHAT-TASK-117): the list's tabs, each half the width; a
+ * long group's name breaks anywhere, as a colleague's does. */
+.wb-transfer .wb-tabs {
+  flex: none;
+}
+
+.wb-transfer .wb-tabs button {
+  flex: 1;
+}
+
+.wb-transfer-note {
+  flex: none;
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--wb-dim);
+  overflow-wrap: anywhere;
+}
+
 /* More actions (assign-actions-phone): the account menu's sheet, the number in its title broken anywhere. */
 .wb-acts .wb-sheet-title {
   overflow-wrap: anywhere;
