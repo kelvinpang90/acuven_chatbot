@@ -86,7 +86,7 @@
 | D-19 ★ | 顾客看到的几句话写在第 11 节，中、英、马来三种，首期写在代码里。机器人用转人工工具时，它自己那一句不发，只发第 11 节的 | 每个租户自己配 |
 | D-20 ★ | Demo 实例重置演示数据时，演示租户里开了分配的渠道上进行中的各轮全部结束，分配记录与提醒清空，同事都改成离开；账号、组、类别、规则保留 | 分配数据不重置 |
 | D-21 ★ | 预付费租户被停用、不能调模型时（Q-26）：不判断类别，有类别就直接发选单，顾客说了别的话进默认组；排队中机器人不回答，进队列那句话换成不带「可以继续问我」的版本。这一条等阶段 3 有了服务状态同步才做 | 停用期间关闭分配 |
-| D-22 | 登录记录保留 90 天，过期与已撤销的会话保留 30 天，已读提醒保留 30 天，已发出的回复草稿保留 30 天；分配记录与对话行按租户的对话保留期删；推过 CRM 的对话行例外，不按期删（Kelvin 2026-12-18、12-24 定，[DESIGN_RETENTION.md](DESIGN_RETENTION.md) K-1）。由一个每天跑一次的清理任务做 | 只写计划，不做清理（Core 目前的状态） |
+| D-22 | 登录记录保留 90 天，过期与已撤销的会话保留 30 天，已读提醒保留 30 天，已发出的回复草稿保留 30 天；分配记录与对话行按租户的对话保留期删；推过 CRM 的对话行例外，不按期删（Kelvin 2026-12-18、12-24 定，[DESIGN_RETENTION.md](DESIGN_RETENTION.md) K-1、R-4）。由一个每天跑一次的清理任务做 | 只写计划，不做清理（Core 目前的状态） |
 | D-23 | 开关打开之前就开始的一轮，整轮照没开分配的规矩（谁都能回，不记归谁，不能转、不能指定，不计时），下一轮起才按分配 | 第一次有人操作时把它补成按分配处理 |
 | D-24 ★ | 首期只做 WhatsApp 渠道 | 等网页渠道一起做 |
 | D-25 | 「上一位同事」只按同一渠道上的同一个身份记 | 现在就做跨渠道（归并记录还没有） |
@@ -133,7 +133,7 @@
 
 | 数据 | 存在哪 | 谁能看到 | 保留 |
 | --- | --- | --- | --- |
-| 顾客的号码或 BSUID、接手状态、上一位同事是谁、顾客最后来信的时刻（D-30） | `customer_conversation`，一位顾客在一个渠道上一行 | 同租户的同事 | 没有一轮在进行、且超过对话保留期没有任何消息的行，由每日清理删除；推过 CRM 的对话行例外，不按期删（Kelvin 2026-12-18、12-24 定，[DESIGN_RETENTION.md](DESIGN_RETENTION.md) K-1） |
+| 顾客的号码或 BSUID、接手状态、上一位同事是谁、顾客最后来信的时刻（D-30） | `customer_conversation`，一位顾客在一个渠道上一行 | 同租户的同事 | 没有一轮在进行、且超过对话保留期没有任何消息的行，由每日清理删除；推过 CRM 的对话行例外，不按期删（Kelvin 2026-12-18、12-24 定，[DESIGN_RETENTION.md](DESIGN_RETENTION.md) K-1、R-4） |
 | 对话内容、顾客号码 | 已有的 `chat_messages` | **新增的可见范围**：该租户每一个启用的工作台账号，限接手方式是工作台的渠道（D-9）；关联 CRM 的渠道只有负责人绑定的同事与主管（[DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) L-4） | 不变 |
 | 同事写的、还没发出去的回复 | `agent_outbound`（发成功后正文清掉，只留编号与时间；没发成功或结果不明的留着正文） | 写的人 | 30 天 |
 
@@ -590,7 +590,7 @@ CHAT-009 里改渠道接手方式、改租户默认接手方式的操作加两�
 
 - **Demo 实例**：工作台与分配在 Demo 实例上也有，重置按 D-20。
 - **预付费租户被停用**（Q-26）：按 D-21，阶段 3 做。
-- **保留期清理**（D-22）：每日清理按租户的 `retention_months` 删 `assignment_event`、未读的 `workbench_notice`；再删没有一轮在进行、`last_message_at` 早于保留期的 `customer_conversation` 行——删一行之前先删指着它的 `assignment_event`、`workbench_notice`、`agent_outbound`。推过 CRM 的对话行例外，不按期删（Kelvin 2026-12-18、12-24 定，[DESIGN_RETENTION.md](DESIGN_RETENTION.md) K-1）。
+- **保留期清理**（D-22）：每日清理按租户的 `retention_months` 删 `assignment_event`、未读的 `workbench_notice`；再删没有一轮在进行、`last_message_at` 早于保留期的 `customer_conversation` 行——删一行之前先删指着它的 `assignment_event`、`workbench_notice`、`agent_outbound`。推过 CRM 的对话行例外，不按期删（Kelvin 2026-12-18、12-24 定，[DESIGN_RETENTION.md](DESIGN_RETENTION.md) K-1、R-4）。
 - **租户整体删除**（N-4）：这件事还没有登记任何任务。将来做的时候，除了对话还要删：`customer_conversation`、`assignment_event`、`workbench_notice`、`agent_outbound`、会话、登录记录、组、类别、设置、渠道模板，最后删账号。
 - **换了接手方式的渠道**：对话行留着，`last_agent_id` 不清；重新开分配后仍然有效。
 

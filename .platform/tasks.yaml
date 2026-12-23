@@ -4632,9 +4632,9 @@ tasks:
     title: 生产实例每天删掉过了保留期的对话消息与工具调用
     purpose: >-
       按已批准设计 docs/product/DESIGN_RETENTION.md 1.0 第 3、4、5 节与第 8 节第 2 条，在 backend/app/workbench/retention.py 的每日清理里，现有七类之后加两类：先 tool_calls，再 messages（chat_messages）。
-      只在生产实例上做：认领当天之后，用 app.tenancy.db 的 recorded_env 从同一个数据库读实例记录，是 production 才做；不看环境变量。Demo 上这两类不做、不报错，汇总那一行与现在一字不差。读的那一下出错，这两类记为失败、记一行 error，前七类照做。
+      只在生产实例上做：在 clean 开头、第一类之前，用 app.tenancy.db 的 recorded_env 从同一个数据库读实例记录，不受 30 秒限制；读出是 production 才做，也才把这两类算进计数、没做完与失败；不看环境变量。Demo 上这两类不做、不报错，汇总那一行在任何情形下都与现在一字不差，包括租户的保留期读不出来、30 秒用完时，都不提这两类。读的那一下出错，这两类记为失败、记一行 error，前七类照做。
       到期：每行按自己的 created_at，早于它的租户的到期时刻才删，到期时刻用现有的 tenant_cutoff。tenant_id 为空的行按 app/tenancy/service.py 的 DEFAULT_RETENTION_MONTHS 算；只对 tenant_id IS NULL 这样算，不能写成 CASE 的 ELSE：往回算到年份放不下的租户现在什么都不删，用 ELSE 会把它按默认值删掉。租户的保留期读不出来时，与第 5 至 7 类一样记为失败，这两类都不删，tenant_id 为空的也不删。
-      消息不分渠道种类都删，只有一种例外：对话行（customer_conversation，按 channel_id 与 customer_ref 对上）的 crm_pushed 为真的，消息不删。生产实例现在不接 CRM，不该有这样的行；没有对话行的、没有渠道或没有顾客标识的，都当作没推过，照删。推过的要在选取的语句里就排除，不能取出来再跳过，否则它们会占满每一批、挡住后面的。因此没删的到期消息有多少行，另外数出来，大于 0 就记一行 error，只写数目，说明是推过 CRM 的消息、要先按设计第 6 节做好通知。工具调用不看这个标记，照删。
+      消息不分渠道种类都删，只有一种例外：对话行（customer_conversation，按 channel_id 与 customer_ref 对上）的 crm_pushed 为真的，消息不删。生产实例现在不接 CRM，不该有这样的行；没有对话行的、没有渠道或没有顾客标识的，都当作没推过，照删。推过的要在选取的语句里就排除，不能取出来再跳过，否则它们会占满每一批、挡住后面的。因此没删的到期消息有多少行，另外数出来（数的语句同样带下面那个最晚时刻的条件，免得每天扫整张表），大于 0 就记一行 error，只写数目，说明是推过 CRM 的消息、要先按设计第 6 节做好通知。工具调用不看这个标记，照删。
       怎么删：与第 1 至 6 类相同，普通读取出编号，一批最多 500 行、一批一个短事务、经 operations.transaction 按编号删，删的语句里再带一次同样的条件；每类一天最多 20 批；共用整次的 30 秒；没做完的留到明天并在日志里说；一类出错别的照做。不同的是取编号的语句：另加一个条件，早于各租户与默认值里最晚的那个到期时刻，并按 created_at、id 排序，这样才用得上 idx_created（tool_calls 的由 CHAT-TASK-134 加）。现有各类的语句不改。
       model_usage 一行不动、一列不改（Kelvin 2026-12-24 定），包括里面的顾客号码。
       改掉模块说明里「从不删 chat_messages 与其它审计表」那一段，以及对推过 CRM 的对话行「留给将来那个任务」的说法：Demo 上这样的行一直留着（设计 K-1）。backend/app/services/crm_events.py 开头「还没有任务删 chat_messages」那一句也改准：每日清理在生产实例上删，跳过推过 CRM 的，所以仍没有任务调用这个入队函数；这个文件只改这一句说明，不改代码。
@@ -4650,9 +4650,9 @@ tasks:
       - tenant_id 为空的行按 12 个月算；月数大到年份放不下的租户一行不删；所有租户的保留期都长于 12 个月时，tenant_id 为空的照样按 12 个月删；租户的保留期读不出来时两类都不删并记为失败；有 integration 测试
       - 网页聊天的、没有渠道的、没有顾客标识的、没有对话行的到期消息照删；推过 CRM 的到期消息比一天的上限还多、又比别人的更早时，别人的照样删掉，error 一行只有数目；有 integration 测试
       - 超过一天的上限或 30 秒时停下，汇总里说明哪类没做完，第二天接着删完；一类出错，另一类照做；有测试
-      - model_usage 前后一行不差；日志里没有顾客标识与正文；有 integration 测试；取编号的两条语句在有足够多未到期行的表上用 EXPLAIN 核对走 idx_created，不是全表扫
+      - model_usage 前后一行不差；日志里没有顾客标识与正文；有 integration 测试；取编号的两条语句用 EXPLAIN 核对：表里只有很小一部分到期，插完先 ANALYZE TABLE，只看目标表那一行的 key 是 idx_created、type 不是 ALL，不核对行数与代价
       - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
-      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration；测试的结果不随跑的时刻与时区变；现有的清理测试除了说明这两类的地方不用改
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration；测试的结果不随跑的时刻与时区变；现有的清理测试只改两种地方：说明这两类的，与给读实例记录加替身的；前七类的断言不放松
     allowed_change_paths:
       - backend/app/workbench/retention.py
       - backend/app/services/crm_events.py
