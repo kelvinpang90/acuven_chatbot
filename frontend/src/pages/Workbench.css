@@ -2815,6 +2815,113 @@ li:last-child > .wb-alert,
   }
 }
 
+/* -- the groups' changes (CHAT-TASK-122), after settings.css ------------------ */
+
+/* New group: beside the words from 1000 pixels, the column's width narrower. */
+.wb-set-intro .wb-primary {
+  flex: none;
+  width: auto;
+  padding: 0 20px;
+}
+
+.wb-settings-phone .wb-set-intro .wb-primary {
+  width: 100%;
+}
+
+/* A card's buttons, on its right; narrow, a row of their own, sharing it. */
+.wb-does {
+  flex: none;
+  display: flex;
+  gap: 8px;
+}
+
+.wb-does button {
+  box-sizing: border-box;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--wb-control-line);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--wb-text);
+  font-family: inherit;
+  font-size: 15px;
+  white-space: nowrap;
+}
+
+.wb-settings-phone .wb-about {
+  flex: 1 1 0;
+}
+
+.wb-settings-phone .wb-does {
+  flex: 0 0 100%;
+}
+
+.wb-settings-phone .wb-does button {
+  flex: 1;
+  min-width: 0;
+}
+
+/* A group's dialog: against the bottom edge; in the middle from 1000 pixels.
+ * A long name breaks anywhere. */
+.wb-group-ask {
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.wb-group-ask .wb-sheet {
+  min-width: 0;
+}
+
+.wb-group-ask .wb-sheet-title {
+  overflow-wrap: anywhere;
+}
+
+.wb-group-ask .wb-secondary {
+  width: auto;
+}
+
+.wb-group-ask .wb-primary {
+  flex: none;
+  width: auto;
+  padding: 0 20px;
+}
+
+.wb-group-ask .wb-notice {
+  overflow-wrap: anywhere;
+}
+
+.wb-group-ask .wb-input[aria-invalid='true'] {
+  box-shadow: 0 0 0 1px var(--wb-error);
+}
+
+.wb-group-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.wb-group-sub {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.6;
+  color: var(--wb-dim);
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 1000px) {
+  .wb-group-ask {
+    max-width: 480px;
+    max-height: calc(100% - 48px);
+    margin: auto;
+  }
+
+  .wb-group-ask .wb-sheet {
+    padding: 24px;
+    border-bottom: 1px solid var(--wb-line);
+    border-radius: 16px;
+  }
+}
+
 /* No longer a supervisor (settings-not-lead): over the inbox, under a colleague's header. */
 .wb-set-lost {
   flex-direction: column;

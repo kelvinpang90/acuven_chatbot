@@ -22,7 +22,8 @@ import WorkbenchRules from './WorkbenchRules'
 // being changed in it.
 //
 // The parts shown are those done: assignment (CHAT-TASK-121), the one shown on
-// opening, and the groups; the topics after (CHAT-TASK-124). A part is drawn
+// opening, and the groups, created, renamed and deleted since CHAT-TASK-122;
+// the topics after (CHAT-TASK-124). A part is drawn
 // afresh each time it is picked, and so read again; what it read for the one
 // before is dropped.
 //
@@ -122,7 +123,7 @@ export default function WorkbenchSettings({
       <WorkbenchRules key={part} lang={lang} t={t} wide={wide} />
     ) : (
       <SettingsPane>
-        <WorkbenchGroups key={part} lang={lang} t={t} onLost={onLost} />
+        <WorkbenchGroups key={part} lang={lang} t={t} onLost={onLost} onRules={() => pick('p_rules')} />
       </SettingsPane>
     )
 

@@ -11,6 +11,7 @@ import type {
   Viewing,
 } from '../src/api'
 import type {
+  WorkbenchCategory,
   WorkbenchChanges,
   WorkbenchChannel,
   WorkbenchConversations,
@@ -399,6 +400,16 @@ export const WORKBENCH_GROUPS: WorkbenchGroup[] = [
   workbenchGroup(3, 'Events', { members: [workbenchGroupMember(11, 'sam')] }),
   workbenchGroup(4, 'Weekend team', { members: [workbenchGroupMember(13, 'left-in-june', false)] }),
 ]
+
+/** A category as GET /categories gives it, all its fields: going to `group`, no description, at `position`. */
+export function workbenchCategory(
+  id: number,
+  name: string,
+  group: { id: number; name: string },
+  position = id,
+): WorkbenchCategory & { description: string | null; position: number } {
+  return { id, name, description: null, group, position }
+}
 
 /**
  * The settings as GET /settings gives them, those of the board settings-desktop
