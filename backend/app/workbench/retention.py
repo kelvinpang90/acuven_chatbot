@@ -1,7 +1,8 @@
-"""The daily cleanup: what is past its retention, deleted once a day (CHAT-TASK-088).
+"""The daily cleanup: what is past its retention, deleted once a day (CHAT-TASK-088, CHAT-TASK-135).
 
 DESIGN_WORKBENCH.md 0.5 sections 3, 7.3 (每天一次的清理) and 12 (保留期清理),
-D-22 and W-16. services/handover.py's background loop calls `run_daily` as
+D-22 and W-16; DESIGN_RETENTION.md 1.0 sections 3 to 5 for 8 and 9 below.
+services/handover.py's background loop calls `run_daily` as
 the third part of every round, after the workbench's; no thread of its own.
 
 When: from 04:00 in the container's local time, on a day the instance record's
@@ -34,23 +35,48 @@ What, each "now less how long it is kept", only what is earlier than that:
    who writes again gets a new row, without the colleague before.
    Never a row whose `crm_pushed` is set (CHAT-TASK-101, DESIGN_CRM_LINK
    section 15 rule 5, a change to D-22): the mark and the conversation's id
-   are on it, and a later deletion of its `chat_messages` tells the CRM by
-   them (6.5), so it is left to that task, past its retention or not. It is
+   are on it, and telling the CRM before its messages go needs them
+   (DESIGN_RETENTION.md section 6), so it stays, past its retention or not:
+   on the demo for good (K-1), on production with its messages (9). It is
    left out of the read, so it never counts towards `SEGMENTS` nor holds up
    the rows that do go, and checked again under the locks, for one marked in
    between. Its records of 4 to 6 go by their own conditions as any other's.
 
+On the production instance alone, by the database's own instance record
+(`chatbot_instance.env`, R-1) and never the environment, then:
+
+8. `TOOL_CALLS`: `tool_calls` by `created_at` and the tenant's
+   `retention_months`.
+9. `MESSAGES`: `chat_messages` the same way, whatever the channel's kind --
+   but not those of a conversation whose row (by `channel_id` and
+   `customer_ref`) has `crm_pushed` set (R-4). Production is not linked to the
+   CRM and should have none; a message without a row, a channel or a
+   customer goes as one not pushed. They are left out of the read, as in 7,
+   and counted apart afterwards: more than none is one line of error with the
+   count alone, not a failure of 9. Not counted on a day 9 failed or the
+   time ran out.
+
+A row of 8 or 9 without a tenant is kept `DEFAULT_MONTHS`, the tenants'
+default; only `tenant_id IS NULL` is, so a tenant whose cutoff falls before the
+year 1 still has nothing deleted. On any other instance -- the demo -- 8 and 9
+are not done, not counted and not named in the log line (K-1); the instance
+record read in error has them failed, and the seven done all the same.
+
 A tenant's retention is cleanup_coexistence.py's `cutoff`: today,
 `retention_months` calendar months back, the month's last day when it is
 shorter, from that day's midnight. A tenant whose cutoff falls before the
-year 1 has nothing of 5 to 7 deleted.
+year 1 has nothing of 5 to 9 deleted; the tenants' retention not read, none
+of 5 to 9 is done.
 
-How: 1 to 6 each read the ids with a plain read, smallest first, at most
-`BATCH`, and delete them by id in a short transaction of their own
+How: 1 to 6, 8 and 9 each read the ids with a plain read, at most `BATCH`,
+and delete them by id in a short transaction of their own
 (`operations.transaction`, the whole of it again on a deadlock), the same
 condition in the DELETE once more; at most `BATCHES` a day each, the rest
-left to the next day and said in the log. 7 is read the same way, and each
-row deleted in a transaction of its own, at most `SEGMENTS` a day: the locks
+left to the next day and said in the log. 1 to 6 read the smallest ids
+first. 8 and 9 read the earliest first, by `created_at` and then id, and only
+those before the latest of the tenants' cutoffs and the default's, so
+`idx_created` finds them without reading the whole table. 7 is read as 1 to
+6 are, and each row deleted in a transaction of its own, at most `SEGMENTS` a day: the locks
 in CHAT-TASK-049's order (`operations.lock`: the tenant's settings row, the
 tenant's row shared, the conversation's exclusive; a tenant without settings
 row has nothing locked by it, and then the tenant's row and the
@@ -70,9 +96,10 @@ the rest goes on. At the end, one line: how many of each were deleted, which
 were not finished, which failed -- counts, ids and the errors' types, never
 a customer's number.
 
-Never deleted here: `chat_messages` and the other audit tables,
-`config_change`, accounts, groups, categories, settings, templates. Not here
-either: the coexistence sync files (tasks/cleanup_coexistence.py) and the
+Never deleted here: `model_usage`, not a row and not a column, the customer's
+number included (K-2); `chat_messages` and `tool_calls` on any instance but
+production; `config_change`, accounts, groups, categories, settings,
+templates. Not here either: the coexistence sync files (tasks/cleanup_coexistence.py) and the
 demo's reset. The caller gives the moment; the monotonic clock is the only
 one read here. Moments are naive datetimes in the container's local time, cut
 to the millisecond as DATETIME(3) keeps them.
@@ -122,6 +149,14 @@ CONVERSATIONS = "conversations"
 KINDS = (LOGIN_ATTEMPTS, SESSIONS, READ_NOTICES, OUTBOUND, EVENTS, UNREAD_NOTICES, CONVERSATIONS)
 # Those kept by the tenant's retention_months.
 BY_TENANT = (EVENTS, UNREAD_NOTICES, CONVERSATIONS)
+# 8 and 9, after the seven, on the production instance alone (DESIGN_RETENTION.md R-1).
+TOOL_CALLS = "tool_calls"
+MESSAGES = "messages"
+AUDIT = (TOOL_CALLS, MESSAGES)
+PRODUCTION = "production"
+# How long a row of 8 or 9 without a tenant is kept: app/tenancy/service.py's
+# DEFAULT_RETENTION_MONTHS, copied rather than imported as `tenant_cutoff` is (the tests keep the two equal).
+DEFAULT_MONTHS = 12
 
 AI = "ai"
 
@@ -154,6 +189,11 @@ _ATTACHED = tuple(
     )
 )
 _DELETE_CONVERSATION = sa.text("DELETE FROM customer_conversation WHERE id = :id")
+# A message's conversation pushed to the CRM; none without a channel or a customer, as `=` matches no NULL.
+_PUSHED = (
+    "EXISTS (SELECT 1 FROM customer_conversation c WHERE c.channel_id = chat_messages.channel_id"
+    " AND c.customer_ref = chat_messages.customer_ref AND c.crm_pushed <> 0)"
+)
 
 
 def _moment(at: object) -> datetime:
@@ -214,7 +254,8 @@ def conversation_expired(row: Mapping[str, Any], cutoff: datetime) -> bool:
 class Cleanup:
     """What one day's cleanup came to.
 
-    `deleted`: the rows of each kind, by its name; `attached`: the
+    `deleted`: the rows of each kind, by its name, 8 and 9 there only on
+    production; `attached`: the
     `assignment_event`, `workbench_notice` and `agent_outbound` rows deleted
     with the conversations', counted there and not in their own kinds.
     `unfinished`: the kinds with rows left for the next day, in order;
@@ -232,7 +273,7 @@ class Cleanup:
 
     def line(self) -> str:
         """The log line: counts, kinds, ids and the errors' types only."""
-        deleted = ", ".join(f"{kind} {self.deleted[kind]}" for kind in KINDS)
+        deleted = ", ".join(f"{kind} {count}" for kind, count in self.deleted.items())
         unfinished = ", ".join(self.unfinished) or "none"
         if self.out_of_time:
             unfinished += f" (stopped at {SECONDS:g} seconds)"
@@ -251,12 +292,13 @@ class Cleanup:
 
 @dataclass(frozen=True)
 class _Kind:
-    """One kind of 1 to 6: its table and the condition its rows go by, with the condition's values."""
+    """One kind of 1 to 6, 8 or 9: its table, the condition its rows go by with its values, the read's order."""
 
     name: str
     table: str
     where: str
     params: dict[str, Any]
+    order: str = "id"
 
 
 def _by_tenant(column: str, cutoffs: Mapping[int, datetime]) -> tuple[str, dict[str, Any]]:
@@ -302,13 +344,67 @@ def _kinds(now: datetime, cutoffs: Mapping[int, datetime] | None) -> list[_Kind]
     return kinds
 
 
+def _audit_due(table: str, today: date, cutoffs: Mapping[int, datetime]) -> tuple[str, dict[str, Any]] | None:
+    """The SQL of `table`'s rows past their tenant's cutoff, or the default's without a tenant; None: nothing can be.
+
+    Led by the latest of the cutoffs, for `idx_created`. The default only for
+    `tenant_id IS NULL`, never as the CASE's ELSE: a tenant without a cutoff
+    has nothing deleted.
+    """
+    by_tenant, params = _by_tenant(f"{table}.tenant_id", cutoffs)
+    lines = list(cutoffs.values())
+    where = f"{table}.created_at < {by_tenant}"
+    default = tenant_cutoff(today, DEFAULT_MONTHS)
+    if default is not None:
+        where += f" OR ({table}.tenant_id IS NULL AND {table}.created_at < :default_cutoff)"
+        params["default_cutoff"] = default
+        lines.append(default)
+    if not lines:
+        return None
+    params["latest"] = max(lines)
+    return f"{table}.created_at < :latest AND ({where})", params
+
+
+def _audit_kinds(today: date, cutoffs: Mapping[int, datetime]) -> list[_Kind]:
+    """8 and 9 on `today`, earliest first; 9 without a conversation pushed to the CRM's."""
+    kinds = []
+    for name, table, more in ((TOOL_CALLS, "tool_calls", ""), (MESSAGES, "chat_messages", f" AND NOT {_PUSHED}")):
+        due_rows = _audit_due(table, today, cutoffs)
+        if due_rows is not None:
+            where, params = due_rows
+            kinds.append(_Kind(name, table, where + more, params, order="created_at, id"))
+    return kinds
+
+
+def _pushed_left(engine: Engine, today: date, cutoffs: Mapping[int, datetime]) -> None:
+    """The due messages 9 kept for their conversation pushed to the CRM, counted: more than none is a line of error."""
+    due_rows = _audit_due("chat_messages", today, cutoffs)
+    if due_rows is None:
+        return
+    where, params = due_rows
+    count_them = sa.text(f"SELECT COUNT(*) FROM chat_messages WHERE {where} AND {_PUSHED}")
+    with engine.connect() as connection:
+        count = connection.execute(count_them, params).scalar()
+    if count:
+        logger.error(
+            "the daily cleanup kept %s due messages of conversations pushed to the CRM; telling the CRM first"
+            " (DESIGN_RETENTION.md section 6) is to be done before they can go",
+            count,
+        )
+
+
 def _delete_batch(connection: Connection, statement: sa.TextClause, params: dict[str, Any]) -> int:
     return connection.execute(statement, params).rowcount
 
 
+def _read(kind: _Kind) -> sa.TextClause:
+    """The plain read of a kind's next batch of ids."""
+    return sa.text(f"SELECT id FROM {kind.table} WHERE {kind.where} ORDER BY {kind.order} LIMIT :limit")
+
+
 def _sweep(engine: Engine, kind: _Kind, report: Cleanup, out_of_time: Callable[[], bool]) -> None:
-    """One kind of 1 to 6, batch by batch, as far as its ceilings let it."""
-    read = sa.text(f"SELECT id FROM {kind.table} WHERE {kind.where} ORDER BY id LIMIT :limit")
+    """One kind of 1 to 6, 8 or 9, batch by batch, as far as its ceilings let it."""
+    read = _read(kind)
     delete = sa.text(f"DELETE FROM {kind.table} WHERE id IN :ids AND ({kind.where})").bindparams(
         sa.bindparam("ids", expanding=True)
     )
@@ -407,8 +503,17 @@ def _retention(engine: Engine, today: date) -> dict[int, datetime]:
         return tenant_cutoffs(today, connection.execute(_RETENTION).all())
 
 
+def _instance(engine: Engine) -> str | None:
+    """The database's own instance record's `env`, never the environment's (R-1)."""
+    with engine.connect() as connection:
+        return tenancy_db.recorded_env(connection)
+
+
 def clean(engine: Engine, *, now: datetime, monotonic: Callable[[], float] = time.monotonic) -> Cleanup:
-    """The seven kinds at `now`, in order, within `SECONDS`; nothing is raised. Not claimed: `run_daily` claims."""
+    """The seven kinds at `now`, in order, then on production 8 and 9, within `SECONDS`; nothing is raised.
+
+    Not claimed: `run_daily` claims.
+    """
     now = _moment(now)
     report = Cleanup()
     deadline = monotonic() + SECONDS
@@ -418,16 +523,32 @@ def clean(engine: Engine, *, now: datetime, monotonic: Callable[[], float] = tim
             report.out_of_time = True
         return report.out_of_time
 
+    # Before the first kind, whatever the time: on any instance but production 8 and 9 are not so much as named.
+    try:
+        production = _instance(engine) == PRODUCTION
+    except Exception as error:  # the seven all the same
+        logger.error(
+            "the daily cleanup could not read the instance record (%s); %s are left for tomorrow",
+            type(error).__name__,
+            ", ".join(AUDIT),
+        )
+        production = False
+        for kind in AUDIT:
+            report.failed[kind] = type(error).__name__
+    if production:
+        report.deleted.update(dict.fromkeys(AUDIT, 0))
+    by_tenant = BY_TENANT + AUDIT if production else BY_TENANT
+
     try:
         cutoffs = _retention(engine, now.date())
     except Exception as error:  # the kinds kept a fixed time all the same
         logger.error(
             "the daily cleanup could not read the tenants' retention (%s); %s are left for tomorrow",
             type(error).__name__,
-            ", ".join(BY_TENANT),
+            ", ".join(by_tenant),
         )
         cutoffs = None
-        for kind in BY_TENANT:
+        for kind in by_tenant:
             report.failed[kind] = type(error).__name__
 
     def run(name: str, work: Callable[[], None]) -> None:
@@ -444,6 +565,16 @@ def clean(engine: Engine, *, now: datetime, monotonic: Callable[[], float] = tim
         run(kind.name, partial(_sweep, engine, kind, report, out_of_time))
     if cutoffs is not None:
         run(CONVERSATIONS, partial(_conversations, engine, cutoffs, report, out_of_time))
+    if production and cutoffs is not None:
+        for kind in _audit_kinds(now.date(), cutoffs):
+            run(kind.name, partial(_sweep, engine, kind, report, out_of_time))
+        if not report.out_of_time and MESSAGES not in report.failed:
+            try:
+                _pushed_left(engine, now.date(), cutoffs)
+            except Exception as error:  # not a failure of 9: its rows went, or were kept, as they should
+                logger.error(
+                    "the daily cleanup could not count the messages kept for the CRM (%s)", type(error).__name__
+                )
     return report
 
 
