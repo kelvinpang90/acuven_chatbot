@@ -13,6 +13,11 @@ tenant's cutoff is the last day of November (no November 31st). Records are
 written on both sides of each line: at it, kept; a millisecond before,
 deleted. Numbers are plainly examples.
 
+The database is the demo's, as its instance record says, so the tool calls
+and the messages are never deleted -- except in the tests of CHAT-TASK-135 at
+the end, which write `production` on the record (CHATBOT_ENV left the demo's)
+and run on DESIGN_RETENTION.md section 5's day, 2028-02-10 at 04:00.
+
 The integration tests run in CI's integration job (see conftest's `mysql_url`).
 """
 import json
@@ -23,6 +28,7 @@ from datetime import datetime, timedelta
 
 import pymysql
 import pytest
+import sqlalchemy as sa
 
 from app.tenancy import db as tenancy_db
 from app.workbench import operations, retention
@@ -723,3 +729,473 @@ def test_the_conversation_records_and_the_settings_are_kept_to_the_row_and_the_l
     assert len(before["chat_messages"]) == 2
     messages = [record.getMessage() for record in caplog.records]
     assert messages and all(ref not in message for ref in refs for message in messages)
+
+
+# -- the tool calls and the messages on production (CHAT-TASK-135, DESIGN_RETENTION.md 1.0) ----------------
+
+PROD_NOW = datetime(2028, 2, 10, 4, 0, 0)
+# 12 months back, the first tenant's and the default's; 1 month, the second's; 6 months, example 8's.
+PROD_CUTOFF = datetime(2027, 2, 10)
+SECOND_PROD_CUTOFF = datetime(2028, 1, 10)
+SIX_MONTHS_CUTOFF = datetime(2027, 8, 10)
+LAST_YEAR = datetime(2027, 1, 20, 9, 0, 0)
+BODY = "the body of a message, never logged"
+_tool_uses = iter(range(1, 1_000_000))
+
+
+@pytest.fixture
+def production(world, monkeypatch) -> World:
+    """The world on the production instance by its own record; CHATBOT_ENV still says the demo."""
+    _execute(world.url, "UPDATE chatbot_instance SET env = 'production'")
+    monkeypatch.setenv(tenancy_db.ENV_VAR, "demo")
+    return world
+
+
+def _audit_row(world: World, tenant: int | None, created_at: datetime, values: dict) -> dict:
+    """An audit row of a customer of their own on the tenant's channel, unless `values` say otherwise."""
+    channel = {world.first: world.first_channel, world.second: world.second_channel, world.third: world.third_channel}
+    ref = str(next(_refs))
+    row = {
+        "conversation_id": AUDIT_ID,
+        "key_id": ref,
+        "created_at": created_at,
+        "tenant_id": tenant,
+        "channel_id": channel.get(tenant),
+        "customer_ref": ref,
+    }
+    return {**row, **values}
+
+
+def _message_row(world: World, tenant: int | None, created_at: datetime, **values) -> dict:
+    row = {"channel": "whatsapp", "bot_id": "retail", "role": "user", "content": BODY, "source": "text"}
+    return {**row, **_audit_row(world, tenant, created_at, values)}
+
+
+def _tool_call_row(world: World, tenant: int | None, created_at: datetime, **values) -> dict:
+    row = {
+        "tool": "find_product",
+        "tool_use_id": f"toolu_{next(_tool_uses)}",
+        "input": json.dumps({"query": BODY}),
+        "output": BODY,
+        "duration_ms": 12,
+        "status": "ok",
+    }
+    return {**row, **_audit_row(world, tenant, created_at, values)}
+
+
+def _message(world: World, tenant: int | None, created_at: datetime, **values) -> int:
+    return _insert(world.url, "chat_messages", _message_row(world, tenant, created_at, **values))
+
+
+def _tool_call(world: World, tenant: int | None, created_at: datetime, **values) -> int:
+    return _insert(world.url, "tool_calls", _tool_call_row(world, tenant, created_at, **values))
+
+
+def _usage(world: World, tenant: int | None, created_at: datetime, **values) -> int:
+    row = {"bot_id": "retail", "model": "claude-sonnet-5-5", "input_tokens": 100, "output_tokens": 20,
+           "cost_myr": "0.012345"}
+    return _insert(world.url, "model_usage", {**row, **_audit_row(world, tenant, created_at, values)})
+
+
+def _customer(world: World, conversation: int) -> dict:
+    """The `key_id` and `customer_ref` of a conversation's customer, for records of theirs on its channel."""
+    [row] = _rows(world.url, "SELECT customer_ref FROM customer_conversation WHERE id = %s", (conversation,))
+    return {"key_id": row["customer_ref"], "customer_ref": row["customer_ref"]}
+
+
+def _lines(caplog) -> list[tuple[int, str]]:
+    return [(record.levelno, record.getMessage()) for record in caplog.records if record.name == retention.__name__]
+
+
+def test_example_1_a_second_before_the_line_goes_and_at_it_stays(production, engine):
+    world = production
+    _message(world, world.first, PROD_CUTOFF - timedelta(seconds=1))
+    kept = _message(world, world.first, PROD_CUTOFF)
+    _tool_call(world, world.first, PROD_CUTOFF - MS)
+    kept_call = _tool_call(world, world.first, PROD_CUTOFF)
+
+    report = retention.clean(engine, now=PROD_NOW)
+
+    assert _ids(world.url, "chat_messages") == [kept] and _ids(world.url, "tool_calls") == [kept_call]
+    assert report.deleted[retention.MESSAGES] == 1 and report.deleted[retention.TOOL_CALLS] == 1
+    assert report.unfinished == [] and report.failed == {}
+
+
+def test_example_2_last_years_message_goes_yesterdays_and_the_row_stay(production, engine):
+    world = production
+    # On the workbench's channel: yesterday's message moved the row.
+    yi = _conversation(world, updated_at=PROD_NOW - DAY, last_message_at=PROD_NOW - DAY)
+    _message(world, world.first, LAST_YEAR, **_customer(world, yi))
+    yesterday = _message(world, world.first, PROD_NOW - DAY, **_customer(world, yi))
+    # Handed over by the app: a message does not move the row, so 7 takes it as before; yesterday's message stays.
+    by_the_app = _conversation(world, updated_at=LAST_YEAR)
+    _message(world, world.first, LAST_YEAR, **_customer(world, by_the_app))
+    app_yesterday = _message(world, world.first, PROD_NOW - DAY, **_customer(world, by_the_app))
+
+    report = retention.clean(engine, now=PROD_NOW)
+
+    assert _ids(world.url, "chat_messages") == [yesterday, app_yesterday]
+    assert _ids(world.url, "customer_conversation") == [yi]
+    assert report.deleted[retention.MESSAGES] == 2 and report.deleted[retention.CONVERSATIONS] == 1
+
+
+def test_example_3_due_messages_and_tool_calls_all_go_and_7_takes_the_row(production, engine):
+    world = production
+    bing = _conversation(world, updated_at=datetime(2026, 12, 1), last_message_at=datetime(2026, 12, 1))
+    for at in (datetime(2026, 11, 30, 10, 0), datetime(2026, 12, 1)):
+        _message(world, world.first, at, **_customer(world, bing))
+        _tool_call(world, world.first, at, **_customer(world, bing))
+
+    report = retention.clean(engine, now=PROD_NOW)
+
+    for table in ("chat_messages", "tool_calls", "customer_conversation"):
+        assert _ids(world.url, table) == [], table
+    assert report.deleted[retention.MESSAGES] == 2 and report.deleted[retention.TOOL_CALLS] == 2
+    assert report.deleted[retention.CONVERSATIONS] == 1
+
+
+def test_example_4_the_usage_stays_to_the_row_and_the_log_names_no_customer_nor_body(production, engine, caplog):
+    world = production
+    ding = _conversation(world, updated_at=PROD_NOW - DAY)
+    customer = _customer(world, ding)
+    for at in (LONG_AGO, datetime(2026, 5, 1), PROD_CUTOFF - MS):
+        _usage(world, world.first, at, **customer)
+    _usage(world, None, LONG_AGO)
+    _message(world, world.first, LONG_AGO, **customer)
+    _tool_call(world, world.first, LONG_AGO, **customer)
+    # One pushed to the CRM, so the line of error is written too.
+    wu = _conversation(world, updated_at=PROD_NOW - DAY, crm_pushed=1)
+    pushed = _customer(world, wu)
+    _message(world, world.first, LONG_AGO, **pushed)
+    refs = [customer["customer_ref"], pushed["customer_ref"]]
+    before = _rows(world.url, "SELECT * FROM model_usage ORDER BY id")
+
+    with caplog.at_level(logging.DEBUG, logger=retention.__name__):
+        report = retention.run_daily(engine, now=PROD_NOW)
+
+    assert _rows(world.url, "SELECT * FROM model_usage ORDER BY id") == before and len(before) == 4
+    assert report.deleted[retention.MESSAGES] == 1 and report.deleted[retention.TOOL_CALLS] == 1
+    assert [level for level, _ in _lines(caplog)] == [logging.ERROR, logging.INFO]
+    messages = [record.getMessage() for record in caplog.records]
+    assert all(ref not in message for ref in refs for message in messages)
+    assert all(BODY not in message for message in messages)
+
+
+def test_example_5_on_the_demo_the_audit_tables_stay_to_the_row_and_the_line_is_as_before(world, engine, caplog):
+    for tenant in (world.first, world.second, None):
+        _message(world, tenant, LONG_AGO)
+        _tool_call(world, tenant, LONG_AGO)
+        _usage(world, tenant, LONG_AGO)
+    _conversation(world, updated_at=LONG_AGO)
+    tables = ("chat_messages", "tool_calls", "model_usage")
+    before = {table: _rows(world.url, f"SELECT * FROM {table} ORDER BY id") for table in tables}
+
+    with caplog.at_level(logging.INFO, logger=retention.__name__):
+        report = retention.run_daily(engine, now=PROD_NOW)
+
+    assert {table: _rows(world.url, f"SELECT * FROM {table} ORDER BY id") for table in tables} == before
+    assert all(len(rows) == 3 for rows in before.values())
+    assert list(report.deleted) == list(retention.KINDS)
+    assert _lines(caplog) == [(
+        logging.INFO,
+        "the daily cleanup deleted login_attempts 0, sessions 0, read_notices 0, outbound 0, events 0,"
+        " unread_notices 0, conversations 1, and 0 records with the conversations; left for tomorrow: none;"
+        " failed: none",
+    )]
+
+
+def test_the_instance_is_the_one_its_database_records_not_the_environments(world, engine, monkeypatch):
+    message = _message(world, world.first, LONG_AGO)
+    call = _tool_call(world, world.first, LONG_AGO)
+    monkeypatch.setenv(tenancy_db.ENV_VAR, "production")
+
+    report = retention.clean(engine, now=PROD_NOW)
+
+    assert _ids(world.url, "chat_messages") == [message] and _ids(world.url, "tool_calls") == [call]
+    assert list(report.deleted) == list(retention.KINDS)
+
+    _execute(world.url, "UPDATE chatbot_instance SET env = 'production'")
+    monkeypatch.setenv(tenancy_db.ENV_VAR, "demo")
+
+    report = retention.clean(engine, now=PROD_NOW)
+
+    assert _ids(world.url, "chat_messages") == [] and _ids(world.url, "tool_calls") == []
+    assert report.deleted[retention.MESSAGES] == 1 and report.deleted[retention.TOOL_CALLS] == 1
+
+
+def test_example_6_claimed_then_the_instance_record_not_read_and_the_seven_alone_done(
+    production, engine, monkeypatch, caplog
+):
+    world = production
+    _old_logins(world, 1)
+    message = _message(world, world.first, LONG_AGO)
+    call = _tool_call(world, world.first, LONG_AGO)
+
+    def broken(connection):
+        raise RuntimeError("the instance record broke")
+
+    monkeypatch.setattr(tenancy_db, "recorded_env", broken)
+
+    with caplog.at_level(logging.INFO, logger=retention.__name__):
+        report = retention.run_daily(engine, now=PROD_NOW)
+
+    assert _done_on(world.url) == PROD_NOW.date()
+    assert _ids(world.url, "workbench_login_attempt") == [] and report.deleted[retention.LOGIN_ATTEMPTS] == 1
+    assert _ids(world.url, "chat_messages") == [message] and _ids(world.url, "tool_calls") == [call]
+    assert report.failed == dict.fromkeys(retention.AUDIT, "RuntimeError")
+    lines = _lines(caplog)
+    assert [level for level, _ in lines] == [logging.ERROR, logging.WARNING]
+    assert "instance record" in lines[0][1]
+    assert "failed: tool_calls (RuntimeError), messages (RuntimeError)" in lines[1][1]
+
+
+def test_example_7_a_pushed_conversations_messages_stay_with_a_line_and_its_tool_calls_go(
+    production, engine, caplog
+):
+    world = production
+    wu = _conversation(world, updated_at=PROD_NOW - DAY, crm_pushed=1)
+    customer = _customer(world, wu)
+    kept = [_message(world, world.first, at, **customer) for at in (LONG_AGO, PROD_CUTOFF - MS, PROD_CUTOFF)]
+    _tool_call(world, world.first, LONG_AGO, **customer)
+
+    with caplog.at_level(logging.INFO, logger=retention.__name__):
+        report = retention.run_daily(engine, now=PROD_NOW)
+
+    assert _ids(world.url, "chat_messages") == kept and _ids(world.url, "tool_calls") == []
+    assert report.deleted[retention.MESSAGES] == 0 and report.deleted[retention.TOOL_CALLS] == 1
+    assert report.failed == {} and report.unfinished == []
+    lines = _lines(caplog)
+    assert [level for level, _ in lines] == [logging.ERROR, logging.INFO]
+    # The two due, not the one at the line.
+    assert "kept 2 due messages" in lines[0][1] and "section 6" in lines[0][1]
+    assert all(customer["customer_ref"] not in message for _, message in lines)
+
+
+def test_example_8_a_tenant_kept_6_months_goes_by_its_own_line(production, engine):
+    world = production
+    [app] = [row["id"] for row in _rows(world.url, "SELECT id FROM meta_app")]
+    fourth = _insert(
+        world.url, "tenant", tenant_row("fourth-example", default_handover="workbench", retention_months=6)
+    )
+    channel = _insert(world.url, "channel", channel_row(fourth, app, "114"))
+    between = datetime(2027, 5, 1, 12, 0, 0)
+    for at in (SIX_MONTHS_CUTOFF - MS, between):
+        _message(world, fourth, at, channel_id=channel)
+        _tool_call(world, fourth, at, channel_id=channel)
+    _message(world, world.first, PROD_CUTOFF - MS)
+    _message(world, world.second, SECOND_PROD_CUTOFF - MS)
+    kept = [
+        _message(world, fourth, SIX_MONTHS_CUTOFF, channel_id=channel),
+        _message(world, world.first, between),
+        _message(world, world.second, SECOND_PROD_CUTOFF),
+    ]
+    kept_call = _tool_call(world, fourth, SIX_MONTHS_CUTOFF, channel_id=channel)
+
+    report = retention.clean(engine, now=PROD_NOW)
+
+    assert _ids(world.url, "chat_messages") == kept and _ids(world.url, "tool_calls") == [kept_call]
+    assert report.deleted[retention.MESSAGES] == 4 and report.deleted[retention.TOOL_CALLS] == 2
+
+
+def test_a_row_without_a_tenant_goes_at_12_months_and_a_tenant_past_the_year_1_keeps_all(production, engine):
+    world = production
+    _message(world, None, PROD_CUTOFF - MS, channel_id=None)
+    _tool_call(world, None, PROD_CUTOFF - MS, channel_id=None)
+    kept = [_message(world, None, PROD_CUTOFF, channel_id=None), _message(world, world.third, LONG_AGO)]
+    kept_calls = [_tool_call(world, None, PROD_CUTOFF, channel_id=None), _tool_call(world, world.third, LONG_AGO)]
+
+    report = retention.clean(engine, now=PROD_NOW)
+
+    assert _ids(world.url, "chat_messages") == kept and _ids(world.url, "tool_calls") == kept_calls
+    assert report.deleted[retention.MESSAGES] == 1 and report.deleted[retention.TOOL_CALLS] == 1
+
+
+def test_with_every_tenant_kept_longer_a_row_without_one_still_goes_at_12_months(production, engine):
+    world = production
+    _execute(world.url, "UPDATE tenant SET retention_months = 24 WHERE id IN (%s, %s)", (world.first, world.second))
+    _message(world, None, PROD_CUTOFF - MS)
+    _tool_call(world, None, PROD_CUTOFF - MS)
+    # 24 months: 2026-02-10.
+    _message(world, world.first, datetime(2026, 2, 10) - MS)
+    kept = [_message(world, world.first, PROD_CUTOFF - MS), _message(world, world.second, datetime(2026, 2, 10))]
+
+    report = retention.clean(engine, now=PROD_NOW)
+
+    assert _ids(world.url, "chat_messages") == kept and _ids(world.url, "tool_calls") == []
+    assert report.deleted[retention.MESSAGES] == 2 and report.deleted[retention.TOOL_CALLS] == 1
+
+
+def test_the_tenants_retention_not_read_deletes_neither_not_even_without_a_tenant(production, engine, monkeypatch):
+    world = production
+    _old_logins(world, 1)
+    messages = [_message(world, world.first, LONG_AGO), _message(world, None, LONG_AGO)]
+    calls = [_tool_call(world, world.first, LONG_AGO), _tool_call(world, None, LONG_AGO)]
+
+    def no_retention(engine, today):
+        raise RuntimeError("the tenants broke")
+
+    monkeypatch.setattr(retention, "_retention", no_retention)
+
+    report = retention.clean(engine, now=PROD_NOW)
+
+    assert _ids(world.url, "chat_messages") == messages and _ids(world.url, "tool_calls") == calls
+    assert _ids(world.url, "workbench_login_attempt") == []
+    assert report.failed == dict.fromkeys(retention.BY_TENANT + retention.AUDIT, "RuntimeError")
+
+
+def test_messages_of_web_chat_without_a_channel_a_customer_or_a_row_go_as_not_pushed(production, engine):
+    world = production
+    not_pushed = _conversation(world, updated_at=PROD_NOW - DAY)
+    pushed = _conversation(world, updated_at=PROD_NOW - DAY, crm_pushed=1)
+    gone = [
+        _message(world, world.first, LONG_AGO, channel="web", channel_id=None),
+        _message(world, world.second, LONG_AGO, channel="web", channel_id=None),
+        _message(world, world.first, LONG_AGO, channel_id=None),
+        _message(world, world.first, LONG_AGO, customer_ref=None),
+        # A customer without a conversation's row.
+        _message(world, world.first, LONG_AGO),
+        _message(world, world.first, LONG_AGO, **_customer(world, not_pushed)),
+        # The pushed one's customer, but on no channel: no row is found.
+        _message(world, world.first, LONG_AGO, channel_id=None, **_customer(world, pushed)),
+    ]
+    kept = _message(world, world.first, LONG_AGO, **_customer(world, pushed))
+
+    report = retention.clean(engine, now=PROD_NOW)
+
+    assert _ids(world.url, "chat_messages") == [kept]
+    assert report.deleted[retention.MESSAGES] == len(gone)
+
+
+def test_pushed_messages_past_a_days_rows_and_earlier_do_not_hold_up_the_others(
+    production, engine, monkeypatch, caplog
+):
+    world = production
+    monkeypatch.setattr(retention, "BATCH", 2)
+    monkeypatch.setattr(retention, "BATCHES", 2)
+    wu = _conversation(world, updated_at=PROD_NOW - DAY, crm_pushed=1)
+    customer = _customer(world, wu)
+    # More than a day's 4 rows, and earlier than the others: pushed.
+    pushed = [_message(world, world.first, LONG_AGO + index * MS, **customer) for index in range(7)]
+    others = [_message(world, world.first, PROD_CUTOFF - DAY) for _ in range(3)]
+
+    with caplog.at_level(logging.INFO, logger=retention.__name__):
+        report = retention.run_daily(engine, now=PROD_NOW)
+
+    assert _ids(world.url, "chat_messages") == pushed
+    assert not set(others) & set(_ids(world.url, "chat_messages"))
+    assert report.deleted[retention.MESSAGES] == 3 and report.unfinished == [] and report.failed == {}
+    lines = _lines(caplog)
+    assert [level for level, _ in lines] == [logging.ERROR, logging.INFO]
+    assert "kept 7 due messages of conversations pushed to the CRM" in lines[0][1]
+    assert customer["customer_ref"] not in lines[0][1] and BODY not in lines[0][1]
+    assert "failed: none" in lines[1][1]
+
+
+def test_past_a_days_batches_the_two_say_so_and_finish_the_next_day(production, engine, monkeypatch, caplog):
+    world = production
+    monkeypatch.setattr(retention, "BATCH", 2)
+    monkeypatch.setattr(retention, "BATCHES", 2)
+    messages = [_message(world, world.first, LONG_AGO) for _ in range(5)]
+    calls = [_tool_call(world, None, LONG_AGO) for _ in range(5)]
+
+    with caplog.at_level(logging.INFO, logger=retention.__name__):
+        first = retention.run_daily(engine, now=PROD_NOW)
+
+    assert first.deleted[retention.TOOL_CALLS] == 4 and first.deleted[retention.MESSAGES] == 4
+    assert first.unfinished == [retention.TOOL_CALLS, retention.MESSAGES]
+    assert _ids(world.url, "chat_messages") == messages[4:] and _ids(world.url, "tool_calls") == calls[4:]
+    [(_, line)] = _lines(caplog)
+    assert "tool_calls 4, messages 4," in line and "left for tomorrow: tool_calls, messages;" in line
+
+    second = retention.run_daily(engine, now=PROD_NOW + DAY)
+
+    assert second.deleted[retention.TOOL_CALLS] == 1 and second.deleted[retention.MESSAGES] == 1
+    assert second.unfinished == []
+    assert _ids(world.url, "chat_messages") == [] and _ids(world.url, "tool_calls") == []
+
+
+def test_past_30_seconds_the_two_stop_and_the_rest_go_the_next_day(production, engine, monkeypatch):
+    world = production
+    monkeypatch.setattr(retention, "BATCH", 2)
+    calls = [_tool_call(world, world.first, LONG_AGO) for _ in range(3)]
+    message = _message(world, world.first, LONG_AGO)
+    real_delete = retention._delete_batch
+    real_pushed_left = retention._pushed_left
+    spent = []
+
+    def delete_batch(connection, statement, params):
+        deleted = real_delete(connection, statement, params)
+        if "FROM tool_calls" in statement.text:
+            # The 30 seconds are gone once the first batch of tool calls is.
+            spent.append(deleted)
+        return deleted
+
+    monkeypatch.setattr(retention, "_delete_batch", delete_batch)
+    monkeypatch.setattr(retention, "_pushed_left", lambda *args: pytest.fail("counted past the 30 seconds"))
+
+    report = retention.clean(engine, now=PROD_NOW, monotonic=lambda: retention.SECONDS if spent else 0.0)
+
+    assert report.out_of_time and report.unfinished == [retention.TOOL_CALLS, retention.MESSAGES]
+    assert report.deleted[retention.TOOL_CALLS] == 2
+    assert _ids(world.url, "tool_calls") == calls[2:] and _ids(world.url, "chat_messages") == [message]
+    assert "left for tomorrow: tool_calls, messages (stopped at 30 seconds)" in report.line()
+
+    monkeypatch.setattr(retention, "_delete_batch", real_delete)
+    monkeypatch.setattr(retention, "_pushed_left", real_pushed_left)
+    report = retention.clean(engine, now=PROD_NOW + DAY)
+
+    assert not report.out_of_time and report.unfinished == []
+    assert _ids(world.url, "tool_calls") == [] and _ids(world.url, "chat_messages") == []
+
+
+def test_one_of_the_two_failing_leaves_the_other_done(production, engine, caplog):
+    world = production
+    call = _tool_call(world, world.first, LONG_AGO)
+    _message(world, world.first, LONG_AGO)
+    _execute(world.url, "RENAME TABLE tool_calls TO tool_calls_away")
+    try:
+        with caplog.at_level(logging.INFO, logger=retention.__name__):
+            report = retention.clean(engine, now=PROD_NOW)
+    finally:
+        _execute(world.url, "RENAME TABLE tool_calls_away TO tool_calls")
+
+    assert set(report.failed) == {retention.TOOL_CALLS}
+    assert _ids(world.url, "tool_calls") == [call] and _ids(world.url, "chat_messages") == []
+    assert report.deleted[retention.MESSAGES] == 1
+    [(level, line)] = _lines(caplog)
+    assert level == logging.ERROR and "tool_calls" in line
+
+
+def test_the_reads_of_the_two_go_by_idx_created(production, engine):
+    world = production
+    recent = datetime(2028, 2, 1, 12, 0, 0)
+    rows = {
+        "chat_messages": [_message_row(world, tenant, recent) for tenant in (world.first, world.second, None) * 150],
+        "tool_calls": [_tool_call_row(world, tenant, recent) for tenant in (world.first, world.second, None) * 150],
+    }
+    rows["chat_messages"] += [_message_row(world, world.first, LONG_AGO) for _ in range(3)]
+    rows["tool_calls"] += [_tool_call_row(world, world.first, LONG_AGO) for _ in range(3)]
+    conn = raw(world.url)
+    try:
+        with conn.cursor() as cursor:
+            for table, values in rows.items():
+                columns = ", ".join(values[0])
+                marks = ", ".join(["%s"] * len(values[0]))
+                cursor.executemany(
+                    f"INSERT INTO {table} ({columns}) VALUES ({marks})", [tuple(row.values()) for row in values]
+                )
+            cursor.execute("ANALYZE TABLE chat_messages, tool_calls")
+            cursor.fetchall()
+    finally:
+        conn.close()
+    today = PROD_NOW.date()
+    kinds = retention._audit_kinds(today, retention._retention(engine, today))
+
+    assert [kind.name for kind in kinds] == list(retention.AUDIT)
+    with engine.connect() as connection:
+        for kind in kinds:
+            plan = connection.execute(
+                sa.text("EXPLAIN " + retention._read(kind).text), {**kind.params, "limit": retention.BATCH}
+            ).mappings().all()
+            [target] = [row for row in plan if row["table"] == kind.table]
+            assert target["key"] == "idx_created" and target["type"] != "ALL", (kind.name, dict(target))

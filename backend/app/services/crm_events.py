@@ -49,8 +49,9 @@ neither keeps the event nor sends it again.
 
 `messages_purged` (CHAT-TASK-101, DESIGN_CRM_LINK L-11, 6.5 and section 14)
 breaks the first promise on purpose, and has a function of its own,
-`enqueue_purge`, for the tasks that will delete `chat_messages` -- none does
-yet. It goes by the row's `crm_pushed` alone, not by what the channel is now:
+`enqueue_purge`, for the tasks that delete `chat_messages` -- the daily
+cleanup (workbench/retention.py) deletes them on the production instance but
+skips those of a conversation pushed to the CRM, so nothing calls it yet. It goes by the row's `crm_pushed` alone, not by what the channel is now:
 a row not pushed is "no need", one pushed is queued or raised, never dropped,
 so the caller deletes only once it is queued. No breaker: Redis is tried every
 time, and its 30 seconds are neither read nor set. The visitor is the

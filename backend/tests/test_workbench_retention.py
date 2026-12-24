@@ -6,6 +6,10 @@ says, and that one kind failing or the 30 seconds running out leaves the rest
 as they should be. Nothing here reaches a database: where a function would,
 it is given a stand-in that fails the test if it is touched. The database's
 half is test_workbench_retention_db.py. Numbers are plainly examples.
+
+The instance record `clean` reads first is the demo's unless a test says
+otherwise; on production the tool calls and the messages follow the seven
+(CHAT-TASK-135, DESIGN_RETENTION.md 1.0 sections 3 to 5).
 """
 import logging
 from datetime import date, datetime, timedelta
@@ -14,6 +18,7 @@ import pytest
 
 from app.tasks import cleanup_coexistence
 from app.tenancy import db as tenancy_db
+from app.tenancy import service
 from app.workbench import retention
 
 NOW = datetime(2026, 12, 19, 4, 0, 0)
@@ -25,6 +30,12 @@ class Untouchable:
 
     def __getattr__(self, name):
         raise AssertionError(f"the engine was used ({name})")
+
+
+@pytest.fixture(autouse=True)
+def demo(monkeypatch):
+    """The instance record, as `clean` reads it before the first kind: the demo's."""
+    monkeypatch.setattr(retention, "_instance", lambda engine: "demo")
 
 
 # -- when it is due ---------------------------------------------------------------------------
@@ -100,6 +111,34 @@ def test_a_tenants_cutoff_is_the_coexistence_cleanups_day_from_its_midnight(toda
 def test_a_tenant_whose_cutoff_does_not_fit_in_the_years_is_left_out():
     cutoffs = retention.tenant_cutoffs(date(2026, 12, 31), [(1, 12), (2, 1), (3, 65535)])
     assert cutoffs == {1: datetime(2025, 12, 31), 2: datetime(2026, 11, 30)}
+
+
+def test_a_record_without_a_tenant_is_kept_the_tenants_default():
+    assert retention.DEFAULT_MONTHS == service.DEFAULT_RETENTION_MONTHS
+
+
+def test_the_default_is_for_no_tenant_alone_never_the_cases_else():
+    where, params = retention._audit_due("tool_calls", date(2028, 2, 10), {1: datetime(2027, 8, 10)})
+    assert "ELSE" not in where
+    assert "tool_calls.tenant_id IS NULL AND tool_calls.created_at < :default_cutoff" in where
+    assert params["default_cutoff"] == datetime(2027, 2, 10)
+    # The latest of the tenants' and the default's.
+    assert params["latest"] == datetime(2027, 8, 10)
+    # No tenant with a cutoff: the rows without a tenant all the same.
+    where, params = retention._audit_due("tool_calls", date(2028, 2, 10), {})
+    assert where.startswith("tool_calls.created_at < :latest AND (tool_calls.created_at < NULL OR")
+    assert params == {"default_cutoff": datetime(2027, 2, 10), "latest": datetime(2027, 2, 10)}
+
+
+def test_the_messages_read_leaves_the_pushed_out_and_both_read_the_earliest_first():
+    tool_calls, messages = retention._audit_kinds(date(2028, 2, 10), {1: datetime(2027, 2, 10)})
+    assert (tool_calls.name, tool_calls.table, messages.name, messages.table) == (
+        retention.TOOL_CALLS, "tool_calls", retention.MESSAGES, "chat_messages"
+    )
+    assert "crm_pushed" not in tool_calls.where
+    assert messages.where.endswith(f" AND NOT {retention._PUSHED}")
+    for kind in (tool_calls, messages):
+        assert retention._read(kind).text.endswith(f"WHERE {kind.where} ORDER BY created_at, id LIMIT :limit")
 
 
 # -- which conversation's row goes ------------------------------------------------------------
@@ -245,3 +284,148 @@ def test_the_30_seconds_are_measured_from_the_start_on_the_clock_given(monkeypat
     assert swept == [retention.LOGIN_ATTEMPTS, retention.SESSIONS, retention.READ_NOTICES]
     assert report.unfinished == [retention.OUTBOUND, retention.EVENTS, retention.UNREAD_NOTICES, retention.CONVERSATIONS]
     assert report.out_of_time
+
+
+# -- the tool calls and the messages, on production alone (CHAT-TASK-135) ---------------------------
+
+
+@pytest.fixture
+def production(monkeypatch):
+    monkeypatch.setattr(retention, "_instance", lambda engine: retention.PRODUCTION)
+
+
+@pytest.fixture
+def swept(monkeypatch):
+    """Every kind of 1 to 6, 8 and 9 recorded by name and one row deleted; 7 recorded; the count of the pushed too."""
+    names = []
+
+    def sweep(engine, kind, report, out_of_time):
+        names.append(kind.name)
+        report.deleted[kind.name] += 1
+
+    monkeypatch.setattr(retention, "_retention", lambda engine, today: {1: CUTOFF})
+    monkeypatch.setattr(retention, "_sweep", sweep)
+    monkeypatch.setattr(retention, "_conversations", lambda *args: names.append(retention.CONVERSATIONS))
+    monkeypatch.setattr(retention, "_pushed_left", lambda *args: names.append("pushed"))
+    return names
+
+
+def test_on_the_demo_the_two_are_not_done_counted_nor_named(swept):
+    report = retention.clean(Untouchable(), now=NOW)
+
+    assert swept == list(retention.KINDS)
+    assert list(report.deleted) == list(retention.KINDS)
+    assert report.line() == (
+        "the daily cleanup deleted login_attempts 1, sessions 1, read_notices 1, outbound 1, events 1,"
+        " unread_notices 1, conversations 0, and 0 records with the conversations; left for tomorrow: none;"
+        " failed: none"
+    )
+
+
+@pytest.mark.parametrize("recorded", [None, "demo", "Production", " production"])
+def test_only_an_instance_record_of_production_does_them(swept, monkeypatch, recorded):
+    monkeypatch.setattr(retention, "_instance", lambda engine: recorded)
+    monkeypatch.setenv(tenancy_db.ENV_VAR, retention.PRODUCTION)
+
+    report = retention.clean(Untouchable(), now=NOW)
+
+    assert swept == list(retention.KINDS) and list(report.deleted) == list(retention.KINDS)
+
+
+def test_on_production_the_two_follow_the_seven_then_the_pushed_are_counted(swept, production, monkeypatch):
+    monkeypatch.setenv(tenancy_db.ENV_VAR, "demo")
+
+    report = retention.clean(Untouchable(), now=NOW)
+
+    assert swept == [*retention.KINDS, retention.TOOL_CALLS, retention.MESSAGES, "pushed"]
+    assert list(report.deleted) == [*retention.KINDS, retention.TOOL_CALLS, retention.MESSAGES]
+    assert "conversations 0, tool_calls 1, messages 1, and 0 records" in report.line()
+
+
+def test_example_6_the_instance_record_not_read_fails_the_two_and_does_the_seven(swept, monkeypatch, caplog):
+    def broken(engine):
+        raise RuntimeError(f"instance of {REF} broke")
+
+    monkeypatch.setattr(retention, "_instance", broken)
+
+    with caplog.at_level(logging.INFO, logger=retention.__name__):
+        report = retention.clean(Untouchable(), now=NOW)
+
+    assert swept == list(retention.KINDS)
+    assert report.failed == dict.fromkeys(retention.AUDIT, "RuntimeError")
+    assert list(report.deleted) == list(retention.KINDS)
+    assert "failed: tool_calls (RuntimeError), messages (RuntimeError)" in report.line()
+    [record] = [record for record in caplog.records if record.name == retention.__name__]
+    assert record.levelno == logging.ERROR
+    assert "instance record" in record.getMessage() and REF not in record.getMessage()
+
+
+def test_on_production_the_tenants_retention_not_read_fails_the_two_as_well(swept, production, monkeypatch, caplog):
+    def no_retention(engine, today):
+        raise RuntimeError(f"tenant of {REF} broke")
+
+    monkeypatch.setattr(retention, "_retention", no_retention)
+
+    with caplog.at_level(logging.INFO, logger=retention.__name__):
+        report = retention.clean(Untouchable(), now=NOW)
+
+    assert swept == [retention.LOGIN_ATTEMPTS, retention.SESSIONS, retention.READ_NOTICES, retention.OUTBOUND]
+    assert report.failed == dict.fromkeys(retention.BY_TENANT + retention.AUDIT, "RuntimeError")
+    [record] = [record for record in caplog.records if record.name == retention.__name__]
+    assert "tool_calls, messages are left for tomorrow" in record.getMessage()
+
+
+def test_one_of_the_two_failing_leaves_the_other_done(swept, production, monkeypatch, caplog):
+    def sweep(engine, kind, report, out_of_time):
+        swept.append(kind.name)
+        if kind.name == retention.TOOL_CALLS:
+            raise RuntimeError(f"tool call of {REF} broke")
+
+    monkeypatch.setattr(retention, "_sweep", sweep)
+
+    with caplog.at_level(logging.INFO, logger=retention.__name__):
+        report = retention.clean(Untouchable(), now=NOW)
+
+    assert swept[-3:] == [retention.TOOL_CALLS, retention.MESSAGES, "pushed"]
+    assert report.failed == {retention.TOOL_CALLS: "RuntimeError"}
+    assert all(REF not in record.getMessage() for record in caplog.records)
+
+
+def test_the_messages_failing_are_not_counted_for_the_crm(swept, production, monkeypatch):
+    def sweep(engine, kind, report, out_of_time):
+        swept.append(kind.name)
+        if kind.name == retention.MESSAGES:
+            raise RuntimeError("messages broke")
+
+    monkeypatch.setattr(retention, "_sweep", sweep)
+
+    report = retention.clean(Untouchable(), now=NOW)
+
+    assert swept[-2:] == [retention.TOOL_CALLS, retention.MESSAGES]
+    assert report.failed == {retention.MESSAGES: "RuntimeError"}
+
+
+def test_the_count_for_the_crm_failing_is_a_line_and_no_failure(swept, production, monkeypatch, caplog):
+    def broken(*args):
+        raise RuntimeError(f"count of {REF} broke")
+
+    monkeypatch.setattr(retention, "_pushed_left", broken)
+
+    with caplog.at_level(logging.INFO, logger=retention.__name__):
+        report = retention.clean(Untouchable(), now=NOW)
+
+    assert report.failed == {}
+    [record] = [record for record in caplog.records if record.name == retention.__name__]
+    assert record.levelno == logging.ERROR and REF not in record.getMessage()
+
+
+def test_on_production_out_of_time_leaves_the_two_as_well_and_counts_nothing(production, monkeypatch):
+    moments = iter([0.0])
+    monkeypatch.setattr(retention, "_retention", lambda engine, today: {1: CUTOFF})
+    monkeypatch.setattr(retention, "_pushed_left", lambda *args: pytest.fail("counted past the 30 seconds"))
+
+    report = retention.clean(Untouchable(), now=NOW, monotonic=lambda: next(moments, retention.SECONDS))
+
+    assert report.out_of_time
+    assert report.unfinished == [*retention.KINDS, retention.TOOL_CALLS, retention.MESSAGES]
+    assert "left for tomorrow: login_attempts" in report.line() and "messages (stopped at 30 seconds)" in report.line()
