@@ -4609,7 +4609,7 @@ tasks:
       这三张审计表没有模型，现有的自动比对也跳过它们，所以不改 backend/app/tenancy/models.py。
       升级途中旧容器照旧读写这张表。
       明确不碰：迁移 0001 至 0010、模型、每日清理的代码（CHAT-TASK-135）、部署配置。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-101
     acceptance_criteria:
