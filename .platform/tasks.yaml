@@ -4640,7 +4640,7 @@ tasks:
       改掉模块说明里「从不删 chat_messages 与其它审计表」那一段，以及对推过 CRM 的对话行「留给将来那个任务」的说法：Demo 上这样的行一直留着（设计 K-1）。backend/app/services/crm_events.py 开头「还没有任务删 chat_messages」那一句也改准：每日清理在生产实例上删，跳过推过 CRM 的，所以仍没有任务调用这个入队函数；这个文件只改这一句说明，不改代码。
       删了不能撤回，条件宁可少删。现在线上没有生产实例，合并后线上行为不变。
       明确不碰：前七类的规则与次序、通知 CRM 的函数、对话行的删除条件、数据库结构与迁移、模型、配置项、部署配置、页面。预计含测试约 500 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-101
       - CHAT-TASK-134
