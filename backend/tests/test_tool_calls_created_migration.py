@@ -177,7 +177,9 @@ def test_every_row_is_left_as_it_was(mysql_url, monkeypatch):
     _with_audit_rows(url)
     before = _snapshot(url)
     unchanged = set(before) - {TOOL_CALLS, VERSION_TABLE}
-    assert len(before[TOOL_CALLS][1]) == 2
+    # The earlier tables' helper wrote tool calls of its own; these two are this test's.
+    assert _select(url, f"SELECT COUNT(*) FROM {TOOL_CALLS} WHERE key_id = 'whatsapp:{CUSTOMER}'") == [(2,)]
+    assert len(before[TOOL_CALLS][1]) >= 2
 
     migrate(monkeypatch, url, "demo", target=TARGET)
 
