@@ -539,7 +539,8 @@
 - [ ] **CHAT-135 生产实例删过了保留期的消息与工具调用**（Worker）
 - **每日清理再补两类，都只在生产实例上做**（CHAT-136、137，2026-12-24 会话登记为 ready；保留期早已定：Q-16 与 [SCHEMA_PHASE0.md](product/SCHEMA_PHASE0.md) §3.6）
   - 三条改同一个文件，所以排成 135 → 136 → 137。落盘文件的先做：接生产客服号之前必须有。
-  - `tenant_id` 为空的 `config_change`（Meta App、重新加密）不属于租户、没有号码，不删。
+  - `tenant_id` 为空的 `config_change`（Meta App、重新加密）不属于租户、没有号码，不删。这一条是登记时定的，已批准的文档没写到，在 PR 里单独列给 Kelvin。
+  - 登记时的设计预审与冷审（2026-12-24）：两条的预审都是 READY、没有发现。冷审 P1 1、P2 1、P3 5，全部采纳；P1 在已登记的 135：照字面导入默认保留期的常量会撞 `test_tenancy_service.py` 的守卫，而那个文件不在它的允许路径里，改成写同值常量、由测试核对。
 - [ ] **CHAT-136 生产实例删过了保留期的共存号落盘文件**（Worker）
 - [ ] **CHAT-137 生产实例删过了保留期的配置变更记录**（Worker）
 - [x] **W-17 的 Demo 部分：工作台接口的来源地址转发**（会话，未编号；设计 [DESIGN_WORKBENCH.md](product/DESIGN_WORKBENCH.md) 4.4；Kelvin 2026-12-18 定先单做 Demo）
