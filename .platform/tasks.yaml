@@ -4633,8 +4633,8 @@ tasks:
     purpose: >-
       按已批准设计 docs/product/DESIGN_RETENTION.md 1.0 第 3、4、5 节与第 8 节第 2 条，在 backend/app/workbench/retention.py 的每日清理里，现有七类之后加两类：先 tool_calls，再 messages（chat_messages）。
       只在生产实例上做：在 clean 开头、第一类之前，用 app.tenancy.db 的 recorded_env 从同一个数据库读实例记录，不受 30 秒限制；读出是 production 才做，也才把这两类算进计数、没做完与失败；不看环境变量。只要读出的不是 production（Demo 就是），这两类不做、不报错，汇总那一行与现在一字不差，包括租户的保留期读不出来、30 秒用完时，都不提这两类。读的那一下出错，这两类记为失败、记一行 error，前七类照做。
-      到期：每行按自己的 created_at，早于它的租户的到期时刻才删，到期时刻用现有的 tenant_cutoff。tenant_id 为空的行按 app/tenancy/service.py 的 DEFAULT_RETENTION_MONTHS 算；只对 tenant_id IS NULL 这样算，不能写成 CASE 的 ELSE：往回算到年份放不下的租户现在什么都不删，用 ELSE 会把它按默认值删掉。租户的保留期读不出来时，与第 5 至 7 类一样记为失败，这两类都不删，tenant_id 为空的也不删。
-      消息不分渠道种类都删，只有一种例外：对话行（customer_conversation，按 channel_id 与 customer_ref 对上）的 crm_pushed 为真的，消息不删。生产实例现在不接 CRM，不该有这样的行；没有对话行的、没有渠道或没有顾客标识的，都当作没推过，照删。推过的要在选取的语句里就排除，不能取出来再跳过，否则它们会占满每一批、挡住后面的。因此没删的到期消息有多少行，另外数出来（数的语句同样带下面那个最晚时刻的条件，免得每天扫整张表），大于 0 就记一行 error，只写数目，说明是推过 CRM 的消息、要先按设计第 6 节做好通知。工具调用不看这个标记，照删。
+      到期：每行按自己的 created_at，早于它的租户的到期时刻才删，到期时刻用现有的 tenant_cutoff。tenant_id 为空的行按默认的 12 个月算：在 retention.py 里写一个同值常量，由 test_workbench_retention.py 核对它与 app/tenancy/service.py 的 DEFAULT_RETENTION_MONTHS 相等，不从 app 里导入 service（test_tenancy_service.py 有守卫，不许），与 tenant_cutoff 现在的做法一样；只对 tenant_id IS NULL 这样算，不能写成 CASE 的 ELSE：往回算到年份放不下的租户现在什么都不删，用 ELSE 会把它按默认值删掉。租户的保留期读不出来时，与第 5 至 7 类一样记为失败，这两类都不删，tenant_id 为空的也不删。
+      消息不分渠道种类都删，只有一种例外：对话行（customer_conversation，按 channel_id 与 customer_ref 对上）的 crm_pushed 为真的，消息不删。生产实例现在不接 CRM，不该有这样的行；没有对话行的、没有渠道或没有顾客标识的，都当作没推过，照删。推过的要在选取的语句里就排除，不能取出来再跳过，否则它们会占满每一批、挡住后面的。因此没删的到期消息有多少行，另外数出来（数的语句同样带下面那个最晚时刻的条件，免得每天扫整张表），大于 0 就记一行 error，只写数目，说明是推过 CRM 的消息、要先按设计第 6 节做好通知。这不算 messages 失败，汇总里不列进失败；30 秒已用完或这一类已失败的那天不数。工具调用不看这个标记，照删。
       怎么删：与第 1 至 6 类相同，普通读取出编号，一批最多 500 行、一批一个短事务、经 operations.transaction 按编号删，删的语句里再带一次同样的条件；每类一天最多 20 批；共用整次的 30 秒；没做完的留到明天并在日志里说；一类出错别的照做。不同的是取编号的语句：另加一个条件，早于各租户与默认值里最晚的那个到期时刻，并按 created_at、id 排序，这样才用得上 idx_created（tool_calls 的由 CHAT-TASK-134 加）。现有各类的语句不改。
       model_usage 一行不动、一列不改（Kelvin 2026-12-24 定），包括里面的顾客号码。
       改掉模块说明里「从不删 chat_messages 与其它审计表」那一段，以及对推过 CRM 的对话行「留给将来那个任务」的说法：Demo 上这样的行一直留着（设计 K-1）。backend/app/services/crm_events.py 开头「还没有任务删 chat_messages」那一句也改准：每日清理在生产实例上删，跳过推过 CRM 的，所以仍没有任务调用这个入队函数；这个文件只改这一句说明，不改代码。
@@ -4656,6 +4656,82 @@ tasks:
     allowed_change_paths:
       - backend/app/workbench/retention.py
       - backend/app/services/crm_events.py
+      - backend/tests/test_workbench_retention.py
+      - backend/tests/test_workbench_retention_db.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+
+  - id: CHAT-TASK-136
+    title: 生产实例每天删掉过了保留期的共存号落盘文件
+    purpose: >-
+      共存号接入时 Meta 推来的聊天历史与通讯录原样写在磁盘上，已定按租户的 retention_months 保留（docs/product/SCHEMA_PHASE0.md 第 3 节 tenant 表的 retention_months，docs/product/DESIGN.md 第 3 节的历史落盘，Q-16）。
+      清理命令 backend/app/tasks/cleanup_coexistence.py 早已写好，但没有任何东西定时跑它。本任务让它的规则每天自动执行，接在 backend/app/workbench/retention.py 每日清理里 CHAT-TASK-135 加的 messages 之后，作为新的一类 coexistence_files。
+      只在生产实例上做，判断照 CHAT-TASK-135 的那一次读实例记录，不另读：读出不是 production 时这一类不做、不报错，汇总那一行一字不差、不提这一类；读的那一下出错，这一类与那两类一样记为失败，error 仍只有原来那一行。Demo 不加任何新的删除（docs/product/DESIGN_RETENTION.md 的 K-1）。
+      删哪些、留哪些与现有命令完全一样，只有一份实现：把认文件名、扫目录、删文件的部分从命令里搬到新文件 backend/app/channels/coexistence_files.py，命令与每日清理都用它；每日清理不从 app.tasks 导入任何东西（现有约定）。命令的用法、两个实例都能跑、输出的字、报错的字与退出码都不变，现有测试用到的名字（cutoff、file_date、clean 所用的替身等）在命令模块里照旧可用。
+      每日清理里的做法：读一次全部渠道的编号与租户，停用的渠道与停用的租户也算；每个渠道的到期日取它的租户在这次清理里已算好的到期时刻的日期，不另读 retention_months；租户没有到期时刻的（往回算到年份放不下）一个文件都不删。目录是 coexistence_dir 设置下以实例记录的值命名的那一层，再下一层是渠道编号。目录不存在就是没有文件，不报错。
+      共用整次的 30 秒：每删一个文件之前看一次，到时就停，记为没做完，第二天接着删；不另设数量上限。
+      一个文件删不掉：记一行 error，只写渠道编号、文件名与错误类型，别的文件照删，这一类记为失败，第二天再试。某个渠道的目录扫不了：记一行 error，只写渠道编号与错误类型，别的渠道照删，这一类记为失败；命令遇到时照旧整个停下。渠道读不出来、实例那一层目录扫不了：这一类记为失败，别的类照做。租户的保留期读不出来：与其余按租户保留期的类一样记为失败，一个文件都不删。
+      符号链接、认不出的名字、数据库里没有的渠道的目录都不碰，与命令一样计数；大于 0 就记一行 warning，只写数目，说明可以跑那个命令看。
+      汇总里这一类的数是删掉的文件数。改准 retention.py 模块说明里说落盘文件不在这里删的那一句与类的清单，以及命令模块说明里该改的话；backend/app/channels/coexistence.py 只改开头说明里由谁删的那一句，不改代码。
+      删了不能撤回，Meta 也不会再推一次，条件宁可少删。现在线上没有生产实例，合并后线上行为不变。
+      明确不碰：别的各类的规则与次序、写落盘文件的代码、回调、数据库结构与迁移、模型、配置项、部署配置、页面。预计含测试约 400 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-022
+      - CHAT-TASK-135
+    acceptance_criteria:
+      - 生产实例上，到期日前一天的文件删掉，到期日当天的留着；两个租户的保留期不同，各按各的；停用的渠道与停用的租户的文件也按期删；有 integration 测试
+      - 实例记录是 demo 时，生产与 demo 两个目录里到期的文件都一个不少，汇总一行与没有这一类时一样；实例记录读不出来时一个不删、记为失败、别的类照做；有测试
+      - 同一个目录，命令与每日清理删掉的和留下的完全一样；符号链接、认不出的名字、没有的渠道的目录都不碰，warning 一行只有数目；有测试
+      - 租户的保留期读不出来、月数大到年份放不下、渠道读不出来、目录不存在，四种情况都一个文件不删；前一种与第三种记为失败，另两种不算失败；有测试
+      - 一个文件删不掉时别的照删，一个渠道的目录扫不了时别的渠道照删，都记为失败，error 一行含渠道编号、错误类型，前者还有文件名；命令遇到扫不了的目录照旧停下，输出与退出码不变；到 30 秒时停下并说明没做完，下一天接着删完；有测试
+      - 命令的输出、报错与退出码不变，它的现有测试不改断言就通过；每日清理的现有测试只改两种地方：说明这一类的，与给它加替身的；别的类的断言不放松
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；文件都放在测试的临时目录；动到真库的测试标 integration；测试的结果不随跑的时刻与时区变
+    allowed_change_paths:
+      - backend/app/channels/coexistence.py
+      - backend/app/channels/coexistence_files.py
+      - backend/app/tasks/cleanup_coexistence.py
+      - backend/app/workbench/retention.py
+      - backend/tests/test_cleanup_coexistence.py
+      - backend/tests/test_workbench_retention.py
+      - backend/tests/test_workbench_retention_db.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+
+  - id: CHAT-TASK-137
+    title: 生产实例每天删掉过了租户保留期的配置变更记录
+    purpose: >-
+      config_change 里会有号码（例如加进白名单的号码），已批准的 docs/product/SCHEMA_PHASE0.md 第 3.6 节定了它的保留期跟随租户的 retention_months（Q-16），一直没有东西执行。本任务在 backend/app/workbench/retention.py 的每日清理里、CHAT-TASK-136 加的 coexistence_files 之后，加最后一类 config_changes。
+      只在生产实例上做，判断照 CHAT-TASK-135 的那一次读实例记录，不另读：读出不是 production 时不做、不报错，汇总那一行不提这一类；读的那一下出错，与其余只在生产实例上做的类一样记为失败，不多记一行。Demo 的记录一行不动（docs/product/DESIGN_RETENTION.md 的 K-1）。
+      到期：每行按自己的 created_at，早于它的租户的到期时刻就整行删，到期时刻用现有的 tenant_cutoff 算好的那一份；不分是什么操作、谁做的，不只抹掉号码。
+      tenant_id 为空的行不删：它们是 Meta App 与重新加密的记录，不属于任何租户，就没有可跟随的保留期，里面也没有顾客的号码。不要照 CHAT-TASK-135 对空 tenant_id 用默认 12 个月的做法。
+      租户往回算到年份放不下的，一行不删。租户的保留期读不出来时，与其余按租户保留期的类一样记为失败，一行不删。
+      怎么删：与第 1 至 6 类相同，直接用现有的那一段：普通读取按 id 取编号，一批最多 500 行、一批一个短事务、按编号删，删的语句里再带一次同样的条件，每天最多 20 批，共用整次的 30 秒，没做完的留到明天并在日志里说。
+      不加索引：这张表只有运营命令与主管改设置时才加行，行数很少，每天读一遍可以接受。
+      现在读这张表的只有运营命令列最近改动的那一处（backend/app/tenancy/service.py 的 recent_changes），没有业务规则靠旧记录，删掉不影响别的功能；实现时再搜一遍，若已有别处靠它，停下说明，不要自己改规则。
+      改准 retention.py 模块说明里从不删 config_change 的那一句与类的清单，以及 backend/app/tenancy/service.py 开头 config_change 只插入的那一句：这个模块仍只插入，到期的由每日清理在生产实例上删。service.py 只改这一句说明，不改代码；test_tenancy_service.py 有守卫查整个文件的文字，说明里不要出现 update 或 delete from 紧接 config_change 的写法。
+      删了不能撤回：一个租户的改动记录超过保留期就查不到是谁改的，这是已定的规则。现在线上没有生产实例，合并后线上行为不变。
+      明确不碰：别的各类的规则与次序、写这张表的各处、运营命令、数据库结构与迁移、模型、配置项、部署配置、页面。预计含测试约 200 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-136
+    acceptance_criteria:
+      - 生产实例上，到期时刻前一毫秒的记录删掉，正好在到期时刻的留着；两个租户的保留期不同，各按各的；有 integration 测试
+      - tenant_id 为空的记录再旧也一行不差；月数大到年份放不下的租户一行不删；租户的保留期读不出来时一行不删并记为失败；有测试
+      - 实例记录是 demo 时这张表前后一行不差，汇总一行与没有这一类时一样；实例记录读不出来时一行不删并记为失败，别的类照做；有测试
+      - 超过一天的上限或 30 秒时停下，汇总里说明没做完，第二天接着删完；这一类出错，别的类照做；有测试
+      - 日志里没有号码、操作人与改动的内容，只有数目与错误类型；有测试
+      - 每日清理的现有测试只改两种地方：说明这一类的，与给它加替身的；别的类的断言不放松
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推
+      - 测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过；动到真库的测试标 integration；测试的结果不随跑的时刻与时区变
+    allowed_change_paths:
+      - backend/app/workbench/retention.py
+      - backend/app/tenancy/service.py
       - backend/tests/test_workbench_retention.py
       - backend/tests/test_workbench_retention_db.py
     allowed_commands:
