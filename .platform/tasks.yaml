@@ -4583,7 +4583,7 @@ tasks:
       英文一份内容逐条对应，照英文说明的习惯重写，不逐句翻译。两份开头的更新日期一起改成实现那一天。
       两份里已有的网址、主机名原样留着，不新增。不确定还准不准的旧内容不顺手改，在 PR 里列出来。
       明确不碰：线上的隐私页面、代码、别的文档、docs/TODO.md、.platform/。预计约 60 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-132
     acceptance_criteria:
