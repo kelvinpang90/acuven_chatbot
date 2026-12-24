@@ -9,6 +9,8 @@
 > **0.3 改了什么**：自带工作台的对话分配，需求见 [REQUIREMENTS_ASSIGNMENT.md](REQUIREMENTS_ASSIGNMENT.md)，设计见 [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md)（都是 Kelvin 2026-12-07 批准）。本文按那份设计第 13 节改了 §3、§5.1、§5.4、§8.1～§8.4、§11、§12 的阶段 2 一行与 §13 的 CHAT-020、CHAT-021 两行，其余不变；每个渠道选一种接手方式不变。
 >
 > **0.4 改了什么**（随 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) 2026-12-10 批准）：CRM 不再是接手方式，改为渠道上的「关联 CRM」，回复只在工作台（Kelvin 2026-12-09 定）。本文按那份设计第 10 节改了 §2、§4 表里的 CRM 一行、§5.5、§8.1、§8.2、§8.3、§8.4 与 §12 的阶段 2、3 两行，其余不变（§1 的图与 §13 照旧：切换前 CRM 收件箱通道仍在）。
+>
+> **2026-12-24 加了标注**（CHAT-TASK-132，[DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) 第 14 节 W-21）：§8.4 末尾、§12 阶段 2 一行各加一句，标出哪些已经做完、哪些还没做。只加标注，没有改任何决定与原文的意思，也不改版本与批准。
 
 ---
 
@@ -225,6 +227,8 @@ Demo 实例迁移时生成：一个 `demo` 租户「行业演示」（demo 号�
 
 工作台的账号与登录（租户同事账号、密码与会话、谁能看哪些渠道）与对话分配的设计见 [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md)（Kelvin 2026-12-07 批准）。
 
+（2026-12-24 标注）工作台与对话分配已在 Demo 实例的代码里做完，配置步骤见 [docs/workbench-setup.md](../workbench-setup.md)。
+
 ## 9. 对话记录
 
 - **权威记录**：MySQL。现有 `chat_messages`、`tool_calls`、`model_usage`（`services/audit.py:58-117`）加 `tenant_id`、`channel_id`、`customer_ref` 列（迁移把历史行归到 Demo 租户），这就是「同一份对话记录」（R-1.3）；工作台、导出、删除都读这里。
@@ -260,7 +264,7 @@ Demo 实例迁移时生成：一个 `demo` 租户「行业演示」（demo 号�
 | **0 合并** | 改名；按模板补 `.platform/`、CI、按 SHA 部署、健康检查报 SHA；OpenClaw 登记；实例开关；租户数据模型；按渠道路由；搬 aichat 五项；统一接手状态机与通道接口（含手机 App 回音、CRM 收件箱两个通道）；生产实例空跑 | 已满足：本组文档 2026-11-26 批准，相关问题（Q-01、Q-03、Q-04、Q-09、Q-12～Q-16、Q-18、Q-21、Q-22、Q-25、Q-27）同日答复 | Demo 实例行为不变（R-7.4）；生产实例在线（阶段 0 无公网入口，只在容器网络内健康检查，见 Q-14）、白名单为空不回任何人（R-6.2）；健康检查报 SHA；`onboard check` 为 ready |
 | **1a Acuven 客服上线** | Acuven 租户与机器人配置（aichat 知识 + 需求里缺的 6 类）；停 aichat 容器、`aicustomer.acuventech.com` 切到生产实例；用 Embedded Signup 接入客服号；回音接管真机验收；白名单从测试号放到 `*`；生产实例隐私文档 | aichat 的 Meta 手续：App Review 结果、Access Verification、设置备用号（以 `acuven_aichat/tasks/todo.md` 为准） | 真机验收通过，客服号对所有人回复 |
 | **1b 网店嵌入样板**（与 1a 并行） | Chatbot：网页渠道、可嵌入聊天窗口、身份令牌、契约客户端（清单校验、调用、签名、核验、需人确认回调）；Demo 实例上建「网店样板」租户。网店侧（在 `acuven-shop` 另登任务）：能力清单与调用接口、身份令牌签发、嵌入脚本、渠道核验能力 | 网店需求文档按本契约修订并经 Kelvin 重新批准（网店规则：改需求即须重批），再登记网店侧任务 | 网店 Demo 上：匿名问商品、会员查自己的订单、申请退款经后台批准（R-3.4、R-5.1） |
-| **2 工作台、计费** | 自带工作台（账号、登录、对话分配，见 [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md)），作为第三个接手通道按 §8.2 接口接入（切换到「关联 CRM」后剩两个接手通道，见 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md)）；用量上报 `ai_billing_hub` | [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) 批准（已满足，2026-12-07）；billing 侧建项目、开通内部计量、发凭据 | 三种接手各自验收（CRM 收件箱一种在切换后改为关联 CRM 的验收）；对话分配需求第 5 节的例 1～11 通过（REQUIREMENTS_ASSIGNMENT.md）；billing 里能看到 Chatbot 各项目用量 |
+| **2 工作台、计费** | 自带工作台（账号、登录、对话分配，见 [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md)），作为第三个接手通道按 §8.2 接口接入（切换到「关联 CRM」后剩两个接手通道，见 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md)）；用量上报 `ai_billing_hub`。（2026-12-24 标注：工作台与对话分配的代码已做完；用量上报 `ai_billing_hub` 还没做；三种接手的真机验收、例 1、3、5、6 的浏览器走查与类别判断的人工抽查也还没做。） | [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) 批准（已满足，2026-12-07）；billing 侧建项目、开通内部计量、发凭据 | 三种接手各自验收（CRM 收件箱一种在切换后改为关联 CRM 的验收）；对话分配需求第 5 节的例 1～11 通过（REQUIREMENTS_ASSIGNMENT.md）；billing 里能看到 Chatbot 各项目用量 |
 | **3 业务系统接入、多租户开户、自托管** | 服务状态同步（F-05，§10）；CRM、ERP 按契约提供能力，Demo 零售机器人切过去并删旧客户端；CRM 关联（[DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md)）迁到契约；客户号码经 Embedded Signup 开户；托管专属与自托管打包。Stock Core 等它深度融合（C-21）后期再接，只作为按契约开放能力的业务系统，不新增平台聊天渠道（Q-24） | 各系统侧任务 | 至少一个外部客户租户上线 |
 | **4 客户自助后台** | 客户自己改知识、开关能力、管理工作台账号 | 自助范围另行设计、批准（B-02、G-02） | — |
 
