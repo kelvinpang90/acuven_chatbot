@@ -4518,7 +4518,7 @@ tasks:
       命令、参数、拒绝的原因以 backend/app/tenancy/cli.py、backend/app/workbench/crm_link.py、backend/app/workbench/accounts.py 现在的代码为准，不照设计里的草案写；CRM 那边只写上面给出的配置名，不描述它的代码。与设计对不上的地方照代码写，并在 PR 里说明。
       仓库是公开的：不写真实的主机名、网址、IP、服务器路径、手机号、渠道编号、账号名、密钥，一律用尖括号的占位。
       明确不碰：代码、环境配置示例、别的文档、docs/TODO.md、.platform/。本任务不执行任何命令。预计约 150 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-102
       - CHAT-TASK-129
