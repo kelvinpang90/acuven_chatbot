@@ -77,7 +77,7 @@ const COPY: Record<Lang, Copy> = {
     htmlLang: 'zh-CN',
     title: '隐私与个人资料说明',
     subtitle: 'Acuven Technology · WhatsApp AI 客服演示（chatbot.acuventech.com）',
-    updated: '更新：2026-09-17',
+    updated: '更新：2026-12-25',
     askText: `要查阅、更正或删除您的资料，请在 WhatsApp 上给 ${WHATSAPP_NUMBER} 发一条消息。`,
     askButton: '在 WhatsApp 上联系我们',
     sections: [
@@ -97,7 +97,11 @@ const COPY: Record<Lang, Copy> = {
           },
           {
             term: '对话内容',
-            text: '您发来的消息、AI 的回复，以及 AI 为回答问题调用后台系统的记录（例如查库存、开订单）。',
+            text: '您发来的消息、AI 的回复，以及 AI 为回答问题调用后台系统的记录（例如查库存、开订单）。从您发来的第一条消息就开始记，只看过菜单、没有选演示的也一样。',
+          },
+          {
+            term: '您发来的位置和名片',
+            text: '位置记下地名、地址和坐标；名片记下上面的姓名和电话。名片上是别人的资料，发给我们之前请先征得对方同意。',
           },
           {
             term: '您主动给的资料',
@@ -142,7 +146,7 @@ const COPY: Record<Lang, Copy> = {
             text: '最后一次对话后 7 天自动删除。',
           },
           {
-            term: '完整对话记录、AI 每次调用后台的输入输出',
+            term: '完整对话记录（包括位置和名片的内容）、AI 每次调用后台的输入输出',
             text: '存在我们服务器的数据库里，目前不会自动删除，只能由我们人工删除。',
           },
           {
@@ -226,7 +230,7 @@ const COPY: Record<Lang, Copy> = {
     htmlLang: 'en',
     title: 'Privacy and Personal Data Notice',
     subtitle: 'Acuven Technology · WhatsApp AI customer service demo (chatbot.acuventech.com)',
-    updated: 'Updated: 2026-09-17',
+    updated: 'Updated: 2026-12-25',
     askText: `To see, correct or delete your data, send a message to ${WHATSAPP_NUMBER} on WhatsApp.`,
     askButton: 'Message us on WhatsApp',
     sections: [
@@ -246,7 +250,11 @@ const COPY: Record<Lang, Copy> = {
           },
           {
             term: 'The conversation',
-            text: 'Your messages, the AI’s replies, and a record of the back-office calls the AI made to answer you (a stock check, an order, an invoice).',
+            text: 'Your messages, the AI’s replies, and a record of the back-office calls the AI made to answer you (a stock check, an order, an invoice). We keep this from your first message on, even if you only looked at the menu and never picked a demo.',
+          },
+          {
+            term: 'Locations and contact cards you send',
+            text: 'For a location, we keep the place name, address and coordinates. For a contact card, we keep the name and phone number on it. Those details belong to someone else, so please ask them before you share a card with us.',
           },
           {
             term: 'Whatever you tell us',
@@ -291,7 +299,7 @@ const COPY: Record<Lang, Copy> = {
             text: 'Deleted automatically 7 days after your last message.',
           },
           {
-            term: 'Full conversation log and the input and output of every back-office call',
+            term: 'Full conversation log (including locations and contact cards) and the input and output of every back-office call',
             text: 'Held in a database on our server. Not deleted automatically at present; it can only be deleted by us, by hand.',
           },
           {

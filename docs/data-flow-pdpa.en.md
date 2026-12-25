@@ -1,6 +1,6 @@
 # AI Customer Service: Data Flow and Personal Data Notice (PDPA)
 
-> Applies to: Acuven WhatsApp AI customer service demo (chatbot.acuventech.com) · Updated: 2026-12-24 · [中文](data-flow-pdpa.md)
+> Applies to: Acuven WhatsApp AI customer service demo (chatbot.acuventech.com) · Updated: 2026-12-25 · [中文](data-flow-pdpa.md)
 
 ## In one sentence
 
@@ -23,7 +23,7 @@ The web chat does not go through Meta and does not accept voice messages. Workbe
 | Data | Where | Retention |
 |---|---|---|
 | Current conversation memory: phone number, name, language, last 20 exchanges | Our server (Redis) | **Deleted automatically 7 days** after the last message |
-| Full conversation log, input and output of every tool call, usage cost | Our server (MySQL) | **Not deleted automatically at present** |
+| Full conversation log, input and output of every tool call, usage cost. The log starts with a customer's first message, even if they only looked at the menu and never picked a demo. For a location it keeps the place name, address and coordinates; for a contact card, the name and phone number on it | Our server (MySQL) | **Not deleted automatically at present** |
 | Customer accounts, orders, e-invoices | ERP | Kept as part of the ERP's business records |
 | Contacts, deals, follow-up notes | CRM | Kept as part of the CRM's business records |
 | Food orders, property viewing bookings, hotel bookings, support tickets (name, phone, address, stay dates, the problem the customer described) | Our server (MySQL) | Not deleted automatically at present |
