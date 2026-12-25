@@ -76,11 +76,13 @@ def _echo_image(message_id: str | None = None) -> dict:
     return _echo("image", message_id, image={"id": "1000000000000002", "mime_type": "image/jpeg"})
 
 
-def _customer(bot_id: str | None = "retail"):
-    profile = user_store.get_or_create(PHONE)
-    profile.bot_id = bot_id
-    user_store.save(profile)
-    return profile
+def _customer(bot_id: str | None = "retail", channel=WORKBENCH):
+    """The customer in a demo, on `channel`: records are kept per channel, and the bot answers one in a demo."""
+    with resolve.serving(channel):
+        profile = user_store.get_or_create(PHONE)
+        profile.bot_id = bot_id
+        user_store.save(profile)
+        return profile
 
 
 @pytest.fixture
@@ -139,10 +141,11 @@ def _rows(conn, role: str) -> list[dict]:
 
 @pytest.fixture
 def meta():
-    """Meta taking every send but those `refuse` says no to; what it took is `sent`."""
-    state = SimpleNamespace(sent=[], refuse=lambda payload: False)
+    """Meta taking every send but those `refuse` says no to; what it was given is `tried`, what it took `sent`."""
+    state = SimpleNamespace(tried=[], sent=[], refuse=lambda payload: False)
 
     def send(payload, *args, **kwargs):
+        state.tried.append(payload)
         if state.refuse(payload):
             raise whatsapp.WhatsAppSendError("WhatsApp refused a message (HTTP 400)")
         state.sent.append(payload)
@@ -305,6 +308,8 @@ def test_a_file_meta_refused_is_not_registered(recording, registered, on, meta):
     with _a_reply_with(FILE):
         whatsapp_webhook._handle_incoming_message(_text("price list please"), {}, WORKBENCH)
 
+    assert [payload["type"] for payload in meta.tried] == ["text", "document"]
+    assert [payload["type"] for payload in meta.sent] == ["text"]
     assert registered == []
 
 
@@ -362,7 +367,7 @@ def test_a_text_or_an_edit_from_the_phone_registers_nothing(recording, registere
 
 def _all_three(channel) -> None:
     """A customer's photo, a file the AI sent and a colleague's photo, each on `channel`."""
-    _customer()
+    _customer(channel=channel)
     with resolve.serving(channel), _unread():
         dispatch_message(_image())
     with _a_reply_with(FILE):
@@ -441,11 +446,13 @@ def _run(monkeypatch, mode: str) -> SimpleNamespace:
             patch.object(whatsapp, "send_raw", side_effect=send), patch.object(whatsapp, "send_typing_indicator"), \
             patch.object(crm_events, "enqueue") as enqueue, patch.object(crm_events, "outbound") as outbound:
         whatsapp_webhook._handle_incoming_message(photo, {}, WORKBENCH)
+    with resolve.serving(WORKBENCH):
+        kept = [(said.role, said.content) for said in user_store.get(PHONE).history]
 
     return SimpleNamespace(
         sent=sent,
         histories=histories,
-        kept=[(said.role, said.content) for said in user_store.get(PHONE).history],
+        kept=kept,
         enqueued=[(call.args, call.kwargs) for call in enqueue.call_args_list],
         outbound=[(call.args[0], dict(call.args[1])) for call in outbound.call_args_list],
     )

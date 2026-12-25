@@ -82,7 +82,7 @@ def create_app() -> FastAPI:
             message_media.start()
             yield
         finally:
-            # Each stopped whatever the other did.
+            # Either one failing to stop still stops the other.
             try:
                 usage_report.stop()
             finally:
