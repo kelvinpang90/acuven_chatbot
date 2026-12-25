@@ -5027,7 +5027,7 @@ tasks:
       十、check_configuration()：关着直接过；开着而 media_dir 不在或写不进去，抛 app.tenancy.db 的 InstanceError。给下一步的切换前核对用。
       日志里只有 message_media 的行号、渠道编号、错误类型与状态码，没有号码、文件名、下载地址与令牌。httpx 与 httpcore 自己会在 INFO 记下完整地址：给实际写记录的 logger（httpcore 的在它的子 logger 上）加过滤器，只丢掉本模块取文件的线程产生的记录，别的线程照旧。
       测试里 Meta 用 httpx.MockTransport，文件放临时目录，时间与磁盘剩余用替身，不真等。明确不碰：现有的 whatsapp_media.py（AI 自己的下载照旧）、收消息的路径、启动、数据库结构、部署配置、文档。含测试预计约 900 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-145
     acceptance_criteria:
