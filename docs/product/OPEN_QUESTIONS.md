@@ -261,7 +261,7 @@ coexistence 号上同事随时可以在手机 App 里直接回顾客。假设某
 | Q-13 | ① | 现有 Demo 实例的 VPS 目录、容器、库、Redis db16 都不改；GHCR 镜像名随仓库名变 |
 | Q-14 | ① | 生产实例 `aicustomer.acuventech.com` + Redis db17 + 新库 `acuven_chatbot`；阶段 0 无公网入口，1a 切域名 |
 | Q-15 | ① | 新表用 Alembic；`verticals/` 旧表不动；审计三张表由基线迁移接管 |
-| Q-16 | ① | 对话保留期按租户配，默认 12 个月；租户停用后 30 天内删除 |
+| Q-16 | ① | 对话保留期按租户配，默认 12 个月；租户停用后 30 天内删除；停用后的删除不做成功能（Kelvin 2026-12-25 定），承诺不变，由人工删 |
 | Q-17 | ① | 网店样板只放网页聊天窗口 |
 | Q-18 | ① | 删网关入口 `/internal/whatsapp/inbound`；企业微信保留、仅 Demo |
 | Q-19 | ① | `write_low` 新能力由代码强制顾客确认；Demo 旧工具不变 |

@@ -205,7 +205,7 @@ K-1 的理由：CRM 收件箱的收发全靠调 Chatbot（CRM 自己的 Meta 接
 
 ### 6.5 删除
 
-- Chatbot 无论因为什么删掉 `crm_pushed` 为真的对话的 `chat_messages`（看这个标记，不看渠道现在是否关联，所以回退或取消关联之后也照推）（按租户保留期的每日清理、顾客要求删除、租户整体删除，N-4），都按对话各推一条 `messages_purged`：`conversation_ref`、`visitor`、`before`、`reason`（`retention` / `erasure` / `tenant_closed`）。`before` 是 UTC 时刻、向下取整到秒：删掉的是这一刻之前的；全部删掉时为 `null`。
+- Chatbot 无论因为什么删掉 `crm_pushed` 为真的对话的 `chat_messages`（看这个标记，不看渠道现在是否关联，所以回退或取消关联之后也照推）（按租户保留期的每日清理、顾客要求删除、租户整体删除，N-4），都按对话各推一条 `messages_purged`：`conversation_ref`、`visitor`、`before`、`reason`（`retention` / `erasure` / `tenant_closed`）。`before` 是 UTC 时刻、向下取整到秒：删掉的是这一刻之前的；全部删掉时为 `null`。顾客要求删除、租户整体删除不做成功能（Kelvin 2026-12-25 定）：人工删推过 CRM 的对话时，也要先调 `crm_events.enqueue_purge`。
 - **先入队、再删**：入队用一个专门的函数，Redis 出错就抛错、不走 `enqueue` 那段「30 秒内直接丢」的熔断；抛了错这次就不删，等下次清理。
 - 事件走同一条先后队列，所以它一定排在被删消息的事件之后。
 - **CRM 拒收（422）时不进死信**：这类事件当作「要重试」，一直留在队列头，并照现有的告警记 error 级日志。CRM 必须能收下任何格式正确的 `messages_purged`（第 8 节第 1 项的测试）。
