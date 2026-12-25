@@ -4738,3 +4738,47 @@ tasks:
       - lint.check
     creates_branch: true
     creates_pull_request: true
+  - id: CHAT-TASK-138
+    title: 工作台前端：列表重读的几处小毛病，与退出时误报登录过期
+    purpose: >-
+      修 CHAT-TASK-108 的冷审留下的五处（PR 311 正文）与 PR 312 复审留下的一处焦点问题。都是修错：没有新的画面与文案，正常使用时外观不变，不改 docs/design/workbench/README.md 定的规则。
+      一、换筛选不等卡住的重读。现在整份重读的某一页没有应答时换筛选、号码、组或按重试，新列表读得出，下一次问变化却要等那一页的 15 秒过完再加 3 秒。改成一换就把在途的整份重读连请求一起中止，这一轮照旧作废、不算失败，3 秒后照常问下一次。在途的问变化不中止（CHAT-TASK-108 定的）。
+      二、误报没有对话。已读到的行全部离开列表、而后面还有页时，现在写着没有对话。改成这时显示骨架，并照按重试的做法从第一页重读，筛选、号码与组都不变；读不出就是现有的读不出那一页。往下读的一页正在途中的，不等它，它没有时限；迟到的应答丢掉。整份重读正在途中的，等它有了结果，仍是空的而且后面还有页，才重读。后面没有页了，才写没有对话。排队那个筛选也一样。
+      三、退出时误报。按了退出、应答还没回来时，后端已经结束登录，别的请求先收到 401，登录页就写登录已过期（从 CRM 来的账号是 crm_out）。改成退出的应答还没回来的这段时间里，401 照样回登录页，但不带提示；退出没能确认（现有的 not_out）之后再收到的 401，照旧带提示。403 password_change_required 的规则不变。
+      四、多读一次。整份重读失败后，下一轮会再试一次；在这之前换了筛选、号码或组，新列表的第一页就是刚读的，不必再整份读一次。改成欠的那一次只对失败时的那份列表算数。注意问变化的那个函数里有个局部变量 asked，与列表的 asked 同名；要在那里用列表的，先给局部的改名，否则构建过不了，而构建只在 CI 跑。too_many 不变：since 要等整份重读成功才往前走，所以下一轮应答仍是 too_many 时照旧重读。
+      五、补测试。问变化的应答更新 feed 的 readAt 那一行没有测试守着，代码不用改。测试这样才测得出：列表的 read_at 之后，再有一轮应答给出晚一分钟的 read_at，再打开一段 updated_at 比列表的 read_at 早 5 秒的对话，那一轮没有给出它；20 秒内它不该再读第二次。去掉那一行，它会在 10 秒后多读一次。
+      六、焦点。键盘焦点在 Show more 上时，后台的整份重读读到了最后一页，按钮消失，焦点就丢了。改成交给列表最后一行；一行都没有，或因第二条换成骨架的，交给选中的筛选。只在焦点原来就在这个按钮上时才移，不滚动。
+      改在 frontend/src/components/WorkbenchList.tsx，第三条在 frontend/src/pages/Workbench.tsx；两个文件开头的说明里与改动不符的几句一起改准。
+      页面测试加在 frontend/tests/workbenchInbox.spec.ts，时间用 page.clock 推进，不真等；第三条要让退出的应答扣着，先放 401。从 CRM 来的账号那一半加在 frontend/tests/workbenchCrm.spec.ts。现有测试一条不改、不删。
+      带浏览器验收，只跑已有的步骤，确认没有弄坏；不加新步骤，不改验收脚本。
+      明确不碰：正文晚于更新对话超过 10 秒写入时会漏显示（要改后端）；矮窗口从对话返回列表后外层滚动回到顶部；后端、nginx、依赖与锁文件、样式、文案、画板、docs/、.platform/。登记时做过最小原型：产品代码约 40 行，现有页面测试全过；含测试预计约 300 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-129
+    acceptance_criteria:
+      - 整份重读的一页一直没有应答时换筛选：那个请求被中止，新列表读出后 3 秒内问下一次变化，这一轮不算失败；有页面测试，在改之前的代码上变红
+      - 已读的行全部离开、后面还有页：不出现没有对话的字，显示骨架并从第一页重读一次，筛选与号码不变；往下读的一页在途时不等它，它迟到的应答不起作用；没有下一页时照旧写没有对话；有页面测试，第一种在改之前的代码上变红
+      - 退出的应答还没回来时问变化收到 401：回登录页，没有任何提示，退出的应答回来之后也没有，密码账号与从 CRM 来的账号都一样；退出没能确认之后再收到 401 的，照旧带提示；有页面测试，前一种在改之前的代码上变红
+      - 整份重读失败后换筛选：新列表读出之后的下一轮只问变化，不再整份重读；没换筛选的，下一轮照旧再试；有页面测试，前一种在改之前的代码上变红
+      - readAt 的测试照目的第五条写：去掉问变化的应答更新它的那一行就变红
+      - 焦点在 Show more 上而按钮因整份重读消失时，焦点在列表最后一行，没有行时在选中的筛选；焦点在别处的不动；有页面测试，第一种在改之前的代码上变红
+      - 改动只落在 allowed_change_paths；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；构建与全部页面测试由 PR 的必需 CI 检查 frontend 执行并通过，现有的一条不少
+    allowed_change_paths:
+      - frontend/src/components/WorkbenchList.tsx
+      - frontend/src/pages/Workbench.tsx
+      - frontend/tests/workbenchInbox.spec.ts
+      - frontend/tests/workbenchCrm.spec.ts
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+    acceptance:
+      kind: browser
+      command: acceptance.browser
+      writes: false
+      steps:
+        - login
+        - open_conversations
+        - open_conversation
+        - check_follows
+      timeout_seconds: 300
