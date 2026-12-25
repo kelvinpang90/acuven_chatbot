@@ -591,7 +591,7 @@ CHAT-009 里改渠道接手方式、改租户默认接手方式的操作加两�
 - **Demo 实例**：工作台与分配在 Demo 实例上也有，重置按 D-20。
 - **预付费租户被停用**（Q-26）：按 D-21，阶段 3 做。
 - **保留期清理**（D-22）：每日清理按租户的 `retention_months` 删 `assignment_event`、未读的 `workbench_notice`；再删没有一轮在进行、`last_message_at` 早于保留期的 `customer_conversation` 行——删一行之前先删指着它的 `assignment_event`、`workbench_notice`、`agent_outbound`。推过 CRM 的对话行例外，不按期删（Kelvin 2026-12-18、12-24 定，[DESIGN_RETENTION.md](DESIGN_RETENTION.md) K-1、R-4）。
-- **租户整体删除**（N-4）：不做成功能（Kelvin 2026-12-25 定），由人工删。除了对话还要删：`customer_conversation`、`assignment_event`、`workbench_notice`、`agent_outbound`、会话、登录记录、组、类别、设置、渠道模板，最后删账号。
+- **租户整体删除**（N-4）：不做成功能（Kelvin 2026-12-25 定），由人工删。除了对话还要删：`customer_conversation`、`assignment_event`、`workbench_notice`、`agent_outbound`、会话、登录记录、组、类别、设置、渠道模板，最后删账号。工作台以外的三样也要处理：用量记录里的顾客号码（[DESIGN_RETENTION.md](DESIGN_RETENTION.md) 第 5 节）、`config_change` 里的号码、共存号的落盘文件。
 - **换了接手方式的渠道**：对话行留着，`last_agent_id` 不清；重新开分配后仍然有效。
 
 ---
