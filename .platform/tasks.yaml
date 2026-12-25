@@ -5061,7 +5061,7 @@ tasks:
       七、启动与退出：backend/app/main.py 的 lifespan 在现有后台都启动之后调 start()，退出时调 stop()，排在 CHAT-TASK-140 加的两句旁边，一个出错不影响另一个。backend/app/switch_check.py 在最后加上 check_configuration()，不过时照现有的做法非零退出、写明原因。
       八、backend/tests/conftest.py 让这个开关在所有测试里都是关的，不管本机的环境文件写了什么；要测开着的自己打开。
       明确不碰：message_media.py 的行为（发现它有错，停下说明，不在这里改）、数据库结构、接口、页面、部署配置、环境变量示例、文档。含测试预计约 450 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-140
       - CHAT-TASK-144
