@@ -173,6 +173,19 @@ class Settings(BaseSettings):
     # The previous key is only for rotating: either one passes while both are set.
     crm_send_secret: str = ""
     crm_send_secret_previous: str = ""
+
+    # Each model call's tokens, reported to ai_billing_hub
+    # (DESIGN_BILLING_USAGE.md B-6 and 4.4, `services/usage_report.py`). Text on
+    # purpose, not a bool: a bool setting written wrong stops the whole process,
+    # and billing must never take the customer service down (B-7). The module
+    # reads it: `true` is on, empty or `false` off, anything else a mistake that
+    # leaves it off and fails the switch check. The client's own seven
+    # ACUVEN_BILLING_* variables are read from the environment by the package,
+    # not here.
+    billing_report_enabled: str = ""
+    # On the production instance, the one tenant whose usage is reported: one
+    # set of credentials is one billing project (4.3). Not read on the demo one.
+    billing_tenant_slug: str = ""
     # The key the CRM signs its one-time workbench login tokens with
     # (DESIGN_CRM_LINK.md section 6.2, `routers/workbench.py`'s
     # POST /api/workbench/session/crm), the same value as the CRM's
