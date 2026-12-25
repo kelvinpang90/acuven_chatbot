@@ -1414,7 +1414,8 @@ def test_past_a_days_batches_the_changes_say_so_and_finish_the_next_day(producti
     monkeypatch.setattr(retention, "BATCH", 2)
     monkeypatch.setattr(retention, "BATCHES", 2)
     changes = [_change(world, world.first, LONG_AGO) for _ in range(5)]
-    kept = _change(world, world.first, PROD_CUTOFF)
+    # Within the first tenant's retention on both days.
+    kept = _change(world, world.first, BETWEEN)
 
     with caplog.at_level(logging.INFO, logger=retention.__name__):
         first = retention.run_daily(engine, now=PROD_NOW)
@@ -1434,7 +1435,8 @@ def test_past_30_seconds_the_changes_stop_and_the_rest_go_the_next_day(productio
     world = production
     monkeypatch.setattr(retention, "BATCH", 2)
     changes = [_change(world, world.first, LONG_AGO) for _ in range(3)]
-    kept = _change(world, world.first, PROD_CUTOFF)
+    # Within the first tenant's retention on both days.
+    kept = _change(world, world.first, BETWEEN)
     real_delete = retention._delete_batch
     spent = []
 
