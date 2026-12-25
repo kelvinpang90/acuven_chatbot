@@ -131,35 +131,51 @@ MENU_REASON = "menu_keyword"
 #            agents: its own customers ask about bots, agents and people
 #
 # So: the words of asking right beside the noun, or a message that is little but
-# the noun. And a message that speaks of bots or AI is left to the model, which
-# can tell "AI 答不了能转人工吗" as a question about the product from the same
-# words meant for us; "no more bot, get me a person" it hands over by the tool.
+# the noun. And a message that may be about the product, or says no to a person,
+# is left to the model (`NOT_OURS_TO_JUDGE`), which can tell "AI 答不了能转人工吗"
+# from the same words meant for us; "no more bot, get me a person" it hands over
+# by the tool.
 HUMAN_REQUEST = re.compile(
     r"""
-    (?:转\s*接?|接|找|换|叫|请|联系|我(?:现在)?(?:想|需)?要|有(?:没有)?)      # 转人工 / 找真人 / 有真人客服吗
-      \s*(?:到|给|个|一个|一下|一位|位|你们的?|您们的?)*\s*
-      (?:人工|真人)(?:客服|服务|同事)?
-      (?=\s*(?:$|[，。！？、,.!?~]|吗|吧|呢|啊|了|谢|可以|行|好|帮|来|跟|和|聊|谈|说|处理))
-  | (?:跟|和|与)\s*(?:人工|真人)(?:客服)?\s*(?:聊|谈|说|讲|沟通|对话)
-  | (?:人工|真人)(?:客服|服务)?\s*(?:在吗|在不在|在么)
-  | ^\W*(?:人工|真人)(?:客服|服务)?\W*(?:谢谢)?\W*$
-  | 转\s*接?\s*(?:客服|专员)                        # 转接客服
-  | \b(?:speak|talk|chat)\s+(?:directly\s+)?(?:to|with)\s+
+    (?:[转轉]\s*接?|接|找|[换換]|叫|[联聯][系繫]|我(?:现在|現在)?(?:想|需)?要|(?:^|[\s，,。！!])要|有(?:没有|沒有)?)
+      \s*(?:到|给|給|个|個|一个|一個|一下|一位|位|你们的?|您们的?)*\s*
+      (?:人工|真人)(?:客服|服务|服務|同事)?          # 转人工 / 找真人 / 有真人客服吗
+      (?=\s*(?:$|[，。！？、,.!?~]|吗|嗎|吧|呢|啊|了|谢|謝|可以|行|好|帮|幫|来|來|跟|和|聊|谈|談|说|說|处理|處理))
+  | (?:跟|和|与|與)\s*(?:人工|真人)(?:客服)?\s*(?:聊|谈|談|说|說|讲|講|沟通|溝通|对话|對話)
+  | (?:人工|真人)(?:客服|服务|服務)?\s*(?:在吗|在嗎|在不在|在么)
+  | ^\W*(?:(?:你好|您好|在吗|在嗎|hi|hello)\W*)?(?:人工|真人)(?:客服|服务|服務)?\W*(?:谢谢|謝謝)?\W*$
+  | [转轉]\s*接?\s*(?:客服|专员|專員)               # 转接客服
+  | (?:\b(?:speak|talk)|(?<!\ba\s)(?<!\bthe\s)(?<!\bthis\s)\bchat)\s+(?:directly\s+)?(?:to|with)\s+
       (?:(?:a|an|the|your|any|some|real|live|actual|human|customer\s+service)\s+){0,4}
       (?:human|agent|person)\b(?!\s+(?:resources?|in\s+charge))
-  | \b(?:connect|transfer|escalate|put|get|give)\s+(?:me|us|this)\b\s*(?:through\s+)?(?:to\s+|with\s+)?
+  | (?:\b(?:connect|transfer|escalate|put)\s+(?:me|us|this)\s+(?:through\s+)?(?:to|with)\s+
+        | ^\W*(?:please\s+|pls\s+)?transfer\s+to\s+
+        | \b(?:get|give)\s+(?:me|us)\s+)
       (?:(?:a|an|the|your|any|some|real|live|actual|human|customer\s+service)\s+){0,4}
-      (?:human|agent|person)\b(?!\s+(?:resources?|in\s+charge))
+      (?:human|agent|person)\b
+      (?=\s*(?:$|[,.!?]|please|pls|now|instead|to\s+(?:help|talk|speak)))
   | \b(?:need|want)\s+(?:a\s+|an\s+)?(?:human|(?:real|live|actual)\s+(?:person|agent|human))\b
-      (?=\s*(?:$|[,.!?]|please|pls|now|agent|to\s+(?:help|talk|speak)))
+      (?=\s*(?:$|[,.!?]|please|pls|now|agent|help|to\s+(?:help|talk|speak)))
   | ^\W*(?:(?:a|real|live|human|customer\s+service)\s+)*(?:human|agent|person)\W*(?:please|pls|now)?\W*$
   | \b(?:cakap|bercakap|berbual|chat|hubungkan|sambungkan)\b[\s\w]{0,20}
       \b(?:manusia|orang\s+sebenar|wakil)\b         # Malay: a human being, a real person, a representative
     """,
     re.IGNORECASE | re.VERBOSE,
 )
-# What marks a message as speaking of bots, theirs or ours.
-ABOUT_BOTS = re.compile(r"(?<![a-z])(?:ai|(?:chat)?bots?)(?![a-z])|机器人|人工智能|人工智慧", re.IGNORECASE)
+# What marks a message as one the keywords do not judge: it speaks of bots, of a
+# system or its customers ("顾客可以转客服吗"), or says it does not want a person.
+NOT_OURS_TO_JUDGE = re.compile(
+    r"""
+    (?<![a-z])(?:ai|(?:chat)?bots?)(?![a-z]) | [机機]器人 | 人工智能 | 人工智慧 | 智能客服
+  | (?:系统|系統).{0,6}(?:能|可以|会|會|支持) | [顾顧]客 | 客[户戶] | 用[户戶]
+  | 不用 | 不要 | 不想 | 不需要 | 无需 | 無需 | (?:怎么|怎麼|怎样|怎樣|如何)[转轉]
+  | \bcustomers?\b(?!\s+(?:service|support|care)) | \b(?:it|your\s+system|the\s+system)\s+(?:can|will|transfers?)\b
+  | \b(?:can|does|will|could)\s+(?:it|(?:your|the|this)\s+(?:system|app|software))\b
+  | \b(?:don['’]?t|do\s+not|no\s+need|not)\s+(?:need\s+|want\s+|have\s+)?(?:to\s+)?(?:speak|talk|chat|human|a\s+human|an\s+agent|transfer|connect)
+  | (?<!khidmat\s)\bpelanggan\b | \b(?:tak|tidak)\s+(?:nak|mahu|perlu)\b
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
 # What the keywords in a message still are to it (CHAT-TASK-068). All of them, as
 # ever; none, for a tapped row of the category menu and for a message whose answer
 # to the menu came to nothing (void); and for a message that has just set the
@@ -1037,7 +1053,8 @@ def _menu_words(message: dict, spoken: str) -> dict | None:
     """What of this message answers the category menu, as `intake.answer_menu` takes it; None for `menu`.
 
     The customer's own words only: a text's body, a voice note's transcript,
-    a photo's or a file's caption, the title of a button or list row tapped
+    a photo's or a file's caption, an edit's new words, the title of a button
+    or list row tapped
     -- or a row of the category menu itself, by its id. Nothing else is
     theirs, so a sticker or a form is `text` None. A text or a voice note
     that is `menu` whole is `menu`, not an answer, even where a category
@@ -1059,6 +1076,8 @@ def _menu_words(message: dict, spoken: str) -> dict | None:
         said = spoken
     elif kind in ("image", "document"):
         said = str(block.get("caption") or "")
+    elif kind == message_lines.EDIT:
+        said = message_lines.edited_words(message)
     elif kind == "button":
         said = str(block.get("text") or "")
     else:
@@ -1575,7 +1594,7 @@ def _asked_for_a_person(text: str) -> bool:
     being wrong in each direction.
     """
     said = " ".join(text.split())
-    return HUMAN_REQUEST.search(said) is not None and ABOUT_BOTS.search(said) is None
+    return HUMAN_REQUEST.search(said) is not None and NOT_OURS_TO_JUDGE.search(said) is None
 
 
 def _record_while_silent(profile, text: str, source: str, reply: str = "") -> None:
@@ -1630,7 +1649,9 @@ def _handle_text_message(
     # language this very message was written in.
     language.remember(profile, text if their_words is None else their_words)
 
-    asking = keywords != NO_KEYWORDS and _asked_for_a_person(text)
+    # In their own words where there are any: our marker before them would hide
+    # a message that is only "human please".
+    asking = keywords != NO_KEYWORDS and _asked_for_a_person(their_words or text)
     if asking and keywords == GROUPED:
         # Told where they went a moment ago: the bot says nothing more.
         _record_while_silent(profile, text, source)
@@ -1845,9 +1866,11 @@ def _reply(
         # Saved after the reply, so the exchange survives a restart and is still
         # there when they write again days later - this is what "the bot remembers
         # me" is actually made of.
-        if filing.save() is None:
+        if filing.save() is None and not handover.begun_this_turn(profile):
             # `menu` while the model thought: this answer is to a conversation
-            # the customer has left, and filing it would undo their `menu`.
+            # the customer has left, and filing it would undo their `menu`. Sent
+            # all the same when this turn asked for a person: the bot is silent
+            # from here on, and nothing else would tell the customer why.
             logger.info("another conversation with %s by now; the bot's answer not sent", sender.key)
             return []
         audit.record_message("assistant", reply)

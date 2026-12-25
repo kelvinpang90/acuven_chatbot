@@ -187,6 +187,48 @@ def test_an_edit_is_answered_by_its_new_words(tenants, seen, edited):
     assert [said.content for said in _record().history] == ["3 units please", REPLY, "[edited] 5 units, not 3", REPLY]
 
 
+def test_an_edit_that_is_only_asking_for_a_person_is_heard(tenants, seen):
+    _send("text", {"body": "hi"})
+    _send("edit", _edit({"type": "text", "text": {"body": "human please"}}))
+
+    assert seen.asked.call_count == 1
+    with resolve.serving(ACME):
+        assert handover.active(user_store.get(PHONE))
+
+
+@pytest.mark.parametrize("kind", ["edit", "revoke"])
+def test_an_edit_and_a_message_taken_back_open_no_window(kind):
+    """Meta's documents do not say they do (`_last_message_now`)."""
+    assert kind in whatsapp_webhook.NOT_CUSTOMER_WRITING
+
+
+def test_an_edit_answers_the_category_menu_by_its_new_words():
+    message = {"type": "edit", "edit": _edit({"type": "text", "text": {"body": "Sales"}})}
+    told = whatsapp_webhook._menu_words(message, "")
+    assert told == whatsapp_webhook._menu_words({"type": "text", "text": {"body": "Sales"}}, "")
+
+
+@pytest.mark.parametrize("asked_for_a_person", [False, True])
+def test_starting_over_while_the_model_thinks_drops_the_answer_unless_a_person_was_asked_for(
+    tenants, seen, asked_for_a_person
+):
+    def think(bot, profile, history, **attached):
+        now = user_store.get(PHONE)
+        now.conversation_id = "another"
+        user_store.save(now)
+        if asked_for_a_person:
+            handover.begin(profile, reason="test")
+        return REPLY
+
+    _send("text", {"body": "hi"})
+    seen.post.reset_mock()
+    seen.asked.side_effect = think
+    _send("text", {"body": "how much?"})
+
+    assert _texts(seen.post) == ([REPLY] if asked_for_a_person else [])
+    assert "how much?" not in [said.content for said in _record().history]
+
+
 @pytest.mark.parametrize(
     "kind, block",
     [
