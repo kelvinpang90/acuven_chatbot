@@ -185,7 +185,16 @@ acuven-billing-client @ https://github.com/kelvinpang90/ai_billing_hub/archive/9
 | `BillingClient(config, transport=None, clock=None)` | 只有配置不对才抛；待发文件打不开、被别的进程占着时降级运行，不抛 |
 | `client.start()` | 起两个后台线程（投递、对账）。已在运行时什么都不做 |
 | `client.record_llm_usage(...)` | 只收关键字参数：`provider`、`model`、`usage_type`、`input_tokens`、`output_tokens`、`cache_creation_input_tokens`、`cache_read_input_tokens`、`request_id`，可选 `occurred_at`（要带时区）、`conversation_id`、`feature`。值不合规抛 `ValueError`；存储坏了不抛，放内存，最多 1000 条 |
-| `client.health()` | 不抛。返回 15 个键的字典，`level` 是 `OK`、`P1`、`P2`；其余是数目、秒数与真假，没有顾客的内容。刚启动、还没对过账时一定是 `P2` |
+| `client.health()` | 不抛。返回 15 个键的字典，`level` 是 `OK`、`P1`、`P2`；其余是数目、秒数与真假，没有顾客的内容。新文件第一次对账成功之前是 `P2`，文件打不开时是 `P1` |
 | `client.close(timeout)` | 停线程、关文件、放开锁。之后再用抛 `RuntimeError` |
 
 `transport` 给测试用：有一个方法 `send(method, url, headers, body, timeout)`，返回带 `status` 与 `body`（字节）的 `Response`，或抛 `TransportError`；两个类都从程序包导入。
+
+### 给测试用
+
+- **待发文件**：表 `usage_outbox`，列有 `event_id`、`payload`（JSON 字节）、`status`（`PENDING`、`SENDING`、`DELIVERED`、`DEAD`）。送达的行仍留在表里，数条数时不要只数 `PENDING`。
+- **替身收到两种请求**，应答都是状态 200 加 JSON 字节：
+  - 对账是 `GET`，启动后马上一次，失败后隔 30 秒、成功后隔 240 秒再来。回 `{"data": {...}}`，十个字段都要有：`tenant_id`、`project_id`（与配置相同）、`billing_mode`、`billing_status`、`account_status`、`project_integration_status`、`effective_status`（`ALLOW_AI` 或 `BLOCK_AI`）、`status_version`（整数）、`reason_code`（可以是 null）、`effective_at`。回得不对，`level` 就到不了 `OK`。
+  - 上报是 `POST`，请求体 `{"events": [...]}`。回 `{"data": {"results": [{"index": 0, "event_id": "……", "status": "accepted"}]}}`，条数、次序与 `event_id` 都要对上，否则算没送达。
+- **时钟**：`clock` 是返回 Unix 秒数的函数，不是 `datetime`。
+- **重试**：每 10 秒一轮。连不上的按指数退避，一条最长隔 3600 秒。密钥不对时后台回 401，应答是 `{"error": {"code": "INTEGRATION_AUTH_FAILED"}, "retryable": true}`，固定隔 60 秒；程序包认的是这个错误码，只回 401 不带它，不算密钥不对。所以「断网后用同一个文件再启动」的测试，要把时钟往前推过退避时间才会发出去。
