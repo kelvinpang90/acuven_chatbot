@@ -12,11 +12,12 @@ from app.routers.workbench import router as workbench_router
 from app.routers.workbench_actions import router as workbench_actions_router
 from app.routers.workbench_desk import router as workbench_desk_router
 from app.routers.workbench_manage import router as workbench_manage_router
-from app.services import crm_events, handover, usage_report
+from app.services import crm_events, handover, message_media, usage_report
 from app.tenancy import db as tenancy_db
 from app.tools import registry as tool_registry
 
 logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
 
 class BotsError(RuntimeError):
@@ -77,9 +78,20 @@ def create_app() -> FastAPI:
         # to start: set wrongly, it says so in the log and reports nothing.
         usage_report.start()
         try:
+            # Does nothing unless MEDIA_STORE_ENABLED is on (DESIGN_FULL_RECORD.md
+            # M-7). A thread that would not start leaves the originals unfetched
+            # and says so; the app serves all the same.
+            try:
+                message_media.start()
+            except Exception as error:
+                logger.error("The originals' thread did not start (%s)", type(error).__name__)
             yield
         finally:
-            usage_report.stop()
+            # Each stopped whatever the other did.
+            try:
+                usage_report.stop()
+            finally:
+                message_media.stop()
 
     app = FastAPI(title="AI Chatbot Demo", lifespan=lifespan)
     # Both instances: the WhatsApp channel, and the CRM inbox's way back in.

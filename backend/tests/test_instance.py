@@ -24,7 +24,7 @@ from app.config import Settings, settings
 from app.main import BotsError, create_app
 from app.routers.internal_crm import router as internal_crm_router
 from app.routers.whatsapp_webhook import router as whatsapp_webhook_router
-from app.services import crm_events, handover, usage_report
+from app.services import crm_events, handover, message_media, usage_report
 from app.tenancy import db as tenancy_db
 from app.tenancy import seed_demo
 from tests.test_migrations import at_head, empty
@@ -233,6 +233,97 @@ def test_a_refused_start_starts_no_usage_report(env, refusal, error):
 
     start.assert_not_called()
     stop.assert_not_called()
+
+
+# --- the originals' thread (CHAT-TASK-147) -------------------------------------
+
+
+def _usage_and_media(calls: list, media_start=None, usage_stop=None):
+    """The usage report and the originals' thread, each saying when it was started or stopped."""
+
+    def said(name, then=None):
+        def call():
+            calls.append(name)
+            if then is not None:
+                raise then
+
+        return call
+
+    return (
+        patch.object(usage_report, "start", said("usage start")),
+        patch.object(usage_report, "stop", said("usage stop", usage_stop)),
+        patch.object(message_media, "start", said("media start", media_start)),
+        patch.object(message_media, "stop", said("media stop")),
+    )
+
+
+def test_the_originals_thread_starts_once_after_the_rest_and_stops_once_on_the_way_out():
+    calls = []
+    usage_start, usage_stop, media_start, media_stop = _usage_and_media(calls)
+    with usage_start, usage_stop, media_start, media_stop:
+        with TestClient(_app_for(instance.DEMO)) as http:
+            assert http.get("/health").status_code == 200
+            assert calls == ["usage start", "media start"]
+
+    assert calls == ["usage start", "media start", "usage stop", "media stop"]
+
+
+@pytest.mark.parametrize(
+    "env, refusal, error",
+    [
+        ("staging", nullcontext, instance.InstanceError),
+        (instance.DEMO, _refused_database, tenancy_db.InstanceError),
+        (instance.DEMO, _refused_bots, BotsError),
+    ],
+)
+def test_a_refused_start_starts_no_originals_thread(env, refusal, error):
+    with patch.object(message_media, "start") as start, patch.object(message_media, "stop") as stop:
+        with refusal():
+            with pytest.raises(error):
+                with TestClient(_app_for(env)):
+                    pass
+
+    start.assert_not_called()
+    stop.assert_not_called()
+
+
+def test_a_thread_that_will_not_start_is_logged_and_the_app_serves_and_stops_both(caplog):
+    calls = []
+    usage_start, usage_stop, media_start, media_stop = _usage_and_media(calls, media_start=RuntimeError("no thread"))
+    with usage_start, usage_stop, media_start, media_stop, caplog.at_level(logging.ERROR, logger="app.main"):
+        with TestClient(_app_for(instance.DEMO)) as http:
+            assert http.get("/health").status_code == 200
+
+    assert calls == ["usage start", "media start", "usage stop", "media stop"]
+    assert "RuntimeError" in caplog.text
+
+
+def test_a_usage_report_that_fails_to_stop_still_stops_the_originals_thread():
+    calls = []
+    usage_start, usage_stop, media_start, media_stop = _usage_and_media(calls, usage_stop=RuntimeError("stuck"))
+    with usage_start, usage_stop, media_start, media_stop:
+        # However the test client reports a shutdown that failed.
+        try:
+            with TestClient(_app_for(instance.DEMO)):
+                pass
+        except Exception:
+            pass
+
+    assert calls == ["usage start", "media start", "usage stop", "media stop"]
+
+
+def test_switched_on_the_lifespan_starts_the_real_thread_and_stops_it(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "media_store_enabled", True)
+    monkeypatch.setattr(settings, "media_dir", str(tmp_path / "not-mounted"))
+    monkeypatch.setattr(message_media, "_last_said", {})
+    with TestClient(_app_for(instance.DEMO)) as http:
+        assert http.get("/health").status_code == 200
+        assert message_media._thread is not None and message_media._thread.is_alive()
+        thread = message_media._thread
+
+    assert message_media._thread is None
+    thread.join(message_media.STOP_SECONDS)
+    assert not thread.is_alive()
 
 
 def _mistyped_switch(monkeypatch):

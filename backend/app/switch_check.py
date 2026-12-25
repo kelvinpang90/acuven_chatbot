@@ -17,10 +17,14 @@ would start on the database as it is:
 - and, after the bots, the usage report's configuration, which the lifespan
   does not refuse: there one set wrongly only leaves the report off and says so
   in the log (DESIGN_BILLING_USAGE.md B-7). Here it stops the deploy, naming
-  what to fix, and the running container goes on serving.
+  what to fix, and the running container goes on serving;
+- and last, the originals' (CHAT-TASK-147, DESIGN_FULL_RECORD.md M-7): with
+  MEDIA_STORE_ENABLED on, MEDIA_DIR has to be a directory a file can be written
+  in, or the volume is not mounted. Off, nothing is asked.
 
 Nothing is written, and nothing is started beyond the reads: no billing client,
-and no outbox opened or made.
+no outbox opened or made, and no thread fetching originals. Under MEDIA_DIR a
+file is made and deleted at once, to know one can be.
 """
 from __future__ import annotations
 
@@ -34,7 +38,7 @@ from alembic.script import ScriptDirectory
 
 from app import instance, main
 from app.config import settings
-from app.services import usage_report
+from app.services import message_media, usage_report
 from app.tenancy import db
 
 ALEMBIC_INI = Path(__file__).resolve().parents[1] / "alembic.ini"
@@ -90,6 +94,7 @@ def check(env: str) -> str:
     # The configuration only: no client, and no outbox opened or made, since
     # the running container still holds them.
     usage_report.check_configuration(env)
+    message_media.check_configuration()
     return revision
 
 

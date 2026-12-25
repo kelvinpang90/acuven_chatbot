@@ -480,7 +480,7 @@ def _json_or_none(value: dict | None) -> str | None:
 audit_store = AuditStore(settings.mysql_url)
 
 
-def arrive(content: str, source: str, *, rewrite: bool) -> None:
+def arrive(content: str, source: str, *, rewrite: bool) -> int | None:
     """File the customer's message as it arrives, against the turn in flight (F-1); kept for the message.
 
     `rewrite`: a later step's words take the row's place -- a voice note's
@@ -488,13 +488,16 @@ def arrive(content: str, source: str, *, rewrite: bool) -> None:
     stay the row's, whatever a later step records: a location sent at the menu
     is not overwritten by the menu's line for it. Kept even when nothing could
     be written, so the later step's row has these words too (F-3).
+
+    Returns the row's id, None when nothing was written (CHAT-TASK-147).
     """
     arrival = _Arrival(content=content, source=source, rewrite=rewrite)
     _arrival.set(arrival)
     turn = _turn.get()
     if turn is None or not audit_store.enabled:
-        return
+        return None
     arrival.row_id = audit_store.record_arrival(turn=turn, content=content, source=source)
+    return arrival.row_id
 
 
 def forget_arrival() -> None:
@@ -502,17 +505,19 @@ def forget_arrival() -> None:
     _arrival.set(None)
 
 
-def record_message(role: str, content: str, source: str = TEXT) -> None:
+def record_message(role: str, content: str, source: str = TEXT) -> int | None:
     """File one message against the turn in flight. Does nothing outside one.
 
     The customer's words, with their message filed on arrival: that row, moved
     to this turn's conversation and demo, and given these words only where it
     was to be (`arrive`). Without one -- the web chat, or a write that failed
     -- a row of its own, as ever.
+
+    Returns the row's id, None when nothing was written (CHAT-TASK-147).
     """
     turn = _turn.get()
     if turn is None or not audit_store.enabled:
-        return
+        return None
     arrival = _arrival.get() if role == "user" else None
     if arrival is not None and not arrival.rewrite:
         content, source = arrival.content, arrival.source
@@ -524,12 +529,13 @@ def record_message(role: str, content: str, source: str = TEXT) -> None:
         # Whatever the update changed: a row whose words did not change is
         # still this one, and MySQL counts it as no row affected.
         turn.message_id = arrival.row_id
-        return
+        return arrival.row_id
     row_id = audit_store.record_message(turn=turn, role=role, content=content, source=source)
     if row_id is not None:
         turn.message_id = row_id
         if arrival is not None:
             arrival.row_id = row_id
+    return row_id
 
 
 def record_tool_call(
