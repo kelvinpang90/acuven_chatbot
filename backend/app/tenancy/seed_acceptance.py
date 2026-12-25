@@ -5,9 +5,8 @@ tenant of its own, 工作台验收, whose default handover is the workbench; one
 channel on the Demo's Meta App already in the database (another one would have
 its verify token taken by the callbacks too), with bot selection menu, no
 coexistence, answering nobody (`reply_scope` as a new channel has it), not
-assigning, and handed over to the workbench of its own -- so that the
-tenant's default changing later does not make it a second CRM inbox channel,
-which would stop every CRM reply and hand-back of the industry demo. Its
+assigning, and handed over to the workbench of its own -- so that it stays
+with the workbench should the tenant's default be changed later. Its
 phone_number_id and WABA id are fake and start with 0, its display number
 starts with 999, a country code given to no country, and its business token
 is plainly a placeholder of ASCII letters and hyphens: a request header takes

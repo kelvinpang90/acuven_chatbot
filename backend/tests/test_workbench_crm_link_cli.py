@@ -23,7 +23,6 @@ import pytest
 
 from app.config import settings
 from app.tenancy import cli, db, service
-from app.tenancy.models import HANDOVERS
 from app.workbench import accounts, crm_link, crm_login, sessions
 from tests.test_migrations import (
     _snapshot,
@@ -106,7 +105,7 @@ def _enable(phone_number_id=NUMBER_ID, *, actor=ACTOR, reason=REASON) -> list[st
     return [cli.CRM_LINK, "enable", "--actor", actor, "--reason", reason, "--phone-number-id", phone_number_id]
 
 
-def _disable(phone_number_id=NUMBER_ID, handover="crm_inbox", *, actor=ACTOR, reason=REASON) -> list[str]:
+def _disable(phone_number_id=NUMBER_ID, handover="phone_app", *, actor=ACTOR, reason=REASON) -> list[str]:
     argv = [cli.CRM_LINK, "disable", "--actor", actor, "--reason", reason, "--phone-number-id", phone_number_id]
     return argv if handover is None else [*argv, "--handover", handover]
 
@@ -166,13 +165,31 @@ def test_disable_without_a_handover_is_a_usage_error_before_the_database(capsys,
     engine.assert_not_called()
 
 
-@pytest.mark.parametrize("handover", ["", "CRM_INBOX", "tenant-default", "none"])
-def test_disable_takes_only_one_of_the_three_handovers(capsys, monkeypatch, handover):
+@pytest.mark.parametrize("handover", ["", "CRM_INBOX", "tenant-default", "none", "crm_inbox"])
+def test_disable_takes_only_one_of_the_two_handovers_that_can_be_given(capsys, monkeypatch, handover):
     with patch.object(db, "engine_from_url") as engine:
         code, out, err = _cli(capsys, monkeypatch, *_disable(handover=handover))
 
-    assert code == cli.USAGE_ERROR
+    assert code == cli.USAGE_ERROR == 2
+    assert "--handover: invalid choice" in err and out == ""
     engine.assert_not_called()
+
+
+def test_disables_help_and_hint_offer_no_crm_inbox(capsys, monkeypatch):
+    code, out, err = _cli(capsys, monkeypatch, cli.CRM_LINK, "disable", "--help")
+    said = " ".join(out.split())
+
+    assert code == cli.OK
+    assert "{phone_app,workbench}" in said
+    assert cli.CRM_LINK_DISABLE_DESCRIPTION == (
+        "In one transaction the channel is unlinked and its own handover set to --handover, which has no default. "
+        "A channel not linked is left as it is, its handover included."
+    )
+    for words in ("crm_inbox", "CRM inbox", "old reply"):
+        assert words not in said
+        assert words not in cli.CRM_LINK_DISABLE_DESCRIPTION
+        assert words not in cli.CRM_LINK_HINTS[crm_link.INVALID_HANDOVER]
+    assert not hasattr(cli, "CRM_INBOX")
 
 
 @pytest.mark.parametrize("name", ["enable", "disable"])
@@ -217,7 +234,10 @@ def test_every_refusal_of_the_link_has_a_hint_to_act_on():
         assert hint != cli.NOTHING_WRITTEN, kind
         refused = crm_link.CrmLinkRefused(kind, "what is wrong")
         assert cli._refusal(refused) == f"what is wrong; {hint}"
-    assert all(handover in cli.CRM_LINK_HINTS[crm_link.INVALID_HANDOVER] for handover in HANDOVERS)
+    assert cli.CRM_LINK_HINTS[crm_link.INVALID_HANDOVER] == (
+        f"give --handover as one of {', '.join(service.SELECTABLE_HANDOVERS)}; {cli.NOTHING_WRITTEN}"
+    )
+    assert "crm_inbox" not in cli.CRM_LINK_HINTS[crm_link.INVALID_HANDOVER]
 
 
 def test_the_bound_accounts_refusals_have_a_hint_and_the_rest_are_as_they_were():
@@ -492,43 +512,40 @@ def test_enable_links_and_says_what_follows_once(world, run):
 
 
 @pytest.mark.integration
-def test_disable_back_to_the_crm_inbox_with_no_channel_left_linked(world, run):
+@pytest.mark.parametrize("handover", ["phone_app", "workbench"])
+def test_disable_with_no_channel_left_linked_says_to_empty_workbench_url_and_nothing_of_the_old_endpoints(
+    world, run, handover
+):
     _supervisor(run)
     _done(run(*_enable()))
 
-    lines = _done(run(*_disable(handover="crm_inbox")))
+    lines = _done(run(*_disable(handover=handover)))
 
     assert lines == [
-        f"unlinked from the CRM: channel {NUMBER_ID!r} (id {world.channel}); its handover workbench -> crm_inbox; "
+        f"unlinked from the CRM: channel {NUMBER_ID!r} (id {world.channel}); its handover workbench -> {handover}; "
         "recorded in config_change",
         "no channel of this instance is linked to the CRM any more: next, in the CRM, empty WORKBENCH_URL and "
         "restart it",
-        "handed over to the CRM inbox (crm_inbox), the channel is answered from the CRM again: the CRM's old "
-        "reply endpoints work again",
     ]
     channel = _channel(world.url, world.channel)
-    assert (channel["crm_linked"], channel["handover"]) == (0, "crm_inbox")
-
-    again = _done(run(*_disable(handover="phone_app")))
-    assert again == [
-        f"nothing changed: channel {NUMBER_ID!r} (id {world.channel}) is not linked to the CRM; its handover, "
-        "crm_inbox, is left as it is; nothing recorded"
-    ]
-    assert _channel(world.url, world.channel)["handover"] == "crm_inbox"
+    assert (channel["crm_linked"], channel["handover"]) == (0, handover)
     actions = [row["action"] for row in _rows(world.url, "SELECT action FROM config_change WHERE target_type = 'channel'")]
     assert actions == ["channel.crm_link_enable", "channel.crm_link_disable"]
 
 
 @pytest.mark.integration
-def test_disable_elsewhere_with_no_channel_left_linked_says_nothing_of_the_old_endpoints(world, run):
-    _supervisor(run)
-    _done(run(*_enable()))
+def test_disable_of_a_channel_not_linked_shows_the_handover_stored_and_leaves_it(world, run):
+    # A crm_inbox stored before CHAT-TASK-152 is shown as it is: the database's value, not the command's words.
+    _execute(world.url, "UPDATE channel SET handover = 'crm_inbox' WHERE id = %s", (world.channel,))
+    before = _snapshot(world.url)
 
-    lines = _done(run(*_disable(handover="phone_app")))
+    again = _done(run(*_disable(handover="phone_app")))
 
-    assert "workbench -> phone_app" in lines[0]
-    assert "empty WORKBENCH_URL" in lines[1]
-    assert len(lines) == 2
+    assert again == [
+        f"nothing changed: channel {NUMBER_ID!r} (id {world.channel}) is not linked to the CRM; its handover, "
+        "crm_inbox, is left as it is; nothing recorded"
+    ]
+    assert _snapshot(world.url) == before
 
 
 @pytest.mark.integration
@@ -537,12 +554,28 @@ def test_disable_with_channels_left_linked_says_how_many_and_to_leave_the_crm(wo
     _done(run(*_enable()))
     _done(run(*_enable(SECOND_ID)))
 
-    lines = _done(run(*_disable(handover="crm_inbox")))
+    lines = _done(run(*_disable(handover="phone_app")))
 
-    assert len(lines) == 2
-    assert lines[1].startswith("1 other channels of this instance are still linked to the CRM")
-    assert "leave the CRM as it is" in lines[1] and "still refuse" in lines[1]
-    assert "WORKBENCH_URL" not in "".join(lines)
+    assert lines == [
+        f"unlinked from the CRM: channel {NUMBER_ID!r} (id {world.channel}); its handover workbench -> phone_app; "
+        "recorded in config_change",
+        "1 other channels of this instance are still linked to the CRM: leave the CRM as it is for now",
+    ]
+
+
+@pytest.mark.integration
+def test_disable_to_the_crm_inbox_is_a_usage_error_and_the_channel_stays_linked(world, run):
+    _supervisor(run)
+    _done(run(*_enable()))
+    before = _snapshot(world.url)
+
+    ran = run(*_disable(handover="crm_inbox"))
+
+    assert (ran.code, ran.out) == (cli.USAGE_ERROR, "")
+    assert "--handover: invalid choice" in ran.err
+    assert _snapshot(world.url) == before
+    channel = _channel(world.url, world.channel)
+    assert (channel["crm_linked"], channel["handover"]) == (1, "workbench")
 
 
 @pytest.mark.integration

@@ -52,6 +52,11 @@ result, and what the CRM's side has to do next follows a change, never no
 change. A refusal says why and what to do. `tenant show` says whether each
 channel is linked.
 
+Every handover argument -- a tenant's default, a channel's own, the one
+`crm-link disable` sets -- takes only `service.SELECTABLE_HANDOVERS`: the CRM
+inbox is no longer one, the CRM having no reply box (CHAT-TASK-152,
+DESIGN_CRM_LINK.md section 15 rule 15). One already stored is shown as it is.
+
 The `channel-template` commands (CHAT-TASK-073, DESIGN_WORKBENCH.md sections 5.12,
 9 and W-15) register and disable a channel's templates Meta approved:
 `app.workbench.templates.add` and `disable`, with --phone-number-id, --actor and
@@ -89,7 +94,6 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
 from app.tenancy import db, seed_acceptance, seed_demo, service, vault, whatsapp_onboard
-from app.tenancy.models import HANDOVERS
 from app.workbench import accounts, crm_link, followup, switch, templates
 
 logger = logging.getLogger(__name__)
@@ -107,6 +111,8 @@ BUSINESS_TOKEN = "business token"
 # Where a bot's configuration, read from --file, goes among the inputs.
 CONFIG = "config"
 FLAGS = {"true": True, "false": False}
+# The handovers an argument can give, as its help lists them (DESIGN_CRM_LINK.md section 15 rule 15).
+HANDOVER_CHOICES = " or ".join(service.SELECTABLE_HANDOVERS)
 
 GROUPS = {
     "tenant": "tenants, and the record of configuration changes",
@@ -297,7 +303,7 @@ def _tenant_create_arguments(parser: argparse.ArgumentParser) -> None:
     _slug(parser)
     parser.add_argument("--name", required=True, help="the tenant's name")
     parser.add_argument("--kind", required=True, help="internal, customer or demo")
-    parser.add_argument("--default-handover", required=True, help="phone_app, crm_inbox or workbench")
+    parser.add_argument("--default-handover", required=True, help=HANDOVER_CHOICES)
     parser.add_argument(
         "--retention-months",
         type=int,
@@ -350,7 +356,7 @@ def _admin_numbers_arguments(parser: argparse.ArgumentParser) -> None:
 def _handover_arguments(parser: argparse.ArgumentParser) -> None:
     _phone_number_id(parser)
     which = parser.add_mutually_exclusive_group(required=True)
-    which.add_argument("--handover", help="phone_app, crm_inbox or workbench")
+    which.add_argument("--handover", help=HANDOVER_CHOICES)
     which.add_argument("--tenant-default", action="store_true", help="follow the tenant's default handover")
 
 
@@ -595,9 +601,7 @@ EXCHANGE_DESCRIPTION = (
     "--bot-selection, --bot-key and --handover that pass the checks too, although they then change nothing: "
     "whether it has one is known only once the code is spent, and refusing too much wastes no code. This is "
     "meant. A tenant with no active bot needs one enabled with bot set-status first. "
-    "Mind: in one instance a second active channel whose handover in effect (its own, or else its tenant's "
-    "default) is crm_inbox stops every CRM reply and push, "
-    f"and a second channel of the {seed_demo.SLUG} tenant stops the demo entry. A coexistence number's syncs "
+    f"Mind: a second channel of the {seed_demo.SLUG} tenant stops the demo entry. A coexistence number's syncs "
     f"can be requested only within {SYNC_HOURS} hours of onboarding, and Meta gives each once: after channel "
     "subscribe, run "
     + " and ".join(f"channel sync --sync-type {sync_type}" for sync_type in whatsapp_onboard.SYNC_TYPES)
@@ -1132,7 +1136,6 @@ def _assignment_disable(engine: Engine, args: argparse.Namespace, inputs: dict[s
 
 # --- a channel's CRM link (CHAT-TASK-102)
 
-CRM_INBOX = "crm_inbox"
 CRM_LINK_ENABLE_DESCRIPTION = (
     f"In one transaction the channel's own handover becomes the {service.WORKBENCH} and it is linked "
     "(DESIGN_CRM_LINK.md section 5, L-14). Only in the demo instance's database; the channel must be a WhatsApp "
@@ -1141,9 +1144,8 @@ CRM_LINK_ENABLE_DESCRIPTION = (
     "cleared, so until the CRM gives each one again only the supervisors see it (section 15 rule 8)."
 )
 CRM_LINK_DISABLE_DESCRIPTION = (
-    "In one transaction the channel is unlinked and its own handover set to --handover, which has no default: "
-    f"{CRM_INBOX} goes back to the CRM inbox (section 9 step 4). A channel not linked is left as it is, its "
-    "handover included."
+    "In one transaction the channel is unlinked and its own handover set to --handover, which has no default. "
+    "A channel not linked is left as it is, its handover included."
 )
 _CRM_LINKED_HINT = f"{PROG} tenant show --slug SLUG says which of a tenant's channels are linked (crm_linked)"
 # What to do about each refusal of app.workbench.crm_link, by its kind.
@@ -1152,7 +1154,7 @@ CRM_LINK_HINTS = {
     crm_link.INVALID_REASON: f"say why in --reason and run the command again; {NOTHING_WRITTEN}",
     crm_link.INVALID_CHANNEL: f"{_NOT_FOUND_HINT}; {NOTHING_WRITTEN}",
     crm_link.CHANNEL_NOT_FOUND: f"{_NOT_FOUND_HINT}; {NOTHING_WRITTEN}",
-    crm_link.INVALID_HANDOVER: f"give --handover as one of {', '.join(HANDOVERS)}; {NOTHING_WRITTEN}",
+    crm_link.INVALID_HANDOVER: f"give --handover as one of {', '.join(service.SELECTABLE_HANDOVERS)}; {NOTHING_WRITTEN}",
     crm_link.NOT_DEMO: (
         f"until phase 3 a channel is linked only in the {service.DEMO} instance: run this there, with "
         f"CHATBOT_ENV and MYSQL_URL naming it, or leave this channel unlinked; {NOTHING_WRITTEN}"
@@ -1182,8 +1184,8 @@ def _crm_link_arguments(parser: argparse.ArgumentParser) -> None:
 def _crm_unlink_arguments(parser: argparse.ArgumentParser) -> None:
     _crm_link_arguments(parser)
     parser.add_argument(
-        "--handover", required=True, choices=HANDOVERS,
-        help=f"the channel's own handover once unlinked; no default ({CRM_INBOX} to go back to the CRM inbox)",
+        "--handover", required=True, choices=service.SELECTABLE_HANDOVERS,
+        help="the channel's own handover once unlinked; no default",
     )
 
 
@@ -1225,18 +1227,13 @@ def _crm_link_disable(engine: Engine, args: argparse.Namespace, inputs: dict[str
     if unlinked.linked_channels:
         lines.append(
             f"{unlinked.linked_channels} other channels of this instance are still linked to the CRM: leave the "
-            "CRM as it is for now; its old reply endpoints still refuse every request while any channel is linked"
+            "CRM as it is for now"
         )
         return Result(lines)
     lines.append(
         "no channel of this instance is linked to the CRM any more: next, in the CRM, empty WORKBENCH_URL and "
         "restart it"
     )
-    if unlinked.handover_after == CRM_INBOX:
-        lines.append(
-            f"handed over to the CRM inbox ({CRM_INBOX}), the channel is answered from the CRM again: the CRM's old "
-            "reply endpoints work again"
-        )
     return Result(lines)
 
 
@@ -1362,7 +1359,7 @@ COMMANDS: list[Command] = [
         service.set_tenant_default_handover,
         lambda parser: (
             _slug(parser),
-            parser.add_argument("--default-handover", required=True, help="phone_app, crm_inbox or workbench"),
+            parser.add_argument("--default-handover", required=True, help=HANDOVER_CHOICES),
         ),
         lambda args, inputs: {"slug": args.slug, "default_handover": args.default_handover},
         lambda args: f"tenant {args.slug!r}: default handover {args.default_handover}",

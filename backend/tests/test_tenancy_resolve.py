@@ -617,6 +617,8 @@ def test_assignment_enabled_is_read_both_ways_and_a_change_seen_once_the_cache_h
 @pytest.mark.integration
 def test_crm_linked_is_read_both_ways_and_a_change_seen_once_the_cache_has_expired(seeded, clock):
     """CHAT-TASK-098: the demo seed's channel is not linked; one linked, with its handover, is read so, and back."""
+    # The seed's default is the workbench now (CHAT-TASK-152): a tenant stored with crm_inbox is still read so.
+    _execute(seeded, "UPDATE tenant SET default_handover = 'crm_inbox' WHERE slug = %s", (seed_demo.SLUG,))
     channel = resolve.find_channel(PNID)
     assert (channel.crm_linked, channel.handover) == (False, "crm_inbox")
 

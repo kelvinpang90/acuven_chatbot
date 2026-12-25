@@ -23,7 +23,7 @@ def _link(**overrides):
 
 
 def _unlink(**overrides):
-    return crm_link.unlink(None, **{**ARGUMENTS, "handover": "crm_inbox", **overrides})
+    return crm_link.unlink(None, **{**ARGUMENTS, "handover": "phone_app", **overrides})
 
 
 OPERATIONS = [_link, _unlink]
@@ -58,17 +58,29 @@ def test_a_phone_number_id_is_digits(operation, phone_number_id):
     assert refused.value.kind == crm_link.INVALID_CHANNEL
 
 
-@pytest.mark.parametrize("handover", [None, "", "Workbench", "crm", 1])
-def test_unlinking_needs_one_of_the_three_handovers(handover):
+@pytest.mark.parametrize("handover", [None, "", "Workbench", "crm", 1, "crm_inbox"])
+def test_unlinking_needs_one_of_the_two_handovers_that_can_be_given(handover):
     with pytest.raises(crm_link.CrmLinkRefused, match="handover") as refused:
         _unlink(handover=handover)
 
     assert refused.value.kind == crm_link.INVALID_HANDOVER
+    assert str(refused.value) == (
+        "the handover the channel is to have once unlinked is required, one of phone_app, workbench; "
+        f"got {handover!r}"
+    )
 
 
-@pytest.mark.parametrize("handover", ["phone_app", "crm_inbox", "workbench"])
-def test_each_of_the_three_handovers_is_taken(handover):
+@pytest.mark.parametrize("handover", ["phone_app", "workbench"])
+def test_each_of_the_two_handovers_is_taken(handover):
     assert crm_link.check_handover(handover) == handover
+
+
+def test_the_handovers_taken_are_the_services():
+    # DESIGN_CRM_LINK.md section 15 rule 15: crm_inbox is no longer given.
+    assert service.SELECTABLE_HANDOVERS == ("phone_app", "workbench")
+    with pytest.raises(crm_link.CrmLinkRefused) as refused:
+        crm_link.check_handover("crm_inbox")
+    assert refused.value.kind == crm_link.INVALID_HANDOVER
 
 
 @pytest.mark.parametrize("operation", OPERATIONS)

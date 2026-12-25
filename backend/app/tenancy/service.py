@@ -11,7 +11,9 @@ judged under the same locks (DESIGN_WORKBENCH.md section 9): a channel that
 assigns must stay with the workbench (R-9.32), and only a WhatsApp channel can
 go to it (D-24). CHAT-TASK-094 added a third: a channel linked to the CRM
 stays with the workbench too (DESIGN_CRM_LINK.md section 5); linking and
-unlinking are app.workbench.crm_link's.
+unlinking are app.workbench.crm_link's. CHAT-TASK-152 took crm_inbox out of
+the handovers a tenant or channel can be given (`SELECTABLE_HANDOVERS`,
+section 15 rule 15); one already stored is read and changed from as before.
 
 A bot's or a channel's write locks its tenant's row first and only then its own
 row, so two operations on one tenant's bots and channels run one after the
@@ -118,6 +120,9 @@ META_ID_CHARS = CHANNEL.c.phone_number_id.type.length
 SINGLE, MENU = BOT_SELECTIONS
 # The handover whose channels can assign their conversations (R-9.1, R-9.32).
 WORKBENCH = "workbench"
+# The handovers a tenant or channel can be given (DESIGN_CRM_LINK.md section 15 rule 15): the CRM has no reply
+# box from 2026-12-25, so crm_inbox is no longer one. A crm_inbox already stored is still read, and changed from.
+SELECTABLE_HANDOVERS = tuple(handover for handover in HANDOVERS if handover != "crm_inbox")
 DISABLED = "disabled"
 # A new channel answers nobody until someone sets who (R-6.2).
 NOBODY = "nobody"
@@ -415,7 +420,7 @@ def check_flag(value: object, what: str) -> bool:
 
 def check_handover(handover: object) -> str | None:
     """A channel's own handover, or None for its tenant's default."""
-    return None if handover is None else check_choice(handover, HANDOVERS, "channel handover")
+    return None if handover is None else check_choice(handover, SELECTABLE_HANDOVERS, "channel handover")
 
 
 def workbench_allowed(kind: str) -> bool:
@@ -601,7 +606,7 @@ def create_tenant(
         "name": check_name(name, "tenant name", TENANT_NAME_CHARS),
         "kind": check_choice(kind, TENANT_KINDS, "tenant kind"),
         "status": ACTIVE,
-        "default_handover": check_choice(default_handover, HANDOVERS, "default handover"),
+        "default_handover": check_choice(default_handover, SELECTABLE_HANDOVERS, "default handover"),
         "retention_months": check_retention_months(retention_months),
     }
     if values["kind"] == DEMO:
@@ -702,7 +707,7 @@ def set_tenant_default_handover(
     under a shared lock, after the tenant's.
     """
     actor = check_actor(actor)
-    values = {"default_handover": check_choice(default_handover, HANDOVERS, "default handover")}
+    values = {"default_handover": check_choice(default_handover, SELECTABLE_HANDOVERS, "default handover")}
 
     def judge(connection: Connection, tenant: sa.Row) -> None:
         following = connection.execute(

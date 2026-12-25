@@ -339,7 +339,7 @@ def _opened(data, table, column) -> str:
 def _tenant(run, slug="acuven", kind="customer"):
     code, out, err = run(
         "tenant", "create", "--actor", ACTOR, "--slug", slug, "--name", "Acuven Retail",
-        "--kind", kind, "--default-handover", "crm_inbox",
+        "--kind", kind, "--default-handover", "workbench",
     )
     assert (code, err) == (cli.OK, ""), err
     return out
@@ -427,7 +427,7 @@ def test_configuring_a_tenant_from_nothing(migrated, run, tmp_path):
 
     [tenant] = _rows(migrated, "SELECT * FROM tenant")
     assert (tenant["slug"], tenant["name"], tenant["kind"], tenant["status"], tenant["default_handover"]) == (
-        "acuven", "Acuven Retail", "customer", "active", "crm_inbox"
+        "acuven", "Acuven Retail", "customer", "active", "workbench"
     )
     [app] = _rows(migrated, "SELECT * FROM meta_app")
     assert (app["app_id"], app["name"]) == (APP_ID, "Acuven Connect")
@@ -511,6 +511,65 @@ def test_the_other_commands_change_what_they_say(migrated, run, tmp_path):
 
 
 @pytest.mark.integration
+def test_a_crm_inbox_already_stored_is_shown_and_moved_off_but_never_given(migrated, run, tmp_path):
+    """DESIGN_CRM_LINK.md section 15 rule 15: crm_inbox is read as it is stored, and only ever changed from."""
+    _tenant(run)
+    _meta_app(run)
+    _bot(run, tmp_path)
+    assert run(*CREATE_CHANNEL, stdin=f"{TOKEN}\n")[0] == cli.OK
+    _execute(migrated, "UPDATE tenant SET default_handover = 'crm_inbox'")
+    _execute(migrated, "UPDATE channel SET handover = 'crm_inbox'")
+    pnid = ("--actor", ACTOR, "--phone-number-id", PNID)
+
+    code, out, err = run("tenant", "show", "--slug", "acuven")
+    assert (code, err) == (cli.OK, ""), err
+    assert "default_handover=crm_inbox  " in out and "handover=crm_inbox  verification=" in out
+
+    before = _snapshot(migrated)
+    code, out, err = run("channel", "set-handover", *pnid, "--handover", "crm_inbox")
+    assert (code, out) == (cli.FAILED, "")
+    assert "the channel handover must be one of phone_app, workbench; got 'crm_inbox'" in err
+    assert _snapshot(migrated) == before
+
+    for argv, handover in [(("--handover", "phone_app"), "phone_app"), (("--tenant-default",), None)]:
+        code, out, err = run("channel", "set-handover", *pnid, *argv)
+        assert (code, err) == (cli.OK, ""), err
+        assert out.startswith("changed")
+        assert _rows(migrated, "SELECT handover FROM channel")[0]["handover"] == handover
+
+    code, out, err = run("tenant", "show", "--slug", "acuven")
+    assert "handover=the tenant's default (crm_inbox)" in out
+    changes = _rows(migrated, "SELECT action, changes FROM config_change WHERE action = 'channel.set_handover' ORDER BY id")
+    assert [json.loads(row["changes"]) for row in changes] == [
+        {"handover": {"from": "crm_inbox", "to": "phone_app"}},
+        {"handover": {"from": "phone_app", "to": None}},
+    ]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["tenant", "create", "--help"],
+        ["tenant", "set-default-handover", "--help"],
+        ["channel", "create", "--help"],
+        ["channel", "set-handover", "--help"],
+        ["channel", "exchange", "--help"],
+    ],
+)
+def test_no_help_offers_crm_inbox(capsys, monkeypatch, argv):
+    code, out, err = _cli(capsys, monkeypatch, *argv)
+
+    assert code == cli.OK
+    assert "crm_inbox" not in out
+
+
+def test_the_handover_help_lists_the_two_that_can_be_given():
+    assert cli.HANDOVER_CHOICES == "phone_app or workbench"
+    assert "crm_inbox" not in cli.EXCHANGE_DESCRIPTION
+    assert f"a second channel of the {cli.seed_demo.SLUG} tenant stops the demo entry" in cli.EXCHANGE_DESCRIPTION
+
+
+@pytest.mark.integration
 def test_a_missing_actor_is_a_usage_error_and_changes_nothing(migrated, run):
     _tenant(run)
     before = _snapshot(migrated)
@@ -527,13 +586,18 @@ def test_a_missing_actor_is_a_usage_error_and_changes_nothing(migrated, run):
     ("argv", "stdin", "says"),
     [
         (("tenant", "create", "--actor", ACTOR, "--slug", "Acuven", "--name", "A", "--kind", "customer",
-          "--default-handover", "crm_inbox"), "", "slug"),
+          "--default-handover", "phone_app"), "", "slug"),
         (("tenant", "create", "--actor", " ", "--slug", "other", "--name", "A", "--kind", "customer",
-          "--default-handover", "crm_inbox"), "", "actor"),
+          "--default-handover", "phone_app"), "", "actor"),
         (("tenant", "create", "--actor", ACTOR, "--slug", "acuven", "--name", "A", "--kind", "customer",
-          "--default-handover", "crm_inbox"), "", "already exists"),
+          "--default-handover", "phone_app"), "", "already exists"),
         (("tenant", "create", "--actor", ACTOR, "--slug", "other", "--name", "A", "--kind", "reseller",
-          "--default-handover", "crm_inbox"), "", "tenant kind"),
+          "--default-handover", "phone_app"), "", "tenant kind"),
+        (("tenant", "create", "--actor", ACTOR, "--slug", "other", "--name", "A", "--kind", "customer",
+          "--default-handover", "crm_inbox"), "", "default handover must be one of phone_app, workbench"),
+        (("tenant", "set-default-handover", "--actor", ACTOR, "--slug", "acuven", "--default-handover", "crm_inbox"),
+         "", "default handover must be one of phone_app, workbench"),
+        ((*CREATE_CHANNEL, "--handover", "crm_inbox"), f"{TOKEN}\n", "channel handover must be one of phone_app, workbench"),
         (("tenant", "set-status", "--actor", ACTOR, "--slug", "nobody", "--status", "closed"), "", "no tenant"),
         (CREATE_CHANNEL, f"{TOKEN}\n", "no bot"),
         (CREATE_CHANNEL, "demo business token\n", "whitespace"),
@@ -609,7 +673,7 @@ def test_an_instance_record_without_its_row_or_its_table_is_refused(migrated, ru
     before = _snapshot(migrated)
 
     code, out, err = run("tenant", "create", "--actor", ACTOR, "--slug", "acuven", "--name", "A",
-                         "--kind", "customer", "--default-handover", "crm_inbox")
+                         "--kind", "customer", "--default-handover", "phone_app")
     assert code == cli.FAILED
     assert "no row" in err and migrated not in err
     assert _snapshot(migrated) == before

@@ -154,7 +154,7 @@ def _link(engine, phone_number_id=NUMBER_ID, now=NOW, actor=ACTOR):
     return crm_link.link(engine, actor=actor, reason=REASON, phone_number_id=phone_number_id, now=now)
 
 
-def _unlink(engine, handover="crm_inbox", phone_number_id=NUMBER_ID, now=NOW, actor=ACTOR):
+def _unlink(engine, handover="phone_app", phone_number_id=NUMBER_ID, now=NOW, actor=ACTOR):
     return crm_link.unlink(
         engine, actor=actor, reason=REASON, phone_number_id=phone_number_id, handover=handover, now=now
     )
@@ -420,7 +420,7 @@ def test_a_channel_that_is_not_there_is_refused(world, engine, operation):
 # -- unlinking -----------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("handover", ["phone_app", "crm_inbox", "workbench"])
+@pytest.mark.parametrize("handover", ["phone_app", "workbench"])
 def test_unlinked_the_channel_has_the_handover_given_and_it_is_recorded_once(world, engine, handover):
     _link(engine)
     later = NOW + timedelta(minutes=5)
@@ -446,12 +446,27 @@ def test_unlinked_the_channel_has_the_handover_given_and_it_is_recorded_once(wor
     }
 
 
+def test_unlinking_to_the_crm_inbox_is_refused_and_the_channel_stays_linked(world, engine):
+    # DESIGN_CRM_LINK.md section 15 rule 15: the CRM has no reply box to answer the channel from.
+    _link(engine)
+    before = _everything(world.url)
+
+    with pytest.raises(crm_link.CrmLinkRefused) as refused:
+        _unlink(engine, "crm_inbox")
+
+    assert refused.value.kind == crm_link.INVALID_HANDOVER
+    assert "one of phone_app, workbench; got 'crm_inbox'" in str(refused.value)
+    assert _everything(world.url) == before
+    channel = _channel(world)
+    assert (channel["crm_linked"], channel["handover"]) == (1, "workbench")
+
+
 def test_unlinking_one_not_linked_changes_nothing_its_handover_included(world, engine):
     _execute(world.url, "UPDATE channel SET handover = 'phone_app' WHERE id = %s", (world.channel,))
     _linked_directly(world, world.second)
     before = _everything(world.url)
 
-    result = _unlink(engine, "crm_inbox")
+    result = _unlink(engine, "workbench")
 
     assert result == crm_link.CrmLinkChange(world.channel, world.tenant, False, "phone_app", "phone_app", 1)
     assert _everything(world.url) == before
@@ -487,9 +502,9 @@ def _default_handover(engine, default_handover):
         return service.set_tenant_default_handover(connection, actor=ACTOR, slug=SLUG, default_handover=default_handover)
 
 
-@pytest.mark.parametrize("handover", ["phone_app", "crm_inbox", None], ids=["phone_app", "crm_inbox", "default"])
+@pytest.mark.parametrize("handover", ["phone_app", None], ids=["phone_app", "default"])
 def test_a_linked_channels_handover_off_the_workbench_is_refused(world, engine, handover):
-    # Its tenant's default is the CRM inbox: following it is off the workbench too.
+    # Its tenant's default, as stored, is the CRM inbox: following it is off the workbench too.
     _link(engine)
     before = _everything(world.url)
 
