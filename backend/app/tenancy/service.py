@@ -28,7 +28,9 @@ neither commits nor rolls back: the change and its config_change record are
 kept or dropped together. A row about to change is read under a row lock
 (SELECT ... FOR UPDATE) in the same operation, so what it is compared with is
 the row as it is now, not a snapshot the caller's transaction took earlier.
-config_change is only ever inserted into.
+This module only ever inserts into config_change; the rows past their
+tenant's retention are deleted by the daily cleanup on the production instance
+(app.workbench.retention).
 
 A value that fails its check, or a rule broken, raises `Refused` (or one of its
 subclasses) before anything is written, naming what is wrong. The vault's own

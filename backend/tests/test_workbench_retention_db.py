@@ -18,12 +18,14 @@ and the messages are never deleted -- except in the tests of CHAT-TASK-135 at
 the end, which write `production` on the record (CHATBOT_ENV left the demo's)
 and run on DESIGN_RETENTION.md section 5's day, 2028-02-10 at 04:00. On
 production the coexistence sync files go as well (CHAT-TASK-136), under
-COEXISTENCE_DIR in the test's temporary directory.
+COEXISTENCE_DIR in the test's temporary directory, and last the config
+changes (CHAT-TASK-137).
 
 The integration tests run in CI's integration job (see conftest's `mysql_url`).
 """
 import json
 import logging
+import re
 import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -1151,7 +1153,10 @@ def test_past_30_seconds_the_two_stop_and_the_rest_go_the_next_day(production, e
     assert report.out_of_time and report.unfinished == list(retention.PRODUCTION_ONLY)
     assert report.deleted[retention.TOOL_CALLS] == 2
     assert _ids(world.url, "tool_calls") == calls[2:] and _ids(world.url, "chat_messages") == [message]
-    assert "left for tomorrow: tool_calls, messages, coexistence_files (stopped at 30 seconds)" in report.line()
+    assert (
+        "left for tomorrow: tool_calls, messages, coexistence_files, config_changes (stopped at 30 seconds)"
+        in report.line()
+    )
 
     monkeypatch.setattr(retention, "_delete_batch", real_delete)
     monkeypatch.setattr(retention, "_pushed_left", real_pushed_left)
@@ -1263,7 +1268,7 @@ def test_the_files_go_the_day_before_their_tenants_cutoff_and_stay_on_it(product
     assert [level for level, _ in lines] == [logging.WARNING, logging.INFO]
     assert "left 1 coexistence entries untouched" in lines[0][1]
     assert str(world.third_channel + 1000) not in lines[0][1]
-    assert "messages 0, coexistence_files 3, and 0 records" in lines[1][1]
+    assert "messages 0, coexistence_files 3, config_changes 0, and 0 records" in lines[1][1]
 
 
 def test_on_the_demo_no_file_goes_and_the_line_is_as_before(world, engine, files, caplog):
@@ -1282,3 +1287,220 @@ def test_on_the_demo_no_file_goes_and_the_line_is_as_before(world, engine, files
         " unread_notices 0, conversations 0, and 0 records with the conversations; left for tomorrow: none;"
         " failed: none",
     )]
+
+
+# -- the config changes on production (CHAT-TASK-137) ------------------------------------------------------
+
+NUMBER = "60123450137"
+ACTOR = "an operator of the example"
+ACTION = "whitelist.add"
+# Past the second tenant's retention, within the first's.
+BETWEEN = datetime(2027, 6, 1, 12, 0, 0)
+
+
+def _change(world: World, tenant: int | None, created_at: datetime, **values) -> int:
+    """A config change of the tenant's, a number added to a whitelist unless `values` say otherwise."""
+    row = {
+        "tenant_id": tenant,
+        "actor": ACTOR,
+        "action": ACTION,
+        "target_type": "channel",
+        "target_id": world.first_channel,
+        "changes": json.dumps({"whitelist": {"from": [], "to": [NUMBER]}}),
+        "created_at": created_at,
+    }
+    return _insert(world.url, "config_change", {**row, **values})
+
+
+def test_a_change_goes_a_millisecond_before_its_tenants_cutoff_and_stays_at_it(production, engine):
+    world = production
+    _change(world, world.first, PROD_CUTOFF - MS)
+    _change(world, world.second, SECOND_PROD_CUTOFF - MS)
+    # Whatever the action or who made it.
+    _change(world, world.second, BETWEEN, actor="a supervisor", action="settings.update", target_type="tenant")
+    kept = [
+        _change(world, world.first, PROD_CUTOFF),
+        _change(world, world.first, BETWEEN),
+        _change(world, world.second, SECOND_PROD_CUTOFF),
+    ]
+
+    report = retention.clean(engine, now=PROD_NOW)
+
+    assert _ids(world.url, "config_change") == kept
+    assert report.deleted[retention.CONFIG_CHANGES] == 3
+    assert report.failed == {} and report.unfinished == []
+
+
+def test_no_change_without_a_tenant_goes_nor_one_of_a_tenant_past_the_year_1(production, engine):
+    world = production
+    [app] = [row["id"] for row in _rows(world.url, "SELECT id FROM meta_app")]
+    kept = [
+        _change(world, None, LONG_AGO, action="meta_app.create", target_type="meta_app", target_id=app,
+                changes=json.dumps({"app_id": {"from": None, "to": "1000000001"}})),
+        _change(world, None, LONG_AGO, action="reencrypt", target_type="meta_app", target_id=app,
+                changes=json.dumps({"app_secret": "changed"})),
+        _change(world, world.third, LONG_AGO),
+    ]
+    _change(world, world.first, LONG_AGO)
+
+    report = retention.clean(engine, now=PROD_NOW)
+
+    assert _ids(world.url, "config_change") == kept
+    assert report.deleted[retention.CONFIG_CHANGES] == 1 and report.failed == {}
+
+
+def test_the_tenants_retention_not_read_deletes_no_change_and_fails(production, engine, monkeypatch):
+    world = production
+    _old_logins(world, 1)
+    changes = [_change(world, world.first, LONG_AGO), _change(world, world.second, LONG_AGO)]
+
+    def no_retention(engine, today):
+        raise RuntimeError("the tenants broke")
+
+    monkeypatch.setattr(retention, "_retention", no_retention)
+
+    report = retention.clean(engine, now=PROD_NOW)
+
+    assert _ids(world.url, "config_change") == changes
+    assert _ids(world.url, "workbench_login_attempt") == []
+    assert report.failed[retention.CONFIG_CHANGES] == "RuntimeError"
+    assert report.failed == dict.fromkeys(retention.BY_TENANT + retention.PRODUCTION_ONLY, "RuntimeError")
+
+
+def test_on_the_demo_the_changes_stay_to_the_row_and_the_line_is_as_before(world, engine, caplog):
+    for tenant in (world.first, world.second, world.third, None):
+        _change(world, tenant, LONG_AGO)
+    before = _rows(world.url, "SELECT * FROM config_change ORDER BY id")
+
+    with caplog.at_level(logging.INFO, logger=retention.__name__):
+        report = retention.run_daily(engine, now=PROD_NOW)
+
+    assert _rows(world.url, "SELECT * FROM config_change ORDER BY id") == before and len(before) == 4
+    assert list(report.deleted) == list(retention.KINDS)
+    assert _lines(caplog) == [(
+        logging.INFO,
+        "the daily cleanup deleted login_attempts 0, sessions 0, read_notices 0, outbound 0, events 0,"
+        " unread_notices 0, conversations 0, and 0 records with the conversations; left for tomorrow: none;"
+        " failed: none",
+    )]
+
+
+def test_the_instance_record_not_read_deletes_no_change_and_the_seven_are_done(
+    production, engine, monkeypatch, caplog
+):
+    world = production
+    _old_logins(world, 1)
+    changes = [_change(world, world.first, LONG_AGO), _change(world, world.second, LONG_AGO)]
+
+    def broken(connection):
+        raise RuntimeError("the instance record broke")
+
+    monkeypatch.setattr(tenancy_db, "recorded_env", broken)
+
+    with caplog.at_level(logging.INFO, logger=retention.__name__):
+        report = retention.run_daily(engine, now=PROD_NOW)
+
+    assert _ids(world.url, "config_change") == changes
+    assert _ids(world.url, "workbench_login_attempt") == [] and report.deleted[retention.LOGIN_ATTEMPTS] == 1
+    assert report.failed == dict.fromkeys(retention.PRODUCTION_ONLY, "RuntimeError")
+    lines = _lines(caplog)
+    assert [level for level, _ in lines] == [logging.ERROR, logging.WARNING]
+    assert "coexistence_files, config_changes are left for tomorrow" in lines[0][1]
+    assert "coexistence_files (RuntimeError), config_changes (RuntimeError)" in lines[1][1]
+
+
+def test_past_a_days_batches_the_changes_say_so_and_finish_the_next_day(production, engine, monkeypatch, caplog):
+    world = production
+    monkeypatch.setattr(retention, "BATCH", 2)
+    monkeypatch.setattr(retention, "BATCHES", 2)
+    changes = [_change(world, world.first, LONG_AGO) for _ in range(5)]
+    # Within the first tenant's retention on both days.
+    kept = _change(world, world.first, BETWEEN)
+
+    with caplog.at_level(logging.INFO, logger=retention.__name__):
+        first = retention.run_daily(engine, now=PROD_NOW)
+
+    assert first.deleted[retention.CONFIG_CHANGES] == 4 and first.unfinished == [retention.CONFIG_CHANGES]
+    assert _ids(world.url, "config_change") == [changes[4], kept]
+    [(_, line)] = _lines(caplog)
+    assert "config_changes 4," in line and "left for tomorrow: config_changes;" in line
+
+    second = retention.run_daily(engine, now=PROD_NOW + DAY)
+
+    assert second.deleted[retention.CONFIG_CHANGES] == 1 and second.unfinished == []
+    assert _ids(world.url, "config_change") == [kept]
+
+
+def test_past_30_seconds_the_changes_stop_and_the_rest_go_the_next_day(production, engine, monkeypatch):
+    world = production
+    monkeypatch.setattr(retention, "BATCH", 2)
+    changes = [_change(world, world.first, LONG_AGO) for _ in range(3)]
+    # Within the first tenant's retention on both days.
+    kept = _change(world, world.first, BETWEEN)
+    real_delete = retention._delete_batch
+    spent = []
+
+    def delete_batch(connection, statement, params):
+        deleted = real_delete(connection, statement, params)
+        if "FROM config_change " in statement.text:
+            # The 30 seconds are gone once the first batch of changes is.
+            spent.append(deleted)
+        return deleted
+
+    monkeypatch.setattr(retention, "_delete_batch", delete_batch)
+
+    report = retention.clean(engine, now=PROD_NOW, monotonic=lambda: retention.SECONDS if spent else 0.0)
+
+    assert report.out_of_time and report.unfinished == [retention.CONFIG_CHANGES]
+    assert report.deleted[retention.CONFIG_CHANGES] == 2
+    assert _ids(world.url, "config_change") == [changes[2], kept]
+    assert "left for tomorrow: config_changes (stopped at 30 seconds)" in report.line()
+
+    monkeypatch.setattr(retention, "_delete_batch", real_delete)
+    report = retention.clean(engine, now=PROD_NOW + DAY)
+
+    assert not report.out_of_time and report.unfinished == []
+    assert _ids(world.url, "config_change") == [kept]
+
+
+def test_the_changes_failing_leave_the_rest_done(production, engine, caplog):
+    world = production
+    _old_logins(world, 1)
+    _message(world, world.first, LONG_AGO)
+    change = _change(world, world.first, LONG_AGO)
+    _execute(world.url, "RENAME TABLE config_change TO config_change_away")
+    try:
+        with caplog.at_level(logging.INFO, logger=retention.__name__):
+            report = retention.clean(engine, now=PROD_NOW)
+    finally:
+        _execute(world.url, "RENAME TABLE config_change_away TO config_change")
+
+    assert set(report.failed) == {retention.CONFIG_CHANGES}
+    assert _ids(world.url, "config_change") == [change]
+    assert _ids(world.url, "workbench_login_attempt") == [] and _ids(world.url, "chat_messages") == []
+    assert report.deleted[retention.LOGIN_ATTEMPTS] == 1 and report.deleted[retention.MESSAGES] == 1
+    [(level, line)] = _lines(caplog)
+    assert level == logging.ERROR and "config_changes" in line
+
+
+def test_the_log_names_no_number_actor_nor_change_only_counts_and_the_errors_type(production, engine, caplog):
+    world = production
+    _change(world, world.first, LONG_AGO)
+    _change(world, world.first, PROD_CUTOFF)
+
+    with caplog.at_level(logging.DEBUG, logger=retention.__name__):
+        report = retention.run_daily(engine, now=PROD_NOW)
+        _change(world, world.second, LONG_AGO)
+        _execute(world.url, "RENAME TABLE config_change TO config_change_away")
+        try:
+            retention.run_daily(engine, now=PROD_NOW + DAY)
+        finally:
+            _execute(world.url, "RENAME TABLE config_change_away TO config_change")
+
+    assert report.deleted[retention.CONFIG_CHANGES] == 1
+    lines = _lines(caplog)
+    assert [level for level, _ in lines] == [logging.INFO, logging.ERROR, logging.WARNING]
+    assert "config_changes 1," in lines[0][1]
+    assert re.search(r"config_changes \(\w+\)", lines[2][1])
+    messages = [record.getMessage() for record in caplog.records]
+    assert all(text not in message for text in (NUMBER, ACTOR, ACTION, "whitelist") for message in messages)
