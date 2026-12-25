@@ -51,10 +51,21 @@ import WorkbenchPresence, { type PresenceHooks } from './WorkbenchPresence'
 // since the list was last read whole, reads it whole again: as many pages as
 // had been read, put in place of the rows, the scroll where it was and Show
 // more disabled meanwhile; until that worked a `too_many` round does not move
-// `since` on. A round fails when it gets no answer, one it cannot read or any
-// refusal: two in a row put the "connection lost" band up (`onConnection`),
-// one that works takes it down. A change of filter or number drops a reading
-// whole and a page of Show more on their way, without counting as a failure.
+// `since` on. One that failed is tried again the next round, unless another
+// first page has been read since. A round fails when it gets no answer, one it
+// cannot read or any refusal: two in a row put the "connection lost" band up
+// (`onConnection`), one that works takes it down. A change of filter, number or
+// group, or Try again, stops a reading whole on its way, its request with it,
+// and drops a page of Show more on its way, neither counting as a failure; the
+// round after comes 3 seconds later, as ever.
+//
+// Every row read gone from the list while there are pages to come is not
+// "nothing": the skeleton, and the first page read again as Try again does,
+// the filter, the number and the group as they were. A page of Show more on its
+// way is not waited for, and its answer is dropped; a reading whole on its way
+// is, and only if it too leaves no row with pages to come is the first page read
+// again. Show more going from under the focus as a reading whole comes gives it
+// to the last row, or, with no row shown, to the filter picked.
 //
 // Since CHAT-TASK-109 a summary given by the answer to a reply is merged too,
 // as a round's is (the feed's `answered`).
@@ -345,13 +356,15 @@ export default function WorkbenchList({
   const askedMore = useRef(0)
   // When the list was last read whole, a first page included, by performance.now().
   const wholeAt = useRef(0)
+  // The reading whole on its way: its requests stopped when another first page is asked for.
+  const reading = useRef<AbortController | null>(null)
   // The requests and the conversations found gone, numbered as they come: an
   // answer asked for before a conversation was found gone may still give it.
   const turn = useRef(0)
   const goneAt = useRef(new Map<number, number>())
-  // Show more, and the row to have its focus when it goes with the last page.
+  // Show more, and the row, or the filter picked, to have its focus when it goes with the last page.
   const moreButton = useRef<HTMLButtonElement>(null)
-  const nextFocus = useRef<number | null>(null)
+  const nextFocus = useRef<number | 'filter' | null>(null)
   const list = useRef<HTMLElement>(null)
   // Read through refs, so that a new callback is not a new request, and the
   // rounds see the list as it is now.
@@ -419,6 +432,7 @@ export default function WorkbenchList({
     )
     return () => {
       asked.current += 1
+      reading.current?.abort()
     }
   }, [query, feed])
 
@@ -448,8 +462,8 @@ export default function WorkbenchList({
     const waiting = { signal: controller.signal, wait: ANSWER_WAIT_MS }
     let since = firstRead
     let failures = 0
-    // A reading whole that failed, to try again next round.
-    let owed = false
+    // The first page a reading whole failed on (`asked`), to try again next round while it is still the one.
+    let owed: number | null = null
     // The rows given as `held` this lap, past HELD_MOST (CHAT-TASK-129).
     const lap = new Set<number>()
     let timer = 0
@@ -468,6 +482,8 @@ export default function WorkbenchList({
       turn.current += 1
       const began = turn.current
       askedMore.current += 1
+      const stop = new AbortController()
+      reading.current = stop
       setShown((shown) =>
         shown.kind === 'ready' ? { ...shown, whole: true, more: shown.more === 'busy' ? 'idle' : shown.more } : shown,
       )
@@ -475,7 +491,10 @@ export default function WorkbenchList({
       let cursor: string | null = null
       try {
         do {
-          const page: WorkbenchConversations = await readConversations(requestOf(wanted, cursor), waiting)
+          const page: WorkbenchConversations = await readConversations(requestOf(wanted, cursor), {
+            signal: stop.signal,
+            wait: ANSWER_WAIT_MS,
+          })
           if (stopped || mine !== asked.current) return 'dropped'
           pages.push(page)
           cursor = page.next_page
@@ -484,9 +503,16 @@ export default function WorkbenchList({
         if (stopped || mine !== asked.current) return 'dropped'
         setShown((shown) => (shown.kind === 'ready' ? { ...shown, whole: false } : shown))
         return refused(failure)
+      } finally {
+        if (reading.current === stop) reading.current = null
       }
       const last = pages[pages.length - 1]
       const rows = unique(stillThere(pages.flatMap((page) => page.conversations), began))
+      // Show more going from under the focus: to the last row, or with none shown, to the filter picked.
+      if (moreButton.current !== null && document.activeElement === moreButton.current) {
+        if (rows.length === 0) nextFocus.current = 'filter'
+        else if (last.next_page === null) nextFocus.current = rows[rows.length - 1].id
+      }
       wholeAt.current = performance.now()
       keepNamed(last)
       setShown({
@@ -506,7 +532,7 @@ export default function WorkbenchList({
       let changes: WorkbenchChanges
       turn.current += 1
       const began = turn.current
-      const asked = feed.mark()
+      const marked = feed.mark()
       const { shown: now, channels: named, selected: open, lostOf: shownLost } = present.current
       const rows = now.kind === 'ready' ? now.rows : []
       const chat = open !== null && shownLost?.(open) ? null : open
@@ -533,19 +559,19 @@ export default function WorkbenchList({
         )
       }
       feed.readAt = readAt
-      feed.tell({ summaries: conversations, tooMany, colleagues, asked, notices, gone: out })
+      feed.tell({ summaries: conversations, tooMany, colleagues, asked: marked, notices, gone: out })
       const { query: wanted, username: me } = present.current
       const given = stillThere(conversations, began)
       setShown((shown) => merged(shown, given, wanted, me))
       if (!tooMany) since = readAt
-      if (!tooMany && !owed && performance.now() - wholeAt.current < WHOLE_EVERY_MS) return 'done'
+      if (!tooMany && owed !== asked.current && performance.now() - wholeAt.current < WHOLE_EVERY_MS) return 'done'
       const outcome = await readWhole()
       if (outcome === null) return 'done'
       if (outcome === 'done') {
-        owed = false
+        owed = null
         if (tooMany) since = readAt
       } else if (outcome === 'failed') {
-        owed = true
+        owed = asked.current
       }
       return outcome
     }
@@ -564,20 +590,29 @@ export default function WorkbenchList({
       stopped = true
       window.clearTimeout(timer)
       controller.abort()
+      reading.current?.abort()
     }
   }, [firstRead, feed])
 
   useEffect(() => {
-    const id = nextFocus.current
-    if (id === null) return
+    const next = nextFocus.current
+    if (next === null) return
     nextFocus.current = null
-    list.current?.querySelector<HTMLElement>(`[data-conversation="${id}"]`)?.focus({ preventScroll: true })
+    const target = next === 'filter' ? '.wb-tabs [aria-pressed="true"]' : `[data-conversation="${next}"]`
+    list.current?.querySelector<HTMLElement>(target)?.focus({ preventScroll: true })
   }, [shown])
 
   function reload(changed: Partial<Query> = {}) {
     setShown({ kind: 'loading' })
     setQuery({ ...query, ...changed })
   }
+
+  // Every row read gone with pages to come: the skeleton, and the first page
+  // read again as Try again does, once a reading whole on its way has done.
+  const emptied = shown.kind === 'ready' && shown.rows.length === 0 && shown.next !== null
+  useEffect(() => {
+    if (emptied && shown.kind === 'ready' && !shown.whole) reload()
+  })
 
   // The queue goes with the last number that assigned chats, and a group picked
   // with the groups of the latest answer (CHAT-TASK-114).
@@ -686,7 +721,7 @@ export default function WorkbenchList({
           )
         )}
       </div>
-      {shown.kind === 'loading' && (
+      {(shown.kind === 'loading' || emptied) && (
         <ul className="wb-rows" aria-busy="true">
           {SKELETON.map((width, index) => (
             <li key={index} className="wb-row">
@@ -708,7 +743,7 @@ export default function WorkbenchList({
           </button>
         </div>
       )}
-      {shown.kind === 'ready' && shown.rows.length === 0 && (
+      {shown.kind === 'ready' && shown.rows.length === 0 && !emptied && (
         <div className="wb-blank">
           {filter === 'queue' ? (
             <>

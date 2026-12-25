@@ -2760,6 +2760,266 @@ test.describe('following the changes', () => {
     await expect(chat(page).locator('.wb-bubble')).toHaveText(numbered(100, 30))
     await expect(olderButton(page)).toBeEnabled()
   })
+
+  // -- CHAT-TASK-138 --------------------------------------------------------------
+
+  test('a reading whole without an answer is stopped by another filter: the next round 3 seconds on, not a failure', async ({
+    page,
+    backend,
+  }) => {
+    let whole: Reply | Promise<Reply> = list({})
+    backend.on('GET', CONVERSATIONS, (request) => (viewOf(request) === 'requested' ? only(WORKBENCH_ROWS[1]) : whole))
+    const answer = answering(backend, UNREACHABLE)
+    await page.goto('/workbench')
+    await listed(page)
+
+    // One round failed, then one whose reading whole is never answered.
+    await untilAsked(page, backend, 1)
+    whole = new Promise<Reply>(() => {})
+    answer.now = changed({ read_at: readAt(1), too_many: true })
+    await untilAsked(page, backend, 2)
+    await expect.poll(() => reads(backend).length).toBe(2)
+    answer.now = changed({ read_at: readAt(2) })
+
+    await filterButton(page, 'waiting').click()
+    await expect(rows(page).locator('.wb-num')).toHaveText(['+60100000102'])
+    await page.clock.runFor(ROUND)
+    await expect.poll(() => asks(backend).length).toBe(3)
+    await settle()
+    await expect(page.getByRole('status')).toHaveCount(0)
+    expect(asks(backend).map((query) => query.since)).toEqual([
+      WORKBENCH_LIST.read_at,
+      WORKBENCH_LIST.read_at,
+      WORKBENCH_LIST.read_at,
+    ])
+    expect(reads(backend)).toEqual([{ view: 'all' }, { view: 'all' }, { view: 'requested' }])
+  })
+
+  test('every row read gone with pages to come: the skeleton and the first page again, filter and number kept', async ({
+    page,
+    backend,
+  }) => {
+    const asking = (id: number, time: string) =>
+      workbenchSummary(id, { state: 'requested', since: workbenchMoment(time), ...at(time) })
+    const left = (row: WorkbenchSummary): WorkbenchSummary => ({ ...row, state: 'human', updated_at: workbenchMoment('14:55') })
+    const first = [asking(131, '14:40'), asking(132, '14:30')]
+    const again = held()
+    let firsts = 0
+    backend.on('GET', CONVERSATIONS, (request) => {
+      if (viewOf(request) !== 'requested') return list({})
+      firsts += 1
+      return firsts === 1 ? list({ conversations: first, next_page: 'page-2' }) : again.reply
+    })
+    const answer = answering(backend)
+    await page.goto('/workbench')
+    await listed(page)
+    await numbersBox(page).selectOption({ label: '+60100000001' })
+    await filterButton(page, 'waiting').click()
+    await expect(rows(page).locator('.wb-num')).toHaveText(['+60100000131', '+60100000132'])
+
+    answer.now = changed({ conversations: first.map(left) })
+    await untilAsked(page, backend, 1)
+    answer.now = changed()
+    await expect(skeleton(page)).toBeVisible()
+    await expect.poll(() => firsts).toBe(2)
+    await expect(page.getByText(IN_EN.empty_f, { exact: true })).toHaveCount(0)
+    await expect(filterButton(page, 'waiting')).toHaveAttribute('aria-pressed', 'true')
+    await expect(numbersBox(page)).toHaveValue('1')
+    again.release(only(asking(133, '14:00')))
+    await expect(rows(page).locator('.wb-num')).toHaveText(['+60100000133'])
+
+    // With no page to come, the last row gone is nothing, as ever, and nothing more is read.
+    answer.now = changed({ conversations: [left(asking(133, '14:00'))] })
+    await nextAsk(page, backend)
+    await expect(page.getByText(IN_EN.empty_f, { exact: true })).toBeVisible()
+    await settle()
+    expect(reads(backend)).toEqual([
+      { view: 'all' },
+      { view: 'all', channel: '1' },
+      { view: 'requested', channel: '1' },
+      { view: 'requested', channel: '1' },
+    ])
+  })
+
+  test('every row gone: a page of Show more on its way is not waited for, and its answer dropped; a reading whole is', async ({
+    page,
+    backend,
+  }) => {
+    const rest = held()
+    let first: () => Reply | Promise<Reply> = () => list({ conversations: WORKBENCH_ROWS.slice(0, 2), next_page: 'page-2' })
+    backend.on('GET', CONVERSATIONS, (request) =>
+      new URL(request.url()).searchParams.get('cursor') === 'page-2' ? rest.reply : first(),
+    )
+    const answer = answering(backend)
+    await page.goto('/workbench')
+    await expect(rows(page)).toHaveCount(2)
+    const more = page.getByRole('button', { name: IN_EN.more, exact: true })
+    await more.click()
+    await expect.poll(() => reads(backend).length).toBe(2)
+
+    // Show more on its way: read again at once.
+    const again = held()
+    first = () => again.reply
+    answer.now = changed({ gone: [101, 102] })
+    await untilAsked(page, backend, 1)
+    answer.now = changed()
+    await expect(skeleton(page)).toBeVisible()
+    await expect.poll(() => reads(backend).length).toBe(3)
+    again.release(list({ conversations: WORKBENCH_ROWS.slice(2, 4), next_page: 'page-2' }))
+    await expect(rows(page).locator('.wb-num')).toHaveText(['+60100000103', '+60100000104'])
+    const late = page.waitForResponse((each) => each.url().includes('cursor=page-2'))
+    rest.release(list({ conversations: WORKBENCH_ROWS.slice(5), next_page: null }))
+    await late
+    await settle()
+    await expect(rows(page).locator('.wb-num')).toHaveText(['+60100000103', '+60100000104'])
+    await expect(more).toBeVisible()
+
+    // A reading whole on its way: waited for, and, not read, the first page read again.
+    const slow = held()
+    first = () => slow.reply
+    answer.now = changed({ too_many: true, gone: [103, 104] })
+    await nextAsk(page, backend)
+    answer.now = changed()
+    await expect(skeleton(page)).toBeVisible()
+    await expect.poll(() => reads(backend).length).toBe(4)
+    await settle()
+    expect(reads(backend)).toHaveLength(4)
+    first = () => only(...WORKBENCH_ROWS.slice(0, 3))
+    slow.release(UNREACHABLE)
+    await expect(rows(page).locator('.wb-num')).toHaveText(NUMBERS.slice(0, 3))
+    expect(reads(backend)).toHaveLength(5)
+    for (const query of reads(backend).filter((each) => each.cursor === undefined)) expect(query).toEqual({ view: 'all' })
+  })
+
+  test('a reading whole not read is tried again next round on that list, and not once another filter is read', async ({
+    page,
+    backend,
+  }) => {
+    let all: Reply = list({})
+    let waiting: Reply = only(WORKBENCH_ROWS[1])
+    backend.on('GET', CONVERSATIONS, (request) => (viewOf(request) === 'requested' ? waiting : all))
+    const answer = answering(backend, changed({ read_at: readAt(1), too_many: true }))
+    await page.goto('/workbench')
+    await listed(page)
+
+    all = UNREACHABLE
+    await untilAsked(page, backend, 1)
+    await expect.poll(() => reads(backend).length).toBe(2)
+    answer.now = changed({ read_at: readAt(2) })
+    await filterButton(page, 'waiting').click()
+    await expect(rows(page).locator('.wb-num')).toHaveText(['+60100000102'])
+    await untilAsked(page, backend, 2)
+    await settle()
+    expect(reads(backend)).toEqual([{ view: 'all' }, { view: 'all' }, { view: 'requested' }])
+
+    // On the same list, the next round reads it whole again.
+    waiting = UNREACHABLE
+    answer.now = changed({ read_at: readAt(3), too_many: true })
+    await nextAsk(page, backend)
+    await expect.poll(() => reads(backend).length).toBe(4)
+    answer.now = changed({ read_at: readAt(4) })
+    waiting = only(WORKBENCH_ROWS[1])
+    await nextAsk(page, backend)
+    await expect.poll(() => reads(backend).length).toBe(5)
+    await nextAsk(page, backend)
+    await settle()
+    expect(reads(backend)).toHaveLength(5)
+  })
+
+  test('an answer moves on the read_at a chat opened is judged by: one changed 5 seconds before the list is not read again', async ({
+    page,
+    backend,
+  }) => {
+    answering(backend, changed({ read_at: readAt(1) }))
+    // By the server's clock: the list was read at 3 pm, the round a minute later, without it.
+    const quiet = { ...WORKBENCH_ROWS[2], updated_at: '2026-12-20T14:59:55+08:00' }
+    backend.on('GET', chatPath(103), () => opened(quiet, WORKBENCH_MESSAGES))
+    await page.goto('/workbench')
+    await listed(page)
+    await untilAsked(page, backend, 1)
+    await rowOf(page, '+60100000103').click()
+    await expect(chat(page).locator('.wb-msg')).toHaveCount(WORKBENCH_MESSAGES.length)
+    await page.clock.runFor(20_000)
+    await settle()
+    expect(chatReads(backend, 103)).toEqual([{}])
+  })
+
+  test('Show more gone as a reading whole comes: the focus to the last row, with none to the filter; elsewhere it stays', async ({
+    page,
+    backend,
+  }) => {
+    const paged = list({ conversations: WORKBENCH_ROWS.slice(0, 3), next_page: 'page-2' })
+    let first: Reply = paged
+    backend.on('GET', CONVERSATIONS, () => first)
+    answering(backend, changed({ too_many: true }))
+    await page.goto('/workbench')
+    await expect(rows(page)).toHaveCount(3)
+    const more = page.getByRole('button', { name: IN_EN.more, exact: true })
+
+    await more.focus()
+    first = list({ conversations: WORKBENCH_ROWS.slice(0, 4), next_page: null })
+    await untilAsked(page, backend, 1)
+    await expect(more).toHaveCount(0)
+    await expect(rowOf(page, '+60100000104')).toBeFocused()
+
+    // The focus on a row stays there.
+    first = paged
+    await nextAsk(page, backend)
+    await expect(more).toBeVisible()
+    await rowOf(page, '+60100000102').focus()
+    first = list({ conversations: WORKBENCH_ROWS.slice(0, 3), next_page: null })
+    await nextAsk(page, backend)
+    await expect(more).toHaveCount(0)
+    await expect(rowOf(page, '+60100000102')).toBeFocused()
+
+    // No row left: the filter picked.
+    first = paged
+    await nextAsk(page, backend)
+    await expect(more).toBeVisible()
+    await more.focus()
+    first = list({ conversations: [], next_page: null })
+    await nextAsk(page, backend)
+    await expect(page.getByText(IN_EN.empty_h, { exact: true })).toBeVisible()
+    await expect(filterButton(page, 'all')).toBeFocused()
+  })
+
+  test('a 401 while signing out goes to the sign-in saying nothing, nor once the sign-out is answered', async ({
+    page,
+    backend,
+  }) => {
+    const out = held()
+    backend.on('DELETE', SESSION, () => out.reply)
+    const answer = answering(backend)
+    await page.goto('/workbench')
+    await listed(page)
+
+    answer.now = SIGNED_OUT
+    await page.getByRole('button', { name: EN.out, exact: true }).click()
+    await expect.poll(() => backend.calls.some((call) => call.method === 'DELETE')).toBe(true)
+    await untilAsked(page, backend, 1)
+    await expect(page.getByRole('heading', { name: EN.in_h })).toBeVisible()
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    const done = page.waitForResponse((each) => each.request().method() === 'DELETE')
+    out.release(DONE)
+    await done
+    await settle()
+    await expect(page.getByRole('heading', { name: EN.in_h })).toBeVisible()
+    await expect(page.getByRole('alert')).toHaveCount(0)
+  })
+
+  test('a 401 after a sign-out not confirmed goes to the sign-in, told the session has ended', async ({ page, backend }) => {
+    backend.on('DELETE', SESSION, () => UNREACHABLE)
+    const answer = answering(backend)
+    await page.goto('/workbench')
+    await listed(page)
+
+    await page.getByRole('button', { name: EN.out, exact: true }).click()
+    await expect(page.getByRole('alert')).toHaveText(EN.not_out)
+    answer.now = SIGNED_OUT
+    await untilAsked(page, backend, 1)
+    await expect(page.getByRole('heading', { name: EN.in_h })).toBeVisible()
+    await expect(page.getByRole('alert')).toHaveText(EN.expired)
+  })
 })
 
 // -- replying (CHAT-TASK-109) -----------------------------------------------------
