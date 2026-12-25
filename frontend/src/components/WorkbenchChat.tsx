@@ -38,6 +38,7 @@ import {
 } from './WorkbenchReply'
 import { AssignRecord, joinRecords, recordLines } from './WorkbenchEvents'
 import WorkbenchMedia, { mediaOf, spokenOf } from './WorkbenchMedia'
+import { stopPlaying } from './WorkbenchPlayer'
 import WorkbenchTemplate from './WorkbenchTemplate'
 import WorkbenchTransfer, { Dots, MoreActions, canMove, type Chosen } from './WorkbenchTransfer'
 
@@ -216,6 +217,13 @@ import WorkbenchTransfer, { Dots, MoreActions, canMove, type Chosen } from './Wo
 // WhatsApp say, follows to the bottom one who was there, as a new message does;
 // a photo open stays open. An earlier page is not read again, and what it shows
 // stays until the chat is opened again.
+//
+// Since CHAT-TASK-151 a voice message or a video plays in place
+// (WorkbenchPlayer.tsx), one at a time. What plays stops when the chat goes --
+// another opened, back to the list, found no longer to be seen -- and when the
+// page covers it (`covered`), with the settings or settings-not-lead. A read
+// of the latest page leaves the one playing as it is: each message stays drawn
+// by its id.
 
 type Shown =
   | { kind: 'loading' }
@@ -455,6 +463,7 @@ export default function WorkbenchChat({
   groups = [],
   onBack,
   asMe,
+  covered = false,
   onGone,
   onLost,
 }: {
@@ -478,6 +487,8 @@ export default function WorkbenchChat({
    * the number is not known.
    */
   asMe?: string
+  /** The page draws something over the chat, which stays mounted under it: nothing plays. */
+  covered?: boolean
   /** The conversation answered 404: no longer the viewer's to see. */
   onGone: (id: number) => void
   /** True when the page has taken the failure in hand and is moving on; the chat then does nothing. */
@@ -565,6 +576,12 @@ export default function WorkbenchChat({
       mounted.current = false
     }
   }, [])
+
+  // Covered, or gone: nothing plays.
+  useEffect(() => {
+    if (covered) stopPlaying()
+  }, [covered])
+  useEffect(() => () => stopPlaying(), [])
 
   // A reply sent, or sent again, takes away what was said of handing back, and of taking it.
   const sendingReply = reply.busy

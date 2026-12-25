@@ -268,6 +268,34 @@ export function workbenchMedia(kind: WorkbenchMedia['kind'], fields: Partial<Wor
   return { kind, filename: null, bytes: null, status: 'stored', inline: kind !== 'document', ...fields }
 }
 
+/**
+ * A sound made here (CHAT-TASK-151): `seconds` of silence as a WAV file, 8000
+ * 8-bit samples a second, mono, which any browser plays without a codec of its own.
+ */
+export function workbenchSound(seconds: number): Uint8Array {
+  const rate = 8000
+  const samples = rate * seconds
+  const file = new Uint8Array(44 + samples)
+  const view = new DataView(file.buffer)
+  const write = (at: number, word: string) => [...word].forEach((letter, index) => view.setUint8(at + index, letter.charCodeAt(0)))
+  write(0, 'RIFF')
+  view.setUint32(4, 36 + samples, true)
+  write(8, 'WAVE')
+  write(12, 'fmt ')
+  view.setUint32(16, 16, true)
+  view.setUint16(20, 1, true)
+  view.setUint16(22, 1, true)
+  view.setUint32(24, rate, true)
+  view.setUint32(28, rate, true)
+  view.setUint16(32, 1, true)
+  view.setUint16(34, 8, true)
+  write(36, 'data')
+  view.setUint32(40, samples, true)
+  // Silence, in 8-bit samples, is the middle.
+  file.fill(128, 44)
+  return file
+}
+
 /** The chat with +60100000101 on the boards inbox-desktop and chat-phone: the customer, the AI, and the one signed in. */
 export const WORKBENCH_MESSAGES: WorkbenchMessage[] = [
   workbenchMessage(501, { body: 'Hi, do you have a room for two tomorrow night?' }),
