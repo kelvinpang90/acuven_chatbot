@@ -4752,7 +4752,7 @@ tasks:
       页面测试加在 frontend/tests/workbenchInbox.spec.ts，时间用 page.clock 推进，不真等；第三条要让退出的应答扣着，先放 401。从 CRM 来的账号那一半加在 frontend/tests/workbenchCrm.spec.ts。现有测试一条不改、不删。
       带浏览器验收，只跑已有的步骤，确认没有弄坏；不加新步骤，不改验收脚本。
       明确不碰：正文晚于更新对话超过 10 秒写入时会漏显示（要改后端）；矮窗口从对话返回列表后外层滚动回到顶部；后端、nginx、依赖与锁文件、样式、文案、画板、docs/、.platform/。登记时做过最小原型：产品代码约 40 行，现有页面测试全过；含测试预计约 300 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-129
     acceptance_criteria:
