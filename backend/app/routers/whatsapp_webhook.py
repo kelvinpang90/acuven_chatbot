@@ -32,8 +32,9 @@ from app.services import (
     whatsapp,
     whatsapp_media,
 )
-from app.services import language
+from app.services import language, message_lines
 from app.services.language import Localized
+from app.services.message_lines import DOCUMENT_MARKER, PHOTO_MARKER
 from app.services.user_store import UserProfile, identity, user_store
 from app.session_store import session_store
 from app.tenancy import db as tenancy_db
@@ -104,17 +105,10 @@ NOTHING_AUDIBLE = "(nothing audible)"
 # Same reasoning as VOICE_TOOL: a download the customer is waiting on, with an
 # input and an outcome, drawn as the span it already is.
 IMAGE_TOOL = "image.download"
-# What a photo leaves behind in the history the model is replayed next turn. The
-# picture itself is gone by then -- see llm.Image -- and without this the turn
-# reads as if the customer had sent the caption on its own, or, where there was
-# no caption, as if they had sent nothing at all.
-PHOTO_MARKER = "[photo]"
 # Same reasoning again for a download the customer waits on.
 DOCUMENT_TOOL = "document.download"
-# The document's stand-in in the history -- and, unlike the photo's, also the
-# address the file is filed under: `llm` finds this exact line again on every
-# later turn and hangs the PDF back on it. Which is why the filename is in it.
-DOCUMENT_MARKER = "[document]"
+# PHOTO_MARKER and DOCUMENT_MARKER, the lines a photo and a file stand in as,
+# are `message_lines`': the row filed on arrival is written with them too.
 MENU_KEYWORDS = {"menu", "菜单"}
 # Why a round ended on `menu`, as assignment_event keeps it (CHAT-TASK-067).
 MENU_REASON = "menu_keyword"
@@ -686,9 +680,16 @@ def dispatch_message(message: dict, contact: dict | None = None) -> list[dict]:
     Run as a turn of `handover`'s own, so the check after the model answers can
     tell a round this message's turn started itself from one a person started
     meanwhile (see `handover.turn`). One message inside another's turn gets its own.
+
+    The row this message is filed as on arrival is this message's only: none
+    to begin with, and none once it is handled, however that went.
     """
-    with handover.turn():
-        return _dispatch_message(message, contact)
+    audit.forget_arrival()
+    try:
+        with handover.turn():
+            return _dispatch_message(message, contact)
+    finally:
+        audit.forget_arrival()
 
 
 def _dispatch_message(message: dict, contact: dict | None) -> list[dict]:
@@ -738,6 +739,11 @@ def _dispatch_message(message: dict, contact: dict | None) -> list[dict]:
         logger.info("Skipping duplicate WhatsApp message %s", message_id)
         return []
 
+    # Filed before anything decides who answers it (DESIGN_FULL_RECORD F-1):
+    # over the cap, with a colleague, unreadable or of a kind nothing reads,
+    # every message the customer sent is on the record.
+    _file_arrival(sender, message)
+
     # Before the cap and everything else, so every message the customer sent
     # moves the conversation on, whatever comes of it (7.4 step 1), and the
     # moment they wrote with it (CHAT-TASK-075).
@@ -781,6 +787,51 @@ def _dispatch_message(message: dict, contact: dict | None) -> list[dict]:
         # reads again (CHAT-TASK-141). Not the customer's moment: that is set.
         if time.monotonic() - started >= SLOW_MESSAGE_SECONDS:
             _last_message_now(sender.key)
+
+
+def _file_arrival(sender: Sender, message: dict) -> None:
+    """The customer's message, filed the moment it arrives as `message_lines` words it (F-1, F-3).
+
+    Under their record's conversation: a customer with no record is given one,
+    with who they are, and one with no conversation id is given one, both saved
+    so the steps after file under the same. A record that has both is not
+    written here, so nothing another message saved meanwhile is undone. Two
+    messages from a stranger at the same moment may each mint an id; the one
+    saved last stands, and the other message's row stays under the other id
+    (accepted: the workbench reads by customer). The row is remembered for the
+    rest of this message (`audit.arrive`). Never raises: whatever fails is a
+    line of log, and the message is handled all the same.
+    """
+    try:
+        line = message_lines.line_of(message)
+        if line is None:
+            return
+        content, source = line
+        profile = user_store.get(sender.key)
+        created = profile is None
+        if created:
+            profile = user_store.get_or_create(sender.key)
+            _remember_identity(profile, sender)
+        minted = not profile.conversation_id
+        audit.begin_for(profile, audit.WHATSAPP)
+        try:
+            if created or minted:
+                user_store.save(profile)
+            audit.arrive(content, source, rewrite=_rewritten_later(message))
+        finally:
+            audit.close()
+    except Exception as error:
+        # The kind of failure only: nothing of the customer's.
+        logger.error("a customer's message was not filed on arrival (%s)", type(error).__name__)
+
+
+def _rewritten_later(message: dict) -> bool:
+    """Whether a later step's words take the place of the row filed on arrival: a voice note's, a form's."""
+    kind = message.get("type")
+    if kind == "audio":
+        return True
+    block = message.get("interactive")
+    return kind == "interactive" and isinstance(block, dict) and block.get("type") == "nfm_reply"
 
 
 def _dispatch_by_type(sender: Sender, message: dict, spoken: str, keywords: str) -> list[dict]:
@@ -839,11 +890,15 @@ def _dispatch_by_type(sender: Sender, message: dict, spoken: str, keywords: str)
         # Someone who has not picked a demo yet -- a stranger, or anyone back at
         # the menu -- gets the menu, whatever their first word was. A sticker is
         # as likely an opener as "hi", and "this demo only reads text" is the
-        # wrong first thing to tell a person we have never spoken to. Read with
-        # `get`, never `get_or_create`: like "hi", it must leave no record.
+        # wrong first thing to tell a person we have never spoken to. The
+        # record is the one filed on arrival (`_file_arrival`); none, where that
+        # could not be written. What the menu files for the message is what was
+        # filed on arrival, and nothing for a reaction taken back or a notice of
+        # Meta's: neither was filed at all.
         profile = user_store.get(sender.key)
         if not _person_has_it(profile, sender.key) and (profile is None or profile.bot_id is None):
-            return _menu(sender, _customer_message_body(message, ""), audit.TEXT)
+            their_line, source = message_lines.line_of(message) or ("", audit.OTHER)
+            return _menu(sender, their_line, source)
         return _canned(sender, UNSUPPORTED_TYPE_MESSAGE)
 
     text = message.get("text", {}).get("body", "")
@@ -1207,9 +1262,10 @@ def _start_over(sender: Sender, *, by_menu: bool = False) -> bool:
     """Put this customer back at the demo menu, without forgetting them.
 
     The conversation goes; the customer record stays, which is the whole
-    difference between "menu" and never having written in. Nothing is stored for
-    someone we have never seen, so a stranger who opens with "menu" still leaves
-    no record behind.
+    difference between "menu" and never having written in. A stranger who opens
+    with "menu" has the record their message was filed under on arrival
+    (`_file_arrival`), and it is cleared like anyone's; with none, where that
+    could not be written, there is nothing to clear.
 
     On a channel that assigns (CHAT-TASK-067), `menu` itself (`by_menu`) ends
     the round going on with the workbench's 结束一轮, by the customer's
@@ -1376,7 +1432,8 @@ def _canned(sender: "Sender", message: Localized, their_words: str = "") -> list
 
     In the language of `their_words` if this message had any we can read, else
     the one on their record, else all three (task 38.1). Nothing is filed here:
-    these paths keep no record, and a stranger over the daily cap is still one.
+    the customer's message was filed on arrival (`_file_arrival`), and the
+    apology itself is not.
     """
     profile = user_store.get(sender.key)
     if _person_has_it(profile, sender.key):
@@ -1998,7 +2055,16 @@ def _handle_flow_reply(sender: Sender, nfm_reply: dict, keywords: str = KEYWORDS
         # bot must not answer over them. The booking is still filed -- it is the
         # customer's, not the bot's -- and the colleague sees it on the screen.
         logger.info("%s submitted a form while a person has the conversation", sender.key)
-        realestate.book_from_form(nfm_reply, profile.phone or "")
+        said = realestate.book_from_form(nfm_reply, profile.phone or "")
+        # What it booked, in place of the form's marker, so the colleague reads
+        # it. The audit log only: the history is the model's, and it answers
+        # nothing here.
+        if said:
+            audit.begin_for(profile, audit.WHATSAPP)
+            try:
+                audit.record_message("user", said, audit.INTERACTIVE)
+            finally:
+                audit.close()
         return []
 
     if profile.bot_id is None:
@@ -2069,10 +2135,12 @@ def _menu(sender: Sender, their_line: str, source: str) -> list[dict]:
     back before they had picked a demo lost every line from the hand-back to the
     next pick -- on the console only, since the CRM is told about every message.
 
-    Customers on file only: a number that has only ever seen the menu still
-    leaves nothing behind (task 32; kept by Kelvin, 2026-10-21). And the audit
-    log only, not the history: the model has nothing to learn from the menu, and
-    a demo picked off it should not open with it.
+    Customers on file only -- which, since every message is filed on arrival
+    with a record made for a stranger (Kelvin, 2026-12-25, K-1), is a number
+    that has only ever seen the menu too; with no record, where that could not
+    be written, nothing is filed. And the audit log only, not the history: the
+    model has nothing to learn from the menu, and a demo picked off it should
+    not open with it.
     """
     payloads = _send_bot_list(sender.key)
     profile = user_store.get(sender.key)

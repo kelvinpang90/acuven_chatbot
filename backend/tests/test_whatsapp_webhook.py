@@ -335,16 +335,21 @@ def test_menu_starts_the_conversation_over_without_forgetting_the_person():
     assert reopened.display_name == "Lee Kok Hao"  # still the same customer
 
 
-def test_a_number_that_only_ever_saw_the_menu_leaves_no_record():
-    """A wrong number says one word and goes. Filing it would put a customer on
-    the books who never asked for anything -- and, from task 34, into the CRM."""
+def test_a_number_that_only_ever_saw_the_menu_has_a_record_and_no_history():
+    """Every message is filed on arrival (Kelvin, 2026-12-25, K-1), so a wrong
+    number that says one word and goes has a record: who they are and the
+    conversation it is filed under, kept seven days like anyone's. The model
+    has heard nothing of it."""
     stranger, browser = "60129991006", "60129991007"
 
     dispatch_message(_text_message(stranger, "hi"))
     dispatch_message(_text_message(browser, "menu"))
 
-    assert user_store.get(stranger) is None
-    assert user_store.get(browser) is None
+    for number in (stranger, browser):
+        on_file = user_store.get(number)
+        assert on_file.phone == number
+        assert on_file.conversation_id
+        assert (on_file.bot_id, on_file.history) == (None, [])
 
 
 def test_however_the_number_is_written_it_is_the_same_customer():
@@ -1343,5 +1348,7 @@ def test_a_stranger_who_opens_with_a_sticker_is_shown_the_menu():
 
     assert [message["type"] for message in sent] == ["interactive"]
     assert sent[0]["interactive"]["type"] == "list"
-    # And, like "hi", it leaves no record behind.
-    assert user_store.get(phone) is None
+    # And, like "hi", it is filed under a record of its own, the model told nothing.
+    on_file = user_store.get(phone)
+    assert on_file.phone == phone and on_file.conversation_id
+    assert on_file.history == []
