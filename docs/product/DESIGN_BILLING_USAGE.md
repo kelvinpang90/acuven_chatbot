@@ -188,4 +188,4 @@ acuven-billing-client @ https://github.com/kelvinpang90/ai_billing_hub/archive/9
 | `client.health()` | 不抛。返回 15 个键的字典，`level` 是 `OK`、`P1`、`P2`；其余是数目、秒数与真假，没有顾客的内容。刚启动、还没对过账时一定是 `P2` |
 | `client.close(timeout)` | 停线程、关文件、放开锁。之后再用抛 `RuntimeError` |
 
-`transport` 是测试用的替身：一个可调用对象，形状见程序包的 `transport.py`。
+`transport` 给测试用：有一个方法 `send(method, url, headers, body, timeout)`，返回带 `status` 与 `body`（字节）的 `Response`，或抛 `TransportError`；两个类都从程序包导入。
