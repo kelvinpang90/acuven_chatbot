@@ -1,6 +1,6 @@
-# 把渠道关联 CRM：配置步骤、验收与退回
+# 把渠道关联 CRM：配置步骤、验收与关掉关联
 
-> 给运营者用：照着它把 Demo 实例的演示号从「CRM 收件箱」改成「在工作台回复并关联 CRM」，走真机验收；不行就照第八部分退回原样。依据 [DESIGN_CRM_LINK.md](product/DESIGN_CRM_LINK.md) 0.3 第 5、9、12、15 节（第 11 节 L-T10 的配置步骤）；命令、参数与拒绝的原因以 `backend/app/tenancy/cli.py`、`backend/app/workbench/crm_link.py`、`backend/app/workbench/accounts.py` 现在的代码为准。
+> 给运营者用：照着它把 Demo 实例的一个号码改成「在工作台回复并关联 CRM」，走真机验收；要关掉关联看第八部分。演示号已在 2026-12-25 照它切换完、验收通过；CRM 收件箱同日改成只读，**退不回「CRM 收件箱」了**。依据 [DESIGN_CRM_LINK.md](product/DESIGN_CRM_LINK.md) 0.3 第 5、9、12、15 节（第 11 节 L-T10 的配置步骤）；命令、参数与拒绝的原因以 `backend/app/tenancy/cli.py`、`backend/app/workbench/crm_link.py`、`backend/app/workbench/accounts.py` 现在的代码为准。
 >
 > 文中尖括号里的都是占位，换成实际的值；真实的主机名、网址、编号、账号名与密钥不要写进本仓库（仓库是公开的）。每一步标明在哪一边做：**[Chatbot]** 或 **[CRM]**。
 
@@ -12,7 +12,7 @@
   docker exec -it <后端容器> python -m app.tenancy.cli <组> <命令> <参数…>
   ```
 
-  要输密码的命令（例如 `workbench-account create`、`workbench-account reset-password`）必须带 `-it`，在终端里输入；本文用到的命令都不问密码，统一带上 `-it` 也无妨。会改东西的命令都要 `--actor <你的名字>`；本文用到的除了第八部分的 `channel set-handover` 之外还都要 `--reason <原因>`，`channel set-handover` 没有这个参数。
+  要输密码的命令（例如 `workbench-account create`、`workbench-account reset-password`）必须带 `-it`，在终端里输入；本文用到的命令都不问密码，统一带上 `-it` 也无妨。会改东西的命令都要 `--actor <你的名字>`；本文用到的都还要 `--reason <原因>`。
 - 改了 Chatbot 的 `backend/.env` 之后，在 Demo 的部署目录 `<Demo 部署目录>` 里重建后端容器：
 
   ```
@@ -26,7 +26,7 @@
 
 - [ ] **[Chatbot] 只能在 Demo 实例上做。** `backend/.env` 里 `CHATBOT_ENV=demo`。做成的样子：不是 Demo 时第五部分的 `crm-link enable` 会拒绝（`not_demo`），什么都不改。
 - [ ] **[Chatbot] 工作台已打开。** `backend/.env` 里 `WORKBENCH_ENABLED=true`，打开 `<工作台地址>/workbench/` 能看到工作台的页面。
-- [ ] **[Chatbot] 记下演示号现在的样子。** `python -m app.tenancy.cli tenant list` 查租户代号，再 `python -m app.tenancy.cli tenant show --slug <租户代号>`，记下演示号那一行的 `phone_number_id`、`handover=…` 原文（是渠道自己的 `crm_inbox`，还是 `the tenant's default (crm_inbox)`）与 `crm_linked=false`。退回时要对照。
+- [ ] **[Chatbot] 记下演示号现在的样子。** `python -m app.tenancy.cli tenant list` 查租户代号，再 `python -m app.tenancy.cli tenant show --slug <租户代号>`，记下演示号那一行的 `phone_number_id`、`handover=…` 原文（是渠道自己的 `crm_inbox`，还是 `the tenant's default (crm_inbox)`）与 `crm_linked=false`。关掉关联时要对照。
 - [ ] **[Chatbot] 这个渠道没有开自动分配。** `tenant show` 不显示这一项，也没有只读的命令能直接查。`crm-link enable` 遇到开着的会拒绝（`assigning`）、什么都不改；那时先关掉再重跑：
 
   ```
@@ -65,7 +65,7 @@
 
 ## 四、模板
 
-- 顾客最后一条消息超过 24 小时，窗口就关了，只能发模板。工作台用的是用 `channel-template` 登记的、用途为 `agent_reply` 的模板，**不是**环境配置里的 `CRM_TEMPLATES`（那是 CRM 收件箱用的）。没登记，工作台在窗口关着时就什么都发不了。
+- 顾客最后一条消息超过 24 小时，窗口就关了，只能发模板。工作台用的是用 `channel-template` 登记的、用途为 `agent_reply` 的模板，**不是**环境配置里的 `CRM_TEMPLATES`（那是 CRM 收件箱以前用的，已经没有用处，CHAT-TASK-154 上线后设置也没有了，环境文件里留着这一行不影响线上启动）。没登记，工作台在窗口关着时就什么都发不了。
 - **[Chatbot]** 模板先在 Meta 审批通过；把 Meta 批准的正文原样存成 UTF-8 文本文件，`docker cp <正文文件> <后端容器>:<容器内路径>` 放进容器，再登记：
 
   ```
@@ -91,7 +91,7 @@
 
 - 切换时这个渠道上已有对话的 CRM 负责人被清空：在 CRM 下一次带回负责人之前，这些对话只有主管看得到。
 - 已有的对话要等顾客再来一条消息才能打字回复，其间只能发模板（第四部分）。
-- CRM 收件箱残留的回复框与「交还」都不起作用：Chatbot 一律拒绝。
+- CRM 收件箱是只读的，没有回复框与「交还」；回复、交还都在工作台。
 
 ## 七、真机验收
 
@@ -119,20 +119,20 @@
   怎么做（用没登录工作台的无痕窗口）：一条链接用过之后再打开一次；另一条等过了 60 秒再打开；用管理员点「去回复」。三种都看到「链接一分钟内有效、只能用一次，请回 CRM 重新点」一类的提示，进不去。
 - [ ] 8. 主管已登录时点甲发来的「去回复」链接：先看到确认，不确认就仍是主管。
   怎么做：甲点「去回复」，从开发者工具拿到链接，60 秒内发给主管；主管在已登录工作台的浏览器里打开，看到确认，不点继续，页头仍是主管的用户名。
-- [ ] 9. CRM 收件箱残留的回复框发不出，CRM 显示明确失败（不是「结果不明」）；残留的「交还」也不起作用。
-  怎么做：在 CRM 收件箱里对这段对话用回复框发一条、点一次交还；手机上收不到，工作台里的状态不变。
+- [ ] 9. CRM 收件箱里只看得到记录，没有回复框与「交还」。
+  怎么做：在 CRM 收件箱里打开这段对话看一眼。
 
-## 八、退回
+## 八、关掉关联
 
-验收不过，两边都要做，才算回到原样：
+不想再推给 CRM、也不想再按 CRM 的负责人收窄可见范围时用。**这不是退回 CRM 收件箱**：CRM 收件箱 2026-12-25 起是只读的，`--handover` 不要填 `crm_inbox`，填了顾客要人工就没有地方能回复（CHAT-TASK-152 上线后命令会直接拒绝）。
 
-1. **[Chatbot]** 一条命令关掉关联、把渠道自己的接手方式改回 CRM 收件箱：
+1. **[Chatbot]** 一条命令关掉关联，接手方式照旧用工作台：
 
    ```
-   python -m app.tenancy.cli crm-link disable --actor <你的名字> --phone-number-id <演示号的 phone_number_id> --reason <原因> --handover crm_inbox
+   python -m app.tenancy.cli crm-link disable --actor <你的名字> --phone-number-id <号码的 phone_number_id> --reason <原因> --handover workbench
    ```
 
-   做成的样子：输出 `unlinked from the CRM: channel … its handover workbench -> crm_inbox`；`tenant show` 里是 `handover=crm_inbox` 与 `crm_linked=false`。推送照旧，不用改。第一部分记下的原样若是 `the tenant's default (crm_inbox)`，再跑 `python -m app.tenancy.cli channel set-handover --actor <你的名字> --phone-number-id <演示号的 phone_number_id> --tenant-default` 改回跟随租户默认值。
-2. **[CRM]** 清空 `WORKBENCH_URL`，照 `DEPLOY.md` **重建**后端容器。只重启的话「去回复」还在，点进去被工作台拒绝。做成的样子：「去回复」不见了，CRM 收件箱的回复框又能发出。
+   做成的样子：输出以 `unlinked from the CRM: channel …` 开头；`tenant show` 里是 `handover=workbench` 与 `crm_linked=false`。之后的消息不再推给 CRM，这个租户所有启用的账号都看得到这个号码上的全部对话。只在手机 App 里回复的号码填 `phone_app`。
+2. **[CRM]** 清空 `WORKBENCH_URL`，照 `DEPLOY.md` **重建**后端容器。只重启的话「去回复」还在，点进去被工作台拒绝。做成的样子：「去回复」不见了。CRM 里已有的记录还在，不再更新。
 
-CRM 收件箱改成只读（设计第 9 节第 5 步，CRM 第 8 节第 4 项）上线之后，就不能这样退回了。
+要重新打开，从第五部分再做一遍。
