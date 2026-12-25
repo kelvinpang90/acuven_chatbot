@@ -15,8 +15,7 @@ workbench and linked to the CRM; `plain`, handed over to the workbench and not
 linked; `phone`, handed over to the phone app; `inbox`, the demo number's,
 handing over to the CRM inbox by the tenant's default. The channels are handed
 to the code as the cache would have them; the customer records are in memory,
-the CRM's queue and the CRM send's keys in a stand-in Redis, and Meta answers
-every send with an id. Nothing reaches Meta or the CRM. Numbers are plainly
+the CRM's queue in a stand-in Redis, and Meta answers every send with an id. Nothing reaches Meta or the CRM. Numbers are plainly
 examples.
 
 The integration tests run in CI's integration job (see conftest's `mysql_url`).
@@ -24,7 +23,6 @@ The integration tests run in CI's integration job (see conftest's `mysql_url`).
 import itertools
 import json
 import logging
-import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -41,7 +39,7 @@ from app.conversations import rules
 from app.conversations import store as conversation_store
 from app.main import app
 from app.routers import whatsapp_webhook
-from app.services import crm_events, crm_send, handover, whatsapp, whatsapp_media
+from app.services import crm_events, handover, whatsapp, whatsapp_media
 from app.services.user_store import user_store
 from app.session_store import session_store
 from app.tenancy import db as tenancy_db
@@ -72,27 +70,14 @@ LONG_AGO = datetime(1000, 1, 2)
 
 
 class FakeRedis:
-    """What the queue and the CRM send's keys use: a list to push to, and keys."""
+    """What the queue uses: a list to push to."""
 
     def __init__(self):
         self.lists: dict[str, list[str]] = {}
-        self.keys: dict[str, str] = {}
 
     def rpush(self, key, value):
         self.lists.setdefault(key, []).append(value)
         return len(self.lists[key])
-
-    def set(self, key, value, nx=False, ex=None):
-        if nx and key in self.keys:
-            return None
-        self.keys[key] = value
-        return True
-
-    def get(self, key):
-        return self.keys.get(key)
-
-    def delete(self, key):
-        return 1 if self.keys.pop(key, None) is not None else 0
 
 
 def _execute(url, sql, params=()) -> None:
@@ -187,12 +172,9 @@ def world(mysql_url, monkeypatch) -> World:
 def redis(monkeypatch):
     fake = FakeRedis()
     crm_events.reset()
-    crm_send.reset()
     monkeypatch.setattr(crm_events, "_client_factory", lambda url: fake)
-    monkeypatch.setattr(crm_send, "_client_factory", lambda url: fake)
     yield fake
     crm_events.reset()
-    crm_send.reset()
 
 
 @pytest.fixture
@@ -270,21 +252,10 @@ def _on_file(channel, key: str):
         return profile
 
 
-def _crm_replies_not_moved():
-    """The CRM's replies sent as before the switch (CHAT-TASK-103).
-
-    `linked` makes this instance one with a channel linked to the CRM, which
-    refuses the CRM's replies; these tests are about the events of one sent on
-    the CRM inbox channel, as before the switch.
-    """
-    return patch.object(resolve, "read_crm_linked", return_value=False)
-
-
-def _crm_reply(phone=PHONE, bsuid=None):
-    return crm_send.send(
-        request_id=str(uuid.uuid4()), phone=phone, bsuid=bsuid, text="Hi, Mei from sales here.",
-        agent_id="user-7", agent_name="Mei",
-    )
+def _taken_over_on_the_console(channel, key: str):
+    """The director takes the conversation straight to a colleague, as `/console/handover` does."""
+    with resolve.serving(channel):
+        return handover.hold(user_store.get(key), reason="taken over on the console", via=handover.VIA_CONSOLE)
 
 
 # --- which channels -----------------------------------------------------------
@@ -334,9 +305,7 @@ def test_every_event_of_a_conversation_names_its_row_and_the_receipt_reads_nothi
     with _meta(), \
             patch.object(session_store, "check_and_increment_daily_count", return_value=False), \
             patch("app.routers.console.settings.console_token", CONSOLE_TOKEN), \
-            patch.object(resolve, "read_demo_channel", return_value=world.inbox), \
-            patch.object(resolve, "read_inbox_channel", return_value=world.inbox), \
-            _crm_replies_not_moved():
+            patch.object(resolve, "read_demo_channel", return_value=world.inbox):
         # The customer writes and the bot answers (the day's cap: no model asked).
         whatsapp_webhook._handle_incoming_message(_text("hi", 1), {"wa_id": PHONE}, world.inbox)
         _on_file(world.inbox, PHONE)
@@ -345,8 +314,8 @@ def test_every_event_of_a_conversation_names_its_row_and_the_receipt_reads_nothi
         assert client.post("/console/handover", json={"key_id": PHONE, "active": True}, headers=headers).status_code == 200
         assert client.post("/console/reply", json={"key_id": PHONE, "text": "Kelvin here."}, headers=headers).status_code == 200
         assert client.post("/console/handover", json={"key_id": PHONE, "active": False}, headers=headers).status_code == 200
-        # The CRM replies, which takes it over again.
-        assert _crm_reply()[0] == 200
+        # And takes it over again, straight to a colleague.
+        assert _taken_over_on_the_console(world.inbox, PHONE)
         with _conversation_statements() as receipt:
             whatsapp_webhook._forward_status(
                 {"id": "wamid.out.1", "status": "read", "timestamp": "1760000100", "recipient_id": PHONE}, world.inbox
@@ -357,7 +326,7 @@ def test_every_event_of_a_conversation_names_its_row_and_the_receipt_reads_nothi
     assert _count(world) == 1
     events = queue()
     kinds = [event["type"] for event in events]
-    for kind in ("customer_message", "ai_reply", "handover_changed", "console_reply", "agent_reply", "delivery_status"):
+    for kind in ("customer_message", "ai_reply", "handover_changed", "console_reply", "delivery_status"):
         assert kind in kinds
     for event in events:
         if event["type"] == "delivery_status":
@@ -382,16 +351,17 @@ def test_a_visitor_with_only_a_bsuid_row_is_named_by_it_and_no_row_is_made(world
     assert _row(world, world.inbox, BSUID)["crm_pushed"] == 1
 
 
-def test_a_crm_reply_to_a_visitor_filed_by_their_bsuid_and_the_takeover_after_it_name_one_row(world, queue):
+def test_an_event_for_a_visitor_filed_by_their_bsuid_and_the_takeover_after_it_name_one_row(world, queue):
     _on_file(world.inbox, BSUID)
 
-    with _meta(), patch.object(resolve, "read_inbox_channel", return_value=world.inbox), _crm_replies_not_moved():
-        assert _crm_reply(PHONE, BSUID)[0] == 200
+    # Named by number and BSUID with no key handed over: the row is made under the record, the BSUID.
+    _push(world.inbox, who=crm_events.visitor(PHONE, BSUID, None))
+    assert _taken_over_on_the_console(world.inbox, BSUID)
 
-    reply, = [event for event in queue() if event["type"] == "agent_reply"]
+    message, = [event for event in queue() if event["type"] == "customer_message"]
     taken, = [event for event in queue() if event["type"] == "handover_changed"]
     row = _row(world, world.inbox, BSUID)
-    assert reply["conversation_ref"] == taken["conversation_ref"] == str(row["id"])
+    assert message["conversation_ref"] == taken["conversation_ref"] == str(row["id"])
     assert row["state"] == rules.HUMAN
     assert _count(world) == 1
 

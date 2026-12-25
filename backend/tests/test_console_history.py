@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from app.config import settings
 from app.main import app
 from app.routers import console
+from app.services import audit
 from app.services.user_store import UserProfile
 
 TOKEN = "s3cret-console-token"
@@ -274,6 +275,51 @@ def test_a_json_column_already_parsed_by_the_driver_is_left_alone(client, rows):
     rows.append([])
     got = client.get("/console/history/c-1", headers={"X-Console-Token": TOKEN}).json()
     assert got["messages"][0]["tool_calls"][0]["input"] == {"already": "parsed"}
+
+
+def test_an_old_reply_from_the_crm_still_reads_back_with_who_sent_it(client, rows):
+    """The CRM no longer sends replies here (CHAT-TASK-153), but the ones it did
+    stay in the log: `crm_agent` on the message, the colleague's name on its
+    `crm.reply` row, which is what the console labels the line by."""
+    rows.append(
+        [
+            {
+                "id": 7,
+                "key_id": "60173948123",
+                "channel": "whatsapp",
+                "bot_id": "retail",
+                "role": "assistant",
+                "content": "Hi, Mei from sales here.",
+                "source": audit.CRM_AGENT,
+                "created_at": _when(),
+            }
+        ]
+    )
+    rows.append(
+        [
+            {
+                "message_id": 7,
+                "tool": "crm.reply",
+                "tool_use_id": "3f2b8c1e-5d4a-4e6f-9a7b-1c2d3e4f5a6b",
+                "input": '{"agent_id": "user-7", "agent_name": "Mei",'
+                         ' "request_id": "3f2b8c1e-5d4a-4e6f-9a7b-1c2d3e4f5a6b"}',
+                "output": "wamid.SENT1",
+                "duration_ms": 12,
+                "status": "ok",
+                "created_at": _when(),
+            }
+        ]
+    )
+    rows.append([])
+
+    got = client.get("/console/history/c-1", headers={"X-Console-Token": TOKEN}).json()
+    (message,) = got["messages"]
+    assert (message["role"], message["content"], message["source"]) == (
+        "assistant", "Hi, Mei from sales here.", "crm_agent"
+    )
+    (tool,) = message["tool_calls"]
+    assert (tool["tool"], tool["output"]) == ("crm.reply", "wamid.SENT1")
+    assert tool["input"]["agent_name"] == "Mei"
 
 
 def test_an_unknown_conversation_is_a_404_not_an_empty_transcript(client, rows):
