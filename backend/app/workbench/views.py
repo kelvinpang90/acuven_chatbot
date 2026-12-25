@@ -49,6 +49,21 @@ caller's); and the viewer's own replies not sent (D-31): `pending`, `failed`
 or `unknown`, written in the last 24 hours, oldest first. Another's are never
 given, to a supervisor neither. A page further back has none of the three.
 
+Each message has its original (`media`, CHAT-TASK-148, DESIGN_FULL_RECORD.md
+4.2), None when it has none: its kind, the customer's file name, its size, its
+status and whether the page shows or plays it in place (`inline`): stored, and
+of a type of `message_media.RECOGNISED_TYPES` its kind is shown as -- an image
+or a sticker an `image/` one, an audio an `audio/` one, a video `video/mp4`, a
+document never. MEDIA_STORE_ENABLED is not looked at: what was stored is seen
+when it is off. Neither the storage name, Meta's id, the type recognised nor
+the attempts are given.
+
+One original (`media`): the stored original of a message of a conversation
+`viewer` sees, the message read on the same condition as the detail's; None
+when the conversation is not seen, the message is not of it, it has no
+original or its original is not `stored`, all alike. Where its file is, is
+`message_media.path_of`'s, the caller's.
+
 The templates (`templates`, D-29): the conversation's channel's, for
 `agent_reply`, active, by name and language.
 
@@ -78,6 +93,7 @@ from typing import Any, TypeVar
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection
 
+from app.services import message_media
 from app.tenancy import db as tenancy_db
 from app.workbench import operations, rounds
 
@@ -232,8 +248,19 @@ class ConversationList:
 
 
 @dataclass(frozen=True)
+class MessageMedia:
+    """A message's original as the page shows it. `filename`: the customer's, None when none was sent."""
+
+    kind: str
+    filename: str | None = field(repr=False)
+    bytes: int | None
+    status: str
+    inline: bool
+
+
+@dataclass(frozen=True)
 class Message:
-    """One message. `agent`: the colleague who sent it from the workbench, else None."""
+    """One message. `agent`: the colleague who sent it from the workbench, else None; `media`: its original."""
 
     id: int
     role: str
@@ -241,6 +268,21 @@ class Message:
     source: str
     created_at: datetime
     agent: Named | None
+    media: MessageMedia | None = None
+
+
+@dataclass(frozen=True)
+class StoredMedia:
+    """A stored original, for the endpoint that gives it. `id`: its `message_media` row's; `mime_type`: as recognised."""
+
+    id: int
+    message_id: int
+    channel_id: int
+    kind: str
+    filename: str | None = field(repr=False)
+    mime_type: str
+    storage_name: str = field(repr=False)
+    inline: bool
 
 
 @dataclass(frozen=True)
@@ -503,11 +545,23 @@ def conversations(
 
 # -- one conversation ---------------------------------------------------------------------
 
+# Which messages are the conversation's: of its channel and customer, from WhatsApp.
+_OF_CONVERSATION = "m.channel_id = :channel_id AND m.customer_ref = :customer_ref AND m.channel = :message_channel"
 _MESSAGES = (
-    "SELECT m.id, m.role, m.content, m.source, m.created_at, m.agent_account_id, a.username AS agent_username"
+    "SELECT m.id, m.role, m.content, m.source, m.created_at, m.agent_account_id, a.username AS agent_username,"
+    " mm.kind AS media_kind, mm.filename AS media_filename, mm.bytes AS media_bytes, mm.status AS media_status,"
+    " mm.mime_type AS media_type"
     " FROM chat_messages m LEFT JOIN workbench_account a ON a.id = m.agent_account_id"
-    " WHERE m.channel_id = :channel_id AND m.customer_ref = :customer_ref AND m.channel = :message_channel"
+    " LEFT JOIN message_media mm ON mm.chat_message_id = m.id"
+    f" WHERE {_OF_CONVERSATION}"
 )
+_MEDIA = sa.text(
+    "SELECT mm.id, mm.channel_id, mm.kind, mm.filename, mm.mime_type, mm.storage_name, mm.status"
+    " FROM chat_messages m JOIN message_media mm ON mm.chat_message_id = m.id"
+    f" WHERE m.id = :message_id AND {_OF_CONVERSATION} AND mm.status = :stored"
+)
+# The recognised types each kind is shown in place as, by their start; a document never is.
+_INLINE_PREFIXES = {"image": "image/", "sticker": "image/", "audio": "audio/", "video": "video/mp4"}
 _EVENTS = sa.text(
     "SELECT e.id, e.round_no, e.kind, e.actor_kind, e.reason, e.created_at,"
     " e.from_account_id, fa.username AS from_account_name, e.to_account_id, ta.username AS to_account_name,"
@@ -544,6 +598,26 @@ def _event(row) -> Event:
         reason=row.reason,
         category=_named(row.category_id, row.category_name),
         created_at=row.created_at,
+    )
+
+
+def inline(kind: str, status: str, mime_type: str | None) -> bool:
+    """Whether the page shows or plays an original in place: stored, and recognised as a type its kind is shown as."""
+    if status != message_media.STORED or mime_type not in message_media.RECOGNISED_TYPES:
+        return False
+    prefix = _INLINE_PREFIXES.get(kind)
+    return prefix is not None and mime_type.startswith(prefix)
+
+
+def _message_media(row) -> MessageMedia | None:
+    if row.media_kind is None:
+        return None
+    return MessageMedia(
+        kind=row.media_kind,
+        filename=row.media_filename,
+        bytes=row.media_bytes,
+        status=row.media_status,
+        inline=inline(row.media_kind, row.media_status, row.media_type),
     )
 
 
@@ -586,6 +660,7 @@ def conversation(
                 source=message.source,
                 created_at=message.created_at,
                 agent=_named(message.agent_account_id, message.agent_username),
+                media=_message_media(message),
             )
             for message in reversed(found[:MESSAGE_PAGE_SIZE])
         )
@@ -631,6 +706,45 @@ def one(viewer: Viewer, conversation_id: int, *, now: datetime) -> Summary | Non
         return None if row is None else summary(row, now)
 
     return _read("read the conversation's summary", work)
+
+
+def media(viewer: Viewer, conversation_id: int, message_id: int, *, now: datetime) -> StoredMedia | None:
+    """The stored original of a message of a conversation `viewer` sees; None for any other, all alike."""
+    viewer = check_viewer(viewer)
+    _moment(now)
+    _id(conversation_id, "the conversation")
+    _id(message_id, "the message")
+    where, params = visible(viewer)
+    place = sa.text(f"SELECT c.channel_id, c.customer_ref{FROM_VISIBLE} WHERE {where} AND c.id = :conversation_id")
+
+    def work(connection: Connection) -> StoredMedia | None:
+        seen = connection.execute(place, {**params, "conversation_id": conversation_id}).first()
+        if seen is None:
+            return None
+        row = connection.execute(
+            _MEDIA,
+            {
+                "message_id": message_id,
+                "channel_id": seen.channel_id,
+                "customer_ref": seen.customer_ref,
+                "message_channel": MESSAGE_CHANNEL,
+                "stored": message_media.STORED,
+            },
+        ).first()
+        if row is None:
+            return None
+        return StoredMedia(
+            id=row.id,
+            message_id=message_id,
+            channel_id=row.channel_id,
+            kind=row.kind,
+            filename=row.filename,
+            mime_type=row.mime_type,
+            storage_name=row.storage_name,
+            inline=inline(row.kind, row.status, row.mime_type),
+        )
+
+    return _read("read the original", work)
 
 
 # -- the templates--------------------------------------------------------------------------
