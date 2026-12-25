@@ -5101,7 +5101,7 @@ tasks:
       四、取原件的 200、206、400、416 都有这三个头，出错的 JSON 应答照现有的头：X-Content-Type-Options 是 nosniff；Content-Security-Policy 是 default-src 'none'; sandbox；Cache-Control 是 private, no-store，公用电脑上退出后不会从缓存里再打开。
       五、文件路径只从 CHAT-TASK-146 的模块取，不自己拼。两个文件开头说明里列的接口与字段一起补上。
       明确不碰：谁能看到哪段对话的规则、消息正文、变化接口、存与下载、前端、nginx（/api/workbench/ 已经整段转发）、数据库结构、文档。含测试预计约 550 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-146
     acceptance_criteria:
