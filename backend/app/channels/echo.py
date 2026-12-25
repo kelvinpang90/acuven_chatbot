@@ -72,10 +72,10 @@ BOT = "#bot"
 # Who started the round, as the row records it (rules.VIAS).
 VIA_PHONE_APP = "phone_app"
 REASON = "a colleague replied from the WhatsApp Business app"
-REVOKE = "revoke"
-EDIT = "edit"
+REVOKE = message_lines.REVOKE
+EDIT = message_lines.EDIT
 # What an edited text is filed under, ahead of its new words (DESIGN_FULL_RECORD section 3).
-EDITED_MARKER = "[edited]"
+EDITED_MARKER = message_lines.EDITED_MARKER
 # assignment_event.reason of a round `#bot` ended.
 BOT_COMMAND = "bot_command"
 # The CRM's event for a colleague's reply from the phone (DESIGN_CRM_LINK.md 6.4).

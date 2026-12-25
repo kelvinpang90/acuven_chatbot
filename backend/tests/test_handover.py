@@ -668,6 +668,16 @@ def test_only_the_bots_own_timed_push_is_dropped():
         "can I chat with a human",
         "nak cakap dengan manusia",
         "boleh saya bercakap dengan wakil",
+        "人工",
+        "有真人客服吗",
+        "我需要人工",
+        "我要跟真人聊",
+        "human please",
+        "live agent",
+        "connect me to an agent",
+        "transfer me to a customer service agent",
+        "I need a human",
+        "I'd like to talk to a real person",
     ],
 )
 def test_the_ways_people_actually_ask_for_a_person(said):
@@ -687,6 +697,20 @@ def test_the_ways_people_actually_ask_for_a_person(said):
         "我找同事帮我下单",
         "boleh saya cakap dengan orang yang hantar barang tu?",
         "I want a personal recommendation",
+        # Round three (2026-12-25): what Acuven's own customers ask about.
+        "I want an AI agent for my shop",
+        "Can your bot replace a human agent?",
+        "can your chatbot transfer to a human agent?",
+        "get one more person to use the CRM",
+        "I need a human resources system",
+        "I'll talk to the person in charge first",
+        "How many agents can use it?",
+        "你是真人吗？",
+        "AI客服能代替人工吗",
+        "AI 答不了的时候能转人工吗？",
+        "需要人工录入吗",
+        "我们现在请人工盘点，很慢",
+        "saya wakil syarikat ABC",
     ],
 )
 def test_deciding_out_loud_is_not_asking_for_a_person(said):

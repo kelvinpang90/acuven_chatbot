@@ -22,6 +22,7 @@ from app.main import app
 from app.routers import whatsapp_webhook
 from app.services import handover, llm, whatsapp
 from app.services.user_store import user_store
+from app.session_store import session_store
 from app.tenancy import resolve
 
 client = TestClient(app)
@@ -82,6 +83,15 @@ def seen():
 
 
 _seq = iter(range(1, 1_000_000))
+
+
+def _typing(post: Mock) -> int:
+    """How many read marks went out, each with its typing indicator."""
+    return sum("typing_indicator" in call.kwargs["json"] for call in post.call_args_list)
+
+
+def _edit(message: dict) -> dict:
+    return {"original_message_id": "wamid.single.0", "message": message}
 
 
 def _send(kind: str, block, channel=ACME) -> None:
@@ -155,6 +165,97 @@ def test_a_reaction_is_not_answered(tenants, seen, known):
     _send("reaction", {"message_id": "wamid.out.1", "emoji": "👍"})
 
     assert _sent(seen.post) == []
+
+
+def test_a_reaction_is_not_told_the_limit_nor_counted(tenants, seen):
+    with patch.object(session_store, "check_and_increment_daily_count", return_value=False) as counted:
+        _send("reaction", {"message_id": "wamid.out.1", "emoji": "👍"})
+
+    counted.assert_not_called()
+    assert seen.post.call_args_list == []
+
+
+@pytest.mark.parametrize(
+    "edited",
+    [{"type": "text", "text": {"body": " 5 units, not 3 "}}, {"type": "image", "image": {"caption": "5 units, not 3"}}],
+)
+def test_an_edit_is_answered_by_its_new_words(tenants, seen, edited):
+    _send("text", {"body": "3 units please"})
+    _send("edit", _edit(edited))
+
+    assert _texts(seen.post) == [REPLY, REPLY]
+    assert [said.content for said in _record().history] == ["3 units please", REPLY, "[edited] 5 units, not 3", REPLY]
+
+
+@pytest.mark.parametrize(
+    "kind, block",
+    [
+        ("revoke", {"original_message_id": "wamid.single.0"}),
+        ("edit", _edit({"type": "image", "image": {"id": "m-1"}})),
+        ("edit", {}),
+        ("edit", None),
+    ],
+)
+def test_a_message_taken_back_or_an_edit_without_words_is_not_answered(tenants, seen, kind, block):
+    _send("text", {"body": "hi"})
+    seen.post.reset_mock()
+
+    _send(kind, block)
+
+    assert seen.post.call_args_list == []
+    assert [said.content for said in _record().history] == ["hi", REPLY]
+
+
+def test_nobody_is_shown_typing_while_a_person_has_it(tenants, seen):
+    _send("text", {"body": "hi"})
+    assert _typing(seen.post) == 1
+    with resolve.serving(ACME):
+        handover.begin(user_store.get(PHONE), reason="test")
+    seen.post.reset_mock()
+
+    _send("text", {"body": "hello?"})
+
+    assert seen.post.call_args_list == []
+    assert _record().history[-1].content == "hello?"
+
+
+def test_not_knowing_who_has_it_shows_no_typing_and_answers_all_the_same(tenants, seen):
+    failing = Mock(side_effect=[RuntimeError("no database"), False, False, False, False])
+    with patch.object(whatsapp_webhook, "_person_has_it", failing):
+        _send("text", {"body": "hi"})
+
+    assert _typing(seen.post) == 0
+    assert _texts(seen.post) == [REPLY]
+
+
+def test_a_message_answered_while_the_model_thinks_stays_in_the_history(tenants, seen):
+    """Two in a row: the first one's save used to put back the record as it was before the second."""
+
+    def think(bot, profile, history, **attached):
+        if history[-1].content == "how much?":
+            _send("text", {"body": "for a cafe"})
+            return "From RM 1."
+        return "A cafe, noted."
+
+    seen.asked.side_effect = think
+    _send("text", {"body": "how much?"})
+
+    assert _texts(seen.post) == ["A cafe, noted.", "From RM 1."]
+    assert [said.content for said in _record().history] == [
+        "for a cafe", "A cafe, noted.", "how much?", "From RM 1.",
+    ]
+
+
+def test_a_person_taking_over_while_the_model_thinks_keeps_the_question_and_drops_the_answer(tenants, seen):
+    def think(bot, profile, history, **attached):
+        handover.begin(user_store.get(PHONE), reason="test")
+        return REPLY
+
+    seen.asked.side_effect = think
+    _send("text", {"body": "how much?"})
+
+    assert _sent(seen.post) == []
+    assert [said.content for said in _record().history] == ["how much?"]
 
 
 def test_a_button_from_elsewhere_is_not_answered_with_the_demo_list(tenants, seen):
