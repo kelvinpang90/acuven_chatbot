@@ -4910,3 +4910,74 @@ tasks:
         - open_conversation
         - check_follows
       timeout_seconds: 300
+  - id: CHAT-TASK-143
+    title: 完整聊天记录第一步：顾客的每条消息一到就先存一行，再决定由谁处理
+    purpose: >-
+      照已批准的 docs/product/DESIGN_FULL_RECORD.md（下称设计）第 3 节的 F-1 到 F-4 与 F-6。现在每日上限之后的消息、读不出来的语音照片与文件、贴图、位置、名片、有同事接手时点的按钮与交的表单，都不进 chat_messages；改成所有 WhatsApp 渠道上，消息去重之后、更新对话行（_last_message_now）与每日上限之前就写一行。
+      一、新模块 backend/app/services/message_lines.py：一个函数 line_of(message)，给出一条消息存进记录的正文与来源，照设计「写什么」那张表；Meta 的 system 消息、没有 emoji 的表情回应给 None，不记，也不为它建档案。文字是原文，不去空格。照片、文件的两个标记常量搬到这里，whatsapp_webhook.py 从这里引用。位置写成标记加「地名 | 地址 | 纬度, 经度」，缺的不写；名片一张写姓名与全部电话，多张用分号隔开。按钮与列表是顾客看到的标题，模板按钮是它的 text，没有标题的照 _customer_message_body 现在的写法。来源各用同名的那一个：按钮、列表、模板按钮、表单与认不出的 interactive 都是 interactive，别的认不出的类型是 other。字段缺了、类型不对都不能抛错。它不替代 _customer_message_body：那是推给 CRM 的正文，一个字都不改。audit.py 加六个来源常量：video、sticker、location、contacts、reaction、other。
+      二、backend/app/services/audit.py：记住「这条来信存成了哪一行」，用单独的 ContextVar，不放在 Turn 里，因为处理一条来信会开关好几次 turn；dispatch_message 开头清空，结束时不论成败再清空一次。之后 record_message 记 user 时，有这一行就更新它，不再插入：一律更新对话编号与机器人编号；正文与来源只有语音与表单才改，其余保持先存的（要不要改，先存时就与行编号记在一起，不能靠来源判断：表单与按钮的来源都是 interactive），否则还没选演示的人发来的位置会被菜单那一步冲掉。更新后把 turn.message_id 设成这一行，不管影响了几行：正文没变时影响行数是 0。audit.begin 开 turn 时，有先存的那一行也把 message_id 设成它，这样 _reply 带 filed 的那条路径，工具调用与用量也挂得上。没有先存的那一行（写失败了，或是网页聊天），照旧插入。
+      三、先存的那次写失败，当场重连再试一次，还不行就照现在的做法停写 30 秒，并另记一行 error，里面只有错误类型，没有顾客号码与内容（_go_offline 现有的那行警告照旧，不改）；已经在停写期间的不试。重试与这行 error 只用于先存那一次，别的写入照旧。
+      四、先存之前要有顾客档案与对话编号：没有档案就建一份并记下身份（_remember_identity），没有对话编号就给一个，存好；两样都有的不改写。陌生人同一刻发来两条、各给了一个编号的，后存的为准，另一条留在别的编号下，有意接受：工作台按顾客读，两条都看得到。整个先存的过程不抛错，出错只记日志，消息照常处理。
+      五、whatsapp_webhook.py 里另外两处：有同事接手时交的表单，把 book_from_form 给出的那一句记进去，只进记录，不进给模型看的历史，AI 照旧不出声；还没选演示的人发来非文字消息时，交给 _menu 的正文与来源都改用 line_of 的，None 就给空，所以取消回应与系统通知不再记。退回插入的按钮与列表，正文也用标题，不用给 AI 看的那一整句。
+      AI 看到的对话历史、对顾客的答复都不变。推给 CRM 的事件，种类、次序与正文都不变；只有陌生人的 ai_reply，因为有了档案，visitor 会带上 BSUID 与昵称，与同一条来信的 customer_message 一致，有意接受。whatsapp_webhook.py 里 _dispatch_by_type、_start_over、_canned、_menu 的说明写着陌生人不留记录，一起改准。陌生人从此有一份保留 7 天的档案，导演台与管理指令 #list 会列出他们，这是批准过的（K-1）。
+      现有测试里写着旧规则的要跟着改，别的不动：test_audit.py 的语音那条、陌生人不留记录那条、menu 开新记录那条；test_whatsapp_webhook.py 里只看过菜单不留档案的两条；test_webhook_assignment.py 里陌生人的两条；CHAT-TASK-141 加的测试里写死的先后次序，现在第一步是先写消息。
+      明确不碰：我们发出去的消息与手机回音（CHAT-TASK-144）、原件、数据库结构、页面、推给 CRM 的正文、文档。登记时做过最小原型：产品代码约 170 行；含测试预计约 600 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-141
+    acceptance_criteria:
+      - 文字、照片、视频、文件、语音、贴图、位置、名片、按钮、列表、模板按钮、表单、表情回应与认不出的类型，各存一行，正文与来源照设计的表；取消回应与系统通知本身一行都不存（还没选演示的人因此看到的菜单，照旧记菜单那一行）；字段缺了或类型不对的不抛错；有测试
+      - 每日上限之后的、读不出来的语音照片与文件、有同事接手时的贴图与点按钮，都有一行，AI 照旧不出声或照旧回那一句；有测试，在改之前的代码上变红
+      - 正常回答的一条来信只有一行；语音先是标记、转写好后同一行换成文字，来源不变；表单同一行换成 AI 接待时的那一句，有同事接手时也换；还没选演示的人发来的位置，地址仍在；有测试
+      - 那一行的对话编号与机器人编号跟着选演示、menu 更新；工具调用与用量记在这一行名下，要人工没要成、改由 AI 回答的那条路径也是；前一条来信的那一行不会被后一条或网页聊天改到；有测试
+      - 先存写失败时重连再写一次；第二次也失败的停写 30 秒，消息照常处理与回答；停写期间不重试；恢复后的来信照常存；新加的日志里没有顾客号码与内容；有测试
+      - 只看过菜单的陌生人存了他说的话与菜单，档案里有身份与对话编号；给模型的历史和改之前一样，推给 CRM 的事件除陌生人 ai_reply 的 visitor 外逐项一样；有测试
+      - 先存再更新在真的 MySQL 上只有一行、内容是后来的，正文没变时也不多一行；由标 integration 的测试验
+      - 改动只落在 allowed_change_paths；除上面点名的外，现有测试一条不改、不删；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
+    allowed_change_paths:
+      - backend/app/services/message_lines.py
+      - backend/app/services/audit.py
+      - backend/app/routers/whatsapp_webhook.py
+      - backend/tests/test_message_lines.py
+      - backend/tests/test_message_arrival.py
+      - backend/tests/test_audit.py
+      - backend/tests/test_whatsapp_webhook.py
+      - backend/tests/test_webhook_assignment.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-144
+    title: 完整聊天记录第二步：AI 发出的文件、选项与固定答复，手机发的图片语音，也进记录
+    purpose: >-
+      照已批准的 docs/product/DESIGN_FULL_RECORD.md（下称设计）第 3 节的 F-5 与「给实现的人」，接在 CHAT-TASK-143 之后。
+      一、我们发出去、现在不进 chat_messages 的四样：工具留在 outbox 里的（文件、选项列表、表单）；选完演示后的快捷问题按钮；_canned 的固定答复。改成 Meta 收下之后各记一行。
+      不能按消息类型猜哪些已经记过：演示列表与类别菜单记过、工具给的选项列表没记过，两样都是列表；AI 正文记过、固定答复没记过，两样都是文字。做法：backend/app/services/outbox.py 加一个 dict 的子类 Unfiled，意思是「这一条还没记，谁发谁记」；outbox.drain 给出的、_canned 给出的、快捷问题按钮那一条都包成它。它与普通 dict 相等、照样能发，现有测试不用改。
+      whatsapp_webhook.py 的 _answer 里，send_raw 返回之后、更新对话行之前，是 Unfiled 的就记一行 assistant，正文用 crm_events.outbound_body，来源是 text；用当时读到的顾客档案的对话编号，没有档案或没有编号就不记。没发成功的不记：表单被 Meta 拒绝后改问的那句，_say_instead_of_the_form 现在就记。这一步出错只记日志，不带顾客号码与内容，后面的消息照发。_canned 的说明里「什么都不记」那句一起改准。只进记录，不进给模型看的历史。
+      同一处更新对话行时，收件人只读了 to；隐藏号码的顾客只有 recipient，所以现在对他们是空转。改成两个都读，记录也用同一个收件人。_say_instead_of_the_form 已经两个都读，不用改。
+      二、手机回音，backend/app/channels/echo.py：同事从手机 App 发的非文字消息，用 CHAT-TASK-143 的 message_lines.line_of 出正文；改过的文字另起一行，写成 [edited] 加新的文字。两种来源都仍是 human，写成别的页面会显示成 AI 发的。只进记录，不进给模型看的历史，不推给 CRM。空白的文字、改的不是文字的、撤回、取消回应、#bot、重复的、我们自己发的，照旧不记。
+      次序：接手写好之后才记；对话编号是这时新给的，先把档案存好再写记录；已有编号的不再存档案，免得盖掉别的线程刚写的。存不了就照现在的做法抛错、让 Meta 重发，免得重发时出现两行。更新对话行最后消息时刻的规则不变：媒体更新，改过的文字不更新，所以改过的文字要等这段对话下一次有变化，打开着的页面才显示，有意接受。
+      文件开头的说明里讲媒体与改过的文字只接手、不写的几句一起改准。test_echo.py 里只收到媒体的两条写着旧规则，照新规则改；它们断言历史不变的部分留着。
+      明确不碰：定时推送与导演台、工作台的回复（现在就记）、推给 CRM 的事件、原件、数据库结构、页面、文档。登记时做过最小原型：产品代码约 55 行；含测试预计约 350 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-143
+    acceptance_criteria:
+      - AI 回答加一个文件、一个选项列表：正文一行、文件一行、选项一行，正文与推给 CRM 的相同，次序与发出的一致；有测试，在改之前的代码上变红
+      - 选演示之后，开场白与快捷问题各一行；只能读文字、听不清、看不了、到上限这几句各一行；有测试
+      - 演示列表、类别菜单、分配与转人工的那几句、AI 正文仍然只有一行；有测试
+      - Meta 拒绝的不记；表单被拒后只有改问的那一句，没有表单那一行；记录写失败时后面的消息照发，这一步新加的日志没有顾客号码与内容；有测试
+      - 隐藏号码的顾客：发出的也记，对话行也更新；有测试，在改之前的代码上变红
+      - 手机发的照片、语音、文件、位置各一行，改过的文字一行，来源都是 human；给模型的历史与推给 CRM 的事件不变；不记的几种照旧不记；有测试
+      - 手机回音第一次因档案存不了而抛错，Meta 重发后只有一行；有测试
+      - 改动只落在 allowed_change_paths；除上面点名的外，现有测试一条不改、不删；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
+    allowed_change_paths:
+      - backend/app/services/outbox.py
+      - backend/app/routers/whatsapp_webhook.py
+      - backend/app/channels/echo.py
+      - backend/tests/test_message_sent.py
+      - backend/tests/test_echo.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
