@@ -4,13 +4,16 @@ What it decides from the database's migration revision is tested with the
 revision handed in, and again against a real MySQL (integration); how it
 reports, and that it runs the app's own startup checks, without one.
 """
+from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from app import main, switch_check
+from app.services import usage_report
 from app.tenancy import db
 from tests.test_migrations import HEAD, VERSION_TABLE, at_head, empty, migrate, raw
+from tests.test_usage_report import API_KEY, SECRET, billing  # noqa: F401
 
 
 def _set_revision(url, revision):
@@ -122,3 +125,78 @@ def test_a_pass_exits_zero(capsys):
         assert switch_check.run() == 0
 
     assert f"database is at migration {HEAD}" in capsys.readouterr().out
+
+
+# --- the usage report's configuration (CHAT-TASK-140) ---------------------------
+
+
+@contextmanager
+def _the_four_pass(calls: list):
+    """The four checks before the usage report's, each passing and saying it ran."""
+    with patch.object(switch_check.instance, "check", lambda env, read_from: calls.append("instance")), \
+            patch.object(db, "check_database", lambda url, env: calls.append("database")), \
+            patch.object(switch_check, "check_revision", lambda url, script: calls.append("revision") or HEAD), \
+            patch.object(main, "check_bots", lambda env: calls.append("bots")):
+        yield
+
+
+def test_the_usage_report_is_checked_after_the_four():
+    calls = []
+    with _the_four_pass(calls), \
+            patch.object(usage_report, "check_configuration", lambda env: calls.append(f"billing {env}")):
+        assert switch_check.check("demo") == HEAD
+
+    assert calls == ["instance", "revision", "database", "bots", "billing demo"]
+
+
+@pytest.mark.parametrize("switch", ["", "false"])
+def test_switched_off_the_check_passes_as_before(monkeypatch, capsys, switch):
+    monkeypatch.setattr(switch_check.settings,"billing_report_enabled", switch)
+    with _the_four_pass([]):
+        assert switch_check.run() == 0
+
+    assert f"the switch check passed: the database is at migration {HEAD}" in capsys.readouterr().out
+
+
+def test_switched_on_and_configured_the_check_passes_and_makes_no_file(monkeypatch, capsys, billing):  # noqa: F811
+    monkeypatch.setattr(switch_check.settings,"billing_report_enabled", "true")
+    with _the_four_pass([]):
+        assert switch_check.run() == 0
+
+    assert "the switch check passed" in capsys.readouterr().out
+    assert list(billing.folder.iterdir()) == []
+
+
+def _mistyped_switch(monkeypatch, folder):
+    monkeypatch.setattr(switch_check.settings,"billing_report_enabled", "ture")
+
+
+def _unset_secret(monkeypatch, folder):
+    monkeypatch.setattr(switch_check.settings,"billing_report_enabled", "true")
+    monkeypatch.delenv("ACUVEN_BILLING_API_SECRET")
+
+
+def _no_folder(monkeypatch, folder):
+    monkeypatch.setattr(switch_check.settings,"billing_report_enabled", "true")
+    monkeypatch.setenv("ACUVEN_BILLING_OUTBOX_PATH", str(folder / "missing" / "outbox.sqlite3"))
+
+
+@pytest.mark.parametrize(
+    "wrong, named",
+    [
+        (_mistyped_switch, "BILLING_REPORT_ENABLED"),
+        (_unset_secret, "API_SECRET"),
+        (_no_folder, "ACUVEN_BILLING_OUTBOX_PATH"),
+    ],
+)
+def test_a_usage_report_set_wrongly_exits_non_zero_naming_the_variable(monkeypatch, capsys, billing, wrong, named):  # noqa: F811
+    wrong(monkeypatch, billing.folder)
+    with _the_four_pass([]):
+        assert switch_check.run() == 1
+
+    refused = capsys.readouterr().err
+    assert refused.startswith("the switch check refused: ")
+    assert named in refused
+    for secret in (API_KEY, SECRET):
+        assert secret not in refused
+    assert list(billing.folder.iterdir()) == []

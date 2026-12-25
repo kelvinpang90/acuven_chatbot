@@ -37,7 +37,7 @@ import anthropic
 
 from app.config import settings
 from app.console import cost, events
-from app.services import audit
+from app.services import audit, usage_report
 
 logger = logging.getLogger(__name__)
 
@@ -180,7 +180,7 @@ def _answer(response, ids: set[int]) -> int | None:
 
 
 def _record_usage(model: str, response) -> None:
-    """The bill for this call: a console event, and a `model_usage` row filed as FEATURE.
+    """The bill for this call: a console event, a usage report, and a `model_usage` row filed as FEATURE.
 
     The same counts and prices as the bots' calls (`console/cost.py`), against
     the turn in flight. Outside a turn the row is skipped, as `audit.record_usage`
@@ -206,6 +206,13 @@ def _record_usage(model: str, response) -> None:
             tokens["cache_read"],
         )
         events.emit(type=events.USAGE, model=model, tokens=tokens, cost_myr=price)
+        # Before the turn is asked for: two of the three callers classify
+        # outside one, and those calls are reported all the same, with no
+        # conversation (DESIGN_BILLING_USAGE.md 4.1). The local row they lack
+        # stays lacking.
+        usage_report.record_model_call(
+            kind="classify", model=model, request_id=getattr(response, "id", None), tokens=tokens
+        )
         turn = audit.current()
         if turn is None or not audit.audit_store.enabled:
             return

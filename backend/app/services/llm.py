@@ -12,7 +12,7 @@ import anthropic
 from app.bots.registry import BotConfig
 from app.config import settings
 from app.console import cost, events
-from app.services import audit
+from app.services import audit, usage_report
 from app.services.language import Localized
 from app.services.user_store import UserProfile
 from app.session_store import Message
@@ -503,6 +503,12 @@ def _record_usage(bot: BotConfig, model: str, response) -> None:
         model=model,
         tokens=tokens,
         cost_myr=cost.cost_myr(model, tokens),
+    )
+    # To ai_billing_hub, before the local row and whatever becomes of it: a
+    # refused turn is billed too (DESIGN_BILLING_USAGE.md 4.1). An id the
+    # response lacks is the report's to drop and say so.
+    usage_report.record_model_call(
+        kind="reply", model=model, request_id=getattr(response, "id", None), tokens=tokens
     )
     # The console's copy of this is a 200-event ring buffer that a restart wipes.
     # One row per call here too, rather than a total per reply: a total can always
