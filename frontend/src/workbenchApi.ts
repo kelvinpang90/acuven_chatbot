@@ -29,7 +29,8 @@ import type { WorkbenchLang } from './i18n/workbench'
 // CHAT-TASK-124 the categories whole, and a category created, changed and deleted.
 // Since CHAT-TASK-127 the CRM user the session's account is bound to, and
 // logging in with the one-time token the CRM signed. Since CHAT-TASK-129 the
-// changes' `held` and `gone`.
+// changes' `held` and `gone`. Since CHAT-TASK-150 a message's original: what
+// the conversation says of it, where it is, and whether it is still there.
 //
 // The session is a cookie the page cannot read, so nothing here holds it. No
 // console token either: the workbench signs people in itself, and the director's
@@ -489,6 +490,29 @@ export interface WorkbenchMessage {
   source: string
   created_at: string
   agent: WorkbenchNamed | null
+  // Its original (CHAT-TASK-150), null for none: an answer without the field
+  // is taken as none, and so is one of a kind or status not known. As read
+  // here it is always given.
+  media?: WorkbenchMedia | null
+}
+
+/** The kinds of an original: KINDS in app/services/message_media.py. */
+export const MEDIA_KINDS = ['image', 'video', 'audio', 'document', 'sticker'] as const
+export type WorkbenchMediaKind = (typeof MEDIA_KINDS)[number]
+
+/** The statuses of an original: `message_media.status` in the backend's migration 0012. */
+export const MEDIA_STATUSES = ['pending', 'stored', 'failed', 'too_large', 'expired'] as const
+export type WorkbenchMediaStatus = (typeof MEDIA_STATUSES)[number]
+
+/** A message's original as the conversation gives it: `MessageMedia` in app/workbench/views.py. */
+export interface WorkbenchMedia {
+  kind: WorkbenchMediaKind
+  // The customer's file name; null when there is none.
+  filename: string | null
+  bytes: number | null
+  status: WorkbenchMediaStatus
+  // Whether the page may show or play it in place, as the backend judged its first bytes.
+  inline: boolean
 }
 
 /** One of the viewer's own replies not sent, of the last 24 hours (D-31): `UnsentReply` in app/workbench/views.py. */
@@ -533,6 +557,26 @@ export interface WorkbenchDetail {
   unsent: WorkbenchUnsent[] | null
 }
 
+// A message's original as given: null for none, absent too, and for one of a
+// kind or status not known, so that the message shows as one without; undefined
+// for one that is not an original at all.
+function mediaOf(value: unknown): WorkbenchMedia | null | undefined {
+  if (value === undefined || value === null) return null
+  if (!isObject(value)) return undefined
+  const { kind, filename, bytes, status, inline } = value
+  if (!isNullable(filename, isString) || !isNullable(bytes, isCount) || typeof inline !== 'boolean') return undefined
+  const kinds: readonly unknown[] = MEDIA_KINDS
+  const statuses: readonly unknown[] = MEDIA_STATUSES
+  if (!kinds.includes(kind) || !statuses.includes(status)) return null
+  return {
+    kind: kind as WorkbenchMediaKind,
+    filename: filename as string | null,
+    bytes: bytes as number | null,
+    status: status as WorkbenchMediaStatus,
+    inline,
+  }
+}
+
 function isMessage(value: unknown): value is WorkbenchMessage {
   return (
     isObject(value) &&
@@ -541,7 +585,8 @@ function isMessage(value: unknown): value is WorkbenchMessage {
     isString(value.body) &&
     isString(value.source) &&
     isMoment(value.created_at) &&
-    isNullable(value.agent, isNamed)
+    isNullable(value.agent, isNamed) &&
+    mediaOf(value.media) !== undefined
   )
 }
 
@@ -592,13 +637,14 @@ function detailed(body: unknown): WorkbenchDetail | null {
   const named = (given: WorkbenchNamed | null) => given && { id: given.id, name: given.name }
   return {
     summary: summaryOf(summary),
-    messages: messages.map(({ id, role, body: text, source, created_at, agent }) => ({
+    messages: messages.map(({ id, role, body: text, source, created_at, agent, media }) => ({
       id,
       role,
       body: text,
       source,
       created_at,
       agent: agent && { id: agent.id, name: agent.name },
+      media: mediaOf(media) ?? null,
     })),
     has_older,
     events:
@@ -648,6 +694,54 @@ export async function readConversation(
   const detail = detailed(body)
   if (detail === null) throw new ApiError(status, UNREADABLE)
   return detail
+}
+
+// -- a message's original (CHAT-TASK-150) -----------------------------------------
+
+/** Where the original of message `messageId` of conversation `id` is; with `download`, given as a file to keep. */
+export function mediaAddress(id: number, messageId: number, download = false): string {
+  return `${CONVERSATIONS_PATH}/${id}/messages/${messageId}/media${download ? '?download=1' : ''}`
+}
+
+// What a request of its first byte answers when the original is there: the
+// byte, the whole of it from a server that takes no Range, and an empty file.
+const THERE = [200, 206, 416]
+
+/**
+ * Whether the original is still there: one request of its first byte alone,
+ * which no one counts as an operation. Resolved when it is; else an ApiError
+ * with the status and the `detail` code, 401 and 403 password_change_required
+ * among them, which are the page's; no answer within ANSWER_WAIT_MS, or none at
+ * all, status 0. Nothing is asked again here.
+ */
+export async function checkOriginal(id: number, messageId: number): Promise<void> {
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), ANSWER_WAIT_MS)
+  try {
+    let response: Response
+    try {
+      response = await fetch(mediaAddress(id, messageId), {
+        method: 'GET',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { Range: 'bytes=0-0' },
+        signal: controller.signal,
+      })
+    } catch {
+      throw new ApiError(NO_ANSWER, 'network_error')
+    }
+    if (THERE.includes(response.status)) {
+      // Not the file itself: a server that took no Range would send all of it.
+      await response.body?.cancel().catch(() => undefined)
+      return
+    }
+    const body: unknown = await response.json().catch(() => undefined)
+    if (controller.signal.aborted) throw new ApiError(NO_ANSWER, 'network_error')
+    const detail = isObject(body) ? body.detail : undefined
+    throw new ApiError(response.status, typeof detail === 'string' ? detail : '')
+  } finally {
+    window.clearTimeout(timer)
+  }
 }
 
 // -- the changes (CHAT-TASK-108) -------------------------------------------------

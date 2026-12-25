@@ -5,13 +5,19 @@ export { expect }
 
 /**
  * One answer: JSON, a body that is not JSON, a status with no body at all (a
- * 204), or no answer at all, as when the network is down.
+ * 204), or no answer at all, as when the network is down. Since CHAT-TASK-150
+ * also a file: its bytes, of `type`, with `headers` besides; a 200 asked for a
+ * Range is answered 206 with that part, as the backend does, or 416 when the
+ * range starts past the end, an empty file's included.
  */
 export type Reply =
   | { status: number; body: object }
   | { status: number; text: string }
   | { status: number; empty: true }
+  | FileReply
   | { offline: true }
+
+export type FileReply = { status: number; bytes: Uint8Array | string; type: string; headers?: Record<string, string> }
 
 /**
  * What the fake backend answers: a body for 200, or a function that picks the
@@ -99,6 +105,42 @@ function mediaType(headers: Record<string, string>): string {
   return (headers['content-type'] ?? '').split(';', 1)[0].trim().toLowerCase()
 }
 
+// One range of bytes, as a browser asks for it: `bytes=0-0`, `bytes=100-`, `bytes=-500`.
+const RANGE = /^bytes=(\d*)-(\d*)$/
+
+/**
+ * A file's answer: the whole of it, or with a Range the part asked for, 206,
+ * with Content-Range and Accept-Ranges, without which a browser cannot seek in
+ * a sound; 416 for a range that starts past the end. Not a 200, it is as it is.
+ */
+function fileAnswer(reply: FileReply, range: string | undefined) {
+  const whole = typeof reply.bytes === 'string' ? Buffer.from(reply.bytes, 'utf8') : Buffer.from(reply.bytes)
+  const headers = { 'Accept-Ranges': 'bytes', ...reply.headers }
+  const asked = range === undefined || reply.status !== 200 ? null : RANGE.exec(range.trim())
+  if (asked === null || (asked[1] === '' && asked[2] === '')) {
+    return { status: reply.status, contentType: reply.type, headers, body: whole }
+  }
+  const total = whole.length
+  let start: number
+  let end: number
+  if (asked[1] === '') {
+    start = Math.max(0, total - Number(asked[2]))
+    end = total - 1
+  } else {
+    start = Number(asked[1])
+    end = asked[2] === '' ? total - 1 : Math.min(Number(asked[2]), total - 1)
+  }
+  if (start >= total || end < start) {
+    return { status: 416, contentType: reply.type, headers: { ...headers, 'Content-Range': `bytes */${total}` }, body: '' }
+  }
+  return {
+    status: 206,
+    contentType: reply.type,
+    headers: { ...headers, 'Content-Range': `bytes ${start}-${end}/${total}` },
+    body: whole.subarray(start, end + 1),
+  }
+}
+
 // Chrome's own line for a 4xx or 5xx. The tests that answer with one mean to.
 const FAILED_LOAD = 'Failed to load resource'
 
@@ -182,6 +224,7 @@ export const test = base.extend<{ backend: FakeBackend }>({
         if ('offline' in reply) return route.abort('internetdisconnected')
         if ('text' in reply) return route.fulfill({ status: reply.status, contentType: 'text/html', body: reply.text })
         if ('empty' in reply) return route.fulfill({ status: reply.status, body: '' })
+        if ('bytes' in reply) return route.fulfill(fileAnswer(reply, headers['range']))
         return route.fulfill({ status: reply.status, json: reply.body })
       })
 

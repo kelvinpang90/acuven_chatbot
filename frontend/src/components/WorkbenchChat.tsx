@@ -37,6 +37,7 @@ import {
   type ReplyDesk,
 } from './WorkbenchReply'
 import { AssignRecord, joinRecords, recordLines } from './WorkbenchEvents'
+import WorkbenchMedia, { mediaOf, spokenOf } from './WorkbenchMedia'
 import WorkbenchTemplate from './WorkbenchTemplate'
 import WorkbenchTransfer, { Dots, MoreActions, canMove, type Chosen } from './WorkbenchTransfer'
 
@@ -207,6 +208,14 @@ import WorkbenchTransfer, { Dots, MoreActions, canMove, type Chosen } from './Wo
 // Since CHAT-TASK-129 a round of the changes whose `gone` has it is as a 404,
 // and the first read still on its way is dropped; its channel, once read, is
 // left on the feed for the list's `held`.
+//
+// Since CHAT-TASK-150 a message with an original (`media`) is drawn by
+// WorkbenchMedia.tsx in place of its words, and said to a screen reader as it
+// says, without the marker; one without is as it was. A read of the latest page
+// that gives a message shown with its original changed, one come in from
+// WhatsApp say, follows to the bottom one who was there, as a new message does;
+// a photo open stays open. An earlier page is not read again, and what it shows
+// stays until the chat is opened again.
 
 type Shown =
   | { kind: 'loading' }
@@ -821,6 +830,11 @@ export default function WorkbenchChat({
     judge(detail, readNo)
     const known = new Set(showing.messages.map((message) => message.id))
     const fresh = detail.messages.filter((message) => !known.has(message.id))
+    const originals = new Map(showing.messages.map((message) => [message.id, JSON.stringify(mediaOf(message))]))
+    const swapped = detail.messages.some((message) => {
+      const before = originals.get(message.id)
+      return before !== undefined && before !== JSON.stringify(mediaOf(message))
+    })
     const noted = new Set(showing.events.map((event) => event.id))
     const freshNotes = (detail.events ?? []).some((event) => !noted.has(event.id))
     const area = thread.current
@@ -842,7 +856,7 @@ export default function WorkbenchChat({
       )
       return
     }
-    if ((fresh.length > 0 || freshNotes) && near) fromBottom.current = 0
+    if ((fresh.length > 0 || freshNotes || swapped) && near) fromBottom.current = 0
     setShown((now) =>
       now.kind === 'ready'
         ? {
@@ -1156,7 +1170,15 @@ export default function WorkbenchChat({
               return (
                 <Fragment key={item.message.id}>
                   {day}
-                  <Message message={item.message} moment={moment} lang={lang} username={username} words={words} />
+                  <Message
+                    chat={id}
+                    message={item.message}
+                    moment={moment}
+                    lang={lang}
+                    username={username}
+                    words={words}
+                    onLost={(failure) => lost.current(failure)}
+                  />
                 </Fragment>
               )
             }
@@ -1251,7 +1273,7 @@ export default function WorkbenchChat({
       )}
       <div className="wb-live" aria-live="polite">
         {news.map((message) => (
-          <p key={message.id}>{`${message.body} ${byLine(message, lang, username, words)}`}</p>
+          <p key={message.id}>{`${spokenOf(message, lang)} ${byLine(message, lang, username, words)}`}</p>
         ))}
       </div>
     </section>
@@ -1259,24 +1281,33 @@ export default function WorkbenchChat({
 }
 
 // The text as it was written: line breaks kept, and nothing in it read as
-// markup, a link or a format.
+// markup, a link or a format. With an original, WorkbenchMedia.tsx's.
 function Message({
+  chat,
   message,
   moment,
   lang,
   username,
   words,
+  onLost,
 }: {
+  chat: number
   message: WorkbenchMessage
   moment: Date
   lang: WorkbenchLang
   username: string
   words: WorkbenchInboxText
+  onLost: (failure: unknown) => boolean
 }) {
   const { side, who } = authorOf(message, username, words)
+  const media = mediaOf(message)
   return (
     <div className={`wb-msg wb-msg-${side}`}>
-      <div className="wb-bubble">{message.body}</div>
+      {media === null ? (
+        <div className="wb-bubble">{message.body}</div>
+      ) : (
+        <WorkbenchMedia chat={chat} message={message} media={media} moment={moment} lang={lang} onLost={onLost} />
+      )}
       <div className="wb-by">
         {who && `${who} · `}
         <time dateTime={message.created_at}>{clockTime(moment, lang)}</time>
