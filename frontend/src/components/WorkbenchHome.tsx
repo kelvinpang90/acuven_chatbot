@@ -29,8 +29,12 @@ import WorkbenchSettings, { LeaveAsk, NotLead, type SettingsHooks } from './Work
 // all, with a button back. The list stays drawn under it, hidden, so that going
 // back finds it scrolled where it was; the focus goes to the row that was open
 // or, when that row has left the list, to the filter picked. Opening another
-// conversation drops the one before, answers still to come included. The
-// whole page is the window's height; only the list and the messages scroll.
+// conversation drops the one before, answers still to come included. Wide, or
+// from 360 pixels high, the whole page is the window's height; only the list
+// and the messages scroll. Narrow and under 360 pixels high, the list alone
+// lets the whole page scroll too, a conversation open not: going back scrolls
+// the page to where it was when the conversation was opened from the list, as
+// far as it still goes, before the row gets the focus (CHAT-TASK-142).
 //
 // Since CHAT-TASK-105 the header is the inbox's (inbox-desktop, inbox-phone):
 // from 1000 pixels wide it is as it was; narrower, only the mark and the
@@ -209,6 +213,8 @@ export default function WorkbenchHome({
   const pane = useRef<HTMLDivElement>(null)
   // The conversation just closed with the back button, whose row gets the focus.
   const closed = useRef<number | null>(null)
+  // Where the page was scrolled when a conversation was opened from the list, to go back to.
+  const listScroll = useRef(0)
   // Found no longer a supervisor by a change of the settings refused: a colleague's header from then on.
   const [demoted, setDemoted] = useState(false)
   const [notLead, setNotLead] = useState(false)
@@ -388,12 +394,13 @@ export default function WorkbenchHome({
     account.current?.focus()
   }, [menu])
 
-  // Back from the chat, the list is where it was: the focus on its row, not
-  // scrolled to it, or on the filter picked when the row is no longer there.
+  // Back from the chat, the list and the page are where they were: the focus on
+  // its row, not scrolled to it, or on the filter picked when the row is no longer there.
   useEffect(() => {
     const id = closed.current
     if (opened !== null || id === null) return
     closed.current = null
+    window.scrollTo(0, listScroll.current)
     const root = pane.current
     const row = root?.querySelector<HTMLElement>(`[data-conversation="${id}"]`)
     const target = row ?? root?.querySelector<HTMLElement>('.wb-tabs [aria-pressed="true"]')
@@ -428,6 +435,7 @@ export default function WorkbenchHome({
     setSettings(false)
     setNotLead(false)
     setMissed(false)
+    if (opened === null) listScroll.current = window.scrollY
     if (opened !== null && opened !== id) desk.leave(opened)
     desk.reopen(id)
     if (id !== opened) setOpened(id)
