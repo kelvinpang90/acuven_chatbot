@@ -152,7 +152,7 @@ tenant ─┬─ meta_app_link ── meta_app（Meta App：app_id、app_secret�
 ### 5.3 存储与密钥
 
 - 配置存在实例自己的 MySQL。新表用 **Alembic** 管理（与模板、网店、Stock Core 一致）；`verticals/` 的 `CREATE TABLE IF NOT EXISTS` 不动；审计三张表由 Alembic 基线迁移接管，`audit.py` 的运行时建表在 CHAT-017 去掉（Q-15）。
-- 密钥（业务 token、app secret、签名密钥、计费项目凭据、令牌密钥）在库里加密存放，主密钥来自环境变量 `CHATBOT_SECRETS_KEY`；支持换主密钥（新旧两把并存期间重新加密）。日志与导出不出现明文。
+- 密钥（业务 token、app secret、签名密钥、计费项目凭据、令牌密钥）在库里加密存放（计费项目凭据从阶段 3 按租户分开时起；在那之前一个实例一套，放环境变量，见 [DESIGN_BILLING_USAGE.md](DESIGN_BILLING_USAGE.md) 的 B-9），主密钥来自环境变量 `CHATBOT_SECRETS_KEY`；支持换主密钥（新旧两把并存期间重新加密）。日志与导出不出现明文。
 - 配置读取按请求进行，允许最多几秒的进程内缓存，保证「收紧立即生效」（R-3.5）。
 
 ### 5.4 配置方式（首期由 Acuven 人员操作，R-8.1）
@@ -239,12 +239,12 @@ Demo 实例迁移时生成：一个 `demo` 租户「行业演示」（demo 号�
 
 ## 10. 计费
 
-- 模型仍由 Chatbot 直接调用（E-17）；每次模型 API 调用产生一条用量事件，写进本地 outbox（建议 MySQL 表，与对话写入同一事务或紧随其后），后台按 `ai_billing_hub` 的接入规范签名上报；上报失败不影响回复（N-2）。
-- **以 `ai_billing_hub` 文档为准，本设计不另定格式**：签名见其 `docs/api.md`「集成请求签名」，上报见「集成：用量事件摄取」（`POST /api/v1/integration/usage-events`，批量 `/usage-events/batch`），字段与重试语义见 `docs/design/AIH-TASK-029-usage-ingest.md`，接入方 Python 包见 `integration-client/README.md`。要点（核对于 2026-11-26，实施时以该仓库当时版本为准）：每个项目一套凭据，绑定一个租户、一个项目；`event_id` 是幂等键，重复上报安全；是否重试只看响应里的 `retryable`，不可重试的进死信并告警；请求里不能带对话内容或费用。
+- 模型仍由 Chatbot 直接调用（E-17）；每次模型 API 调用产生一条用量事件，写进本地 outbox（用 `ai_billing_hub` 接入程序包自带的 SQLite 文件；具体做法见 [DESIGN_BILLING_USAGE.md](DESIGN_BILLING_USAGE.md)），后台按 `ai_billing_hub` 的接入规范签名上报；上报失败不影响回复（N-2）。
+- **以 `ai_billing_hub` 文档为准，本设计不另定格式**：签名见其 `docs/api.md`「集成请求签名」，上报见「集成：用量事件摄取」（`POST /api/v1/integration/usage-events`，批量 `/usage-events/batch`），字段与重试语义见 `docs/design/AIH-TASK-029-usage-ingest.md`，接入方 Python 包见 `integration-client/README.md`。要点（核对于 2026-11-26，实施时以该仓库当时版本为准）：每个项目一套凭据，绑定一个租户、一个项目；`event_id` 是幂等键，重复上报安全；是否重试只看响应里的 `retryable`，不可重试的进死信并告警（现在只做到写错误日志，见 DESIGN_BILLING_USAGE 4.5）；请求里不能带对话内容或费用。
 - **项目划分**（F-08，`ai_billing_hub` 规格 §141「one project corresponds to one module of one product line」）：产品线 = Chatbot，模块 = 该租户用 Chatbot 服务的那个业务场景。公司客服（不嵌系统）、网店、CRM、ERP、Stock Core 各一个模块；一个租户用了几个就在 billing 里建几个项目、发几套凭据（Q-23）。
 - **Acuven 自己**：内部租户，`INTERNAL_METERED_ONLY`（只计量不扣费；F-02 已定 Acuven 自用租户用这个模式）下的「Chatbot × 公司客服」项目。注意该模式要在发凭据、产生用量之前开通（`ai_billing_hub` `docs/design/INTERNAL-METERED-ONLY-2026-10-08.md`）。
 - **Demo 实例**：F-04，内部租户下单独的 Demo 项目；Demo 实例整体一个「Chatbot × Demo」项目，网店样板不另拆项目，行业演示与网店样板用用量事件的 `feature` 字段区分（Q-23）。
-- 语音转写（OpenAI）的用量 `ai_billing_hub` 是否支持对应的 `provider`/`usage_type`，阶段 2 开工前去该仓库核对；不支持就先只记本地，不自造类型。
+- 语音转写（OpenAI）的用量：先换掉 2027-02-26 停用的 `whisper-1`，再接上报，见 DESIGN_BILLING_USAGE 第 7 节；在那之前不上报，不自造类型。
 - **服务状态**（F-05）：预付费（`PREPAID`）客户租户余额用完或被停用时，Chatbot 要知道并停止为该租户调模型。F-05 定了「每次调用前实时查 `effective-status`（`GET /api/v1/integration/effective-status`）只是过渡，webhook 推送加周期对账」，Chatbot 照 `ai_billing_hub` 届时的接入文档实现：本地缓存每个项目的状态，按推送与对账更新，模型调用前只读本地缓存。阶段 1a、2 只有内部租户（`INTERNAL_METERED_ONLY` 不因余额停用，F-02），所以这一项排在阶段 3 第一个预付费客户租户之前；停用时回一条固定话术（不调模型）并按该渠道的接手方式转人工（Q-26）。
 - 本地 `console/cost.py` 的硬编码单价只给导演台显示用，不作为计费依据。
 
