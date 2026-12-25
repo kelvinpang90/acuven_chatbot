@@ -4860,6 +4860,7 @@ tasks:
       做法：在 backend/app/routers/whatsapp_webhook.py 的 _dispatch_message 里，现有那次 _last_message_now 之前取一次 time.monotonic()；从类别菜单到 _dispatch_by_type 那一段处理完时，如果已经过了 5 秒或更久，再调一次 _last_message_now，只给 key，不给 customer_message，所以顾客最后来信的时刻不变，24 小时窗口也不变。用 try/finally：处理途中抛错时，顾客那条可能已经写进去了，也要补这一次；原来的异常照样往外抛。5 秒写成模块里的一个常量，注释写明它要小于页面补读的 10 秒。
       不到 5 秒的一次都不多写，现有测试靠这一点不用改。超过每日上限的在这一段之前就返回，不补。重复的消息不补。别的渠道照旧，由 _last_message_now 自己判断。
       测试加在 backend/tests/test_webhook_assignment.py，照那个文件现有的替身写。时钟用替身推进，不真等：让替身的 _transcribe_voice_note 或 _fetch_photo 把时钟往前拨。替身只换这个模块里看到的 time，不要改全局的 time 模块。
+      只管写进了记录的消息。有同事接手时，读不出来的语音、照片与文件，还有贴图、位置这类消息，现在根本不写进记录，这次不改。
       明确不碰：页面、补读的 10 秒、对话行怎么写（conversations/store.py）、第一次写的位置与内容、推给 CRM 的事件、数据库结构、文档。登记时做过最小原型：产品代码约 6 行，不带数据库的后端测试现有的一条不用改；含测试预计约 100 行。
     status: ready
     depends_on: []
