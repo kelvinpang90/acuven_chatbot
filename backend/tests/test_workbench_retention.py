@@ -12,7 +12,9 @@ otherwise; on production the tool calls and the messages follow the seven
 (CHAT-TASK-135, DESIGN_RETENTION.md 1.0 sections 3 to 5), and then the
 coexistence sync files (CHAT-TASK-136), under COEXISTENCE_DIR in the test's
 temporary directory, for the channels a stand-in gives: none unless a test
-says otherwise; last, the config changes (CHAT-TASK-137).
+says otherwise; last, the config changes (CHAT-TASK-137). The originals'
+kinds after them (CHAT-TASK-149) are stand-ins here that do nothing and read
+nothing, for every test; test_workbench_media_cleanup.py and its _db half test them.
 """
 import logging
 import os
@@ -25,7 +27,7 @@ from app.config import settings
 from app.tasks import cleanup_coexistence
 from app.tenancy import db as tenancy_db
 from app.tenancy import service
-from app.workbench import retention
+from app.workbench import media_cleanup, retention
 
 NOW = datetime(2026, 12, 19, 4, 0, 0)
 REF = "60100000088"
@@ -51,6 +53,19 @@ def files(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "coexistence_dir", str(root))
     monkeypatch.setattr(retention, "_channels", lambda engine: {})
     return root
+
+
+@pytest.fixture(autouse=True)
+def originals(monkeypatch):
+    """The originals' kinds and 9's files, as stand-ins that touch neither the database nor a file."""
+    for name in ("expire", "give_up", "sweep_files"):
+        monkeypatch.setattr(media_cleanup, name, lambda *args, **kwargs: None)
+    monkeypatch.setattr(media_cleanup, "message_files", lambda engine, ids: (0, set()))
+
+
+# The originals' kinds on the demo, and on production.
+DEMO_MEDIA = [*retention.DEMO_ONLY, *retention.EVERY_INSTANCE]
+PRODUCTION_MEDIA = list(retention.EVERY_INSTANCE)
 
 
 # -- when it is due ---------------------------------------------------------------------------
@@ -275,8 +290,8 @@ def test_out_of_time_before_the_first_batch_leaves_every_kind_for_tomorrow_and_r
     report = retention.clean(Untouchable(), now=NOW, monotonic=monotonic)
 
     assert report.out_of_time
-    assert report.unfinished == list(retention.KINDS)
-    assert report.deleted == dict.fromkeys(retention.KINDS, 0)
+    assert report.unfinished == [*retention.KINDS, *DEMO_MEDIA]
+    assert report.deleted == dict.fromkeys([*retention.KINDS, *DEMO_MEDIA], 0)
     assert "(stopped at 30 seconds)" in report.line()
 
 
@@ -297,7 +312,9 @@ def test_the_30_seconds_are_measured_from_the_start_on_the_clock_given(monkeypat
     report = retention.clean(Untouchable(), now=NOW, monotonic=lambda: next(moments))
 
     assert swept == [retention.LOGIN_ATTEMPTS, retention.SESSIONS, retention.READ_NOTICES]
-    assert report.unfinished == [retention.OUTBOUND, retention.EVENTS, retention.UNREAD_NOTICES, retention.CONVERSATIONS]
+    assert report.unfinished == [
+        retention.OUTBOUND, retention.EVENTS, retention.UNREAD_NOTICES, retention.CONVERSATIONS, *DEMO_MEDIA
+    ]
     assert report.out_of_time
 
 
@@ -329,11 +346,11 @@ def test_on_the_demo_the_two_are_not_done_counted_nor_named(swept):
     report = retention.clean(Untouchable(), now=NOW)
 
     assert swept == list(retention.KINDS)
-    assert list(report.deleted) == list(retention.KINDS)
+    assert list(report.deleted) == [*retention.KINDS, *DEMO_MEDIA]
     assert report.line() == (
         "the daily cleanup deleted login_attempts 1, sessions 1, read_notices 1, outbound 1, events 1,"
-        " unread_notices 1, conversations 0, and 0 records with the conversations; left for tomorrow: none;"
-        " failed: none"
+        " unread_notices 1, conversations 0, media_expired 0, media_given_up 0, media_files 0,"
+        " and 0 records with the conversations; left for tomorrow: none; failed: none"
     )
 
 
@@ -344,7 +361,8 @@ def test_only_an_instance_record_of_production_does_them(swept, monkeypatch, rec
 
     report = retention.clean(Untouchable(), now=NOW)
 
-    assert swept == list(retention.KINDS) and list(report.deleted) == list(retention.KINDS)
+    media = DEMO_MEDIA if recorded == "demo" else PRODUCTION_MEDIA
+    assert swept == list(retention.KINDS) and list(report.deleted) == [*retention.KINDS, *media]
 
 
 def test_on_production_the_two_follow_the_seven_then_the_pushed_are_counted(swept, production, monkeypatch):
@@ -354,9 +372,10 @@ def test_on_production_the_two_follow_the_seven_then_the_pushed_are_counted(swep
 
     assert swept == [*retention.KINDS, retention.TOOL_CALLS, retention.MESSAGES, "pushed", retention.CONFIG_CHANGES]
     assert list(report.deleted) == [*retention.KINDS, retention.TOOL_CALLS, retention.MESSAGES,
-                                    retention.COEXISTENCE_FILES, retention.CONFIG_CHANGES]
+                                    retention.COEXISTENCE_FILES, retention.CONFIG_CHANGES, *PRODUCTION_MEDIA]
     assert (
-        "conversations 0, tool_calls 1, messages 1, coexistence_files 0, config_changes 1, and 0 records"
+        "conversations 0, tool_calls 1, messages 1, coexistence_files 0, config_changes 1, media_given_up 0,"
+        " media_files 0, and 0 records with the conversations and 0 originals with the messages;"
         in report.line()
     )
 
@@ -371,8 +390,8 @@ def test_example_6_the_instance_record_not_read_fails_the_two_and_does_the_seven
         report = retention.clean(Untouchable(), now=NOW)
 
     assert swept == list(retention.KINDS)
-    assert report.failed == dict.fromkeys(retention.PRODUCTION_ONLY, "RuntimeError")
-    assert list(report.deleted) == list(retention.KINDS)
+    assert report.failed == dict.fromkeys([*retention.PRODUCTION_ONLY, *retention.DEMO_ONLY], "RuntimeError")
+    assert list(report.deleted) == [*retention.KINDS, *PRODUCTION_MEDIA]
     assert (
         "failed: tool_calls (RuntimeError), messages (RuntimeError), coexistence_files (RuntimeError),"
         " config_changes (RuntimeError)"
@@ -450,9 +469,12 @@ def test_on_production_out_of_time_leaves_the_two_as_well_and_counts_nothing(pro
     report = retention.clean(Untouchable(), now=NOW, monotonic=lambda: next(moments, retention.SECONDS))
 
     assert report.out_of_time
-    assert report.unfinished == [*retention.KINDS, *retention.PRODUCTION_ONLY]
+    assert report.unfinished == [*retention.KINDS, *retention.PRODUCTION_ONLY, *PRODUCTION_MEDIA]
     assert "left for tomorrow: login_attempts" in report.line()
-    assert "messages, coexistence_files, config_changes (stopped at 30 seconds)" in report.line()
+    assert (
+        "messages, coexistence_files, config_changes, media_given_up, media_files (stopped at 30 seconds)"
+        in report.line()
+    )
 
 
 # -- the coexistence sync files, on production alone (CHAT-TASK-136) ------------------------------
@@ -580,7 +602,7 @@ def test_on_the_demo_no_file_is_deleted_nor_named(swept, tenants, files, monkeyp
     report = retention.clean(Untouchable(), now=NOW)
 
     assert all(path.exists() for path in kept)
-    assert list(report.deleted) == list(retention.KINDS)
+    assert list(report.deleted) == [*retention.KINDS, *DEMO_MEDIA]
     assert "coexistence" not in report.line()
 
 
@@ -706,10 +728,14 @@ def test_at_30_seconds_the_files_stop_and_the_rest_go_the_next_day(swept, produc
 
     report = retention.clean(Untouchable(), now=NOW, monotonic=lambda: next(moments, retention.SECONDS))
 
-    assert report.out_of_time and report.unfinished == [retention.COEXISTENCE_FILES, retention.CONFIG_CHANGES]
+    assert report.out_of_time
+    assert report.unfinished == [retention.COEXISTENCE_FILES, retention.CONFIG_CHANGES, *PRODUCTION_MEDIA]
     assert report.deleted[retention.COEXISTENCE_FILES] == 1
     assert [path.exists() for path in old] == [False, True, True]
-    assert "left for tomorrow: coexistence_files, config_changes (stopped at 30 seconds)" in report.line()
+    assert (
+        "left for tomorrow: coexistence_files, config_changes, media_given_up, media_files (stopped at 30 seconds)"
+        in report.line()
+    )
 
     report = retention.clean(Untouchable(), now=NOW + timedelta(days=1), monotonic=lambda: 0.0)
 

@@ -78,10 +78,21 @@ AUDIT_ID = "00000000-0000-4000-8000-000000000088"
 
 @pytest.fixture(autouse=True)
 def files(tmp_path, monkeypatch):
-    """COEXISTENCE_DIR, in the test's temporary directory."""
+    """COEXISTENCE_DIR, in the test's temporary directory; MEDIA_DIR there too, not made: no originals' files."""
     root = tmp_path / "coexistence"
     monkeypatch.setattr(settings, "coexistence_dir", str(root))
+    monkeypatch.setattr(settings, "media_dir", str(tmp_path / "media"))
     return root
+
+
+# The originals' kinds (CHAT-TASK-149) on the demo, and on production.
+DEMO_MEDIA = [*retention.DEMO_ONLY, *retention.EVERY_INSTANCE]
+PRODUCTION_MEDIA = list(retention.EVERY_INSTANCE)
+DEMO_LINE = (
+    "the daily cleanup deleted login_attempts 0, sessions 0, read_notices 0, outbound 0, events 0,"
+    " unread_notices 0, conversations {conversations}, media_expired 0, media_given_up 0, media_files 0,"
+    " and 0 records with the conversations; left for tomorrow: none; failed: none"
+)
 
 
 @pytest.fixture
@@ -370,6 +381,7 @@ def test_each_kind_goes_a_millisecond_before_its_line_and_stays_at_it(world, eng
         retention.EVENTS: 3,
         retention.UNREAD_NOTICES: 3,
         retention.CONVERSATIONS: 0,
+        **dict.fromkeys(DEMO_MEDIA, 0),
     }
     assert report.unfinished == [] and report.failed == {} and report.attached == 0
     assert _ids(url, "customer_conversation") == [holder, second_holder, third_holder]
@@ -621,7 +633,7 @@ def test_past_30_seconds_it_stops_and_the_rest_go_the_next_day(world, engine, mo
 
     report = retention.clean(engine, now=NOW, monotonic=lambda: next(moments, retention.SECONDS))
 
-    assert report.out_of_time and report.unfinished == list(retention.KINDS)
+    assert report.out_of_time and report.unfinished == [*retention.KINDS, *DEMO_MEDIA]
     assert report.deleted[retention.LOGIN_ATTEMPTS] == 4
     assert _ids(world.url, "workbench_login_attempt") == logins[4:]
     assert _ids(world.url, "customer_conversation") == [conversation]
@@ -908,13 +920,8 @@ def test_example_5_on_the_demo_the_audit_tables_stay_to_the_row_and_the_line_is_
 
     assert {table: _rows(world.url, f"SELECT * FROM {table} ORDER BY id") for table in tables} == before
     assert all(len(rows) == 3 for rows in before.values())
-    assert list(report.deleted) == list(retention.KINDS)
-    assert _lines(caplog) == [(
-        logging.INFO,
-        "the daily cleanup deleted login_attempts 0, sessions 0, read_notices 0, outbound 0, events 0,"
-        " unread_notices 0, conversations 1, and 0 records with the conversations; left for tomorrow: none;"
-        " failed: none",
-    )]
+    assert list(report.deleted) == [*retention.KINDS, *DEMO_MEDIA]
+    assert _lines(caplog) == [(logging.INFO, DEMO_LINE.format(conversations=1))]
 
 
 def test_the_instance_is_the_one_its_database_records_not_the_environments(world, engine, monkeypatch):
@@ -925,7 +932,7 @@ def test_the_instance_is_the_one_its_database_records_not_the_environments(world
     report = retention.clean(engine, now=PROD_NOW)
 
     assert _ids(world.url, "chat_messages") == [message] and _ids(world.url, "tool_calls") == [call]
-    assert list(report.deleted) == list(retention.KINDS)
+    assert list(report.deleted) == [*retention.KINDS, *DEMO_MEDIA]
 
     _execute(world.url, "UPDATE chatbot_instance SET env = 'production'")
     monkeypatch.setenv(tenancy_db.ENV_VAR, "demo")
@@ -957,7 +964,7 @@ def test_example_6_claimed_then_the_instance_record_not_read_and_the_seven_alone
     assert _ids(world.url, "workbench_login_attempt") == [] and report.deleted[retention.LOGIN_ATTEMPTS] == 1
     assert _ids(world.url, "chat_messages") == [message] and _ids(world.url, "tool_calls") == [call]
     assert old_file.exists()
-    assert report.failed == dict.fromkeys(retention.PRODUCTION_ONLY, "RuntimeError")
+    assert report.failed == dict.fromkeys([*retention.PRODUCTION_ONLY, *retention.DEMO_ONLY], "RuntimeError")
     lines = _lines(caplog)
     assert [level for level, _ in lines] == [logging.ERROR, logging.WARNING]
     assert "instance record" in lines[0][1]
@@ -1150,11 +1157,12 @@ def test_past_30_seconds_the_two_stop_and_the_rest_go_the_next_day(production, e
 
     report = retention.clean(engine, now=PROD_NOW, monotonic=lambda: retention.SECONDS if spent else 0.0)
 
-    assert report.out_of_time and report.unfinished == list(retention.PRODUCTION_ONLY)
+    assert report.out_of_time and report.unfinished == [*retention.PRODUCTION_ONLY, *PRODUCTION_MEDIA]
     assert report.deleted[retention.TOOL_CALLS] == 2
     assert _ids(world.url, "tool_calls") == calls[2:] and _ids(world.url, "chat_messages") == [message]
     assert (
-        "left for tomorrow: tool_calls, messages, coexistence_files, config_changes (stopped at 30 seconds)"
+        "left for tomorrow: tool_calls, messages, coexistence_files, config_changes, media_given_up, media_files"
+        " (stopped at 30 seconds)"
         in report.line()
     )
 
@@ -1268,7 +1276,10 @@ def test_the_files_go_the_day_before_their_tenants_cutoff_and_stay_on_it(product
     assert [level for level, _ in lines] == [logging.WARNING, logging.INFO]
     assert "left 1 coexistence entries untouched" in lines[0][1]
     assert str(world.third_channel + 1000) not in lines[0][1]
-    assert "messages 0, coexistence_files 3, config_changes 0, and 0 records" in lines[1][1]
+    assert (
+        "messages 0, coexistence_files 3, config_changes 0, media_given_up 0, media_files 0, and 0 records"
+        in lines[1][1]
+    )
 
 
 def test_on_the_demo_no_file_goes_and_the_line_is_as_before(world, engine, files, caplog):
@@ -1280,13 +1291,8 @@ def test_on_the_demo_no_file_goes_and_the_line_is_as_before(world, engine, files
         report = retention.run_daily(engine, now=PROD_NOW)
 
     assert all(path.exists() for path in kept)
-    assert list(report.deleted) == list(retention.KINDS)
-    assert _lines(caplog) == [(
-        logging.INFO,
-        "the daily cleanup deleted login_attempts 0, sessions 0, read_notices 0, outbound 0, events 0,"
-        " unread_notices 0, conversations 0, and 0 records with the conversations; left for tomorrow: none;"
-        " failed: none",
-    )]
+    assert list(report.deleted) == [*retention.KINDS, *DEMO_MEDIA]
+    assert _lines(caplog) == [(logging.INFO, DEMO_LINE.format(conversations=0))]
 
 
 # -- the config changes on production (CHAT-TASK-137) ------------------------------------------------------
@@ -1376,13 +1382,8 @@ def test_on_the_demo_the_changes_stay_to_the_row_and_the_line_is_as_before(world
         report = retention.run_daily(engine, now=PROD_NOW)
 
     assert _rows(world.url, "SELECT * FROM config_change ORDER BY id") == before and len(before) == 4
-    assert list(report.deleted) == list(retention.KINDS)
-    assert _lines(caplog) == [(
-        logging.INFO,
-        "the daily cleanup deleted login_attempts 0, sessions 0, read_notices 0, outbound 0, events 0,"
-        " unread_notices 0, conversations 0, and 0 records with the conversations; left for tomorrow: none;"
-        " failed: none",
-    )]
+    assert list(report.deleted) == [*retention.KINDS, *DEMO_MEDIA]
+    assert _lines(caplog) == [(logging.INFO, DEMO_LINE.format(conversations=0))]
 
 
 def test_the_instance_record_not_read_deletes_no_change_and_the_seven_are_done(
@@ -1402,7 +1403,7 @@ def test_the_instance_record_not_read_deletes_no_change_and_the_seven_are_done(
 
     assert _ids(world.url, "config_change") == changes
     assert _ids(world.url, "workbench_login_attempt") == [] and report.deleted[retention.LOGIN_ATTEMPTS] == 1
-    assert report.failed == dict.fromkeys(retention.PRODUCTION_ONLY, "RuntimeError")
+    assert report.failed == dict.fromkeys([*retention.PRODUCTION_ONLY, *retention.DEMO_ONLY], "RuntimeError")
     lines = _lines(caplog)
     assert [level for level, _ in lines] == [logging.ERROR, logging.WARNING]
     assert "coexistence_files, config_changes are left for tomorrow" in lines[0][1]
@@ -1451,10 +1452,10 @@ def test_past_30_seconds_the_changes_stop_and_the_rest_go_the_next_day(productio
 
     report = retention.clean(engine, now=PROD_NOW, monotonic=lambda: retention.SECONDS if spent else 0.0)
 
-    assert report.out_of_time and report.unfinished == [retention.CONFIG_CHANGES]
+    assert report.out_of_time and report.unfinished == [retention.CONFIG_CHANGES, *PRODUCTION_MEDIA]
     assert report.deleted[retention.CONFIG_CHANGES] == 2
     assert _ids(world.url, "config_change") == [changes[2], kept]
-    assert "left for tomorrow: config_changes (stopped at 30 seconds)" in report.line()
+    assert "left for tomorrow: config_changes, media_given_up, media_files (stopped at 30 seconds)" in report.line()
 
     monkeypatch.setattr(retention, "_delete_batch", real_delete)
     report = retention.clean(engine, now=PROD_NOW + DAY)

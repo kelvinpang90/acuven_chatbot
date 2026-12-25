@@ -1,7 +1,8 @@
-"""The daily cleanup: what is past its retention, deleted once a day (CHAT-TASK-088, 135, 136, 137).
+"""The daily cleanup: what is past its retention, deleted once a day (CHAT-TASK-088, 135, 136, 137, 149).
 
 DESIGN_WORKBENCH.md 0.5 sections 3, 7.3 (每天一次的清理) and 12 (保留期清理),
-D-22 and W-16; DESIGN_RETENTION.md 1.0 sections 3 to 5 for 8 and 9 below.
+D-22 and W-16; DESIGN_RETENTION.md 1.0 sections 3 to 5 for 8 and 9 below;
+DESIGN_FULL_RECORD.md 4.4 for the originals of 9 and for 12 to 14.
 services/handover.py's background loop calls `run_daily` as
 the third part of every round, after the workbench's; no thread of its own.
 
@@ -55,6 +56,16 @@ On the production instance alone, by the database's own instance record
    and counted apart afterwards: more than none is one line of error with the
    count alone, not a failure of 9. Not counted on a day 9 failed or the
    time ran out.
+   Each batch's originals (`message_media`, CHAT-TASK-149) are deleted first,
+   by media_cleanup.py, then the messages, their `message_media` rows going
+   with them by the foreign key. A message whose file could not be deleted is
+   kept, and left out of the day's next reads so it holds up none after it:
+   tomorrow tries it again. More than none is a failure of 9, with the count,
+   and the pushed are counted all the same. A file gone and its message not
+   (the transaction failed, say) is a 404 until the next day deletes the
+   message, accepted; so is one marked pushed between the read and its file,
+   production being linked to no CRM. A pushed conversation's messages keep
+   their originals. A message without one goes as before.
 10. `COEXISTENCE_FILES` (CHAT-TASK-136): the coexistence sync files on disk,
    {COEXISTENCE_DIR}/{the instance record's env}/{channel id}/, those
    channels/coexistence_files.py deletes for tasks/cleanup_coexistence.py,
@@ -75,12 +86,38 @@ On the production instance alone, by the database's own instance record
    Meta Apps' and the re-encryptions' records, of no tenant, with no retention
    to follow and no customer's number in them.
 
+Then, after all of those, the originals (CHAT-TASK-149), by media_cleanup.py,
+whatever MEDIA_STORE_ENABLED says:
+
+12. `MEDIA_EXPIRED`, on the demo alone, by its instance record as for 8 to 11
+   (not done on production, nor when the record is not read, and then
+   failed): `message_media` rows `stored` and made, as the message came,
+   before now less 90 days (K-3): the file deleted, then the row `expired`;
+   the message stays, and so does its conversation's `updated_at`. A file not
+   deleted keeps its row `stored`, out of the day's next reads; more than none
+   is a failure, with the count. Counted: the rows.
+13. `MEDIA_GIVEN_UP`, on both: rows `pending` and made before now less 6 days,
+   `failed`, each in a transaction of its own that moves its conversation's
+   `updated_at` on to the moment it is done, as message_media.py does: with
+   the switch off no thread does it, and the page would say it is being
+   fetched for good. One being downloaded is marked too, and marked `stored`
+   again when the download is done. Counted: the rows.
+14. `MEDIA_FILES`, on both: under this instance's directory of
+   message_media.py's, the files of ours last modified before now less a day
+   whose row is not there or is neither `pending` nor `stored` -- what a
+   conversation deleted by hand (N-4) leaves -- and its downloads' temporary
+   files as old, row or none. Rows asked 500 names at a time; a batch not
+   asked has none deleted. Other names and symbolic links are left and
+   counted. No MEDIA_DIR is no files. Counted: the files.
+
+A file already not there is deleted, for 9's and for 12 to 14.
+
 A row of 8 or 9 without a tenant is kept `DEFAULT_MONTHS`, the tenants'
 default; only `tenant_id IS NULL` is, so a tenant whose cutoff falls before the
 year 1 still has nothing deleted. One of 11 without a tenant is never deleted.
 On any other instance -- the demo -- 8 to 11 are not done, not counted and not
 named in the log line (K-1); the instance record read in error has them
-failed, and the seven done all the same.
+failed, and 12 with them, and the seven, 13 and 14 done all the same.
 
 A tenant's retention is cleanup_coexistence.py's `cutoff`: today,
 `retention_months` calendar months back, the month's last day when it is
@@ -111,22 +148,27 @@ and a single-table DELETE takes no FORCE INDEX -- so a locking read through
 the index picks the ids, and the DELETE goes by them.
 
 10 has no ceiling of its own: it deletes file by file, after the rows of 1 to 9
-and before those of 11.
+and before those of 11. 12 and 13 read the smallest ids first, after the
+batch before's last, at most `BATCH` and `BATCHES` a day as 1 to 6, the
+condition again in the UPDATE; 12 changes a batch in one transaction, 13 a
+row. 14 has no ceiling of its own either, and goes last.
 
 The whole of it takes at most `SECONDS` by the monotonic clock, looked at
-before each batch, each row of 7 and each file of 10; then it stops, and the rest is the next
+before each batch, each row of 7 and 13 and each file of 10 and 14; then it stops, and the rest is the next
 day's. The loop's timers wait meanwhile: every due moment is on its row, and
 none is missed. A kind that fails, or a row of 7, is one line in the log, and
-the rest goes on. At the end, one line: how many of each were deleted, which
-were not finished, which failed -- counts, ids and the errors' types, never
-a customer's number.
+the rest goes on. At the end, one line: how many of each were deleted, and on
+production the originals deleted with 9's messages, which were not finished,
+which failed -- counts, ids and the errors' types, never a customer's number
+nor a customer's file name. A kind not done on this instance is not named.
 
 Never deleted here: `model_usage`, not a row and not a column, the customer's
 number included (K-2); `chat_messages` and `tool_calls` on any instance but
 production; `config_change` on any instance but production, and a row of it
 without a tenant on production too; accounts, groups, categories, settings,
 templates; the coexistence sync files on any instance but production
-(tasks/cleanup_coexistence.py deletes the demo's when it is run). Not here
+(tasks/cleanup_coexistence.py deletes the demo's when it is run); an
+original on production but with its message. Not here
 either: the demo's reset. The caller gives the moment; the monotonic clock is
 the only one read here. Moments are naive datetimes in the container's local time, cut
 to the millisecond as DATETIME(3) keeps them.
@@ -136,7 +178,7 @@ from __future__ import annotations
 import calendar
 import logging
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from functools import partial
@@ -149,7 +191,7 @@ from sqlalchemy.engine import Connection, Engine
 from app.channels import coexistence_files
 from app.config import settings
 from app.tenancy import db as tenancy_db
-from app.workbench import operations
+from app.workbench import media_cleanup, operations
 
 logger = logging.getLogger(__name__)
 
@@ -189,6 +231,13 @@ COEXISTENCE_FILES = "coexistence_files"
 CONFIG_CHANGES = "config_changes"
 PRODUCTION_ONLY = (*AUDIT, COEXISTENCE_FILES, CONFIG_CHANGES)
 PRODUCTION = "production"
+# 12 to 14, the originals', after all of those (CHAT-TASK-149): 12 on the demo alone, 13 and 14 on both.
+MEDIA_EXPIRED = "media_expired"
+MEDIA_GIVEN_UP = "media_given_up"
+MEDIA_FILES = "media_files"
+DEMO_ONLY = (MEDIA_EXPIRED,)
+EVERY_INSTANCE = (MEDIA_GIVEN_UP, MEDIA_FILES)
+DEMO = "demo"
 # How long a row of 8 or 9 without a tenant is kept: app/tenancy/service.py's
 # DEFAULT_RETENTION_MONTHS, copied rather than imported as `tenant_cutoff` is (the tests keep the two equal).
 DEFAULT_MONTHS = 12
@@ -291,18 +340,23 @@ def conversation_expired(row: Mapping[str, Any], cutoff: datetime) -> bool:
 class Cleanup:
     """What one day's cleanup came to.
 
-    `deleted`: the rows of each kind, by its name, and the files of 10, 8 to
-    11 there only on production; `attached`: the
+    `deleted`: the rows of each kind, by its name, and the files of 10 and
+    14, 8 to 11 there only on production and 12 only on the demo; `attached`: the
     `assignment_event`, `workbench_notice` and `agent_outbound` rows deleted
-    with the conversations', counted there and not in their own kinds.
+    with the conversations', counted there and not in their own kinds;
+    `message_files`: the originals deleted with 9's messages, None but on
+    production; `messages_kept`: 9's messages kept for their original not deleted.
     `unfinished`: the kinds with rows left for the next day, in order;
-    `failed`: the kinds that raised, with the error's type; `failed_conversations`:
+    `failed`: the kinds that raised, with the error's type, or that left files
+    they could not delete, with the count; `failed_conversations`:
     the ids of the rows of `CONVERSATIONS` that did. `out_of_time`: stopped at
     `SECONDS`.
     """
 
     deleted: dict[str, int] = field(default_factory=lambda: dict.fromkeys(KINDS, 0))
     attached: int = 0
+    message_files: int | None = None
+    messages_kept: int = 0
     unfinished: list[str] = field(default_factory=list)
     failed: dict[str, str] = field(default_factory=dict)
     failed_conversations: list[int] = field(default_factory=list)
@@ -311,6 +365,7 @@ class Cleanup:
     def line(self) -> str:
         """The log line: counts, kinds, ids and the errors' types only."""
         deleted = ", ".join(f"{kind} {count}" for kind, count in self.deleted.items())
+        files = "" if self.message_files is None else f" and {self.message_files} originals with the messages"
         unfinished = ", ".join(self.unfinished) or "none"
         if self.out_of_time:
             unfinished += f" (stopped at {SECONDS:g} seconds)"
@@ -319,9 +374,21 @@ class Cleanup:
             ids = ", ".join(str(conversation_id) for conversation_id in self.failed_conversations)
             failed += f"; conversations {ids}"
         return (
-            f"the daily cleanup deleted {deleted}, and {self.attached} records with the conversations;"
+            f"the daily cleanup deleted {deleted}, and {self.attached} records with the conversations{files};"
             f" left for tomorrow: {unfinished}; failed: {failed}"
         )
+
+
+def _not_deleted(count: int) -> str | None:
+    """What a kind that left files it could not delete has failed with."""
+    return f"{count} originals not deleted" if count else None
+
+
+def _fail(report: Cleanup, name: str, *reasons: str | None) -> None:
+    """`name` failed with `reasons` too, after what it failed with already; nothing when there are none."""
+    reasons = tuple(reason for reason in (report.failed.get(name), *reasons) if reason)
+    if reasons:
+        report.failed[name] = ", ".join(reasons)
 
 
 # -- the kinds kept a fixed time, and by the tenant's records ---------------------------------
@@ -336,6 +403,8 @@ class _Kind:
     where: str
     params: dict[str, Any]
     order: str = "id"
+    # 9's: each batch's originals deleted first (CHAT-TASK-149).
+    files: bool = False
 
 
 def _by_tenant(column: str, cutoffs: Mapping[int, datetime]) -> tuple[str, dict[str, Any]]:
@@ -403,13 +472,13 @@ def _audit_due(table: str, today: date, cutoffs: Mapping[int, datetime]) -> tupl
 
 
 def _audit_kinds(today: date, cutoffs: Mapping[int, datetime]) -> list[_Kind]:
-    """8 and 9 on `today`, earliest first; 9 without a conversation pushed to the CRM's."""
+    """8 and 9 on `today`, earliest first; 9 without a conversation pushed to the CRM's, and with its originals."""
     kinds = []
     for name, table, more in ((TOOL_CALLS, "tool_calls", ""), (MESSAGES, "chat_messages", f" AND NOT {_PUSHED}")):
         due_rows = _audit_due(table, today, cutoffs)
         if due_rows is not None:
             where, params = due_rows
-            kinds.append(_Kind(name, table, where + more, params, order="created_at, id"))
+            kinds.append(_Kind(name, table, where + more, params, order="created_at, id", files=name == MESSAGES))
     return kinds
 
 
@@ -440,29 +509,52 @@ def _delete_batch(connection: Connection, statement: sa.TextClause, params: dict
     return connection.execute(statement, params).rowcount
 
 
-def _read(kind: _Kind) -> sa.TextClause:
-    """The plain read of a kind's next batch of ids."""
-    return sa.text(f"SELECT id FROM {kind.table} WHERE {kind.where} ORDER BY {kind.order} LIMIT :limit")
+def _read(kind: _Kind, skipped: Sequence[int] = ()) -> sa.TextClause:
+    """The plain read of a kind's next batch of ids, without those `skipped` today."""
+    if not skipped:
+        return sa.text(f"SELECT id FROM {kind.table} WHERE {kind.where} ORDER BY {kind.order} LIMIT :limit")
+    return sa.text(
+        f"SELECT id FROM {kind.table} WHERE ({kind.where}) AND id NOT IN :skipped ORDER BY {kind.order} LIMIT :limit"
+    ).bindparams(sa.bindparam("skipped", expanding=True))
+
+
+def _message_files(engine: Engine, ids: list[int], report: Cleanup, skipped: list[int]) -> list[int]:
+    """The originals of a batch of 9's deleted; the messages to delete, those whose original was not added to `skipped`."""
+    deleted, kept = media_cleanup.message_files(engine, ids)
+    report.message_files = (report.message_files or 0) + deleted
+    if not kept:
+        return ids
+    skipped.extend(sorted(kept))
+    report.messages_kept += len(kept)
+    return [message_id for message_id in ids if message_id not in kept]
 
 
 def _sweep(engine: Engine, kind: _Kind, report: Cleanup, out_of_time: Callable[[], bool]) -> None:
     """One kind of 1 to 6, 8, 9 or 11, batch by batch, as far as its ceilings let it."""
-    read = _read(kind)
     delete = sa.text(f"DELETE FROM {kind.table} WHERE id IN :ids AND ({kind.where})").bindparams(
         sa.bindparam("ids", expanding=True)
     )
+    # 9's messages kept today for their original not deleted.
+    skipped: list[int] = []
     # One read more than the batches: whether anything is left once they are spent.
     for batch in range(BATCHES + 1):
         if out_of_time():
             report.unfinished.append(kind.name)
             return
+        params = {**kind.params, "limit": BATCH}
+        if skipped:
+            params["skipped"] = skipped
         with engine.connect() as connection:
-            ids = list(connection.execute(read, {**kind.params, "limit": BATCH}).scalars())
+            ids = list(connection.execute(_read(kind, skipped), params).scalars())
         if not ids:
             return
         if batch == BATCHES:
             report.unfinished.append(kind.name)
             return
+        if kind.files:
+            ids = _message_files(engine, ids, report, skipped)
+            if not ids:
+                continue
         deleted = operations.transaction(engine, partial(_delete_batch, statement=delete, params={**kind.params, "ids": ids}))
         report.deleted[kind.name] += deleted
 
@@ -611,9 +703,9 @@ def _instance(engine: Engine) -> str | None:
 
 
 def clean(engine: Engine, *, now: datetime, monotonic: Callable[[], float] = time.monotonic) -> Cleanup:
-    """The seven kinds at `now`, in order, then on production 8 to 11, within `SECONDS`; nothing is raised.
+    """The seven kinds at `now`, in order, then on production 8 to 11, on the demo 12, and 13 and 14, within `SECONDS`.
 
-    Not claimed: `run_daily` claims.
+    Nothing is raised. Not claimed: `run_daily` claims.
     """
     now = _moment(now)
     report = Cleanup()
@@ -624,20 +716,27 @@ def clean(engine: Engine, *, now: datetime, monotonic: Callable[[], float] = tim
             report.out_of_time = True
         return report.out_of_time
 
-    # Before the first kind, whatever the time: on any instance but production 8 to 11 are not so much as named.
+    # Before the first kind, whatever the time: on any instance but production 8 to 11 are not so much as
+    # named, and on any but the demo 12.
     try:
-        production = _instance(engine) == PRODUCTION
-    except Exception as error:  # the seven all the same
+        instance = _instance(engine)
+    except Exception as error:  # the seven, 13 and 14 all the same
         logger.error(
-            "the daily cleanup could not read the instance record (%s); %s are left for tomorrow",
+            "the daily cleanup could not read the instance record (%s); %s are left for tomorrow, and %s",
             type(error).__name__,
             ", ".join(PRODUCTION_ONLY),
+            ", ".join(DEMO_ONLY),
         )
-        production = False
-        for kind in PRODUCTION_ONLY:
+        instance = None
+        for kind in (*PRODUCTION_ONLY, *DEMO_ONLY):
             report.failed[kind] = type(error).__name__
+    production = instance == PRODUCTION
+    demo = instance == DEMO
     if production:
         report.deleted.update(dict.fromkeys(PRODUCTION_ONLY, 0))
+        report.message_files = 0
+    media_kinds = (*DEMO_ONLY, *EVERY_INSTANCE) if demo else EVERY_INSTANCE
+    report.deleted.update(dict.fromkeys(media_kinds, 0))
     by_tenant = BY_TENANT + PRODUCTION_ONLY if production else BY_TENANT
 
     try:
@@ -676,10 +775,34 @@ def clean(engine: Engine, *, now: datetime, monotonic: Callable[[], float] = tim
                 logger.error(
                     "the daily cleanup could not count the messages kept for the CRM (%s)", type(error).__name__
                 )
+        # After the count: the messages kept for their originals are not the pushed, and do not stop it.
+        _fail(report, MESSAGES, _not_deleted(report.messages_kept))
         # The directory named by the instance record's value, `PRODUCTION` here, as this instance writes its files.
         run(COEXISTENCE_FILES, partial(_coexistence_files, engine, PRODUCTION, cutoffs, report, out_of_time))
         config_changes = _config_change_kind(cutoffs)
         run(config_changes.name, partial(_sweep, engine, config_changes, report, out_of_time))
+
+    def media(name: str, work: Callable[[media_cleanup.Tally], None], tally: media_cleanup.Tally) -> None:
+        try:
+            work(tally)
+        finally:
+            report.deleted[name] += tally.done
+            if tally.unfinished:
+                report.unfinished.append(name)
+
+    works = {
+        MEDIA_EXPIRED: partial(
+            media_cleanup.expire, engine, now, out_of_time=out_of_time, batch=BATCH, batches=BATCHES
+        ),
+        MEDIA_GIVEN_UP: partial(
+            media_cleanup.give_up, engine, now, out_of_time=out_of_time, batch=BATCH, batches=BATCHES
+        ),
+        MEDIA_FILES: partial(media_cleanup.sweep_files, engine, now, out_of_time=out_of_time),
+    }
+    for name in media_kinds:
+        tally = media_cleanup.Tally()
+        run(name, partial(media, name, works[name], tally))
+        _fail(report, name, tally.error, _not_deleted(tally.not_deleted))
     return report
 
 
