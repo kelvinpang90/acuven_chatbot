@@ -8,6 +8,7 @@ test_workbench_templates_db.py.
 import pytest
 
 from app.tenancy import service
+from app.tenancy.models import REMINDER_PURPOSES
 from app.workbench import templates
 
 REMINDER_BODY = "「{{1}}」有新的对话在排队，请到工作台查看。请勿回复此消息。"
@@ -156,6 +157,18 @@ def test_a_reminder_with_its_one_placeholder_repeated_is_one_parameter(purpose):
     assert templates.check_slots(purpose, templates.count_slots("{{1}} waits; see {{1}}")) == 1
 
 
+@pytest.mark.parametrize("body", ["Somebody waits.", "{{1}} waits.", "{{1}} {{2}} {{3}}"])
+def test_a_waiting_customer_takes_the_digits_and_the_count(body):
+    says = _refused(templates.INVALID_SLOTS, purpose="person_waiting", body=body)
+
+    assert "exactly 2 parameters: {{1}}, the last four digits" in says and "{{2}}, how many" in says
+    assert templates.check_slots("person_waiting", templates.count_slots("{{1}} waits, {{2}} in all")) == 2
+
+
+def test_every_reminder_says_what_its_parameters_are():
+    assert set(templates.REMINDER_SLOTS) == set(REMINDER_PURPOSES)
+
+
 def test_an_agent_reply_takes_up_to_ten_parameters():
     assert templates.check_slots("agent_reply", 0) == 0
     assert templates.check_slots("agent_reply", 10) == 10
@@ -168,7 +181,7 @@ def test_an_agent_reply_takes_up_to_ten_parameters():
 
 
 @pytest.mark.parametrize("purpose", ["", "marketing", "Agent_reply", "agent_reply ", None])
-def test_the_purpose_is_one_of_three(purpose):
+def test_the_purpose_is_one_of_those_there_are(purpose):
     _refused(templates.INVALID_PURPOSE, purpose=purpose)
 
 

@@ -99,9 +99,9 @@ ASSIGNMENT_EVENT_KINDS = (
 ACTOR_KINDS = ("agent", "supervisor", "auto", "timeout", "admin_number", "system")
 # `failed` only when Meta said no; no answer at all is `unknown` (D-18).
 OUTBOUND_STATUSES = ("pending", "sent", "failed", "unknown")
-TEMPLATE_PURPOSES = ("agent_reply", "queue_reminder", "timeout_reminder")
+TEMPLATE_PURPOSES = ("agent_reply", "queue_reminder", "timeout_reminder", "person_waiting")
 # The purposes a channel has at most one active template for.
-REMINDER_PURPOSES = ("queue_reminder", "timeout_reminder")
+REMINDER_PURPOSES = ("queue_reminder", "timeout_reminder", "person_waiting")
 
 ID = mysql.BIGINT(unsigned=True)
 # Written in the container's local time, as the audit tables are (services/clock.py).
@@ -437,6 +437,10 @@ class CustomerConversation(Base):
     crm_owner_set_at: Mapped[datetime | None] = mapped_column(MOMENT)
     # Anything of it was pushed to the CRM; never cleared (section 6.5).
     crm_pushed: Mapped[bool] = mapped_column(Boolean, server_default="0")
+    # When the colleagues' latest WhatsApp notice that this customer waits was
+    # taken up (DESIGN_WAITING_NOTICE.md), added by migration 0013. Kept after
+    # the round; one from before `since` is an earlier round's.
+    person_noticed_at: Mapped[datetime | None] = mapped_column(MOMENT)
 
 
 class WorkbenchAccount(Base):
