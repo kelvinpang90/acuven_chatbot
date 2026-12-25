@@ -4828,7 +4828,7 @@ tasks:
       应答的 id 用 getattr 取，没有时照样传下去，由上报那边丢掉并记日志；不改现有测试里应答的替身。
       五、backend/tests/conftest.py 加一个对所有测试生效的设置，让上报一律关着，不管本机的环境文件写了什么；要测开着的测试自己打开。测试里要假的 API key 或签名密钥时，用普通单词拼成，不以 sk 加连字符开头：推送前的密钥扫描只认形状，假的长串也会让整个 run 失败。
       明确不碰：usage_report.py 的行为（发现它有错，停下说明，不在这里改）、本地 model_usage 的内容、费用估算、导演台、部署配置、环境变量示例、文档、数据库结构。登记时做过最小原型，产品代码约 15 行，现有测试不用改；含测试预计约 250 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-139
     acceptance_criteria:
