@@ -77,7 +77,7 @@ const COPY: Record<Lang, Copy> = {
     htmlLang: 'zh-CN',
     title: '隐私与个人资料说明',
     subtitle: 'Acuven Technology · WhatsApp AI 客服演示（chatbot.acuventech.com）',
-    updated: '更新：2026-09-17',
+    updated: '更新：2026-12-25',
     askText: `要查阅、更正或删除您的资料，请在 WhatsApp 上给 ${WHATSAPP_NUMBER} 发一条消息。`,
     askButton: '在 WhatsApp 上联系我们',
     sections: [
@@ -97,7 +97,11 @@ const COPY: Record<Lang, Copy> = {
           },
           {
             term: '对话内容',
-            text: '您发来的消息、AI 的回复，以及 AI 为回答问题调用后台系统的记录（例如查库存、开订单）。',
+            text: '您发来的消息、AI 的回复，以及 AI 为回答问题调用后台系统的记录（例如查库存、开订单）。从您发来的第一条消息就开始记，只看过菜单、没有选演示的也一样。',
+          },
+          {
+            term: '您发来的位置和名片',
+            text: '位置记下地名、地址和坐标；名片记下上面的姓名和电话。名片上如果是别人的资料，发给我们之前请先征得对方同意。',
           },
           {
             term: '您主动给的资料',
@@ -129,7 +133,7 @@ const COPY: Record<Lang, Copy> = {
           },
           {
             term: '演示用的 ERP / CRM 系统',
-            text: '同样由 Acuven 托管在马来西亚。AI 建立的客户档案、订单、发票、联系人和跟进记录存在这里。',
+            text: '同样由 Acuven 托管在马来西亚。AI 建立的客户档案、订单、发票、联系人和跟进记录存在这里。您在 WhatsApp 上的对话也会送一份副本到 CRM，连同您的号码和称呼。',
           },
         ],
         note: '电子发票：演示环境的发票校验是模拟的，发票资料不会发送给 LHDN（马来西亚内陆税收局）。',
@@ -142,7 +146,7 @@ const COPY: Record<Lang, Copy> = {
             text: '最后一次对话后 7 天自动删除。',
           },
           {
-            term: '完整对话记录、AI 每次调用后台的输入输出',
+            term: '完整对话记录（包括位置和名片的内容）、AI 每次调用后台的输入输出',
             text: '存在我们服务器的数据库里，目前不会自动删除，只能由我们人工删除。',
           },
           {
@@ -152,6 +156,10 @@ const COPY: Record<Lang, Copy> = {
           {
             term: '演示 ERP / CRM 里的客户、订单、发票、联系人',
             text: '随这两个系统的业务数据保留，并会被不定期清理。',
+          },
+          {
+            term: 'CRM 里的对话副本',
+            text: '目前不会自动删除，只能由我们人工删除。',
           },
           {
             term: '服务器运行日志（含手机号，个别情况含原话）',
@@ -176,8 +184,12 @@ const COPY: Record<Lang, Copy> = {
           },
           { term: '服务器管理员', text: '能直接访问服务器上的数据库和日志。' },
           {
+            term: '在后台给您回复的 Acuven 同事',
+            text: '能看到您的对话和号码。每位同事只看得到自己负责的客人，主管看得到所有客人。',
+          },
+          {
             term: '有演示 ERP / CRM 账号的人',
-            text: '能看到 AI 写进这两个系统的客户、订单和跟进记录。',
+            text: '能看到 AI 写进这两个系统的客户、订单和跟进记录；有 CRM 账号的人还能按权限看到对话的副本。',
           },
           { term: '您自己', text: '在 WhatsApp 上看到自己的对话。' },
         ],
@@ -192,7 +204,7 @@ const COPY: Record<Lang, Copy> = {
         items: [
           {
             term: '删除会覆盖',
-            text: '我们服务器上的对话记忆、完整对话记录和相关日志，您在演示中下的餐饮订单、看房预约、酒店预订和支持工单，以及演示 ERP / CRM 里由这次演示产生的客户、订单和联系人记录。',
+            text: '我们服务器上的对话记忆、完整对话记录和相关日志，您在演示中下的餐饮订单、看房预约、酒店预订和支持工单，以及演示 ERP / CRM 里由这次演示产生的客户、订单和联系人记录，还有 CRM 里的对话副本。',
           },
           {
             term: '删除不覆盖',
@@ -205,7 +217,7 @@ const COPY: Record<Lang, Copy> = {
         title: '目前的限制（请知悉）',
         body: ['这是演示环境，以下几点和正式上线的标准不同，签约部署时需要补齐：'],
         items: [
-          { term: '1', text: '完整对话记录不会自动删除，只能由我们人工删除。' },
+          { term: '1', text: '完整对话记录不会自动删除，只能由我们人工删除。CRM 里的对话副本也一样。' },
           {
             term: '2',
             text: '没有让您自助删除资料的入口。查阅、更正、删除都由我们人工处理。',
@@ -226,7 +238,7 @@ const COPY: Record<Lang, Copy> = {
     htmlLang: 'en',
     title: 'Privacy and Personal Data Notice',
     subtitle: 'Acuven Technology · WhatsApp AI customer service demo (chatbot.acuventech.com)',
-    updated: 'Updated: 2026-09-17',
+    updated: 'Updated: 2026-12-25',
     askText: `To see, correct or delete your data, send a message to ${WHATSAPP_NUMBER} on WhatsApp.`,
     askButton: 'Message us on WhatsApp',
     sections: [
@@ -246,7 +258,11 @@ const COPY: Record<Lang, Copy> = {
           },
           {
             term: 'The conversation',
-            text: 'Your messages, the AI’s replies, and a record of the back-office calls the AI made to answer you (a stock check, an order, an invoice).',
+            text: 'Your messages, the AI’s replies, and a record of the back-office calls the AI made to answer you (a stock check, an order, an invoice). We keep this from your first message on, even if you only looked at the menu and never picked a demo.',
+          },
+          {
+            term: 'Locations and contact cards you send',
+            text: 'For a location, we keep the place name, address and coordinates. For a contact card, we keep the name and phone number on it. If the card is someone else’s, please ask them before you share it with us.',
           },
           {
             term: 'Whatever you tell us',
@@ -278,7 +294,7 @@ const COPY: Record<Lang, Copy> = {
           },
           {
             term: 'The demo ERP and CRM',
-            text: 'Also hosted by Acuven in Malaysia. Customer accounts, orders, invoices, contacts and follow-up notes created by the AI are stored there.',
+            text: 'Also hosted by Acuven in Malaysia. Customer accounts, orders, invoices, contacts and follow-up notes created by the AI are stored there. A copy of your WhatsApp conversation also goes to the CRM, along with your number and name.',
           },
         ],
         note: 'E-invoicing: in this demo, invoice validation is simulated and no invoice data is sent to LHDN, the Malaysian tax authority.',
@@ -291,7 +307,7 @@ const COPY: Record<Lang, Copy> = {
             text: 'Deleted automatically 7 days after your last message.',
           },
           {
-            term: 'Full conversation log and the input and output of every back-office call',
+            term: 'Full conversation log (including locations and contact cards) and the input and output of every back-office call',
             text: 'Held in a database on our server. Not deleted automatically at present; it can only be deleted by us, by hand.',
           },
           {
@@ -301,6 +317,10 @@ const COPY: Record<Lang, Copy> = {
           {
             term: 'Customers, orders, invoices and contacts in the demo ERP and CRM',
             text: 'Kept as part of those systems’ business records, and cleared from time to time.',
+          },
+          {
+            term: 'The copy of your conversation in the CRM',
+            text: 'Not deleted automatically at present; it can only be deleted by us, by hand.',
           },
           {
             term: 'Server logs (contain phone numbers, and in some cases your own words)',
@@ -328,8 +348,12 @@ const COPY: Record<Lang, Copy> = {
             text: 'Have direct access to the databases and logs on the server.',
           },
           {
+            term: 'Acuven staff who reply to you',
+            text: 'Can see your conversation and your number. Staff see only the customers they look after; supervisors can see all customers.',
+          },
+          {
             term: 'Anyone with a demo ERP or CRM account',
-            text: 'Can see the customers, orders and notes the AI writes into those systems.',
+            text: 'Can see the customers, orders and notes the AI writes into those systems. CRM users can also see a copy of the conversation, within their permissions.',
           },
           { term: 'You', text: 'See your own conversation in WhatsApp.' },
         ],
@@ -344,7 +368,7 @@ const COPY: Record<Lang, Copy> = {
         items: [
           {
             term: 'Deletion covers',
-            text: 'The conversation memory, the full conversation log and the related logs on our server, the food orders, property viewings, hotel bookings and support tickets you made in the demo, and the customer, order and contact records this demo created in the demo ERP and CRM.',
+            text: 'The conversation memory, the full conversation log and the related logs on our server, the food orders, property viewings, hotel bookings and support tickets you made in the demo, and the customer, order and contact records this demo created in the demo ERP and CRM, including the CRM’s copy of your conversation.',
           },
           {
             term: 'Deletion does not cover',
@@ -361,7 +385,7 @@ const COPY: Record<Lang, Copy> = {
         items: [
           {
             term: '1',
-            text: 'The full conversation log is not deleted automatically; it can only be deleted by us manually.',
+            text: 'The full conversation log is not deleted automatically; it can only be deleted by us manually. The same goes for the copy in the CRM.',
           },
           {
             term: '2',
