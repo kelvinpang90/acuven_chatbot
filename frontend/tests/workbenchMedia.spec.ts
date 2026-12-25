@@ -183,12 +183,12 @@ test('a message without an original, or one of a kind or status not known, is it
 }) => {
   await page.setViewportSize({ width: 1280, height: 800 })
   const unknown = [
-    { ...workbenchMessage(611, { body: '[photo] Here it is' }), media: { ...workbenchMedia('image'), kind: 'location' } },
-    { ...workbenchMessage(612, { body: '[document] menu.pdf' }), media: { ...workbenchMedia('document'), status: 'deleted' } },
+    { ...workbenchMessage(612, { body: '[photo] Here it is' }), media: { ...workbenchMedia('image'), kind: 'location' } },
+    { ...workbenchMessage(613, { body: '[document] menu.pdf' }), media: { ...workbenchMedia('document'), status: 'deleted' } },
   ] as unknown as WorkbenchMessage[]
   await openChat(page, backend, () => [
     workbenchMessage(610, { body: '[photo] As it always was' }),
-    workbenchMessage(613, { body: '[voice]', media: null }),
+    workbenchMessage(611, { body: '[voice]', media: null }),
     ...unknown,
   ])
   await expect(thread(page).locator('.wb-bubble')).toHaveText([
