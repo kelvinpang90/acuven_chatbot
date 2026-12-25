@@ -1566,6 +1566,76 @@ test.describe('a conversation', () => {
     })
   })
 
+  // The page scrolled down a way, a row clicked from within the page: Playwright's
+  // click would first scroll the row into sight, and the page with it.
+  async function openScrolled(page: Page, number: string): Promise<number> {
+    const there = await page.evaluate(() => {
+      const most = document.documentElement.scrollHeight - window.innerHeight
+      window.scrollTo(0, Math.ceil(most / 2))
+      return window.scrollY
+    })
+    expect(there).toBeGreaterThan(0)
+    await rowOf(page, number).evaluate((element) => (element as HTMLElement).click())
+    return there
+  }
+
+  function pageScroll(page: Page): Promise<number> {
+    return page.evaluate(() => window.scrollY)
+  }
+
+  for (const size of [
+    { width: 667, height: 300 },
+    { width: 320, height: 256 },
+  ]) {
+    test.describe(`in a window of ${size.width} by ${size.height}`, () => {
+      test.use({ viewport: size })
+
+      for (const how of ['the mouse', 'the keyboard']) {
+        test(`back from a chat with ${how}, the page is scrolled where it was and the focus on the row`, async ({
+          page,
+          backend,
+        }) => {
+          backend.on('GET', chatPath(101), () => opened(WORKBENCH_ROWS[0], WORKBENCH_MESSAGES))
+          await page.goto('/workbench')
+          await listed(page)
+          const there = await openScrolled(page, '+60100000101')
+
+          await expect(chat(page).locator('.wb-msg')).toHaveCount(WORKBENCH_MESSAGES.length)
+          await expect(backButton(page)).toBeFocused()
+          // Open, the page is the window's height and does not scroll.
+          expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBe(size.height)
+          expect(await pageScroll(page)).toBe(0)
+
+          if (how === 'the mouse') await backButton(page).click()
+          else await page.keyboard.press('Enter')
+          await expect(chat(page)).toHaveCount(0)
+          await expect(rowOf(page, '+60100000101')).toBeFocused()
+          expect(await pageScroll(page)).toBe(there)
+        })
+      }
+
+      test('back from a chat once the window is 667 high, the page is at the top and the focus on the row', async ({
+        page,
+        backend,
+      }) => {
+        const errors: Error[] = []
+        page.on('pageerror', (error) => errors.push(error))
+        backend.on('GET', chatPath(101), () => opened(WORKBENCH_ROWS[0], WORKBENCH_MESSAGES))
+        await page.goto('/workbench')
+        await listed(page)
+        await openScrolled(page, '+60100000101')
+        await expect(chat(page).locator('.wb-msg')).toHaveCount(WORKBENCH_MESSAGES.length)
+
+        await page.setViewportSize({ width: size.width, height: 667 })
+        await backButton(page).click()
+        await expect(chat(page)).toHaveCount(0)
+        await expect(rowOf(page, '+60100000101')).toBeFocused()
+        expect(await pageScroll(page)).toBe(0)
+        expect(errors).toEqual([])
+      })
+    })
+  }
+
   for (const size of [
     { width: 667, height: 320 },
     { width: 320, height: 256 },
