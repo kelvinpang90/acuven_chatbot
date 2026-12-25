@@ -7,10 +7,12 @@ path matches, the method does not), to an unmounted one a 404. The paths come
 from the routers themselves -- an APIRouter still has `path` on its routes -- so
 a route added to one of them later is probed without touching this file.
 """
+import logging
 import os
 import re
 import subprocess
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import patch
 
@@ -22,11 +24,12 @@ from app.config import Settings, settings
 from app.main import BotsError, create_app
 from app.routers.internal_crm import router as internal_crm_router
 from app.routers.whatsapp_webhook import router as whatsapp_webhook_router
-from app.services import crm_events
+from app.services import crm_events, handover, usage_report
 from app.tenancy import db as tenancy_db
 from app.tenancy import seed_demo
 from tests.test_migrations import at_head, empty
 from tests.test_seed_demo import ACTOR, APP_ID, APP_NAME, NUMBER, WABA_ID, _configured
+from tests.test_usage_report import billing  # noqa: F401
 
 BACKEND = Path(__file__).resolve().parents[1]
 
@@ -178,6 +181,83 @@ def test_an_instance_that_is_not_one_is_refused_before_the_database_is_asked():
             with TestClient(_app_for("staging")):
                 pass
     check.assert_not_called()
+
+
+# --- the usage report (CHAT-TASK-140) ----------------------------------------
+
+
+@pytest.fixture
+def no_usage_run():
+    """No usage report run before the test, and none left after it."""
+    usage_report.reset()
+    yield
+    usage_report.stop()
+    usage_report.reset()
+
+
+def test_the_usage_report_starts_once_after_the_rest_and_stops_once_on_the_way_out():
+    calls = []
+    with patch.object(crm_events, "start", lambda: calls.append("crm events")), \
+            patch.object(handover, "start_expiry_loop", lambda: calls.append("expiry loop")), \
+            patch.object(usage_report, "start", lambda: calls.append("usage start")), \
+            patch.object(usage_report, "stop", lambda: calls.append("usage stop")):
+        with TestClient(_app_for(instance.DEMO)) as http:
+            assert http.get("/health").status_code == 200
+            assert calls == ["crm events", "expiry loop", "usage start"]
+
+    assert calls == ["crm events", "expiry loop", "usage start", "usage stop"]
+
+
+def _refused_database():
+    return patch.object(tenancy_db, "check_database", side_effect=tenancy_db.InstanceError("not this instance's"))
+
+
+def _refused_bots():
+    return patch("app.main.check_bots", side_effect=BotsError("no demo tenant"))
+
+
+@pytest.mark.parametrize(
+    "env, refusal, error",
+    [
+        ("staging", nullcontext, instance.InstanceError),
+        (instance.DEMO, _refused_database, tenancy_db.InstanceError),
+        (instance.DEMO, _refused_bots, BotsError),
+    ],
+)
+def test_a_refused_start_starts_no_usage_report(env, refusal, error):
+    with patch.object(usage_report, "start") as start, patch.object(usage_report, "stop") as stop:
+        with refusal():
+            with pytest.raises(error):
+                with TestClient(_app_for(env)):
+                    pass
+
+    start.assert_not_called()
+    stop.assert_not_called()
+
+
+def _mistyped_switch(monkeypatch):
+    monkeypatch.setattr(settings, "billing_report_enabled", "ture")
+
+
+def _unset_secret(monkeypatch):
+    monkeypatch.setattr(settings, "billing_report_enabled", "true")
+    monkeypatch.delenv("ACUVEN_BILLING_API_SECRET")
+
+
+@pytest.mark.parametrize("wrong, named", [(_mistyped_switch, "BILLING_REPORT_ENABLED"), (_unset_secret, "API_SECRET")])
+def test_a_usage_report_set_wrongly_still_starts_and_logs_why(monkeypatch, caplog, no_usage_run, billing, wrong, named):  # noqa: F811
+    wrong(monkeypatch)
+
+    with caplog.at_level(logging.ERROR, logger=usage_report.logger.name):
+        with TestClient(_app_for(instance.DEMO)) as http:
+            assert http.get("/health").status_code == 200
+
+    assert usage_report._run is None
+    assert list(billing.folder.iterdir()) == []
+    assert any(
+        entry.name == usage_report.logger.name and entry.levelno == logging.ERROR and named in entry.getMessage()
+        for entry in caplog.records
+    )
 
 
 @pytest.mark.database_check

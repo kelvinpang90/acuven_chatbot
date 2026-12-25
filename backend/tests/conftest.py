@@ -426,6 +426,19 @@ def _no_expiry_loop():
         yield
 
 
+@pytest.fixture(autouse=True)
+def _no_usage_reported():
+    """The usage report is off in every test, whatever the machine's .env says (CHAT-TASK-140).
+
+    On, every app the tests start would build a billing client and an outbox
+    from this machine's variables, and every model call they fake would be
+    queued for ai_billing_hub. A test about it being on turns it on itself,
+    after this has run.
+    """
+    with patch.object(settings, "billing_report_enabled", ""):
+        yield
+
+
 @functools.cache
 def _database_of(url, worker):
     """The URL of this process's own database, created the first time."""

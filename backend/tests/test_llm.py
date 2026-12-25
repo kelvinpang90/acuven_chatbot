@@ -18,10 +18,12 @@ from anthropic.types.beta import (
 
 from app.bots.registry import get_bot, list_bots
 from app.console import events
-from app.services import llm, whatsapp
+from app.services import audit, llm, usage_report, whatsapp
+from app.services.audit import AuditStore
 from app.tools import registry as tool_registry
 from app.services.user_store import UserProfile
 from app.session_store import Message
+from tests.test_audit import URL, FakeConnection
 
 PHONE = "60173948123"
 
@@ -514,6 +516,130 @@ def test_every_api_call_in_a_tool_loop_is_costed_not_just_the_last():
     assert all(e.cost_myr > 0 and e.model == llm.model_for(bot) for e in usage)
 
     events.clear()
+
+
+# -- usage reported to ai_billing_hub (CHAT-TASK-140) ---------------------------
+
+
+@pytest.fixture
+def reported():
+    """What the usage report is handed: a run that is on, with no writer behind it to take it away."""
+    run = usage_report._Run(config=None, feature=usage_report.FEATURES["demo"], tenant_slug=None, started=0.0)
+    with patch.object(usage_report, "_run", run):
+        yield run.queue.queue
+
+
+def _billed(queued) -> list[tuple]:
+    return [
+        (
+            call["feature"],
+            call["model"],
+            call["request_id"],
+            call["input_tokens"],
+            call["output_tokens"],
+            call["cache_creation_input_tokens"],
+            call["cache_read_input_tokens"],
+        )
+        for call in queued
+    ]
+
+
+def _answered(message: BetaMessage, request_id: str, counts: tuple[int, int, int, int]) -> BetaMessage:
+    """`message` as answered under `request_id`, its usage the four counts: input, output, cache write, cache read."""
+    usage = BetaUsage(
+        input_tokens=counts[0],
+        output_tokens=counts[1],
+        cache_creation_input_tokens=counts[2],
+        cache_read_input_tokens=counts[3],
+    )
+    return message.model_copy(update={"id": request_id, "usage": usage})
+
+
+@beta_tool
+def _check_stock(sku: str) -> str:
+    """Look up how many units of a SKU are on hand.
+
+    Args:
+        sku: The product code to look up.
+    """
+    return "12 units in stock"
+
+
+def test_each_call_of_a_tool_loop_is_reported_with_its_own_counts_and_id(reported):
+    bot = get_bot("retail")
+    model = llm.model_for(bot)
+    wants_tool = _answered(
+        _assistant_message(
+            [BetaToolUseBlock(type="tool_use", id="tu_1", name="_check_stock", input={"sku": "X"})], "tool_use"
+        ),
+        "msg_first",
+        (1200, 30, 400, 0),
+    )
+    final = _answered(
+        _assistant_message([BetaTextBlock(type="text", text="Yes, 12 left.")], "end_turn"),
+        "msg_second",
+        (1500, 12, 0, 400),
+    )
+
+    with patch.object(llm, "get_tools", return_value=[_check_stock]):
+        with patch.object(llm._client.beta.messages, "parse", side_effect=[wants_tool, final]):
+            assert llm.get_reply(bot, _customer(), history=[]) == "Yes, 12 left."
+
+    assert _billed(reported) == [
+        ("industry_demo.reply", model, "msg_first", 1200, 30, 400, 0),
+        ("industry_demo.reply", model, "msg_second", 1500, 12, 0, 400),
+    ]
+
+
+def test_a_refused_turn_is_reported_once_on_either_path(reported):
+    refused = _answered(_assistant_message([], "refusal"), "msg_refused", (800, 0, 0, 0))
+    bot = get_bot("hotel")
+
+    with patch.object(llm, "get_tools", return_value=[]):
+        with patch.object(llm._client.messages, "create", return_value=refused):
+            assert llm.get_reply(bot, _customer(), history=[]) == llm.FALLBACK_REPLY.pick(None)
+    with patch.object(llm, "get_tools", return_value=[_check_stock]):
+        with patch.object(llm._client.beta.messages, "parse", return_value=refused):
+            assert llm.get_reply(bot, _customer(), history=[]) == llm.FALLBACK_REPLY.pick(None)
+
+    model = llm.model_for(bot)
+    assert _billed(reported) == [("industry_demo.reply", model, "msg_refused", 800, 0, 0, 0)] * 2
+
+
+def test_a_failed_request_and_a_response_with_no_usage_report_nothing(reported):
+    error = anthropic.APIConnectionError(request=httpx.Request("POST", "https://api.anthropic.com"))
+    unbilled = _assistant_message([BetaTextBlock(type="text", text="Hi")], "end_turn").model_copy(
+        update={"usage": None}
+    )
+
+    with patch.object(llm, "get_tools", return_value=[]):
+        with patch.object(llm._client.messages, "create", side_effect=error):
+            llm.get_reply(get_bot("hotel"), _customer(), history=[])
+        with patch.object(llm._client.messages, "create", return_value=unbilled):
+            assert llm.get_reply(get_bot("hotel"), _customer(), history=[]) == "Hi"
+    with patch.object(llm._client.beta.messages, "parse", side_effect=error):
+        llm.get_reply(get_bot("retail"), _customer(), history=[])
+
+    assert list(reported) == []
+
+
+def test_a_call_is_reported_with_no_audit_turn_and_with_a_local_row_that_failed(reported):
+    hello = _assistant_message([BetaTextBlock(type="text", text="Hello!")], "end_turn")
+    failing = FakeConnection(fail_on="INTO model_usage")
+
+    with patch.object(llm, "get_tools", return_value=[]):
+        with patch.object(llm._client.messages, "create", return_value=hello):
+            assert audit.current() is None
+            assert llm.get_reply(get_bot("hotel"), _customer(), history=[]) == "Hello!"
+            with patch.object(audit, "audit_store", AuditStore(URL, connect=lambda dsn: failing)):
+                audit.begin(conversation_id="c-1", key_id=PHONE, channel=audit.WHATSAPP, bot_id="hotel")
+                assert llm.get_reply(get_bot("hotel"), _customer(), history=[]) == "Hello!"
+
+    assert failing.writes("model_usage") == []
+    first, second = list(reported)
+    assert "conversation_id" not in first
+    assert second["conversation_id"] == "c-1"
+    assert [call["request_id"] for call in (first, second)] == ["msg_test", "msg_test"]
 
 
 def _tool_events() -> list:

@@ -12,7 +12,7 @@ from app.routers.workbench import router as workbench_router
 from app.routers.workbench_actions import router as workbench_actions_router
 from app.routers.workbench_desk import router as workbench_desk_router
 from app.routers.workbench_manage import router as workbench_manage_router
-from app.services import crm_events, handover
+from app.services import crm_events, handover, usage_report
 from app.tenancy import db as tenancy_db
 from app.tools import registry as tool_registry
 
@@ -62,6 +62,8 @@ def create_app() -> FastAPI:
     async def lifespan(app: FastAPI):
         # The deploy's check before every switch runs these same
         # three (app/switch_check.py); a fourth here belongs there too.
+        # It also refuses a usage report configured wrongly, which here only
+        # leaves the report off (DESIGN_BILLING_USAGE.md B-7).
         instance.check(env, settings)
         # MYSQL_URL's database has to carry this instance's record, which the
         # deploy's migrations wrote before this container was started.
@@ -71,7 +73,13 @@ def create_app() -> FastAPI:
         crm_events.start()
         # Ends the takeovers that have lapsed, every 5 seconds (CHAT-TASK-034).
         handover.start_expiry_loop()
-        yield
+        # Does nothing unless BILLING_REPORT_ENABLED is on, and never refuses
+        # to start: set wrongly, it says so in the log and reports nothing.
+        usage_report.start()
+        try:
+            yield
+        finally:
+            usage_report.stop()
 
     app = FastAPI(title="AI Chatbot Demo", lifespan=lifespan)
     # Both instances: the WhatsApp channel, and the CRM inbox's way back in.
