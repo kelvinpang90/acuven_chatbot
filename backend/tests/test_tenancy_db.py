@@ -22,6 +22,7 @@ from app.tenancy.models import INSTANCES, Base
 from tests.test_migrations import (
     AUDIT_TABLES,
     LATER,
+    MEDIA_TABLE,
     MOMENT,
     VERSION_TABLE,
     account_row,
@@ -203,8 +204,9 @@ def migrated(mysql_url, monkeypatch):
 
 
 def _modelled(name, type_, parent_names) -> bool:
-    """Everything but the audit tables, which 0001 owns and no model describes yet, and Alembic's own."""
-    return not (type_ == "table" and name in {*AUDIT_TABLES, VERSION_TABLE})
+    """Everything but the audit tables, which 0001 owns and no model describes yet, 0012's
+    `message_media`, which no model describes for its foreign key to `chat_messages`, and Alembic's own."""
+    return not (type_ == "table" and name in {*AUDIT_TABLES, MEDIA_TABLE, VERSION_TABLE})
 
 
 def _not_computed(object_, name, type_, reflected, compare_to) -> bool:
