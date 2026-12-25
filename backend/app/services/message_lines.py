@@ -37,22 +37,29 @@ CONTACT_MARKER = "[contact]"
 FORM_MARKER = "[form]"
 REACTION_MARKER = "[reaction]"
 UNSUPPORTED_MARKER = "[unsupported]"
+# What an edited message is filed under, ahead of its new words, a colleague's
+# from the phone (channels/echo.py) and a customer's alike.
+EDITED_MARKER = "[edited]"
+# The two kinds Meta sends only on a number also in the WhatsApp Business app.
+EDIT = "edit"
+REVOKE = "revoke"
 
 
 def line_of(message) -> tuple[str, str] | None:
     """The words and the source a customer's message is filed under; None for one that is not filed.
 
     Not filed: Meta's own `system` notices, which are not the customer's
-    words, and a reaction taken back (one with no emoji). A text is its body
-    as sent, spaces and all; everything else is a marker and whatever came
-    with it.
+    words, a reaction taken back (one with no emoji), and a message taken
+    back, whose own line stays (DESIGN_FULL_RECORD section 1). A text is its
+    body as sent, spaces and all; everything else is a marker and whatever
+    came with it.
     """
     if not isinstance(message, dict):
         return UNSUPPORTED_MARKER, audit.OTHER
     kind = message.get("type")
     block = message.get(kind) if isinstance(kind, str) else None
     block = block if isinstance(block, dict) else {}
-    if kind == "system":
+    if kind in ("system", REVOKE):
         return None
     if kind == "text":
         body = block.get("body")
@@ -80,7 +87,20 @@ def line_of(message) -> tuple[str, str] | None:
     if kind == "reaction":
         emoji = _words(block.get("emoji"))
         return (_marked(REACTION_MARKER, emoji), audit.REACTION) if emoji else None
+    if kind == EDIT:
+        return _marked(EDITED_MARKER, edited_words(message)), audit.TEXT
     return UNSUPPORTED_MARKER, audit.OTHER
+
+
+def edited_words(message: dict) -> str:
+    """The new words of an edit, a text's or a caption's, trimmed; "" when it has none that read."""
+    edit = message.get(EDIT)
+    edited = edit.get("message") if isinstance(edit, dict) else None
+    kind = edited.get("type") if isinstance(edited, dict) else None
+    block = edited.get(kind) if isinstance(kind, str) else None
+    if not isinstance(block, dict):
+        return ""
+    return _words(block.get("body" if kind == "text" else "caption"))
 
 
 def _interactive(block: dict) -> str:

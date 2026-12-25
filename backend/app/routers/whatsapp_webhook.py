@@ -127,22 +127,54 @@ MENU_REASON = "menu_keyword"
 #   round 2, fixed phrases -- 23 of 25 realistic phrasings missed, 转接人工
 #            among them, which is how every Malaysian bank chat words it
 #
-# So: the Chinese nouns with the one compound that is not a request excluded,
-# the English nouns only next to a verb that asks for one, and in Malay the words
-# that mean a person rather than the word for person -- "cakap dengan orang yang
-# hantar barang" is about the courier, not about us.
+#   round 3, the nouns near a verb -- "I want an AI agent for my shop" and
+#            "你是真人吗？" silenced the bot for a day, and Acuven sells AI
+#            agents: its own customers ask about bots, agents and people
+#
+# So: the words of asking right beside the noun, or a message that is little but
+# the noun. And a message that may be about the product, or says no to a person,
+# is left to the model (`NOT_OURS_TO_JUDGE`), which can tell "AI 答不了能转人工吗"
+# from the same words meant for us; "no more bot, get me a person" it hands over
+# by the tool.
 HUMAN_REQUEST = re.compile(
     r"""
-    人工(?!智能|智慧|成本|费)                    # 转接人工 / 人工客服 / 人工在吗
-  | 真人                                          # 转真人 / 真人客服
-  | 转\s*接?\s*(客服|专员)                        # 转接客服
-  | \b(speak|talk|chat|connect|transfer|escalate|get|put|need|want)\b
-    [\s\w,'-]{0,25}
-    \b(human|agent|real\s+person|live\s+person|person)\b
-  | \b(human|live|customer\s+service)\s+agent\b
-  | \bmanusia\b                                   # Malay: a human being
-  | \borang\s+sebenar\b                           # a real person
-  | \bwakil\b                                     # a representative
+    (?:[转轉]\s*接?|接|找|[换換]|叫|[联聯][系繫]|我(?:现在|現在)?(?:想|需)?要|(?:^|[\s，,。！!])要|有(?:没有|沒有)?)
+      \s*(?:到|给|給|个|個|一个|一個|一下|一位|位|你们的?|您们的?)*\s*
+      (?:人工|真人)(?:客服|服务|服務|同事)?          # 转人工 / 找真人 / 有真人客服吗
+      (?=\s*(?:$|[，。！？、,.!?~]|吗|嗎|吧|呢|啊|了|谢|謝|可以|行|好|帮|幫|来|來|跟|和|聊|谈|談|说|說|处理|處理))
+  | (?:跟|和|与|與)\s*(?:人工|真人)(?:客服)?\s*(?:聊|谈|談|说|說|讲|講|沟通|溝通|对话|對話)
+  | (?:人工|真人)(?:客服|服务|服務)?\s*(?:在吗|在嗎|在不在|在么)
+  | ^\W*(?:(?:你好|您好|在吗|在嗎|hi|hello)\W*)?(?:人工|真人)(?:客服|服务|服務)?\W*(?:谢谢|謝謝)?\W*$
+  | [转轉]\s*接?\s*(?:客服|专员|專員)               # 转接客服
+  | (?:\b(?:speak|talk)|(?<!\ba\s)(?<!\bthe\s)(?<!\bthis\s)\bchat)\s+(?:directly\s+)?(?:to|with)\s+
+      (?:(?:a|an|the|your|any|some|real|live|actual|human|customer\s+service)\s+){0,4}
+      (?:human|agent|person)\b(?!\s+(?:resources?|in\s+charge))
+  | (?:\b(?:connect|transfer|escalate|put)\s+(?:me|us|this)\s+(?:through\s+)?(?:to|with)\s+
+        | ^\W*(?:please\s+|pls\s+)?transfer\s+to\s+
+        | \b(?:get|give)\s+(?:me|us)\s+)
+      (?:(?:a|an|the|your|any|some|real|live|actual|human|customer\s+service)\s+){0,4}
+      (?:human|agent|person)\b
+      (?=\s*(?:$|[,.!?]|please|pls|now|right\s+now|asap|instead|who\s+can|to\s+(?:help|talk|speak)))
+  | \b(?:need|want)\s+(?:a\s+|an\s+)?(?:human|(?:real|live|actual)\s+(?:person|agent|human))\b
+      (?=\s*(?:$|[,.!?]|please|pls|now|agent|help|to\s+(?:help|talk|speak)))
+  | ^\W*(?:(?:a|real|live|human|customer\s+service)\s+)*(?:human|agent|person)\W*(?:please|pls|now)?\W*$
+  | \b(?:cakap|bercakap|berbual|chat|hubungkan|sambungkan)\b[\s\w]{0,20}
+      \b(?:manusia|orang\s+sebenar|wakil)\b         # Malay: a human being, a real person, a representative
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+# What marks a message as one the keywords do not judge: it speaks of bots, of a
+# system or its customers ("顾客可以转客服吗"), or says it does not want a person.
+NOT_OURS_TO_JUDGE = re.compile(
+    r"""
+    (?<![a-z])(?:ai|(?:chat)?bots?)(?![a-z]) | [机機]器人 | 人工智能 | 人工智慧 | 智能客服
+  | (?:系统|系統).{0,6}(?:能|可以|会|會|支持) | [顾顧]客 | 客[户戶人] | 用[户戶] | [买買]家 | [访訪]客
+  | (?:[软軟]件|平[台臺]|[设設]置|功能|whatsapp)[^，。！？,.!?\s]{0,6}[转轉]
+  | 不用 | 不要 | 不想 | 不需要 | 无需 | 無需 | (?:怎么|怎麼|怎样|怎樣|如何)[转轉]
+  | \b(?:users|clients|visitors|feature)\b | \bcustomers?\b(?!\s+(?:service|support|care)) | \b(?:it|your\s+system|the\s+system)\s+(?:can|will|transfers?)\b
+  | \b(?:can|does|will|could)\s+(?:it|(?:your|the|this)\s+(?:system|app|software))\b
+  | \b(?:don['’]?t|do\s+not|no\s+need|not)\s+(?:need\s+|want\s+|have\s+)?(?:to\s+)?(?:speak|talk|chat|human|a\s+human|an\s+agent|transfer|connect)
+  | (?<!khidmat\s)\bpelanggan\b | \b(?:tak|tidak)\s+(?:nak|mahu|perlu)\b
     """,
     re.IGNORECASE | re.VERBOSE,
 )
@@ -575,7 +607,8 @@ def _answer(message: dict, contact: dict | None) -> None:
         # `dispatch_message`, which is contracted to send nothing itself --
         # under the gateway path it only returns payloads, and the indicator is
         # a side effect with a different lifetime from a reply.
-        whatsapp.send_typing_indicator(str(message.get("id") or ""))
+        if _expects_the_bot(message, contact):
+            whatsapp.send_typing_indicator(str(message.get("id") or ""))
         for payload in dispatch_message(message, contact):
             try:
                 response = whatsapp.send_raw(payload)
@@ -607,6 +640,23 @@ def _answer(message: dict, contact: dict | None) -> None:
     finally:
         # After the replies, and whether or not they went (CHAT-TASK-068).
         _send_reminders()
+
+
+def _expects_the_bot(message: dict, contact: dict | None) -> bool:
+    """Whether to tell the customer the message was read and somebody is typing; Meta has the one call do both.
+
+    Not while a person has the conversation: the customer would watch a bot
+    type what never comes, and the colleague's phone may show as read what
+    nobody has. Nor for what is not answered. Never raises: not known is not.
+    """
+    if _unanswered(message):
+        return False
+    try:
+        sender = _identify(message, contact or {})
+        return sender is not None and not _person_has_it(user_store.get(sender.key), sender.key)
+    except Exception as error:
+        logger.warning("who has the conversation was not read; no typing indicator (%s)", type(error).__name__)
+        return False
 
 
 def _file_sent(to: str, payload: dict) -> None:
@@ -784,7 +834,8 @@ def _dispatch_message(message: dict, contact: dict | None) -> list[dict]:
     _last_message_now(sender.key, customer_message=message)
 
     msg_type = message.get("type")
-    over_limit = not session_store.check_and_increment_daily_count(sender.key)
+    unanswered = _unanswered(message)
+    over_limit = not unanswered and not session_store.check_and_increment_daily_count(sender.key)
     # Heard before anything else so the CRM gets the words rather than "a voice
     # note" (Kelvin, 2026-10-12) -- and not for a customer over the cap, who was
     # never transcribed: Whisper is paid for per minute.
@@ -803,6 +854,9 @@ def _dispatch_message(message: dict, contact: dict | None) -> list[dict]:
         key_id=_filing_key(sender.key),
         message={"wa_message_id": message_id, "body": _customer_message_body(message, spoken)},
     )
+
+    if unanswered:
+        return []
 
     if over_limit:
         logger.info("Rate limit hit for %s", sender.key)
@@ -878,11 +932,10 @@ def _settle_bot(sender: Sender, message: dict) -> None:
     """On a channel with one bot, the customer's record says that bot, before anything asks which they picked.
 
     So nobody there meets the demo list. Written once, at their first message
-    or after the channel was given another bot. Not for what the customer did
-    not write, which makes no record (`_file_arrival`).
+    or after the channel was given another bot. Not for what is not answered.
     """
     key = _channel_bot()
-    if key is None or message.get("type") in NOT_CUSTOMER_WRITING:
+    if key is None or _unanswered(message):
         return
     profile = user_store.get_or_create(sender.key)
     if profile.bot_id == key:
@@ -890,6 +943,19 @@ def _settle_bot(sender: Sender, message: dict) -> None:
     _remember_identity(profile, sender)
     profile.bot_id = key
     user_store.save(profile)
+
+
+def _unanswered(message: dict) -> bool:
+    """Whether nothing is said to `message`, whoever has the conversation.
+
+    A message taken back, and an edit with no words we can read; and on a
+    channel with one bot a reaction and Meta's own notices, since a thumbs-up
+    on what we said is no question. On the menu's channel those two are as ever.
+    """
+    kind = message.get("type")
+    if kind == message_lines.EDIT:
+        return not message_lines.edited_words(message)
+    return kind == message_lines.REVOKE or (_channel_bot() is not None and kind in ("system", "reaction"))
 
 
 def _is_menu(text: str) -> bool:
@@ -957,6 +1023,14 @@ def _dispatch_by_type(sender: Sender, message: dict, spoken: str, keywords: str)
             keywords=keywords,
         )
 
+    if msg_type == message_lines.EDIT:
+        # Answered as a message of its own, since what it changed may matter:
+        # five where it said three. The words alone are theirs, not our marker.
+        words = message_lines.edited_words(message)
+        return _handle_text_message(
+            sender, f"{message_lines.EDITED_MARKER} {words}", their_words=words, keywords=keywords
+        )
+
     if msg_type != "text":
         logger.info("Ignoring unsupported message type '%s' from %s", msg_type, sender.key)
         # Someone who has not picked a demo yet -- a stranger, or anyone back at
@@ -967,9 +1041,6 @@ def _dispatch_by_type(sender: Sender, message: dict, spoken: str, keywords: str)
         # could not be written. What the menu files for the message is what was
         # filed on arrival, and nothing for a reaction taken back or a notice of
         # Meta's: neither was filed at all.
-        if _channel_bot() is not None and msg_type in NOT_CUSTOMER_WRITING:
-            # A thumbs-up on what we said is no question: nothing to answer.
-            return []
         profile = user_store.get(sender.key)
         if not _person_has_it(profile, sender.key) and (profile is None or profile.bot_id is None):
             their_line, source = message_lines.line_of(message) or ("", audit.OTHER)
@@ -990,7 +1061,8 @@ def _menu_words(message: dict, spoken: str) -> dict | None:
     """What of this message answers the category menu, as `intake.answer_menu` takes it; None for `menu`.
 
     The customer's own words only: a text's body, a voice note's transcript,
-    a photo's or a file's caption, the title of a button or list row tapped
+    a photo's or a file's caption, an edit's new words, the title of a button
+    or list row tapped
     -- or a row of the category menu itself, by its id. Nothing else is
     theirs, so a sticker or a form is `text` None. A text or a voice note
     that is `menu` whole is `menu`, not an answer, even where a category
@@ -1012,6 +1084,8 @@ def _menu_words(message: dict, spoken: str) -> dict | None:
         said = spoken
     elif kind in ("image", "document"):
         said = str(block.get("caption") or "")
+    elif kind == message_lines.EDIT:
+        said = message_lines.edited_words(message)
     elif kind == "button":
         said = str(block.get("text") or "")
     else:
@@ -1404,7 +1478,7 @@ SLOW_MESSAGE_SECONDS = 5.0
 
 
 # The message types that move the last message on but not the moment the customer wrote.
-NOT_CUSTOMER_WRITING = frozenset({"system", "reaction"})
+NOT_CUSTOMER_WRITING = frozenset({"system", "reaction", message_lines.EDIT, message_lines.REVOKE})
 
 
 def _customer_wrote_at(message: dict, now: datetime) -> datetime | None:
@@ -1412,8 +1486,9 @@ def _customer_wrote_at(message: dict, now: datetime) -> datetime | None:
 
     Meta's moment in the container's local time. One missing, unreadable, that
     cannot be converted, or later than `now` is `now`. A `system` message is
-    not the customer's words, and a reaction is not taken to open the window:
-    Meta's documents say a message or a call does, and say nothing of it.
+    not the customer's words, and a reaction, an edit and a message taken back
+    are not taken to open the window: Meta's documents say a message or a call
+    does, and say nothing of them.
     """
     if message.get("type") in NOT_CUSTOMER_WRITING:
         return None
@@ -1523,10 +1598,11 @@ def _asked_for_a_person(text: str) -> bool:
 
     Matched inside the message rather than against the whole of it, unlike
     `menu`: nobody types this on its own, they type "can I speak to a human
-    please". See `HUMAN_REQUEST` for what two rounds of review taught this about
+    please". See `HUMAN_REQUEST` for what three rounds of review taught this about
     being wrong in each direction.
     """
-    return HUMAN_REQUEST.search(" ".join(text.split())) is not None
+    said = " ".join(text.split())
+    return HUMAN_REQUEST.search(said) is not None and NOT_OURS_TO_JUDGE.search(said) is None
 
 
 def _record_while_silent(profile, text: str, source: str, reply: str = "") -> None:
@@ -1581,7 +1657,9 @@ def _handle_text_message(
     # language this very message was written in.
     language.remember(profile, text if their_words is None else their_words)
 
-    asking = keywords != NO_KEYWORDS and _asked_for_a_person(text)
+    # In their own words where there are any: our marker before them would hide
+    # a message that is only "human please".
+    asking = keywords != NO_KEYWORDS and _asked_for_a_person(their_words or text)
     if asking and keywords == GROUPED:
         # Told where they went a moment ago: the bot says nothing more.
         _record_while_silent(profile, text, source)
@@ -1707,8 +1785,8 @@ def _reply(
 ) -> list[dict]:
     """The bot's answer to `text`; `filed`, the message is on the record and in the audit log already.
 
-    On a channel that assigns, `_reply_assigning`'s: `base` is the record as
-    read before this turn changed it, `grouped` the message just set the group.
+    `base` is the record as read before this turn changed it. On a channel that
+    assigns, `_reply_assigning`'s; `grouped`, the message just set the group.
     """
     if profile.bot_id is None:
         logger.info("No bot selected yet for %s, showing bot list", sender.key)
@@ -1738,10 +1816,15 @@ def _reply(
     # Opened around the whole exchange, not just the writes: the tool calls the
     # model makes in between are recorded off this same turn, and outside one
     # they would have no conversation to belong to.
+    #
+    # Saved by `_Filing`'s merge: another message from this customer may be
+    # answered while the model thinks, and saving the copy in hand whole would
+    # take that exchange out of the history.
+    filing = _Filing(profile, base if base is not None else copy.deepcopy(profile))
     audit.begin_for(profile, audit.WHATSAPP)
     try:
         if not filed:
-            profile.add_message("user", text)
+            filing.add("user", text)
             # Recorded before the reply is attempted, and kept even if that reply
             # then fails to build. What the customer said is a fact regardless of
             # whether we managed to answer it -- and a turn that produced nothing is
@@ -1770,22 +1853,13 @@ def _reply(
         taken = user_store.get(sender.key)
         if _person_has_it(taken, sender.key) and not handover.begun_this_turn(profile):
             logger.info("dropping the bot's answer to %s: a person took over mid-turn", sender.key)
-            # Written onto the record as it is NOW, not onto the copy this turn
-            # has been holding. The first version saved the stale copy and was
-            # the lost update all over again one line lower: a second message
-            # arriving while the model thought would be filed by the silent path
-            # and then erased by this save. Round two of the review demonstrated
-            # it -- the customer's new delivery address, gone.
-            #
             # What the customer said is kept; the answer nobody sent is not. The
             # colleague picking this up needs to read the question, and the model
             # must not be replayed a reply that never left the building. The one
             # cost is order: a message that arrived while this turn ran is filed
             # ahead of this one. Nothing is lost, which is the part that matters,
             # and the audit log has both in the order they really came.
-            if not filed:
-                taken.add_message("user", text)
-                user_store.save(taken)
+            filing.save()
             return []
         # Built before it is recorded, deliberately. A reply WhatsApp will not carry
         # must not become part of this customer's history either: the turn is
@@ -1796,12 +1870,21 @@ def _reply(
         # What the model wrote, without the page footnote rendered under it --
         # see `llm.without_sources`. The audit log below keeps the whole
         # thing, because that is what the customer was sent.
-        profile.add_message("assistant", llm.without_sources(reply))
-        audit.record_message("assistant", reply)
+        filing.add("assistant", llm.without_sources(reply))
         # Saved after the reply, so the exchange survives a restart and is still
         # there when they write again days later - this is what "the bot remembers
         # me" is actually made of.
-        user_store.save(profile)
+        if filing.save() is None and not (
+            handover.begun_this_turn(profile) and _person_has_it(user_store.get(sender.key), sender.key)
+        ):
+            # `menu` while the model thought: this answer is to a conversation
+            # the customer has left, and filing it would undo their `menu`. Sent
+            # all the same when this turn asked for a person after the `menu`:
+            # the bot is silent from here on, and nothing else would tell the
+            # customer why. Before it, the `menu` ended that too.
+            logger.info("another conversation with %s by now; the bot's answer not sent", sender.key)
+            return []
+        audit.record_message("assistant", reply)
     finally:
         audit.close()
     # After the turn, because this is where the recipient is known -- a tool
@@ -1823,7 +1906,7 @@ _MERGED_FIELDS = tuple(
 
 
 class _Filing:
-    """This turn's record on a channel that assigns, saved by one merge once the model has been asked (CHAT-TASK-069).
+    """This turn's record, saved by one merge once the model has been asked (CHAT-TASK-069).
 
     The record in hand was read before the model was asked; in the seconds
     it thought, other messages were filed by other threads. So every save
