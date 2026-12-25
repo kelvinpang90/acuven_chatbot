@@ -14,7 +14,8 @@ the request's thread pool.
   history, as the model will be replayed it once the AI has it back. An edit
   of a text takes over again and is filed as a line of its own, `[edited]` and
   the new text; media takes over and is filed as `message_lines` words a
-  customer's (DESIGN_FULL_RECORD F-5). Neither goes into the history, nor to
+  customer's (DESIGN_FULL_RECORD F-5), its original registered against that
+  line (`media_arrival`, CHAT-TASK-147). Neither goes into the history, nor to
   the CRM. Every line filed from here is `human`: anything else is shown as
   the AI's. A conversation id minted for one is saved with the record before
   the line is filed, and a record that had one is not saved, so nothing
@@ -59,7 +60,7 @@ import math
 from datetime import datetime
 
 from app.conversations import store as conversation_store
-from app.services import audit, crm_events, handover, message_lines
+from app.services import audit, crm_events, handover, media_arrival, message_lines
 from app.services.user_store import identity, user_store
 from app.session_store import session_store
 from app.tenancy import db as tenancy_db
@@ -154,7 +155,7 @@ def _carry_out(echo: dict, message_id: str, to: str, channel: resolve.ResolvedCh
     if text is None or kind == EDIT:
         line = _line_only(echo, text)
         if line is not None:
-            _file_only(to, line)
+            _file_only(to, line, echo, channel)
         if kind != EDIT:
             _last_message(channel, profile.key_id, now)
         logger.info("A colleague took a conversation on %r from the phone", channel.phone_number_id)
@@ -192,8 +193,12 @@ def _line_only(echo: dict, text: str | None) -> str | None:
     return None if line is None else line[0]
 
 
-def _file_only(to: str, line: str) -> None:
-    """File `line` as the colleague's, in the audit log only; a conversation id minted for it saved first."""
+def _file_only(to: str, line: str, echo: dict, channel: resolve.ResolvedChannel) -> None:
+    """File `line` as the colleague's, in the audit log only; a conversation id minted for it saved first.
+
+    Media's original is registered against the row (CHAT-TASK-147); an edit
+    carries none.
+    """
     profile = user_store.get_or_create(to)
     _check_online()
     minted = not profile.conversation_id
@@ -202,9 +207,10 @@ def _file_only(to: str, line: str) -> None:
         if minted and not user_store.save(profile):
             # Before the audit row, so Meta's retry does not write a second one.
             raise EchoNotHandled("the conversation id was not saved")
-        audit.record_message("assistant", line, audit.HUMAN)
+        row_id = audit.record_message("assistant", line, audit.HUMAN)
     finally:
         audit.close()
+    media_arrival.register(row_id, channel, echo)
 
 
 def _now() -> datetime:

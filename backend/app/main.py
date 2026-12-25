@@ -12,7 +12,7 @@ from app.routers.workbench import router as workbench_router
 from app.routers.workbench_actions import router as workbench_actions_router
 from app.routers.workbench_desk import router as workbench_desk_router
 from app.routers.workbench_manage import router as workbench_manage_router
-from app.services import crm_events, handover, usage_report
+from app.services import crm_events, handover, message_media, usage_report
 from app.tenancy import db as tenancy_db
 from app.tools import registry as tool_registry
 
@@ -77,9 +77,16 @@ def create_app() -> FastAPI:
         # to start: set wrongly, it says so in the log and reports nothing.
         usage_report.start()
         try:
+            # Does nothing unless MEDIA_STORE_ENABLED is on (CHAT-TASK-147):
+            # fetches the originals registered as messages come and go.
+            message_media.start()
             yield
         finally:
-            usage_report.stop()
+            # Either one failing to stop still stops the other.
+            try:
+                usage_report.stop()
+            finally:
+                message_media.stop()
 
     app = FastAPI(title="AI Chatbot Demo", lifespan=lifespan)
     # Both instances: the WhatsApp channel, and the CRM inbox's way back in.
