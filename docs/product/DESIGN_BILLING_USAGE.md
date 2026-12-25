@@ -181,7 +181,7 @@ acuven-billing-client @ https://github.com/kelvinpang90/ai_billing_hub/archive/9
 
 | 用法 | 要知道的 |
 | --- | --- |
-| `BillingClientConfig.from_env()` | 只读环境变量，不读 `.env`。缺项或写错抛 `ValueError`，说明里只有变量名、没有值。必填七个，前缀 `ACUVEN_BILLING_`：`BASE_URL`、`API_KEY`、`KEY_VERSION`、`SECRET`、`TENANT_ID`、`PROJECT_ID`、`OUTBOX_PATH`。**这个对象打印出来含 API key，不能写进日志** |
+| `BillingClientConfig.from_env()` | 只读环境变量，不读 `.env`。缺项或写错抛 `ValueError`，说明里只有变量名、没有值。必填七个，前缀 `ACUVEN_BILLING_`：`BASE_URL`、`API_KEY`、`KEY_VERSION`、`API_SECRET`、`TENANT_ID`、`PROJECT_ID`、`OUTBOX_PATH`。**这个对象打印出来含 API key，不能写进日志** |
 | `BillingClient(config, transport=None, clock=None)` | 只有配置不对才抛；待发文件打不开、被别的进程占着时降级运行，不抛 |
 | `client.start()` | 起两个后台线程（投递、对账）。已在运行时什么都不做 |
 | `client.record_llm_usage(...)` | 只收关键字参数：`provider`、`model`、`usage_type`、`input_tokens`、`output_tokens`、`cache_creation_input_tokens`、`cache_read_input_tokens`、`request_id`，可选 `occurred_at`（要带时区）、`conversation_id`、`feature`。值不合规抛 `ValueError`；存储坏了不抛，放内存，最多 1000 条 |
