@@ -4717,7 +4717,7 @@ tasks:
       改准 retention.py 模块说明里从不删 config_change 的那一句与类的清单，以及 backend/app/tenancy/service.py 开头 config_change 只插入的那一句：这个模块仍只插入，到期的由每日清理在生产实例上删。service.py 只改这一句说明，不改代码；test_tenancy_service.py 有守卫查整个文件的文字，说明里不要出现 update 或 delete from 紧接 config_change 的写法。
       删了不能撤回：一个租户的改动记录超过保留期就查不到是谁改的，这是已定的规则。现在线上没有生产实例，合并后线上行为不变。
       明确不碰：别的各类的规则与次序、写这张表的各处、运营命令、数据库结构与迁移、模型、配置项、部署配置、页面。预计含测试约 200 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-136
     acceptance_criteria:
