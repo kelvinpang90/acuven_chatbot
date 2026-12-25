@@ -87,10 +87,17 @@ def _app_for(env: str):
         return create_app()
 
 
+def test_the_router_has_only_the_owner_route():
+    # An APIRouter still has `path` on its routes, hidden ones included.
+    assert [route.path for route in internal_crm.router.routes] == [URL]
+
+
 @pytest.mark.parametrize("env", instance.INSTANCES)
 def test_only_the_owner_route_is_under_internal_crm(env):
-    crm_paths = sorted(route.path for route in _app_for(env).routes if route.path.startswith("/internal/crm/"))
-    assert crm_paths == [URL]
+    # Read off the schema, not `app.routes`: CI's FastAPI wraps an included
+    # route in an object with no `path` (see test_instance.py).
+    paths = _app_for(env).openapi()["paths"]
+    assert sorted(path for path in paths if path.startswith("/internal/crm/")) == [URL]
 
 
 @pytest.mark.parametrize("path", OLD_PATHS)

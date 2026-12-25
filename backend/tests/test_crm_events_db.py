@@ -15,8 +15,8 @@ workbench and linked to the CRM; `plain`, handed over to the workbench and not
 linked; `phone`, handed over to the phone app; `inbox`, the demo number's,
 handing over to the CRM inbox by the tenant's default. The channels are handed
 to the code as the cache would have them; the customer records are in memory,
-the CRM's queue in a stand-in Redis, and Meta answers every send with an id. Nothing reaches Meta or the CRM. Numbers are plainly
-examples.
+the CRM's queue in a stand-in Redis, and Meta answers every send with an id.
+Nothing reaches Meta or the CRM. Numbers are plainly examples.
 
 The integration tests run in CI's integration job (see conftest's `mysql_url`).
 """
