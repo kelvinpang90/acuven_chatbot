@@ -169,7 +169,7 @@ NOT_OURS_TO_JUDGE = re.compile(
     r"""
     (?<![a-z])(?:ai|(?:chat)?bots?)(?![a-z]) | [机機]器人 | 人工智能 | 人工智慧 | 智能客服
   | (?:系统|系統).{0,6}(?:能|可以|会|會|支持) | [顾顧]客 | 客[户戶人] | 用[户戶] | [买買]家 | [访訪]客
-  | (?:[软軟]件|平[台臺]|[设設]置|功能|whatsapp).{0,6}[转轉]
+  | (?:[软軟]件|平[台臺]|[设設]置|功能|whatsapp)[^，。！？,.!?\s]{0,6}[转轉]
   | 不用 | 不要 | 不想 | 不需要 | 无需 | 無需 | (?:怎么|怎麼|怎样|怎樣|如何)[转轉]
   | \b(?:users|clients|visitors|feature)\b | \bcustomers?\b(?!\s+(?:service|support|care)) | \b(?:it|your\s+system|the\s+system)\s+(?:can|will|transfers?)\b
   | \b(?:can|does|will|could)\s+(?:it|(?:your|the|this)\s+(?:system|app|software))\b

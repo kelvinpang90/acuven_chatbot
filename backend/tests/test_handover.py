@@ -685,6 +685,7 @@ def test_only_the_bots_own_timed_push_is_dropped():
         "轉人工",
         "transfer to human",
         "need human help",
+        "软件打不开，转人工",
         "get me a human right now",
         "connect me to a person who can help",
         "give me a real person to talk to",

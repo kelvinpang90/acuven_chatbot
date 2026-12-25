@@ -212,10 +212,13 @@ def test_an_edit_answers_the_category_menu_by_its_new_words():
 def test_starting_over_while_the_model_thinks_drops_the_answer_unless_a_person_was_asked_for_since(
     tenants, seen, asked_for_a_person
 ):
+    ended = []  # an error in `think` is swallowed on the way and would look like nothing sent
+
     def think(bot, profile, history, **attached):
         if asked_for_a_person == "before":
             handover.begin(profile, reason="test")
-            handover.end(user_store.get(PHONE), reason="menu")
+            assert handover.end(user_store.get(PHONE))
+            ended.append(True)
         now = user_store.get(PHONE)
         now.conversation_id = "another"
         user_store.save(now)
@@ -228,6 +231,7 @@ def test_starting_over_while_the_model_thinks_drops_the_answer_unless_a_person_w
     seen.asked.side_effect = think
     _send("text", {"body": "how much?"})
 
+    assert ended == ([True] if asked_for_a_person == "before" else [])
     assert _texts(seen.post) == ([REPLY] if asked_for_a_person == "after" else [])
     assert "how much?" not in [said.content for said in _record().history]
 
