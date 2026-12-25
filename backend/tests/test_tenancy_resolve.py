@@ -143,6 +143,10 @@ def test_assignment_enabled_comes_after_the_admin_numbers_and_is_false_unless_gi
     assert _channel(assignment_enabled=True).assignment_enabled is True
 
 
+def test_a_channel_built_without_a_bot_selection_has_no_bot():
+    assert (_channel().bot_selection, _channel().bot_key) == (None, None)
+
+
 def test_crm_linked_comes_after_assignment_enabled_and_is_false_unless_given():
     """CHAT-TASK-098: a channel built without it is not linked to the CRM."""
     names = [field.name for field in dataclasses.fields(resolve.ResolvedChannel)]
@@ -626,6 +630,24 @@ def test_crm_linked_is_read_both_ways_and_a_change_seen_once_the_cache_has_expir
     clock.now += resolve.CACHE_SECONDS
     channel = resolve.find_channel(PNID)
     assert (channel.crm_linked, channel.handover) == (False, "crm_inbox")
+
+
+@pytest.mark.integration
+def test_the_bot_of_a_channel_is_read_and_a_change_seen_once_the_cache_has_expired(seeded, clock):
+    """The demo seed's channel is the menu's and has no bot; one given a bot carries its key."""
+    channel = resolve.find_channel(PNID)
+    assert (channel.bot_selection, channel.bot_key) == ("menu", None)
+
+    _execute(
+        seeded,
+        "UPDATE channel c JOIN bot b ON b.tenant_id = c.tenant_id AND b.bot_key = 'food'"
+        " SET c.bot_selection = 'single', c.bot_id = b.id WHERE c.phone_number_id = %s",
+        (PNID,),
+    )
+    clock.now += resolve.CACHE_SECONDS
+
+    channel = resolve.find_channel(PNID)
+    assert (channel.bot_selection, channel.bot_key) == ("single", "food")
 
 
 @pytest.mark.integration

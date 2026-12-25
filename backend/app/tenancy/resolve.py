@@ -61,6 +61,10 @@ whatever its tenant's status; until phase 3 there is one CRM per instance --
 they are all refused. `crm_linked` answers that, read at most `CACHE_SECONDS`
 ago like the rest; a read that fails is ChannelUnavailable and not remembered.
 
+Which bot answers (DESIGN.md section 5.1, one bot to a channel): the channel
+carries its `bot_selection` and, when that is single, the `bot_key` of its bot;
+the webhook reads them. menu is the demo number's alone.
+
 A channel found by its id (CHAT-TASK-064): a sender with no message in hand
 knows the conversation's channel by its row's id. `channel_by_id` reads that
 row's phone_number_id alone and then asks `find_channel`, so the credentials
@@ -85,7 +89,7 @@ import sqlalchemy as sa
 from app.bots import registry as bots_registry
 from app.tenancy import db as tenancy_db
 from app.tenancy import vault
-from app.tenancy.models import Channel, MetaApp, Tenant
+from app.tenancy.models import Bot, Channel, MetaApp, Tenant
 
 # How long one number's channel, once read, is answered from memory.
 CACHE_SECONDS = 5.0
@@ -96,6 +100,8 @@ ACTIVE = "active"
 WHATSAPP = "whatsapp"
 # The handover that puts a channel's conversations in the CRM's inbox.
 CRM_INBOX = "crm_inbox"
+# The bot selection of a channel answered by one bot, its `bot_key`.
+SINGLE = "single"
 
 
 class ChannelUnavailable(RuntimeError):
@@ -153,6 +159,10 @@ class ResolvedChannel:
     # 6.4): its conversations are pushed to the CRM. Up to `CACHE_SECONDS`
     # old, as the rest. False on a channel built without it.
     crm_linked: bool = False
+    # Which bot answers: `single`, the one of `bot_key`; `menu`, the one the
+    # customer picks. None only on a channel built without it, and is `menu`'s.
+    bot_selection: str | None = None
+    bot_key: str | None = None
 
 
 def _opened(data: bytes, table: str, column: str, owner: str) -> str:
@@ -190,9 +200,13 @@ def _channel_query() -> sa.Select:
             Channel.admin_numbers,
             Channel.assignment_enabled,
             Channel.crm_linked,
+            Channel.bot_selection,
+            Bot.bot_key,
         )
         .join(Tenant, Channel.tenant_id == Tenant.id)
         .join(MetaApp, Channel.meta_app_id == MetaApp.id)
+        # Outer: a channel whose customers pick from the menu has no bot.
+        .outerjoin(Bot, Channel.bot_id == Bot.id)
     )
 
 
@@ -217,6 +231,8 @@ def _resolved(row) -> ResolvedChannel:
         admin_numbers=tuple(str(number) for number in row.admin_numbers or ()),
         assignment_enabled=bool(row.assignment_enabled),
         crm_linked=bool(row.crm_linked),
+        bot_selection=row.bot_selection,
+        bot_key=row.bot_key,
     )
 
 
