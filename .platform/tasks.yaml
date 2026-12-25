@@ -5018,14 +5018,14 @@ tasks:
       一、两个设置：media_store_enabled 是布尔、默认关；media_dir 默认 /data/media。文件在 media_dir 下的 实例名/渠道编号/storage_name，实例名取 settings.chatbot_env；storage_name 是「年-月/32 位随机十六进制」，登记时定好；下载时的临时文件叫「storage_name.8 位随机十六进制.part」。公开四样给后面的任务用：本实例的目录，由渠道编号与 storage_name 得到路径，判断一个名字是不是正式文件，判断是不是临时文件；storage_name 不合这个格式就拒绝。media_dir 本身不在就当作出错，不新建，免得卷没挂上时写进容器自己的磁盘；下面的目录由它建，目录 0700、文件 0600。
       二、media_of(message)：从一条收到的消息、手机回音或我们发出的消息里取出原件的种类、Meta 的编号、类型与文件名；种类是 image、video、audio、document、sticker 之外的、没有编号的、形状不对的给 None，不抛错。文件名超过 255 个字符的截短。
       三、register(chat_message_id, channel, media, now)：插一行 pending，next_try_at 就是现在。出错只记日志，不抛。
-      四、fetch_due(now)：now 只用来挑到时候的与认领；下载结束后的时刻（stored_at、对话行的 updated_at、下次再试从哪一刻算）由模块里一个可替换的时钟当场再取，否则对话行在下载途中往后走过，页面就不会重读。取一份到时候的（pending，next_try_at 不晚于现在，最早的先）。先用条件更新把 next_try_at 推后 10 分钟，改到了行才下载，所以新旧两个程序同时在跑也不会取两次。渠道用 resolve.channel_by_id 取，取不到算这次没成。先问 Meta 要下载地址，再带着渠道的令牌去下：地址只接受 https，不跟随跳转。边下边写到临时文件，写完 fsync、改名，再把行标成 stored，写上大小、stored_at 与看文件开头认出的类型。单个上限 100 MB，Meta 报的大小或实际下到的超过都标 too_large；一份最多下 5 分钟，到时算没成。没成的删掉临时文件、attempts 加一。标成 stored 时，行是 pending 或 failed 都改（每日清理可能刚把它改成 failed）；改不到时再读一次，行不在、或已经不是 pending、failed、stored 才把文件删掉；标的时候数据库出错的，文件留着，下次重来盖掉。Meta 没给类型的，或类型超过 127 个字符的，登记时 mime_type 写 application/octet-stream；标 too_large 时 bytes 写 Meta 报的大小，没报就空着。
-      五、认类型只看开头的字节，不信顾客报的：JPEG、PNG、WebP，OGG、MP3、AAC、M4A，MP4；其余一律写 application/octet-stream。M4A 与 MP4 是同一种外壳，种类是 audio 的写 audio/mp4，否则 video/mp4。3GP 与 AMR 不算认得，浏览器多半放不了。
+      四、fetch_due(now)：now 只用来挑到时候的与认领；下载结束后的时刻（stored_at、对话行的 updated_at、下次再试从哪一刻算）由模块里一个可替换的时钟当场再取，否则对话行在下载途中往后走过，页面就不会重读。取一份到时候的（pending，next_try_at 不晚于现在，最早的先）。先用条件更新把 next_try_at 推后 10 分钟，改到了行才下载，所以新旧两个程序同时在跑也不会取两次。渠道用 resolve.channel_by_id 取，取不到算这次没成。先问 Meta 要下载地址，再带着渠道的令牌去下：地址只接受 https，不跟随跳转。边下边写到临时文件，写完 fsync、改名，再把行标成 stored，写上大小、stored_at 与看文件开头认出的类型。单个上限 100 MB，Meta 报的大小或实际下到的超过都标 too_large；一份最多下 5 分钟，到时算没成。没成的删掉临时文件、attempts 加一。标成 stored 时，行是 pending 或 failed 都改（每日清理可能刚把它改成 failed）；改不到时再读一次，行不在、或已经不是 pending、failed、stored 才把文件删掉；标的时候数据库出错的，文件留着，下次重来盖掉。Meta 没给类型的，或类型超过 127 个字符的，登记时 mime_type 写 application/octet-stream；标 too_large 时 bytes 只在 Meta 报的大小真的超过上限时写它，否则空着。
+      五、认类型只看开头的字节，不信顾客报的，写成这几个字：image/jpeg、image/png、image/webp、audio/ogg、audio/mpeg、audio/aac、audio/mp4、video/mp4；其余一律写 application/octet-stream。M4A 与 MP4 是同一种外壳（第 5 到 8 字节是 ftyp），种类是 audio 的写 audio/mp4，否则 video/mp4；主品牌是 qt 或以 3g 开头的不算认得，AMR 也不算，浏览器多半放不了。这份名单公开，供 CHAT-TASK-148 用。
       六、没成的下次再试：隔 1、5、15、60 分钟，之后每 6 小时；一次没成或推到第二天时，从 created_at 起已经满 6 天的就标 failed，不再排。渠道停用、换凭据一样再试。
       七、两道保护：认领之前看 media_dir 在不在、磁盘剩多少，不在或剩不到 5 GB 就这一轮什么都不取，不认领；一位顾客（渠道加 customer_ref）当天已存的加上这一份超过 300 MB，就把 next_try_at 推到第二天零点 5 分，不算一次失败、attempts 不动。Meta 没报大小的边下边数，数到超过当天剩下的就停、删掉临时文件、同样推后。磁盘不够与 media_dir 不在都记 error，各自最多每 10 分钟一行。
       八、状态变成 stored、failed、too_large 时，同一个事务里把这位顾客在这个渠道的对话行 updated_at 往后推到现在，工作台才会重读；不动 last_message_at，也不把 updated_at 往回改。
       九、start() 在开关关着时什么都不做；开着就起一个守护线程，反复调 fetch_due，没有到时候的就等 5 秒，register 之后马上叫醒它。一次出错只记日志，线程不死。stop() 让它在当前这一块写完后停，最多等 5 秒；停下的这一份删掉临时文件、不算失败，10 分钟的认领过了再取。一份大文件会让后面的等它，最多 5 分钟，有意接受。
       十、check_configuration()：关着直接过；开着而 media_dir 不在或写不进去，抛 app.tenancy.db 的 InstanceError。给下一步的切换前核对用。
-      日志里只有 message_media 的行号、渠道编号、错误类型与状态码，没有号码、文件名、下载地址与令牌。httpx 与 httpcore 自己会在 INFO 记下完整地址：给这两个 logger 加过滤器，只丢掉本模块取文件的线程产生的记录，别的线程照旧。
+      日志里只有 message_media 的行号、渠道编号、错误类型与状态码，没有号码、文件名、下载地址与令牌。httpx 与 httpcore 自己会在 INFO 记下完整地址：给实际写记录的 logger（httpcore 的在它的子 logger 上）加过滤器，只丢掉本模块取文件的线程产生的记录，别的线程照旧。
       测试里 Meta 用 httpx.MockTransport，文件放临时目录，时间与磁盘剩余用替身，不真等。明确不碰：现有的 whatsapp_media.py（AI 自己的下载照旧）、收消息的路径、启动、数据库结构、部署配置、文档。含测试预计约 900 行。
     status: ready
     depends_on:
@@ -5095,9 +5095,9 @@ tasks:
     title: 原件第四步：工作台接口给出每条消息的原件信息，并能取原件
     purpose: >-
       照已批准的 docs/product/DESIGN_FULL_RECORD.md（下称设计）4.2。不受存原件的开关管：关掉之后，已经存下的照样看得到。
-      一、对话详情（backend/app/workbench/views.py 的 conversation）里每条消息多一项 media，没有原件的是空；有的给五项：kind、filename（可空）、bytes（可空）、status，以及 inline。inline 为真表示可以在页面里直接显示或播放：状态是 stored，而且认出的类型合这一种：image 与 sticker 是 JPEG、PNG、WebP，audio 是 OGG、MP3、AAC、M4A，video 是 MP4；document 一律为假。storage_name、Meta 的编号、认出的类型与再试的次数不给出。
+      一、对话详情（backend/app/workbench/views.py 的 conversation）里每条消息多一项 media，没有原件的是空；有的给五项：kind、filename（可空）、bytes（可空）、status，以及 inline。inline 为真表示可以在页面里直接显示或播放：状态是 stored，而且认出的类型合这一种：照 CHAT-TASK-146 公开的名单，image 与 sticker 要 image/ 开头的，audio 要 audio/ 开头的，video 要 video/mp4；document 一律为假。storage_name、Meta 的编号、认出的类型与再试的次数不给出。
       二、新接口 GET /api/workbench/conversations/{对话编号}/messages/{消息编号}/media，写在 backend/app/routers/workbench_desk.py。登录检查与看对话的接口相同，不算一次「操作」。看不看得到用 views.visible 的同一个条件；这条消息还必须属于这段对话，照现有读消息的条件比渠道、顾客与 whatsapp。对话看不到、消息不是它的、没有原件、状态不是 stored、编号写错，都是同一个 404 not_found。库里说有而磁盘上没有文件的也是 404，并记一行 error，只写行号。
-      三、应答用 starlette 的 FileResponse，它自带取一段（Range）与文件名的转义。它遇到文件不在会回 500，所以先看在不在。范围不对时它自己回的 416 与 400 不带我们给的头，所以写一个小的子类，在发出应答头时补上。需要 0.39 以上的 starlette，镜像与 CI 每次装的都是新的，requirements 不改，由取一段回 206 的测试看着。inline 为真的按认出的类型给、Content-Disposition 是 inline；其余的类型一律写 application/octet-stream、写 attachment，PDF 与网页也是。加参数 download=1 时都是 attachment；别的值与给两次照现有写法 422。文件名用顾客的原文件名，原样；没有的用种类加消息编号，再按认出的类型加后缀，认不出的不加。
+      三、应答用 starlette 的 FileResponse，它自带取一段（Range）与文件名的转义。它遇到文件不在会回 500，所以先看在不在。范围不对时它自己回的 416 与 400 不带我们给的头，所以写一个小的子类，在发出应答头时补上。取一段要 0.39 以上的 starlette，服务器上的镜像会沿用装过的旧层，所以 backend/requirements.txt 加一行 starlette>=0.39,<2.0。inline 为真的按认出的类型给、Content-Disposition 是 inline；其余的类型一律写 application/octet-stream、写 attachment，PDF 与网页也是。加参数 download=1 时都是 attachment；别的值与给两次照现有写法 422。文件名用顾客的原文件名，原样；没有的用种类加消息编号，再按认出的类型加后缀（jpg、png、webp、ogg、mp3、aac、m4a、mp4），认不出的不加。
       四、取原件的 200、206、400、416 都有这三个头，出错的 JSON 应答照现有的头：X-Content-Type-Options 是 nosniff；Content-Security-Policy 是 default-src 'none'; sandbox；Cache-Control 是 private, no-store，公用电脑上退出后不会从缓存里再打开。
       五、文件路径只从 CHAT-TASK-146 的模块取，不自己拼。两个文件开头说明里列的接口与字段一起补上。
       明确不碰：谁能看到哪段对话的规则、消息正文、变化接口、存与下载、前端、nginx（/api/workbench/ 已经整段转发）、数据库结构、文档。含测试预计约 550 行。
@@ -5113,6 +5113,7 @@ tasks:
       - 文件不在磁盘上是 404 并记 error，日志里没有号码与文件名；存原件的开关关着时照样取得到；取原件不改变账号的最近操作时刻；有测试
       - 改动只落在 allowed_change_paths；现有测试只在应答多一项 media 的地方随之改；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
     allowed_change_paths:
+      - backend/requirements.txt
       - backend/app/workbench/views.py
       - backend/app/routers/workbench_desk.py
       - backend/tests/test_workbench_media_api.py
@@ -5128,11 +5129,11 @@ tasks:
     title: 原件第五步：每日清理删掉到期的原件与没人认领的文件
     purpose: >-
       照已批准的 docs/product/DESIGN_FULL_RECORD.md（下称设计）4.4，接进 backend/app/workbench/retention.py 的每日清理，共用它每天一次、最多 30 秒、没做完留到明天的规矩。不受存原件的开关管。新的部分写在 backend/app/workbench/media_cleanup.py，retention.py 只调用它；文件路径只从 CHAT-TASK-146 的模块取。
-      一、生产实例删到期消息（第 9 类 messages）时：每一批读出编号后，先删这些消息的文件，再删消息；message_media 的行靠外键跟着没。文件删不掉的，那条消息这一次不删，当天余下的批次在读编号时就排除它，免得挡住后面的，明天再试；有删不掉的，这一类记成失败并写出条数。没有原件的消息与现在一样。推过 CRM 的消息照旧不删，原件也不删。
+      一、生产实例删到期消息（第 9 类 messages）时：每一批读出编号后，先删这些消息的文件，再删消息；message_media 的行靠外键跟着没。文件删不掉的，那条消息这一次不删，当天余下的批次在读编号时就排除它，免得挡住后面的，明天再试；有删不掉的，这一类记成失败并写出条数。没有原件的消息与现在一样。文件先没了而消息这次没删成的（事务失败等），第二天接着删，那之前取原件是 404，有意接受。推过 CRM 的消息照旧不删，原件也不删。
       二、演示实例：stored 而 created_at 早于 90 天前的（从收到那一刻算，不从取到算），先删文件，再把状态改成 expired，消息那一行留着；文件删不掉的不改状态，明天再试。只在实例记录明写是演示时做；生产实例不做，实例记录读不出时也不做、记成失败。
-      三、两个实例都做：pending 而 created_at 早于 6 天前的，改成 failed，照 CHAT-TASK-146 的做法把对话行的 updated_at 往后推。开关关掉后没有线程去改，页面会一直显示正在取。正好在下载的那一份也会被改到，下完由下载那边改回 stored，有意接受。
-      四、两个实例都做：没有对应行、或对应行不是 pending 与 stored 的文件，最后修改早于一天前的删掉；临时文件（.part 结尾）放了一天以上的也删，不管有没有行。只在 CHAT-TASK-146 给出的本实例目录里找，名字的判断只用它公开的函数，只认「渠道编号/年-月」这样的目录，别的名字与符号链接不碰，只数出来。查库失败的那一批一个不删。整个 media_dir 不在就当作没有文件。
-      文件已经不在，算删成功。二、三两类照现有的做法分批，每批 500 行、每天最多 20 批，条件在 UPDATE 里再写一次；第四类没有自己的上限，靠 30 秒。它们排在现有各类之后，次序是二、三、四。状态改成 expired 时对话行不动，页面下次打开就看到。
+      三、两个实例都做：pending 而 created_at 早于 6 天前的，改成 failed，照 CHAT-TASK-146 的做法把对话行的 updated_at 推到当场的时刻，不用清理开始时的。一份一个小事务，先改 message_media、再改对话行，与 146 的次序相同。开关关掉后没有线程去改，页面会一直显示正在取。正好在下载的那一份也会被改到，下完由下载那边改回 stored，有意接受。
+      四、两个实例都做：没有对应行、或对应行不是 pending 与 stored 的文件，最后修改早于一天前的删掉；临时文件（.part 结尾）放了一天以上的也删，不管有没有行。只在 CHAT-TASK-146 给出的本实例目录里找，名字的判断只用它公开的函数，只认「渠道编号/年-月」这样的目录，别的名字与符号链接不碰，只数出来。每 500 个文件名查一次库，查库失败的那一批一个不删；渠道编号的目录名是一串数字。整个 media_dir 不在就当作没有文件。
+      文件已经不在，算删成功。二、三两类照现有的做法，每次读 500 行、每天最多 20 次，条件在 UPDATE 里再写一次；第四类没有自己的上限，靠 30 秒。它们排在现有各类之后，次序是二、三、四。状态改成 expired 时对话行不动（设计 4.1 只列了三种），正开着的页面要重新打开对话才看到，有意接受。
       汇总那一行加上新的三类，与第 9 类一起删掉的文件数也写上；一类出错不影响别的。日志只有数量、行号与错误类型，没有号码与顾客的文件名。retention.py 开头的说明一起补上，那里写着现有的十一类与次序。
       明确不碰：现有各类删什么、保留多久、上限，推过 CRM 的规则，下载与登记，数据库结构，文档。含测试预计约 700 行。
     status: ready
@@ -5163,10 +5164,10 @@ tasks:
     purpose: >-
       照 Kelvin 2026-12-25 确认的视觉稿：docs/design/workbench/ 的画板 media-desktop、media-phone、media-kinds、media-view、media-states、media-trouble 与它们的手机、中文版，规则在那里 README.md 的「对话里看原件」一节，文案在 COPY-MEDIA.md。这一步做照片、贴图、文件、放大与看不到原件的卡片；能播放的语音与视频留给 CHAT-TASK-151，在那之前照文件卡片显示，语音的卡片下面照样有转成的文字。
       一、数据：frontend/src/workbenchApi.ts 的消息多一项 media（CHAT-TASK-148 的五项）；应答里没有这一项当作空，现有的假数据不用改。种类或状态是不认得的值时，这条消息照没有原件显示，不让整段对话读不出来。取原件的地址由一个函数给出，下载的地址加 download=1。
-      二、新组件 frontend/src/components/WorkbenchMedia.tsx，由 WorkbenchChat.tsx 的消息在 media 不为空时使用；左右、颜色、谁发的与时刻都不变。样式抄 docs/design/workbench/media.css，类名照现有的 wb- 写法，不与 Workbench.css 已有的撞名，颜色只用现有变量。
+      二、新组件 frontend/src/components/WorkbenchMedia.tsx，由 WorkbenchChat.tsx 的消息在 media 不为空时使用；左右、颜色、谁发的与时刻都不变。大小按 1024 算：不到 1 MB 的写整数 KB、往上取、至少 1 KB，1 MB 起写一位小数的 MB；bytes 是空的只写类型。inline 为假的贴图也照文件显示。样式抄 docs/design/workbench/media.css，类名照现有的 wb- 写法，不与 Workbench.css 已有的撞名，颜色只用现有变量。
       三、配文照 README「标记不显示」那条：只去掉开头的一个标记，文件再去掉紧接着、与 media 里文件名完全相同的那一段和它后面的一个空格；语音的正文不正好是标记时，整段是转成的文字。给读屏播报新消息的那一处（WorkbenchChat.tsx 的 aria-live）也照它，读种类、配文或文字与时刻，不读标记；没有 media 的照旧。
       四、文案放 frontend/src/i18n/workbenchMedia.ts，整张 COPY-MEDIA.md 的表一次放齐，由测试逐字核对，CHAT-TASK-151 用的几条也在里面；重试与关闭用已有的文案。
-      五、问原件在不在写成一个函数：用一次只取开头一个字节的请求，200、206 与 416（空文件）都算在，401 照整页登录失效的做法，其余算没读到。照片加载失败时先问它，再换成有重试的卡片，重试只重新加载这一张；点文件的下载时也先问，在才交给浏览器下载，不在就在卡片里写 not_loaded 与重试。放大的弹窗照现有弹窗的做法管焦点与 Esc，名字取标题，外层也放宽。原件取到时照现有的重读自己换过来：正在看的放大不关，停在最底下的仍在最底下，在往上看的不被拉走。往前翻出来的旧消息不会自己更新，有意接受。
+      五、问原件在不在写成一个函数：用一次只取开头一个字节的请求，200、206 与 416（空文件）都算在，401 与 403 password_change_required 照整页现有的做法（lost），其余算没读到。照片加载失败时先问它，再换成有重试的卡片，重试只重新加载这一张；点文件的下载时也先问，在才用带 download 属性的链接交给浏览器下载，不在就在卡片里写 not_loaded 与重试。放大的弹窗照现有弹窗的做法管焦点与 Esc，名字取标题，外层也放宽。原件取到时照现有的重读自己换过来：正在看的放大不关，停在最底下的仍在最底下，在往上看的不被拉走。往前翻出来的旧消息不会自己更新，有意接受。
       六、带浏览器验收，只跑已有的步骤，确认没有弄坏；不加新步骤，不改验收脚本。
       七、frontend/tests/fixtures.ts 的假后端多一种答案：一段字节，带类型与应答头，有 Range 时回 206、Content-Range 与 Accept-Ranges，否则声音拖不动；现有的几种不变。下载的测试认浏览器的 download 事件与它的地址，那种请求不经过假后端。
       明确不碰：播放语音与视频、消息列表的读取、滚动规则（只加上面说的一处：重读最新一页时已显示的消息换了原件，而原来就在最底下，照现有的 80 像素算，也滚到最底）、回复框、后端、nginx、依赖与锁文件、docs/、.platform/。含测试预计约 1100 行。
@@ -5179,7 +5180,7 @@ tasks:
       - 文件卡片写文件名、类型与大小，点了从 download=1 的地址下载，原件不在时写 not_loaded 并能重试；顾客发来的有提醒那一句，我们发出去的没有；长文件名截短而完整的在 title；inline 为假的照片照文件显示；有页面测试
       - 四种看不到原件的状态各有对应的字，配文与转成的文字还在，不能点；我们发出去的没取到用 missed_ours；从 pending 变成 stored 后不刷新就换成照片，停在最底下的仍在最底下；读屏的播报里没有标记；有页面测试
       - 图片加载失败出现重试，按了只再请求这一张，成功后显示照片；不认得的种类或状态照没有原件显示；有页面测试
-      - 文案与 COPY-MEDIA.md 逐字一致，中英都有；两套主题、390 与 1280 两种宽度没有横向溢出；图片的替代文字是配文或种类；有页面测试
+      - 文案与 COPY-MEDIA.md 逐字一致，中英都有；两套主题、390 与 1280 两种宽度没有横向溢出；对话里小图的替代文字留空、按钮读 open_photo，放大后的写配文、没有配文写种类，贴图写种类；有页面测试
       - 改动只落在 allowed_change_paths；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；构建与全部页面测试由 PR 的必需 CI 检查 frontend 执行并通过
     allowed_change_paths:
       - frontend/src/workbenchApi.ts
