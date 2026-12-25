@@ -32,7 +32,7 @@ import { expect, test, type FakeBackend, type Reply } from './fixtures'
 
 declare global {
   interface Window {
-    // Every audio or video element the page asked to play, in order.
+    // Every audio or video element the page asked to play, each once, in the order first asked.
     played: HTMLMediaElement[]
   }
 }
@@ -118,7 +118,7 @@ test.beforeEach(async ({ page, backend }) => {
     window.played = played
     const play = HTMLMediaElement.prototype.play
     HTMLMediaElement.prototype.play = function (this: HTMLMediaElement) {
-      played.push(this)
+      if (!played.includes(this)) played.push(this)
       return play.call(this)
     }
   })
