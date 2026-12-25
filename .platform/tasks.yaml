@@ -4853,3 +4853,60 @@ tasks:
       - lint.check
     creates_branch: true
     creates_pull_request: true
+  - id: CHAT-TASK-141
+    title: 工作台：顾客发的语音、照片或文件处理得慢时，同事的页面不再漏显示
+    purpose: >-
+      修 CHAT-TASK-108 留下的一处。顾客来信时，后端先更新对话行、后写消息；工作台页面听到变化就读一次，10 秒后再补读一次。有同事接手时，语音要下载并转写、照片与 PDF 要下载，超过 10 秒才写进记录的，补读时还没有，AI 又不出声，之后没有任何东西再更新对话行，同事就看不到这一条，直到这段对话下一次有变化。
+      做法：在 backend/app/routers/whatsapp_webhook.py 的 _dispatch_message 里，现有那次 _last_message_now 之前取一次 time.monotonic()；从类别菜单到 _dispatch_by_type 那一段处理完时，如果已经过了 5 秒或更久，再调一次 _last_message_now，只给 key，不给 customer_message，所以顾客最后来信的时刻不变，24 小时窗口也不变。用 try/finally：处理途中抛错时，顾客那条可能已经写进去了，也要补这一次；原来的异常照样往外抛。5 秒写成模块里的一个常量，注释写明它要小于页面补读的 10 秒。
+      不到 5 秒的一次都不多写，现有测试靠这一点不用改。超过每日上限的在这一段之前就返回，不补。重复的消息不补。别的渠道照旧，由 _last_message_now 自己判断。
+      测试加在 backend/tests/test_webhook_assignment.py，照那个文件现有的替身写。时钟用替身推进，不真等：让替身的 _transcribe_voice_note 或 _fetch_photo 把时钟往前拨。替身只换这个模块里看到的 time，不要改全局的 time 模块。
+      只管写进了记录的消息。有同事接手时，读不出来的语音、照片与文件，还有贴图、位置这类消息，现在根本不写进记录，这次不改。
+      明确不碰：页面、补读的 10 秒、对话行怎么写（conversations/store.py）、第一次写的位置与内容、推给 CRM 的事件、数据库结构、文档。登记时做过最小原型：产品代码约 6 行，不带数据库的后端测试现有的一条不用改；含测试预计约 100 行。
+    status: ready
+    depends_on: []
+    acceptance_criteria:
+      - 已分配给同事的对话收到语音，转写用了 6 秒：次序是先更新对话行、再写消息、再更新一次对话行，第二次不带顾客来信的时刻，AI 不出声；有测试，在改之前的代码上变红
+      - 照片下载用了 6 秒的同样补一次；正好 5 秒的补，4.9 秒的不补；有测试
+      - 处理了 6 秒之后模型出错：补了一次，原来的异常照样抛出；有测试
+      - 超过每日上限的、重复的消息、不在工作台上的渠道，再慢也不补；有测试
+      - 改动只落在 allowed_change_paths，现有测试一条不改、不删；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
+    allowed_change_paths:
+      - backend/app/routers/whatsapp_webhook.py
+      - backend/tests/test_webhook_assignment.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-142
+    title: 工作台前端：很矮的窗口里从对话返回，列表回到原来的位置
+    purpose: >-
+      修 PR 312 复审留下的一处。不到 1000 像素宽、又不足 360 像素高的窗口（例如手机横过来），只显示列表时整页可以滚；打开对话时页面固定为窗口高，滚动位置归零，返回后停在顶部，刚才那一行可能不在画面里。文件开头的说明写的是返回时列表停在原处，这里没做到。
+      做法：在 frontend/src/components/WorkbenchHome.tsx，从列表打开一段对话时（openChat 里 opened 是 null 的时候）记下 window.scrollY；返回后给那一行焦点的那个 effect 里，先滚回记下的位置，再照旧用 preventScroll 给焦点。已经开着一段对话再换另一段的，不重新记。返回时窗口已经变高、滚不到那里的，由浏览器自己收住，不另处理。文件开头说明里讲返回的那一句一起改准。
+      列表自己的滚动（wb-rows 里面的）现在就保持原位，不动。宽屏与 360 像素及以上的窗口里整页不滚，行为不变。没有新的画面与文案，样式不改。
+      页面测试加在 frontend/tests/workbenchInbox.spec.ts，挨着现有的矮窗口测试。现有测试一条不改、不删。注意：不要用 Playwright 的 click 打开那一行，它会先把行滚进画面、改掉滚动位置；先把整页滚到定好的位置、读出 scrollY，再在页面里直接触发那一行的点击。
+      带浏览器验收，只跑已有的步骤，确认没有弄坏；不加新步骤，不改验收脚本。
+      明确不碰：样式文件、设置页、后端、nginx、依赖与锁文件、文案、画板、docs/、.platform/。登记时做过最小原型：产品代码 3 行，现有页面测试全过；含测试预计约 60 行。
+    status: ready
+    depends_on: []
+    acceptance_criteria:
+      - 667 乘 300 与 320 乘 256 两种窗口里，整页往下滚过一段，打开一段对话再返回：scrollY 等于打开之前的值，焦点在那一行；有页面测试，在改之前的代码上变红
+      - 上一条用鼠标点返回与用键盘按返回都对；对话开着时整页仍不能滚，现有的矮窗口测试照样通过
+      - 矮窗口里打开对话后把窗口变成 667 高再返回：scrollY 是 0，焦点在那一行，页面没有报错；有页面测试
+      - 改动只落在 allowed_change_paths；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；构建与全部页面测试由 PR 的必需 CI 检查 frontend 执行并通过，现有的一条不少
+    allowed_change_paths:
+      - frontend/src/components/WorkbenchHome.tsx
+      - frontend/tests/workbenchInbox.spec.ts
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+    acceptance:
+      kind: browser
+      command: acceptance.browser
+      writes: false
+      steps:
+        - login
+        - open_conversations
+        - open_conversation
+        - check_follows
+      timeout_seconds: 300
