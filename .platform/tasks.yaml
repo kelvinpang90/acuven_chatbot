@@ -5021,7 +5021,7 @@ tasks:
       四、fetch_due(now)：now 只用来挑到时候的与认领；下载结束后的时刻（stored_at、对话行的 updated_at、下次再试从哪一刻算）由模块里一个可替换的时钟当场再取，否则对话行在下载途中往后走过，页面就不会重读。取一份到时候的（pending，next_try_at 不晚于现在，最早的先）。先用条件更新把 next_try_at 推后 10 分钟，改到了行才下载，所以新旧两个程序同时在跑也不会取两次。渠道用 resolve.channel_by_id 取，取不到算这次没成。先问 Meta 要下载地址，再带着渠道的令牌去下：地址只接受 https，不跟随跳转。边下边写到临时文件，写完 fsync、改名，再把行标成 stored，写上大小、stored_at 与看文件开头认出的类型。单个上限 100 MB，Meta 报的大小或实际下到的超过都标 too_large；一份最多下 5 分钟，到时算没成。没成的删掉临时文件、attempts 加一。标成 stored 时，行是 pending 或 failed 都改（每日清理可能刚把它改成 failed）；改不到时再读一次，行不在、或已经不是 pending、failed、stored 才把文件删掉；标的时候数据库出错的，文件留着，下次重来盖掉。Meta 没给类型的，或类型超过 127 个字符的，登记时 mime_type 写 application/octet-stream；标 too_large 时 bytes 只在 Meta 报的大小真的超过上限时写它，否则空着。
       五、认类型只看开头的字节，不信顾客报的，写成这几个字：image/jpeg、image/png、image/webp、audio/ogg、audio/mpeg、audio/aac、audio/mp4、video/mp4；其余一律写 application/octet-stream。M4A 与 MP4 是同一种外壳（第 5 到 8 字节是 ftyp），种类是 audio 的写 audio/mp4，否则 video/mp4；主品牌是 qt 或以 3g 开头的不算认得，AMR 也不算，浏览器多半放不了。这份名单公开，供 CHAT-TASK-148 用。
       六、没成的下次再试：隔 1、5、15、60 分钟，之后每 6 小时；一次没成或推到第二天时，从 created_at 起已经满 6 天的就标 failed，不再排。渠道停用、换凭据一样再试。
-      七、两道保护：认领之前看 media_dir 在不在、磁盘剩多少，不在或剩不到 5 GB 就这一轮什么都不取，不认领；一位顾客（渠道加 customer_ref）当天已存的加上这一份超过 300 MB，就把 next_try_at 推到第二天零点 5 分，不算一次失败、attempts 不动。Meta 没报大小的边下边数，数到超过当天剩下的就停、删掉临时文件、同样推后。磁盘不够与 media_dir 不在都记 error，各自最多每 10 分钟一行。
+      七、两道保护：认领之前看 media_dir 在不在、磁盘剩多少，不在或剩不到 5 GB 就这一轮什么都不取，不认领；一位顾客（渠道加 customer_ref）当天（按 stored_at）已存的加上这一份超过 300 MB，就把 next_try_at 推到第二天零点 5 分，不算一次失败、attempts 不动。消息没有 customer_ref 的不算这道上限，也没有对话行要推。Meta 没报大小的边下边数，数到超过当天剩下的就停、删掉临时文件、同样推后。磁盘不够与 media_dir 不在都记 error，各自最多每 10 分钟一行。
       八、状态变成 stored、failed、too_large 时，同一个事务里把这位顾客在这个渠道的对话行 updated_at 往后推到现在，工作台才会重读；不动 last_message_at，也不把 updated_at 往回改。
       九、start() 在开关关着时什么都不做；开着就起一个守护线程，反复调 fetch_due，没有到时候的就等 5 秒，register 之后马上叫醒它。一次出错只记日志，线程不死。stop() 让它在当前这一块写完后停，最多等 5 秒；停下的这一份删掉临时文件、不算失败，10 分钟的认领过了再取。一份大文件会让后面的等它，最多 5 分钟，有意接受。
       十、check_configuration()：关着直接过；开着而 media_dir 不在或写不进去，抛 app.tenancy.db 的 InstanceError。给下一步的切换前核对用。
@@ -5129,12 +5129,12 @@ tasks:
     title: 原件第五步：每日清理删掉到期的原件与没人认领的文件
     purpose: >-
       照已批准的 docs/product/DESIGN_FULL_RECORD.md（下称设计）4.4，接进 backend/app/workbench/retention.py 的每日清理，共用它每天一次、最多 30 秒、没做完留到明天的规矩。不受存原件的开关管。新的部分写在 backend/app/workbench/media_cleanup.py，retention.py 只调用它；文件路径只从 CHAT-TASK-146 的模块取。
-      一、生产实例删到期消息（第 9 类 messages）时：每一批读出编号后，先删这些消息的文件，再删消息；message_media 的行靠外键跟着没。文件删不掉的，那条消息这一次不删，当天余下的批次在读编号时就排除它，免得挡住后面的，明天再试；有删不掉的，这一类记成失败并写出条数。没有原件的消息与现在一样。文件先没了而消息这次没删成的（事务失败等），第二天接着删，那之前取原件是 404，有意接受。推过 CRM 的消息照旧不删，原件也不删。
-      二、演示实例：stored 而 created_at 早于 90 天前的（从收到那一刻算，不从取到算），先删文件，再把状态改成 expired，消息那一行留着；文件删不掉的不改状态，明天再试。只在实例记录明写是演示时做；生产实例不做，实例记录读不出时也不做、记成失败。
+      一、生产实例删到期消息（第 9 类 messages）时：每一批读出编号后，先删这些消息的文件，再删消息；message_media 的行靠外键跟着没。文件删不掉的，那条消息这一次不删，当天余下的批次在读编号时就排除它，免得挡住后面的，明天再试；有删不掉的，这一类记成失败并写出条数，但推过 CRM 而留下的条数照样数、照样记 error。没有原件的消息与现在一样。文件先没了而消息这次没删成的（事务失败等），第二天接着删，那之前取原件是 404，有意接受；读出来之后、删文件之前那一瞬间才标成推过 CRM 的也一样，生产实例现在不接 CRM。推过 CRM 的消息照旧不删，原件也不删。
+      二、演示实例：stored 而 created_at 早于 90 天前的（从收到那一刻算，不从取到算），先删文件，再把状态改成 expired，消息那一行留着；文件删不掉的不改状态，当天余下的批次与第一类一样排除它，明天再试，也照样记成失败并写出条数。只在实例记录明写是演示时做；生产实例不做，实例记录读不出时也不做、记成失败。
       三、两个实例都做：pending 而 created_at 早于 6 天前的，改成 failed，照 CHAT-TASK-146 的做法把对话行的 updated_at 推到当场的时刻，不用清理开始时的。一份一个小事务，先改 message_media、再改对话行，与 146 的次序相同。开关关掉后没有线程去改，页面会一直显示正在取。正好在下载的那一份也会被改到，下完由下载那边改回 stored，有意接受。
       四、两个实例都做：没有对应行、或对应行不是 pending 与 stored 的文件，最后修改早于一天前的删掉；临时文件（.part 结尾）放了一天以上的也删，不管有没有行。只在 CHAT-TASK-146 给出的本实例目录里找，名字的判断只用它公开的函数，只认「渠道编号/年-月」这样的目录，别的名字与符号链接不碰，只数出来。每 500 个文件名查一次库，查库失败的那一批一个不删；渠道编号的目录名是一串数字。整个 media_dir 不在就当作没有文件。
       文件已经不在，算删成功。二、三两类照现有的做法，每次读 500 行、每天最多 20 次，条件在 UPDATE 里再写一次；第四类没有自己的上限，靠 30 秒。它们排在现有各类之后，次序是二、三、四。状态改成 expired 时对话行不动（设计 4.1 只列了三种），正开着的页面要重新打开对话才看到，有意接受。
-      汇总那一行加上新的三类，与第 9 类一起删掉的文件数也写上；一类出错不影响别的。日志只有数量、行号与错误类型，没有号码与顾客的文件名。retention.py 开头的说明一起补上，那里写着现有的十一类与次序。
+      「早于一天前」与各类的到期都从清理开始的时刻算。汇总那一行加上新的三类，不做的那一类（生产实例的第二类）照现有写法不列，与第 9 类一起删掉的文件数也写上；一类出错不影响别的。日志只有数量、行号与错误类型，没有号码与顾客的文件名。retention.py 开头的说明一起补上，那里写着现有的十一类与次序。
       明确不碰：现有各类删什么、保留多久、上限，推过 CRM 的规则，下载与登记，数据库结构，文档。含测试预计约 700 行。
     status: ready
     depends_on:
@@ -5162,9 +5162,9 @@ tasks:
   - id: CHAT-TASK-150
     title: 工作台前端：对话里看照片、贴图与文件，和看不到原件时的说明
     purpose: >-
-      照 Kelvin 2026-12-25 确认的视觉稿：docs/design/workbench/ 的画板 media-desktop、media-phone、media-kinds、media-view、media-states、media-trouble 与它们的手机、中文版，规则在那里 README.md 的「对话里看原件」一节，文案在 COPY-MEDIA.md。这一步做照片、贴图、文件、放大与看不到原件的卡片；能播放的语音与视频留给 CHAT-TASK-151，在那之前照文件卡片显示，语音的卡片下面照样有转成的文字。
+      照 Kelvin 2026-12-25 确认的视觉稿：docs/design/workbench/ 的画板 media-desktop、media-phone、media-kinds、media-view、media-states、media-trouble 与它们的手机、中文版，规则在那里 README.md 的「对话里看原件」一节，文案在 COPY-MEDIA.md。这一步做照片、贴图、文件、放大与看不到原件的卡片；能播放的语音与视频留给 CHAT-TASK-151，在那之前照文件卡片显示，语音的卡片下面照样有转成的文字，没有转成的先什么都不写，no_words 由 151 加。
       一、数据：frontend/src/workbenchApi.ts 的消息多一项 media（CHAT-TASK-148 的五项）；应答里没有这一项当作空，现有的假数据不用改。种类或状态是不认得的值时，这条消息照没有原件显示，不让整段对话读不出来。取原件的地址由一个函数给出，下载的地址加 download=1。
-      二、新组件 frontend/src/components/WorkbenchMedia.tsx，由 WorkbenchChat.tsx 的消息在 media 不为空时使用；左右、颜色、谁发的与时刻都不变。大小按 1024 算：不到 1 MB 的写整数 KB、往上取、至少 1 KB，1 MB 起写一位小数的 MB；bytes 是空的只写类型。inline 为假的贴图也照文件显示。样式抄 docs/design/workbench/media.css，类名照现有的 wb- 写法，不与 Workbench.css 已有的撞名，颜色只用现有变量。
+      二、新组件 frontend/src/components/WorkbenchMedia.tsx，由 WorkbenchChat.tsx 的消息在 media 不为空时使用；左右、颜色、谁发的与时刻都不变。大小按 1024 算：不到 1 MB 的写整数 KB、往上取、至少 1 KB，1 MB 起写一位小数的 MB、四舍五入；bytes 是空的只写类型。inline 为假的贴图也照文件显示。样式抄 docs/design/workbench/media.css，类名照现有的 wb- 写法，不与 Workbench.css 已有的撞名，颜色只用现有变量。
       三、配文照 README「标记不显示」那条：只去掉开头的一个标记，文件再去掉紧接着、与 media 里文件名完全相同的那一段和它后面的一个空格；语音的正文不正好是标记时，整段是转成的文字。给读屏播报新消息的那一处（WorkbenchChat.tsx 的 aria-live）也照它，读种类、配文或文字与时刻，不读标记；没有 media 的照旧。
       四、文案放 frontend/src/i18n/workbenchMedia.ts，整张 COPY-MEDIA.md 的表一次放齐，由测试逐字核对，CHAT-TASK-151 用的几条也在里面；重试与关闭用已有的文案。
       五、问原件在不在写成一个函数：用一次只取开头一个字节的请求，200、206 与 416（空文件）都算在，401 与 403 password_change_required 照整页现有的做法（lost），其余算没读到。照片加载失败时先问它，再换成有重试的卡片，重试只重新加载这一张；点文件的下载时也先问，在才用带 download 属性的链接交给浏览器下载，不在就在卡片里写 not_loaded 与重试。放大的弹窗照现有弹窗的做法管焦点与 Esc，名字取标题，外层也放宽。原件取到时照现有的重读自己换过来：正在看的放大不关，停在最底下的仍在最底下，在往上看的不被拉走。往前翻出来的旧消息不会自己更新，有意接受。
