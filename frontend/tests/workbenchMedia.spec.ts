@@ -13,6 +13,7 @@ import {
   workbenchMedia,
   workbenchMessage,
   workbenchMoment,
+  workbenchSound,
 } from './data'
 import { expect, test, type FakeBackend, type Reply } from './fixtures'
 
@@ -22,7 +23,8 @@ import { expect, test, type FakeBackend, type Reply } from './fixtures'
 // section, and the words to COPY-MEDIA.md: a photo and its dialog, a sticker, a
 // file and its download, the cards of an original not to be seen, one that did
 // not load and Try again, and what a screen reader is told. Playing a voice
-// message or a video is CHAT-TASK-151's: until then they are files.
+// message or a video is CHAT-TASK-151's, in workbenchPlayer.spec.ts; here they
+// are only there.
 
 const SESSION = '/api/workbench/session'
 const CONVERSATIONS = '/api/workbench/conversations'
@@ -43,6 +45,7 @@ const BROKEN: Reply = { status: 500, body: { detail: 'internal_error' } }
 const PICTURE = '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"><rect width="40" height="30" fill="#7a8"/></svg>'
 const PHOTO: Reply = { status: 200, bytes: PICTURE, type: 'image/svg+xml' }
 const PDF: Reply = { status: 200, bytes: '%PDF-1.4 made up', type: 'application/pdf' }
+const SOUND: Reply = { status: 200, bytes: workbenchSound(3), type: 'audio/wav' }
 
 const CHAIR = 'This is the chair. Will it fit through the bathroom door?'
 const SPOKEN = 'Oh, and we’ll only get in around nine. Is that too late?'
@@ -162,6 +165,8 @@ test.beforeEach(async ({ page, backend }) => {
   backend.on('GET', SESSION, () => SIGNED_IN)
   backend.on('GET', CONVERSATIONS, WORKBENCH_LIST)
   backend.on('GET', CHANGES, workbenchChanges())
+  // The voice messages played in place read what tells their length as they show.
+  for (const id of [602, 653]) backend.on('GET', mediaPath(id), () => SOUND)
 })
 
 test.use({ timezoneId: 'Asia/Kuala_Lumpur' })
@@ -223,9 +228,8 @@ test('from 1000 pixels: the photo a fixed box and its caption, no marker; opened
   await expect(thread(page)).not.toContainText('[document]')
   await expect.poll(() => drawnImages(page)).toBe(1)
 
-  // The voice message: a file until it can be played, what it said under it.
-  await expect(message(page, 1).locator('.wb-facts strong')).toHaveText(EN.voice)
-  await expect(message(page, 1).locator('.wb-facts span')).toHaveText('18 KB')
+  // The voice message: played in place, what it said under it.
+  await expect(message(page, 1).getByRole('button', { name: EN.play, exact: true })).toBeVisible()
   await expect(message(page, 1).locator('.wb-transcript')).toHaveText(`${EN.words}${SPOKEN}`)
 
   // The file: its name, type and size, and the customer's warning under the card.
@@ -288,7 +292,7 @@ test('in Chinese, on a phone: the kinds, the file’s button and warning, and th
   backend.on('GET', mediaPath(601), () => PHOTO)
   await openChat(page, backend, boardMessages)
 
-  await expect(message(page, 1).locator('.wb-facts strong')).toHaveText(ZH.voice)
+  await expect(message(page, 1).getByRole('button', { name: ZH.play, exact: true })).toBeVisible()
   await expect(message(page, 1).locator('.wb-transcript small')).toHaveText(ZH.words)
   await expect(message(page, 2).getByRole('button', { name: `${ZH.download} access-needs.pdf`, exact: true })).toBeVisible()
   await expect(message(page, 2).locator('.wb-media-note')).toHaveText(ZH.from_customer)
@@ -597,7 +601,8 @@ for (const theme of ['light', 'dark']) {
         workbenchMessage(684, { body: '[video]', media: workbenchMedia('video', { status: 'pending' }) }),
       ])
       await expect(page.locator('html')).toHaveAttribute('data-wb-theme', theme)
-      await expect(thread(page).locator('.wb-file')).toHaveCount(5)
+      await expect(thread(page).locator('.wb-file')).toHaveCount(4)
+      await expect(thread(page).locator('.wb-player')).toHaveCount(1)
       await expect.poll(() => drawnImages(page)).toBe(2)
       await fitsAcross(page)
       const across = await thread(page).evaluate((element) => [element.scrollWidth, element.clientWidth])

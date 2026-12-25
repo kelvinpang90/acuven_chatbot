@@ -10,6 +10,7 @@ import {
   type WorkbenchMediaKind,
   type WorkbenchMessage,
 } from '../workbenchApi'
+import { Clip, Voice } from './WorkbenchPlayer'
 
 // A message with its original (CHAT-TASK-150), after the boards media-desktop,
 // media-phone, media-kinds, media-view, media-states and media-trouble, and the
@@ -26,11 +27,11 @@ import {
 // A photo stored and shown in place is a fixed 4:3 box, which opens the whole
 // of it in a dialog, as the chat's other dialogs: the browser's own, Esc and
 // the close button closing it, the focus back on the photo. A sticker stored
-// and shown in place is 128 pixels square, with no bubble. Anything else
-// stored, an image or a sticker the backend will not show in place among them,
-// and a voice message and a video until CHAT-TASK-151 plays them, is a file:
-// the card is the button that downloads it. One not stored is a card that is
-// not pressed, saying why.
+// and shown in place is 128 pixels square, with no bubble. A voice message and
+// a video stored and to be played in place are WorkbenchPlayer.tsx's (CHAT-TASK-151).
+// Anything else stored, an image, a sticker, a voice message or a video the
+// backend will not show in place among them, is a file: the card is the button
+// that downloads it. One not stored is a card that is not pressed, saying why.
 //
 // A photo or sticker that does not load, and a file about to be downloaded,
 // first asks whether the original is still there (checkOriginal). A refusal
@@ -38,6 +39,15 @@ import {
 // anything else, there or not, is `not_loaded` with Try again, which loads
 // that one again, or asks again before downloading. A file there is handed to
 // the browser to download by a link with `download`, never opened in the page.
+//
+// A voice message or a video that does not play asks the same, the browser's
+// error not telling a file it cannot play from one it could not read: not
+// there, or no answer, `not_loaded` with Try again, which loads it anew; there,
+// `cant_play`, a card with Download, downloading as a file does. What was said
+// and the caption stay under either. A voice message the customer sent with
+// nothing said writes `no_words` under its bar, but only once it is a minute
+// old, the words perhaps still on their way until then; one of ours writes
+// nothing.
 
 const MARKERS = ['[photo]', '[video]', '[voice]', '[document]', '[sticker]']
 const VOICE_MARKER = '[voice]'
@@ -52,6 +62,9 @@ const KIND_WORD: Record<WorkbenchMediaKind, keyof WorkbenchMediaText> = {
 
 const KIB = 1024
 const MIB = 1024 * 1024
+
+// How long a customer's voice message waits for what it said before `no_words`.
+const WORDS_WAIT_MS = 60_000
 
 /** The message's original, null for none. */
 export function mediaOf(message: WorkbenchMessage): Media | null {
@@ -103,8 +116,9 @@ function typeOf(filename: string | null): string | null {
   return filename.slice(dot + 1).toUpperCase()
 }
 
-// Loading it in place: as it should, being asked whether it is there, or not loaded.
-type Trouble = 'none' | 'asking' | 'not_loaded'
+// Loading it in place: as it should, being asked whether it is there, not
+// loaded, or there and not to be played by this browser.
+type Trouble = 'none' | 'asking' | 'not_loaded' | 'cant_play'
 
 export default function WorkbenchMedia({
   chat,
@@ -159,20 +173,31 @@ export default function WorkbenchMedia({
     shot.current?.focus()
   }, [viewing])
 
+  // A customer's voice message with nothing said: `no_words` once a minute old, then by itself.
+  const madeAt = Date.parse(message.created_at)
+  const [ripe, setRipe] = useState(() => Date.now() - madeAt >= WORDS_WAIT_MS)
+  const waitsWords = message.role === 'user' && media.kind === 'audio' && message.body === VOICE_MARKER
+  useEffect(() => {
+    if (ripe || !waitsWords) return
+    const timer = window.setTimeout(() => setRipe(true), Math.max(0, madeAt + WORDS_WAIT_MS - Date.now()))
+    return () => window.clearTimeout(timer)
+  }, [ripe, waitsWords, madeAt])
+
   const ours = message.role !== 'user'
   const name = media.kind === 'document' ? (media.filename ?? words.file) : kindWord(media, lang)
   const { caption, words: spoken } = saidWith(message.body, media)
   const address = mediaAddress(chat, message.id)
   const stored = media.status === 'stored'
   const inPlace = stored && media.inline && (media.kind === 'image' || media.kind === 'sticker')
+  const played = stored && media.inline && (media.kind === 'audio' || media.kind === 'video')
 
-  // It did not load: whether it is there tells nothing to show, but the page may have to move on.
+  // It did not load, or did not play: whether it is there tells which, and the page may have to move on.
   function failed() {
     if (trouble !== 'none') return
     setTrouble('asking')
     checkOriginal(chat, message.id).then(
       () => {
-        if (mounted.current) setTrouble('not_loaded')
+        if (mounted.current) setTrouble(played ? 'cant_play' : 'not_loaded')
       },
       (failure: unknown) => {
         if (mounted.current && !lost.current(failure)) setTrouble('not_loaded')
@@ -216,6 +241,11 @@ export default function WorkbenchMedia({
           {spoken}
         </p>
       )}
+      {played && waitsWords && ripe && (
+        <p className="wb-transcript wb-no-words">
+          <small>{words.no_words}</small>
+        </p>
+      )}
       {caption !== '' && <p className="wb-caption">{caption}</p>}
     </>
   )
@@ -239,13 +269,38 @@ export default function WorkbenchMedia({
     )
   }
 
-  if (inPlace && trouble === 'not_loaded') {
+  if ((inPlace || played) && trouble === 'not_loaded') {
     return (
       <div className="wb-bubble wb-bubble-media">
         <Card kind={media.kind} name={name} facts={words.not_loaded} idle="idle" />
         <button type="button" className="wb-link wb-media-link" onClick={loadAgain}>
           {retry}
         </button>
+        {said}
+      </div>
+    )
+  }
+
+  if (played && trouble === 'cant_play') {
+    return (
+      <div className="wb-bubble wb-bubble-media">
+        <Card kind={media.kind} name={name} facts={unfetched ? words.not_loaded : words.cant_play} idle="idle" />
+        <button type="button" className="wb-link wb-media-link" onClick={download}>
+          {unfetched ? retry : words.download}
+        </button>
+        {said}
+      </div>
+    )
+  }
+
+  if (played) {
+    return (
+      <div className={media.kind === 'audio' ? 'wb-bubble wb-bubble-media wb-bubble-voice' : 'wb-bubble wb-bubble-media'}>
+        {media.kind === 'audio' ? (
+          <Voice key={attempt} address={address} lang={lang} onFailed={failed} />
+        ) : (
+          <Clip key={attempt} address={address} lang={lang} onFailed={failed} />
+        )}
         {said}
       </div>
     )

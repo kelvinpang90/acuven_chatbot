@@ -127,6 +127,9 @@ import WorkbenchSettings, { LeaveAsk, NotLead, type SettingsHooks } from './Work
 // Since CHAT-TASK-129 the list asks the desk whether the chat open is shown
 // gone, which it then does not hold; one the changes say is gone the chat
 // shows gone as a 404 (WorkbenchChat.tsx), and the rest leave the list.
+//
+// Since CHAT-TASK-151 the chat is told when the settings or settings-not-lead
+// cover it (`covered`), and stops what it plays (WorkbenchPlayer.tsx).
 
 /** What `recheck` found: the same person, the new token in use; the page started over or moved on; not known. */
 export type SessionCheck = 'same' | 'moved' | 'unsure'
@@ -591,6 +594,7 @@ export default function WorkbenchHome({
               groups={groups}
               onBack={wide ? undefined : backToList}
               asMe={wide || !fromCrm ? undefined : session.username}
+              covered={inSettings || notLead}
               onGone={(id) => setGone({ id })}
               onLost={onLost}
             />
