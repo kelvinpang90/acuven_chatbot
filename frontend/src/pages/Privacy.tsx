@@ -180,8 +180,12 @@ const COPY: Record<Lang, Copy> = {
           },
           { term: '服务器管理员', text: '能直接访问服务器上的数据库和日志。' },
           {
+            term: '在工作台回复您的同事',
+            text: '能看到您的对话和号码。同事只看得到自己负责的客人，主管看得到全部。',
+          },
+          {
             term: '有演示 ERP / CRM 账号的人',
-            text: '能看到 AI 写进这两个系统的客户、订单和跟进记录。',
+            text: '能看到 AI 写进这两个系统的客户、订单和跟进记录；有 CRM 账号的人还能按权限看到对话的副本。',
           },
           { term: '您自己', text: '在 WhatsApp 上看到自己的对话。' },
         ],
@@ -336,8 +340,12 @@ const COPY: Record<Lang, Copy> = {
             text: 'Have direct access to the databases and logs on the server.',
           },
           {
+            term: 'Colleagues who reply from our workbench',
+            text: 'Can see your conversation and your number. A colleague sees only the customers they look after; supervisors see everyone.',
+          },
+          {
             term: 'Anyone with a demo ERP or CRM account',
-            text: 'Can see the customers, orders and notes the AI writes into those systems.',
+            text: 'Can see the customers, orders and notes the AI writes into those systems. CRM users can also see a copy of the conversation, as far as their permissions allow.',
           },
           { term: 'You', text: 'See your own conversation in WhatsApp.' },
         ],
