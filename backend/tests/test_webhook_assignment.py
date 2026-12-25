@@ -699,6 +699,109 @@ def test_a_failure_to_write_it_is_a_line_without_the_customer_and_the_message_is
     assert PHONE not in line.getMessage()
 
 
+# --- a message slow to handle moves it on again (CHAT-TASK-141)
+
+
+class _Clock:
+    """The webhook's `time`, standing in: a monotonic clock that moves only when told."""
+
+    def __init__(self):
+        self.now = 100.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+@contextmanager
+def _clocked():
+    """The clock the webhook module sees, and only it, standing in."""
+    clock = _Clock()
+    with patch.object(whatsapp_webhook, "time", clock):
+        yield clock
+
+
+def _heard_in(clock: _Clock, seconds: float, words: str = "where is my parcel"):
+    """`_transcribe_voice_note`, standing in: `words`, heard in `seconds`."""
+    return patch.object(whatsapp_webhook, "_transcribe_voice_note",
+                        Mock(side_effect=lambda audio: clock.advance(seconds) or words))
+
+
+def _voice() -> dict:
+    return _message("audio", {"id": "media-voice", "mime_type": "audio/ogg"})
+
+
+def test_a_voice_note_slow_to_hear_moves_it_on_again_after_it_is_filed(messaged):
+    order = []
+    messaged.side_effect = lambda *args, **kwargs: order.append(("row", kwargs.get("customer_at")))
+    recorded = Mock(side_effect=lambda role, *args, **kwargs: order.append(("message", role)))
+    with _clocked() as clock, _at_now(), _heard_in(clock, 6), patch.object(audit, "record_message", recorded), \
+            patch.object(llm, "get_reply", return_value=REPLY) as get_reply:
+        _customer()
+        sent = dispatch_message(_sent_at(_voice(), _stamp(WROTE)))
+
+    assert order == [("row", WROTE), ("message", "user"), ("row", None)]
+    # The second time without the customer's moment.
+    assert messaged.call_args_list[1].args[1:] == (PHONE, NOW)
+    assert messaged.call_args_list[1].kwargs == {}
+    assert sent == []
+    get_reply.assert_not_called()
+
+
+@pytest.mark.parametrize(("seconds", "again"), [(6, True), (5, True), (4.9, False)])
+def test_a_photo_slow_to_download_moves_it_on_again_from_five_seconds(messaged, seconds, again):
+    photo = _message("image", {"id": "media-img", "mime_type": "image/jpeg"})
+    fetched = Mock(side_effect=lambda block: clock.advance(seconds) or Mock())
+    with _clocked() as clock, _at_now(), patch.object(whatsapp_webhook, "_fetch_photo", fetched), \
+            patch.object(llm, "get_reply", return_value=REPLY) as get_reply:
+        _customer()
+        sent = dispatch_message(_sent_at(photo, _stamp(WROTE)))
+
+    assert [_customer_at(call) for call in messaged.call_args_list] == ([WROTE, None] if again else [WROTE])
+    assert sent == []
+    get_reply.assert_not_called()
+
+
+def test_a_model_that_fails_after_six_seconds_moves_it_on_again_and_the_failure_goes_on(messaged):
+    with _clocked() as clock, _at_now(which=answering.QUEUED), \
+            patch.object(llm, "get_reply", Mock(side_effect=lambda *a, **k: clock.advance(6) or 1 / 0)):
+        _customer()
+        with pytest.raises(ZeroDivisionError):
+            dispatch_message(_sent_at(_text("do you deliver?"), _stamp(WROTE)))
+
+    assert [_customer_at(call) for call in messaged.call_args_list] == [WROTE, None]
+
+
+def test_a_customer_over_the_cap_is_not_moved_on_again_however_slow(messaged):
+    counted = Mock(side_effect=lambda key: clock.advance(60) or False)
+    with _clocked() as clock, _at_now(which=answering.QUEUED), \
+            patch.object(session_store, "check_and_increment_daily_count", counted):
+        dispatch_message(_sent_at(_text("hello?"), _stamp(WROTE)))
+
+    counted.assert_called_once()
+    assert [_customer_at(call) for call in messaged.call_args_list] == [WROTE]
+
+
+def test_a_duplicate_is_not_moved_on_again_however_slow(messaged):
+    with _clocked() as clock, _at_now(), \
+            patch.object(session_store, "is_duplicate_message", Mock(side_effect=lambda _: clock.advance(60) or True)):
+        _customer()
+        sent = dispatch_message(_voice())
+
+    assert sent == []
+    messaged.assert_not_called()
+
+
+def test_another_channel_is_not_moved_on_again_however_slow(messaged):
+    with _clocked() as clock, _heard_in(clock, 60), patch.object(llm, "get_reply", return_value=REPLY):
+        _customer()
+        dispatch_message(_voice())
+
+    messaged.assert_not_called()
+
+
 # --- `menu`
 
 

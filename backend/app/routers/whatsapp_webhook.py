@@ -741,6 +741,7 @@ def _dispatch_message(message: dict, contact: dict | None) -> list[dict]:
     # Before the cap and everything else, so every message the customer sent
     # moves the conversation on, whatever comes of it (7.4 step 1), and the
     # moment they wrote with it (CHAT-TASK-075).
+    started = time.monotonic()
     _last_message_now(sender.key, customer_message=message)
 
     msg_type = message.get("type")
@@ -771,8 +772,15 @@ def _dispatch_message(message: dict, contact: dict | None) -> list[dict]:
     # The one place a message answers the category menu (7.4 step 2), whatever
     # its type; its line goes out ahead of everything else this message gets,
     # and then the message goes on as any other.
-    told, keywords = _answer_the_menu(sender, message, spoken)
-    return told + _dispatch_by_type(sender, message, spoken, keywords)
+    try:
+        told, keywords = _answer_the_menu(sender, message, spoken)
+        return told + _dispatch_by_type(sender, message, spoken, keywords)
+    finally:
+        # A message slow to hear, download or answer may reach the record after
+        # the page's second read: the row is moved on once more, and the page
+        # reads again (CHAT-TASK-141). Not the customer's moment: that is set.
+        if time.monotonic() - started >= SLOW_MESSAGE_SECONDS:
+            _last_message_now(sender.key)
 
 
 def _dispatch_by_type(sender: Sender, message: dict, spoken: str, keywords: str) -> list[dict]:
@@ -1256,6 +1264,12 @@ def _start_over(sender: Sender, *, by_menu: bool = False) -> bool:
 def _now() -> datetime:
     """The moment, as the conversation table keeps one: the container's local time, no timezone."""
     return datetime.now()
+
+
+# A customer's message whose handling took this long moves the last message on
+# again once it is done (CHAT-TASK-141). Under the page's read again ten
+# seconds after a change, so a message filed after that read is still shown.
+SLOW_MESSAGE_SECONDS = 5.0
 
 
 # The message types that move the last message on but not the moment the customer wrote.
