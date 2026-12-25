@@ -74,7 +74,9 @@ class Settings(BaseSettings):
     # cannot be tested from here is how well it handles a Malaysian customer
     # switching between three languages in one sentence -- if the real-phone run
     # says badly, the answer should be an env var rather than a code change.
-    transcription_model: str = "whisper-1"
+    # `gpt-transcribe` since 2026-12: OpenAI shuts `whisper-1` down on
+    # 2027-02-26, and the `gpt-4o-transcribe` family with it.
+    transcription_model: str = "gpt-transcribe"
 
     whatsapp_access_token: str = ""
     whatsapp_phone_number_id: str = ""
