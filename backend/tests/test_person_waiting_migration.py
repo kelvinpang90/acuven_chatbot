@@ -4,7 +4,9 @@ Each test builds a database at 0012 and upgrades to 0013 by name rather than to
 head, so a later migration does not change what is checked here. Checked
 against DESIGN_WAITING_NOTICE.md section 4: one empty column on the
 conversation, and one more purpose a template may have, a reminder. That the
-models say the same is tests/test_tenancy_db.py's autogenerate comparison.
+model has the column is tests/test_tenancy_db.py's autogenerate comparison; that
+it has the purposes is checked here, as autogenerate compares no CHECK and no
+generated column.
 
 Runs in CI's integration job (see conftest's `mysql_url`), but for the first
 test, which reads only the migration scripts.
@@ -16,6 +18,7 @@ import pytest
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 
+from app.tenancy.models import REMINDER_PURPOSES, TEMPLATE_PURPOSES
 from tests.test_assignment_columns_migration import _columns, _version
 from tests.test_assignment_migration import _indexes
 from tests.test_audit_tenant_migration import _execute, _select
@@ -173,6 +176,24 @@ def test_the_templates_already_there_and_every_other_table_are_as_they_were(befo
     assert len(old) == len(new)
     changed = [line for was, line in zip(old, new) if was != line]
     assert len(changed) == 2 and all(PURPOSE in line for line in changed)
+
+
+@pytest.mark.integration
+def test_the_models_name_the_purposes_the_table_takes(migrated):
+    [(check,)] = _select(
+        migrated,
+        "SELECT CHECK_CLAUSE FROM information_schema.CHECK_CONSTRAINTS"
+        " WHERE CONSTRAINT_SCHEMA = DATABASE() AND CONSTRAINT_NAME = 'ck_channel_template_purpose'",
+    )
+    [(generated,)] = _select(
+        migrated,
+        "SELECT GENERATION_EXPRESSION FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()"
+        f" AND TABLE_NAME = '{TEMPLATE}' AND COLUMN_NAME = 'active_reminder'",
+    )
+    named = re.compile(r"[a-z]+_[a-z]+")
+
+    assert set(named.findall(check)) == set(TEMPLATE_PURPOSES)
+    assert set(named.findall(generated)) == set(REMINDER_PURPOSES)
 
 
 # --- downgrading ---------------------------------------------------------------------------------

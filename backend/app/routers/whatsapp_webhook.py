@@ -401,9 +401,18 @@ async def receive_webhook(request: Request, background_tasks: BackgroundTasks) -
         # Off the request like the messages are, so a slow Redis never holds up
         # Meta's callback (task 40.2). Every receipt, whoever the channel
         # answers -- but the answers to an admin number, which the CRM never
-        # saw go out (CHAT-TASK-019).
+        # saw go out (CHAT-TASK-019). One of those that failed is said in the
+        # log: Meta can take a message and fail it only after, and a colleague
+        # not told that a customer waits (DESIGN_WAITING_NOTICE.md) shows
+        # nowhere else.
         for status in change.statuses:
             if admin_commands.is_admin(channel, status.get("recipient_id")):
+                if status.get("status") == "failed":
+                    logger.error(
+                        "Meta did not deliver a message to an admin number of channel %s (error %s)",
+                        channel.id,
+                        _error_codes(status),
+                    )
                 continue
             background_tasks.add_task(_forward_status, status, channel)
 
@@ -454,6 +463,12 @@ def _changes(payload) -> list[_Change]:
                 )
             )
     return found
+
+
+def _error_codes(status: dict) -> str:
+    """Meta's codes for why a receipt failed, and nothing of its words, which can quote a number."""
+    codes = [error.get("code") for error in _dicts(status.get("errors"))]
+    return ", ".join(str(code) for code in codes if isinstance(code, int)) or "unknown"
 
 
 def _dicts(items) -> list[dict]:
