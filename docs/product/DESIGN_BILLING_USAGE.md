@@ -168,3 +168,24 @@ K-3 要知道的：计费后台的记录长期保留，不随对话删除。编�
 - [DESIGN.md](DESIGN.md) 第 10 节：「建议 MySQL 表」与死信告警改为指向本文；语音转写那一条指向第 7 节。5.3 节：计费项目凭据加上「阶段 3 起，在那之前见 B-9」。
 - `docs/TODO.md`：后续计划加上这几条。
 - `ai_billing_hub` 的 `docs/TODO.md`「待登记：Phase 3 ai_chatbot_demo 接入」：在它自己的仓库改，写明会话生命周期这次不做。
+
+## 附：程序包 `acuven_billing_client` 0.1.0 的接口
+
+给写代码的人看，照 `ai_billing_hub` 的提交 `9e7efc0` 抄下来的；以那个提交里的代码为准。
+
+`backend/requirements.txt` 里要加的一行：
+
+```text
+acuven-billing-client @ https://github.com/kelvinpang90/ai_billing_hub/archive/9e7efc0fa9647a28b4c2d5ce3f2b5b6e21f2ca48.zip#subdirectory=integration-client
+```
+
+| 用法 | 要知道的 |
+| --- | --- |
+| `BillingClientConfig.from_env()` | 只读环境变量，不读 `.env`。缺项或写错抛 `ValueError`，说明里只有变量名、没有值。必填七个，前缀 `ACUVEN_BILLING_`：`BASE_URL`、`API_KEY`、`KEY_VERSION`、`SECRET`、`TENANT_ID`、`PROJECT_ID`、`OUTBOX_PATH`。**这个对象打印出来含 API key，不能写进日志** |
+| `BillingClient(config, transport=None, clock=None)` | 只有配置不对才抛；待发文件打不开、被别的进程占着时降级运行，不抛 |
+| `client.start()` | 起两个后台线程（投递、对账）。已在运行时什么都不做 |
+| `client.record_llm_usage(...)` | 只收关键字参数：`provider`、`model`、`usage_type`、`input_tokens`、`output_tokens`、`cache_creation_input_tokens`、`cache_read_input_tokens`、`request_id`，可选 `occurred_at`（要带时区）、`conversation_id`、`feature`。值不合规抛 `ValueError`；存储坏了不抛，放内存，最多 1000 条 |
+| `client.health()` | 不抛。返回 15 个键的字典，`level` 是 `OK`、`P1`、`P2`；其余是数目、秒数与真假，没有顾客的内容。刚启动、还没对过账时一定是 `P2` |
+| `client.close(timeout)` | 停线程、关文件、放开锁。之后再用抛 `RuntimeError` |
+
+`transport` 是测试用的替身：一个可调用对象，形状见程序包的 `transport.py`。
