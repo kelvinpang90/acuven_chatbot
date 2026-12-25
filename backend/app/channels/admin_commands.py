@@ -13,7 +13,9 @@ request. Three commands:
 
 Anything else is answered with the usage. An index is one or two digits and
 names a row of this admin number's latest `#list` on this channel, for 10
-minutes; three digits or more is a number.
+minutes; a number has at least as many digits as one can (`MIN_NUMBER_DIGITS`),
+and anything between, such as the last four digits a waiting customer's notice
+gives, is answered with the usage.
 
 On a channel that assigns (CHAT-TASK-070, DESIGN_WORKBENCH.md 0.4 6.3), as
 the cached channel says: `#hold` is CHAT-TASK-051's `inbound.from_phone` with
@@ -80,8 +82,10 @@ RECENT_SECONDS = 24 * 60 * 60
 MAX_LISTED = 10
 # How long the numbering of a `#list` can be used.
 INDEX_SECONDS = 10 * 60
-# An argument this many digits or fewer is an index; longer is a number.
+# An argument this many digits or fewer is an index.
 MAX_INDEX_DIGITS = 2
+# The fewest digits a number has, as app.tenancy.service has it for the numbers registered.
+MIN_NUMBER_DIGITS = 8
 # How much of the last message a `#list` row shows, and how much of the number.
 SUMMARY_CHARS = 20
 TAIL_DIGITS = 4
@@ -177,7 +181,7 @@ def _carry_out(channel, admin: str, message: dict) -> str:
     if command not in (HOLD, BOT) or not argument.strip():
         return USAGE
     digits = _digits(argument)
-    if not digits:
+    if not digits or MAX_INDEX_DIGITS < len(digits) < MIN_NUMBER_DIGITS:
         return USAGE
     if len(digits) <= MAX_INDEX_DIGITS:
         found = _listed(channel, admin, int(digits))

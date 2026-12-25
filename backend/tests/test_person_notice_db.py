@@ -19,9 +19,10 @@ import sqlalchemy as sa
 
 from app.config import settings
 from app.conversations import rules, store
-from app.services import person_notice
+from app.services import handover, person_notice, whatsapp
 from app.services.person_notice import Notice
 from app.tenancy import db as tenancy_db
+from app.tenancy import resolve
 from app.tenancy.resolve import ResolvedChannel
 from tests.test_audit_tenant_migration import _execute, _select
 from tests.test_migrations import at_head, channel_row, insert, meta_app_row, raw, template_row, tenant_row
@@ -336,6 +337,29 @@ def test_one_answered_between_the_read_and_the_write_is_not_named_or_counted(wor
     assert world.noticed(SECOND) is None
 
 
+def test_one_who_asked_after_the_pass_began_is_left_to_the_next(world):
+    """Written now, the moment would be before the round began, and read as an earlier round's."""
+    _ask(world, FIRST, NOW + timedelta(milliseconds=1))
+
+    assert _claimed(world, NOW) == []
+    assert world.noticed(FIRST) is None
+    assert _claimed(world, NOW + timedelta(seconds=5)) == [("1111", 1)]
+
+
+def test_one_whose_round_is_another_by_the_write_is_left_to_the_next(world, monkeypatch):
+    _ask(world, FIRST, NOW)
+    take_up = person_notice._take_up
+
+    def asked_again_first(connection, rounds, now):
+        _execute(world.url, "UPDATE customer_conversation SET since = '2026-12-26 10:00:06', round_no = 2")
+        return take_up(connection, rounds, now)
+
+    monkeypatch.setattr(person_notice, "_take_up", asked_again_first)
+
+    assert _claimed(world, NOW + timedelta(seconds=5)) == []
+    assert world.noticed(FIRST) is None
+
+
 def test_a_channel_that_fails_is_a_line_and_is_claimed_on_the_next_pass(world, monkeypatch, caplog):
     _ask(world, FIRST, NOW)
     take_up = person_notice._take_up
@@ -352,3 +376,78 @@ def test_a_channel_that_fails_is_a_line_and_is_claimed_on_the_next_pass(world, m
 
     monkeypatch.setattr(person_notice, "_take_up", take_up)
     assert _claimed(world, NOW + timedelta(seconds=5)) == [("1111", 1)]
+
+
+# -- a pass of the background loop ----------------------------------------------------------------------------
+
+
+def test_a_pass_sends_after_the_moment_is_committed_and_the_next_sends_nothing(world, monkeypatch):
+    monkeypatch.setattr(resolve, "find_channel", {NUMBER_ID: world.channel}.get)
+    at = datetime.now().replace(microsecond=0)
+    monkeypatch.setattr(handover, "_now", at.timestamp)
+    _ask(world, FIRST, at - timedelta(seconds=3))
+    sent = []
+
+    def send_raw(payload, channel):
+        # Another connection sees it by now, so a process stopped here sends nothing twice.
+        assert world.noticed(FIRST) == at
+        sent.append((payload["to"], channel.id))
+
+    monkeypatch.setattr(whatsapp, "send_raw", send_raw)
+
+    handover.person_notice_round()
+    handover.person_notice_round()
+
+    assert sent == [(number, world.channel.id) for number in TELL]
+
+
+# -- before a deploy --------------------------------------------------------------------------------------------
+
+
+def test_a_channel_for_everyone_with_numbers_and_a_template_passes(world):
+    world.set_channel(reply_scope="everyone")
+
+    person_notice.check_configuration()
+
+
+@pytest.mark.parametrize(
+    ("statement", "says"),
+    [
+        ("UPDATE channel SET admin_numbers = JSON_ARRAY()", "no admin numbers"),
+        ("UPDATE channel_template SET status = 'disabled'", "no active person_waiting template"),
+        ("UPDATE channel_template SET slot_count = 1", "template with 1 parameters, not 2"),
+    ],
+)
+def test_a_channel_for_everyone_lacking_one_is_refused_by_id(world, statement, says):
+    world.set_channel(reply_scope="everyone")
+    _execute(world.url, statement)
+
+    with pytest.raises(tenancy_db.InstanceError) as refused:
+        person_notice.check_configuration()
+
+    assert f"channel {world.channel.id} has " in str(refused.value) and says in str(refused.value)
+    assert not any(number in str(refused.value) for number in (*TELL, NUMBER_ID))
+
+
+@pytest.mark.parametrize(
+    "columns",
+    [
+        {"reply_scope": "listed"},
+        {"reply_scope": "nobody"},
+        {"handover": "workbench"},
+        {"assignment_enabled": 1},
+        {"status": "disabled"},
+    ],
+    ids=lambda columns: "-".join(map(str, next(iter(columns.items())))),
+)
+def test_other_channels_need_neither(world, columns):
+    world.set_channel(**{"reply_scope": "everyone", "admin_numbers": "[]", **columns})
+
+    person_notice.check_configuration()
+
+
+def test_a_suspended_tenants_channel_needs_neither(world):
+    world.set_channel(reply_scope="everyone", admin_numbers="[]")
+    _execute(world.url, "UPDATE tenant SET status = 'suspended'")
+
+    person_notice.check_configuration()

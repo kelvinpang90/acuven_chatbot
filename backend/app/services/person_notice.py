@@ -1,9 +1,12 @@
-"""Which waiting customers a colleague is told of on WhatsApp, and when.
+"""Telling a colleague on WhatsApp that a customer is waiting for a person.
 
 DESIGN_WAITING_NOTICE.md sections 2 and 4. On a channel its colleagues answer
 from the WhatsApp Business app, nobody has the workbench open to see that a
 customer asked for a person, so the channel's `admin_numbers` are sent a
-template. This module decides and claims; it sends nothing.
+template. `tell` is a pass of it, one part of each round of the background loop
+(services/handover.py): `claim` decides and claims, then `send` sends. Before a
+deploy, `check_configuration` refuses a channel that answers everyone and has
+no one to tell, or nothing to tell them with.
 
 A conversation is waiting while its state is `requested` and its round has not
 expired: a colleague's reply makes it `human`, and it is told of no more. In
@@ -20,7 +23,8 @@ waiting on the channel, those already told of included.
 `claim` writes the moment and commits before anything is sent, so of two
 processes one sends, and a process that stops in between misses that notice
 rather than sends it twice. The moment stands whatever comes of the sending:
-the second notice is the retry of the first. It is written, too, on a channel
+the second notice is the retry of the first, and nothing is sent again before
+it. It is written, too, on a channel
 with no number or no template registered, where there is nothing to send: said
 in the log once for each notice rather than on every pass.
 
@@ -30,23 +34,31 @@ written on the channel meanwhile waits for it, as its INSERT checks the
 channel's row, so the lock is taken only on a channel with a notice due and
 held for these few statements, never while anything is sent. The conversations
 are read plainly, and each is written only if its round is still the one read
-and still waiting. `updated_at` is left alone, as it is what the workbench
+and still waiting. With `store.set_crm_owner` running on the instance too, a
+claim can still be the one MySQL picks to end a deadlock: nothing is written
+then, and it is claimed on the next pass. `updated_at` is left alone, as it is what the workbench
 reads for "something changed".
 
-The log names channels by id: never a number, the last four digits included.
-Moments are the caller's, naive in the container's local time.
+A notice is not the customer's conversation: it is not written there, nor shown
+on the console, nor told to the CRM. The log names channels by id and Meta's
+answer by its HTTP status: never a number, the last four digits included, nor
+Meta's own words, which can quote one. Moments are the caller's, naive in the container's local time.
 """
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
-from app.services import phone
+from app.config import settings
+from app.services import phone, whatsapp
+from app.tenancy import db as tenancy_db
+from app.tenancy import resolve
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +108,16 @@ _TAKE_UP = sa.text(
     "UPDATE customer_conversation SET person_noticed_at = :now"
     " WHERE id = :id AND state = 'requested' AND since = :since"
 )
+# The channels a customer nobody expects can ask for a person on, and what each has to tell a colleague with.
+_CONFIGURED = sa.text(
+    "SELECT ch.id, ch.admin_numbers, tpl.slot_count FROM channel ch JOIN tenant t ON t.id = ch.tenant_id"
+    " LEFT JOIN channel_template tpl"
+    f" ON tpl.channel_id = ch.id AND tpl.purpose = '{PURPOSE}' AND tpl.status = 'active'"
+    f" WHERE {_FOR_PHONE} AND ch.reply_scope = 'everyone' ORDER BY ch.id"
+).columns(admin_numbers=sa.JSON)
+
+# As `whatsapp.send_raw`: the payload and the channel to send it on.
+Send = Callable[[dict, resolve.ResolvedChannel], Any]
 
 
 @dataclass(frozen=True)
@@ -239,3 +261,100 @@ def claim(engine: Engine, now: datetime) -> tuple[Notice, ...]:
         if notice is not None:
             notices.append(notice)
     return tuple(notices)
+
+
+# -- sending, after the commit --------------------------------------------------------------
+
+
+def _send_one(send: Send, payload: dict, channel: resolve.ResolvedChannel) -> bool:
+    """Send once, never again; whether Meta took it. Logged, and nothing raised."""
+    try:
+        send(payload, channel)
+    except whatsapp.WhatsAppSendError as failure:
+        logger.error("%s: Meta refused a notice on the channel %s (HTTP %s)", PURPOSE, channel.id, failure.status_code)
+        return False
+    except Exception as failure:
+        logger.error("%s: a notice on the channel %s failed (%s)", PURPOSE, channel.id, type(failure).__name__)
+        return False
+    return True
+
+
+def send(notices: Iterable[Notice], *, send: Send | None = None) -> int:
+    """Send each notice once to each of its numbers, in no transaction; how many Meta took.
+
+    One that fails is a line in the log, and the rest go on. `send` is
+    `whatsapp.send_raw` unless given.
+    """
+    send_raw = whatsapp.send_raw if send is None else send
+    sent = 0
+    for notice in notices:
+        try:
+            channel = resolve.find_channel(notice.phone_number_id)
+        except Exception as error:
+            logger.error("%s: the channel %s cannot be read (%s)", PURPOSE, notice.channel_id, type(error).__name__)
+            continue
+        if channel is None or channel.id != notice.channel_id:
+            logger.error("%s: the channel %s is not found to send on", PURPOSE, notice.channel_id)
+            continue
+        taken = sum(
+            _send_one(
+                send_raw,
+                whatsapp.build_template_message(number, notice.template_name, notice.language, notice.params),
+                channel,
+            )
+            for number in notice.numbers
+        )
+        if taken:
+            logger.info("%s: %s waiting on the channel %s, told %s", PURPOSE, notice.waiting, channel.id, taken)
+        sent += taken
+    return sent
+
+
+def tell(now: datetime) -> int:
+    """One pass at `now`: claim what is due and send it; how many messages Meta took.
+
+    Raises what reading the due channels raises, for the loop to log.
+    """
+    return send(claim(tenancy_db.runtime_engine(), now))
+
+
+# -- before a deploy ---------------------------------------------------------------------------
+
+
+def _missing(row: sa.Row) -> str | None:
+    """What a channel lacks to tell a colleague with, or None."""
+    if not row.admin_numbers:
+        return "no admin numbers (channel set-admin-numbers)"
+    if row.slot_count is None:
+        return f"no active {PURPOSE} template (channel-template add --purpose {PURPOSE})"
+    if row.slot_count != SLOTS:
+        return f"a {PURPOSE} template with {row.slot_count} parameters, not {SLOTS}"
+    return None
+
+
+def check_configuration() -> None:
+    """Nothing, if every channel answered from the phone that takes everyone can tell a colleague; else InstanceError.
+
+    For the switch check before a deploy. A channel that answers listed
+    numbers only is not asked: those are test numbers, and their owner knows.
+    Channels are named by id. Its own engine, closed after, as
+    `check_database`'s.
+    """
+    engine = tenancy_db.engine_from_url(
+        settings.mysql_url, feature="the waiting customers' check", read_timeout=tenancy_db.CHECK_READ_TIMEOUT_SECONDS
+    )
+    try:
+        with engine.connect() as connection:
+            rows = connection.execute(_CONFIGURED).all()
+    except sa.exc.SQLAlchemyError as error:
+        raise tenancy_db.InstanceError(
+            f"cannot read the channels from the database {tenancy_db.URL_VAR} names ({type(error).__name__})"
+        ) from error
+    finally:
+        engine.dispose()
+    lacking = [f"channel {row.id} has {missing}" for row in rows if (missing := _missing(row))]
+    if lacking:
+        raise tenancy_db.InstanceError(
+            "a customer who asks for a person would wait with nobody told: "
+            f"{'; '.join(lacking)}. Set it with python -m app.tenancy.cli, or let the channel answer listed numbers only"
+        )
