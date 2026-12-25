@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en" data-wb-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>手机：视频、贴图、AI 发的文件、同事手机上发的照片</title>
+<link rel="stylesheet" href="../colors.css">
+<link rel="stylesheet" href="../inbox.css">
+<link rel="stylesheet" href="../media.css">
+<script>
+const names = { light: 'Switch to dark mode', dark: 'Switch to light mode' }
+function flip(button) {
+  const root = document.documentElement.dataset
+  root.wbTheme = root.wbTheme === 'light' ? 'dark' : 'light'
+  button.title = names[root.wbTheme]
+  button.setAttribute('aria-label', button.title)
+}
+if (location.hash === '#dark') document.documentElement.dataset.wbTheme = 'dark'
+addEventListener('load', () => { for (const el of document.querySelectorAll('.thread')) el.scrollTop = el.scrollHeight })
+</script>
+</head>
+<body>
+<div class="page phone" style="height: 1170px"><header class="chathead"><button type="button" class="back" aria-label="Back to chats"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"></path></svg></button><div class="heads"><h1>+60100000101</h1><p>You’re handling this</p></div><button type="button" class="second">Hand back to AI</button></header><div class="thread grid" tabindex="0"><span class="day">Today</span><div class="msg out ai"><div class="bubble media"><button type="button" class="file" aria-label="Download sea-view-double.pdf"><span class="icon"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6"/></svg></span><span class="facts"><strong title="sea-view-double.pdf">sea-view-double.pdf</strong><span>PDF · 1.1 MB</span></span><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7.5 11l4.5 4.5 4.5-4.5M5 20h14"/></svg></button></div><div class="by">AI · 2:09 pm</div></div><div class="msg in"><div class="bubble media"><div class="shot"><img src="../samples/lobby.svg" alt=""><button type="button" class="play" aria-label="Play"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg></button><span class="length">0:18</span></div><p class="caption">Is this the lobby? It looks lovely.</p></div><div class="by">2:16 pm</div></div><div class="msg out person"><div class="bubble media"><button type="button" class="shot" aria-label="Open photo"><img src="../samples/ramp.svg" alt=""></button><p class="caption">Here’s the ramp at the side entrance.</p></div><div class="by">Sent from phone · 2:18 pm</div></div><div class="msg in"><img class="sticker" src="../samples/sticker.svg" alt="Sticker"><div class="by">2:21 pm</div></div></div><footer class="composer"><textarea class="box" aria-label="Write a reply…" placeholder="Write a reply…"></textarea><div class="acts"><p class="hint">You can reply until 2:21 pm tomorrow.</p><button type="button" class="second">Use a template</button><button type="button" class="first off" aria-disabled="true">Send</button></div></footer></div>
+</body>
+</html>
