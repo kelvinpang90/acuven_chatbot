@@ -5304,7 +5304,7 @@ tasks:
       五、以前 CRM 同事的回复还要看得到：audit.CRM_AGENT 与前端的 crm.reply 标签不动，test_console_history.py 加一条，因为原来覆盖它的测试随 crm_send 删了。
       删完后没有产品代码调用的几样先留着：config.py 的模板设置、resolve.py 的 inbox_channel 与 crm_linked、别的文件里提到 crm_send 的注释，由 CHAT-TASK-154 收；handover.py 的 release 与 hold 的 via 默认值留着不动，接手状态机的测试靠它们。改的时候若发现允许路径之外还有代码（不算注释）引用被删的东西，停下写明，不自行扩大范围。
       明确不碰：推给 CRM 的事件与 crm_events.py、工作台自己的发送、接手状态机、数据库结构、前端、文档。允许路径超过 12 个、改动超过 1500 行而没有再拆：约 2700 行是六个文件整份删除，接口、它唯一调用的服务与它们的测试必须一起没，拆开中间一步过不了检查；手改的约 450 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-152
     acceptance_criteria:
