@@ -317,6 +317,27 @@ def test_a_file_that_cannot_be_deleted_is_reported_and_the_rest_still_go(root, c
     assert "7/history-20000101.jsonl" in err and "PermissionError" in err
 
 
+def test_a_channels_directory_that_cannot_be_read_stops_it(root, capsys):
+    # Unlike the daily cleanup, which goes on to the next channel (CHAT-TASK-136).
+    unreadable = root / "demo" / "7"
+    kept = _put(unreadable, "history-20000101.jsonl")
+    _put(root, "demo", "8", "history-20000101.jsonl")
+    real_scandir = os.scandir
+
+    def scandir(path=".", *args, **kwargs):
+        if os.fspath(path) == str(unreadable):
+            raise PermissionError(13, "Permission denied")
+        return real_scandir(path, *args, **kwargs)
+
+    with patch.object(os, "scandir", scandir):
+        code, out, err = _run(capsys)
+
+    assert code == 1
+    assert kept.exists()
+    assert out == ""
+    assert err == f"{cleanup.PROG}: error: stopped by PermissionError; run it again to finish\n"
+
+
 # --- refusals: nothing is deleted
 
 
