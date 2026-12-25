@@ -19,3 +19,6 @@ alembic>=1.16,<2.0
 # WXBizMsgCrypt: WeCom encrypts its callback bodies (AES-256-CBC) rather than
 # only signing them, so the wecom webhook cannot read a request without this.
 cryptography>=43,<47
+# ai_billing_hub's own client for reporting AI usage (DESIGN_BILLING_USAGE.md
+# B-1, B-3): from the source archive of one commit, since the image has no git.
+acuven-billing-client @ https://github.com/kelvinpang90/ai_billing_hub/archive/9e7efc0fa9647a28b4c2d5ce3f2b5b6e21f2ca48.zip#subdirectory=integration-client
