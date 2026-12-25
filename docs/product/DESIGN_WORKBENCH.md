@@ -135,6 +135,7 @@
 | --- | --- | --- | --- |
 | 顾客的号码或 BSUID、接手状态、上一位同事是谁、顾客最后来信的时刻（D-30） | `customer_conversation`，一位顾客在一个渠道上一行 | 同租户的同事 | 没有一轮在进行、且超过对话保留期没有任何消息的行，由每日清理删除；推过 CRM 的对话行例外，不按期删（Kelvin 2026-12-18、12-24 定，[DESIGN_RETENTION.md](DESIGN_RETENTION.md) K-1、R-4） |
 | 对话内容、顾客号码 | 已有的 `chat_messages` | **新增的可见范围**：该租户每一个启用的工作台账号，限接手方式是工作台的渠道（D-9）；关联 CRM 的渠道只有负责人绑定的同事与主管（[DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) L-4） | 不变 |
+| 对话里的照片、语音、视频、文件与贴图的原件（顾客发的、同事手机发的、AI 发的） | 服务器的持久卷；哪条消息对应哪个文件在 `message_media` | 与上一行相同：看得到这段对话的人才取得到 | 生产实例跟着消息；Demo 实例 90 天（[DESIGN_FULL_RECORD.md](DESIGN_FULL_RECORD.md) K-3） |
 | 同事写的、还没发出去的回复 | `agent_outbound`（发成功后正文清掉，只留编号与时间；没发成功或结果不明的留着正文） | 写的人 | 30 天 |
 
 - 顾客看不到同事的任何一项，包括是哪一位同事在回（需求第 6 节）。
@@ -512,6 +513,7 @@ Demo 实例的导演台对开了分配的渠道，接管与回复接口回 409�
 | `GET /changes?since=` | 同事、主管 | 自 `since` 起变过的对话摘要、同事的上线状态与手上对话数、未读提醒数；页面每 3 秒调一次 |
 | `GET /conversations` | 同事、主管 | 列表；筛选：我名下的、各组的队列、要人工、接手中、全部；可按渠道筛 |
 | `GET /conversations/{id}` | 同事、主管 | 消息（分页）、当前状态与归属、分配记录、窗口何时关、自己没送成的回复（见下）；算一次「操作」，带 `background=1` 的不算（D-32） |
+| `GET /conversations/{id}/messages/{消息编号}/media` | 同事、主管 | 一条消息的原件；加 `download=1` 只下载；不算「操作」（[DESIGN_FULL_RECORD.md](DESIGN_FULL_RECORD.md) 4.2） |
 | `GET /conversations/{id}/templates` | 同事、主管 | 这段对话能用的模板（见下，D-29）；算一次「操作」 |
 | `POST /conversations/{id}/reply` | 见 6.3 | 文本与幂等键（D-18）；24 小时窗口已关回 409（见下） |
 | `POST /conversations/{id}/template` | 同上 | 发该渠道登记的 `agent_reply` 模板：模板编号、各参数、幂等键；窗口开着、关了都能发 |
@@ -591,7 +593,7 @@ CHAT-009 里改渠道接手方式、改租户默认接手方式的操作加两�
 - **Demo 实例**：工作台与分配在 Demo 实例上也有，重置按 D-20。
 - **预付费租户被停用**（Q-26）：按 D-21，阶段 3 做。
 - **保留期清理**（D-22）：每日清理按租户的 `retention_months` 删 `assignment_event`、未读的 `workbench_notice`；再删没有一轮在进行、`last_message_at` 早于保留期的 `customer_conversation` 行——删一行之前先删指着它的 `assignment_event`、`workbench_notice`、`agent_outbound`。推过 CRM 的对话行例外，不按期删（Kelvin 2026-12-18、12-24 定，[DESIGN_RETENTION.md](DESIGN_RETENTION.md) K-1、R-4）。
-- **租户整体删除**（N-4）：不做成功能（Kelvin 2026-12-25 定），由人工删。除了对话还要删：`customer_conversation`、`assignment_event`、`workbench_notice`、`agent_outbound`、会话、登录记录、组、类别、设置、渠道模板，最后删账号。工作台以外的三样也要处理：用量记录里的顾客号码（[DESIGN_RETENTION.md](DESIGN_RETENTION.md) 第 5 节）、`config_change` 里的号码、共存号的落盘文件。
+- **租户整体删除**（N-4）：不做成功能（Kelvin 2026-12-25 定），由人工删。除了对话还要删：`customer_conversation`、`assignment_event`、`workbench_notice`、`agent_outbound`、会话、登录记录、组、类别、设置、渠道模板，最后删账号。对话里的原件（`message_media` 与它的文件）跟着消息：行随消息一起删，文件由每日清理在一天后收走（[DESIGN_FULL_RECORD.md](DESIGN_FULL_RECORD.md) 4.4）。工作台以外的三样也要处理：用量记录里的顾客号码（[DESIGN_RETENTION.md](DESIGN_RETENTION.md) 第 5 节）、`config_change` 里的号码、共存号的落盘文件。
 - **换了接手方式的渠道**：对话行留着，`last_agent_id` 不清；重新开分配后仍然有效。
 
 ---
