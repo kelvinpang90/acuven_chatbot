@@ -4862,7 +4862,7 @@ tasks:
       测试加在 backend/tests/test_webhook_assignment.py，照那个文件现有的替身写。时钟用替身推进，不真等：让替身的 _transcribe_voice_note 或 _fetch_photo 把时钟往前拨。替身只换这个模块里看到的 time，不要改全局的 time 模块。
       只管写进了记录的消息。有同事接手时，读不出来的语音、照片与文件，还有贴图、位置这类消息，现在根本不写进记录，这次不改。
       明确不碰：页面、补读的 10 秒、对话行怎么写（conversations/store.py）、第一次写的位置与内容、推给 CRM 的事件、数据库结构、文档。登记时做过最小原型：产品代码约 6 行，不带数据库的后端测试现有的一条不用改；含测试预计约 100 行。
-    status: ready
+    status: done
     depends_on: []
     acceptance_criteria:
       - 已分配给同事的对话收到语音，转写用了 6 秒：次序是先更新对话行、再写消息、再更新一次对话行，第二次不带顾客来信的时刻，AI 不出声；有测试，在改之前的代码上变红
