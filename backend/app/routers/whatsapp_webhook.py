@@ -153,7 +153,7 @@ HUMAN_REQUEST = re.compile(
         | \b(?:get|give)\s+(?:me|us)\s+)
       (?:(?:a|an|the|your|any|some|real|live|actual|human|customer\s+service)\s+){0,4}
       (?:human|agent|person)\b
-      (?=\s*(?:$|[,.!?]|please|pls|now|instead|to\s+(?:help|talk|speak)))
+      (?=\s*(?:$|[,.!?]|please|pls|now|right\s+now|asap|instead|who\s+can|to\s+(?:help|talk|speak)))
   | \b(?:need|want)\s+(?:a\s+|an\s+)?(?:human|(?:real|live|actual)\s+(?:person|agent|human))\b
       (?=\s*(?:$|[,.!?]|please|pls|now|agent|help|to\s+(?:help|talk|speak)))
   | ^\W*(?:(?:a|real|live|human|customer\s+service)\s+)*(?:human|agent|person)\W*(?:please|pls|now)?\W*$
@@ -167,9 +167,10 @@ HUMAN_REQUEST = re.compile(
 NOT_OURS_TO_JUDGE = re.compile(
     r"""
     (?<![a-z])(?:ai|(?:chat)?bots?)(?![a-z]) | [机機]器人 | 人工智能 | 人工智慧 | 智能客服
-  | (?:系统|系統).{0,6}(?:能|可以|会|會|支持) | [顾顧]客 | 客[户戶] | 用[户戶]
+  | (?:系统|系統).{0,6}(?:能|可以|会|會|支持) | [顾顧]客 | 客[户戶人] | 用[户戶] | [买買]家 | [访訪]客
+  | (?:[软軟]件|平[台臺]|[设設]置|功能|whatsapp).{0,6}[转轉]
   | 不用 | 不要 | 不想 | 不需要 | 无需 | 無需 | (?:怎么|怎麼|怎样|怎樣|如何)[转轉]
-  | \bcustomers?\b(?!\s+(?:service|support|care)) | \b(?:it|your\s+system|the\s+system)\s+(?:can|will|transfers?)\b
+  | \b(?:users|clients|visitors|feature)\b | \bcustomers?\b(?!\s+(?:service|support|care)) | \b(?:it|your\s+system|the\s+system)\s+(?:can|will|transfers?)\b
   | \b(?:can|does|will|could)\s+(?:it|(?:your|the|this)\s+(?:system|app|software))\b
   | \b(?:don['’]?t|do\s+not|no\s+need|not)\s+(?:need\s+|want\s+|have\s+)?(?:to\s+)?(?:speak|talk|chat|human|a\s+human|an\s+agent|transfer|connect)
   | (?<!khidmat\s)\bpelanggan\b | \b(?:tak|tidak)\s+(?:nak|mahu|perlu)\b
@@ -1866,11 +1867,14 @@ def _reply(
         # Saved after the reply, so the exchange survives a restart and is still
         # there when they write again days later - this is what "the bot remembers
         # me" is actually made of.
-        if filing.save() is None and not handover.begun_this_turn(profile):
+        if filing.save() is None and not (
+            handover.begun_this_turn(profile) and _person_has_it(user_store.get(sender.key), sender.key)
+        ):
             # `menu` while the model thought: this answer is to a conversation
             # the customer has left, and filing it would undo their `menu`. Sent
-            # all the same when this turn asked for a person: the bot is silent
-            # from here on, and nothing else would tell the customer why.
+            # all the same when this turn asked for a person after the `menu`:
+            # the bot is silent from here on, and nothing else would tell the
+            # customer why. Before it, the `menu` ended that too.
             logger.info("another conversation with %s by now; the bot's answer not sent", sender.key)
             return []
         audit.record_message("assistant", reply)

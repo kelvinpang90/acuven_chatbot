@@ -208,15 +208,18 @@ def test_an_edit_answers_the_category_menu_by_its_new_words():
     assert told == whatsapp_webhook._menu_words({"type": "text", "text": {"body": "Sales"}}, "")
 
 
-@pytest.mark.parametrize("asked_for_a_person", [False, True])
-def test_starting_over_while_the_model_thinks_drops_the_answer_unless_a_person_was_asked_for(
+@pytest.mark.parametrize("asked_for_a_person", [None, "before", "after"])
+def test_starting_over_while_the_model_thinks_drops_the_answer_unless_a_person_was_asked_for_since(
     tenants, seen, asked_for_a_person
 ):
     def think(bot, profile, history, **attached):
+        if asked_for_a_person == "before":
+            handover.begin(profile, reason="test")
+            handover.end(user_store.get(PHONE), reason="menu")
         now = user_store.get(PHONE)
         now.conversation_id = "another"
         user_store.save(now)
-        if asked_for_a_person:
+        if asked_for_a_person == "after":
             handover.begin(profile, reason="test")
         return REPLY
 
@@ -225,7 +228,7 @@ def test_starting_over_while_the_model_thinks_drops_the_answer_unless_a_person_w
     seen.asked.side_effect = think
     _send("text", {"body": "how much?"})
 
-    assert _texts(seen.post) == ([REPLY] if asked_for_a_person else [])
+    assert _texts(seen.post) == ([REPLY] if asked_for_a_person == "after" else [])
     assert "how much?" not in [said.content for said in _record().history]
 
 
