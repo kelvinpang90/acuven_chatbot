@@ -269,6 +269,16 @@ class Settings(BaseSettings):
     # mounted volume.
     coexistence_dir: str = "/data/coexistence"
 
+    # The originals of the photos, voice notes, videos, stickers and files in a
+    # conversation (DESIGN_FULL_RECORD.md 4.1, M-7; `services/message_media.py`).
+    # Off by default: the privacy page still says nothing is written to disk,
+    # and it is changed first. Off, nothing is registered or fetched.
+    media_store_enabled: bool = False
+    # Where they are kept, under {instance}/{channel id}/{month}/. It has to be a
+    # mounted volume, and is never created: a directory that is not there is
+    # the volume not mounted, and writing on would fill the container's own disk.
+    media_dir: str = "/data/media"
+
     # The staff workbench's sign-in under /api/workbench/ (CHAT-TASK-045,
     # DESIGN_WORKBENCH.md section 4.2): logging in, the session, logging out
     # and changing one's password. Off by default on both instances; off, none
