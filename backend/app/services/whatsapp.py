@@ -68,7 +68,8 @@ class WhatsAppSendError(RuntimeError):
 
     `status_code` and `response` are Meta's answer itself, for the one caller
     that has to tell a refusal (4xx: it was not sent) from a failure on Meta's
-    side (5xx: it may have been) -- the CRM's sends, `services/crm_send.py`.
+    side (5xx: it may have been) -- a colleague's reply from the workbench,
+    `workbench/sending.py`.
     """
 
     def __init__(self, message: str, *, status_code: int | None = None, response: httpx.Response | None = None):

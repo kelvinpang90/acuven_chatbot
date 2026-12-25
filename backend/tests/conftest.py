@@ -138,8 +138,11 @@ def _demo_channel_from_the_settings(phone_number_id):
 
     The one channel is the demo number's, its token WHATSAPP_ACCESS_TOKEN: what
     the senders used before CHAT-TASK-012, so a test that patches either setting
-    still sees its value go out. It hands over to the CRM inbox, as the demo
-    seed's tenant does (CHAT-TASK-029). It has no daily limit of its own, so
+    still sees its value go out. It is not linked to the CRM, as the demo
+    seed's is not, and hands over to the CRM inbox (CHAT-TASK-029), as a demo
+    tenant seeded before CHAT-TASK-152 still may -- a fresh seed hands over to
+    the workbench -- so its conversations are pushed to the CRM as such a
+    channel's are until L-T9. It has no daily limit of its own, so
     `session_store` counts against its constructor's (CHAT-TASK-014). It
     answers everyone, as the demo seed's does (CHAT-TASK-018).
     """
@@ -169,11 +172,6 @@ def _demo_channel_of_the_industry_demo():
     return channel
 
 
-def _inbox_channel_from_the_settings():
-    """`resolve.read_inbox_channel` as if the demo seed's channel were the only one: the demo number's."""
-    return _demo_channel_from_the_settings(settings.whatsapp_phone_number_id)
-
-
 def _verify_token_from_the_settings():
     """`resolve.read_verify_tokens` as if the demo seed's one Meta App were all there is.
 
@@ -182,23 +180,15 @@ def _verify_token_from_the_settings():
     return (settings.whatsapp_verify_token,)
 
 
-def _no_channel_linked_to_the_crm():
-    """`resolve.read_crm_linked` as if the demo seed's channel, not linked, were the only one."""
-    return False
-
-
 @pytest.fixture(autouse=True)
 def _channels_from_the_settings(request):
     """The demo number's channel from the settings in a unit test; the database's elsewhere.
 
     The senders and the webhook resolve their channel, and the webhook its
     verify tokens, through `app.tenancy.resolve`, which reads the database
-    (CHAT-TASK-012, CHAT-TASK-013), and a unit test has none; so does the CRM
-    inbox channel the CRM's requests send on (CHAT-TASK-029), and so does the
+    (CHAT-TASK-012, CHAT-TASK-013), and a unit test has none; so does the
     industry demo channel the web chat, the console, the automatic demo and the
-    demo data run in (CHAT-TASK-014, CHAT-TASK-015); so does whether any channel
-    is linked to the CRM, which refuses the CRM's old requests (CHAT-TASK-103),
-    answered "none". The same markers as `_no_instance_database`
+    demo data run in (CHAT-TASK-014, CHAT-TASK-015). The same markers as `_no_instance_database`
     keep the real reads. The caches -- the industry demo channel's included --
     are emptied on the way in and out for every test, or a channel read under
     one test's settings would be answered to the next for up to five seconds.
@@ -211,8 +201,6 @@ def _channels_from_the_settings(request):
         number = settings.whatsapp_phone_number_id or EXAMPLE_PHONE_NUMBER_ID
         with patch.object(settings, "whatsapp_phone_number_id", number), \
                 patch.object(tenancy_resolve, "read_channel", _demo_channel_from_the_settings), \
-                patch.object(tenancy_resolve, "read_inbox_channel", _inbox_channel_from_the_settings), \
-                patch.object(tenancy_resolve, "read_crm_linked", _no_channel_linked_to_the_crm), \
                 patch.object(tenancy_resolve, "read_demo_channel", _demo_channel_of_the_industry_demo), \
                 patch.object(tenancy_resolve, "read_verify_tokens", _verify_token_from_the_settings):
             yield

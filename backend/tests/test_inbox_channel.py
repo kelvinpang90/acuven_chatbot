@@ -1,15 +1,14 @@
-"""The CRM inbox channel (CHAT-TASK-029): how it is found, and what reaches the CRM.
+"""The console's two sends, and what reaches the CRM from a crm_inbox channel (CHAT-TASK-029).
 
-The one channel of this instance whose effective handover -- its own, else its
-tenant's default -- is crm_inbox; more than one is refused. Events reach the
-CRM only from such a channel's conversations. The console's two sends left it
-for the industry demo channel in CHAT-TASK-015, and are asserted here on that
-one.
+The CRM's requests that sent on the one channel handing over to the CRM inbox
+are gone (DESIGN_CRM_LINK section 9 step 5, L-T8), and with them the lookup of
+that channel. What is left: the console's two sends, which left that channel
+for the industry demo channel in CHAT-TASK-015 and are asserted here on that
+one; and the push, which a channel whose effective handover -- its own, else
+its tenant's default -- is crm_inbox still gets, linked or not, until L-T9.
 
-The cache and the senders are unit tests, with the channel standing in for the
-database; the query itself runs against the migrated database, marked
-integration, on the channel the demo seed writes. Every credential is a short
-example value.
+All unit tests, with the channels standing in for the database. Every
+credential is a short example value.
 """
 import hashlib
 import hmac
@@ -26,19 +25,12 @@ from app.main import app
 from app.routers import console
 from app.services import crm_events, handover, whatsapp
 from app.services.user_store import user_store
-from app.tenancy import resolve, seed_demo
-from tests import test_tenancy_resolve
-from tests.test_seed_demo import PNID, TOKEN
-from tests.test_tenancy_resolve import _execute
-
-# The demo seed's database, as the resolve tests build it. Bound by assignment,
-# not imported, so the tests that take it as an argument do not shadow an import.
-seeded = test_tenancy_resolve.seeded
+from app.tenancy import resolve
+from tests.test_seed_demo import PNID
 
 client = TestClient(app)
 
 PHONE = "60123450029"
-OTHER_PNID = "3000000099"
 CONSOLE_TOKEN = "console-token-for-tests"
 
 
@@ -61,18 +53,6 @@ def _channel(phone_number_id: str, token: str, handover_: str | None) -> resolve
 INBOX = _channel("3000000077", "demo-token-inbox", "crm_inbox")
 PHONE_APP = _channel("3000000088", "demo-token-phone-app", "phone_app")
 
-NO_INBOX = {
-    "none": lambda: Mock(return_value=None),
-    "more than one": lambda: Mock(
-        side_effect=resolve.ChannelUnavailable(
-            "more than one active channel hands over to the CRM inbox ('3000000077', '3000000099')"
-        )
-    ),
-    "cannot be read": lambda: Mock(
-        side_effect=resolve.ChannelUnavailable("cannot read the CRM inbox channel from the database (OperationalError)")
-    ),
-}
-
 
 def _accepted(url, **kwargs):
     return httpx.Response(200, json={"messages": [{"id": "wamid.SENT29"}]}, request=httpx.Request("POST", url))
@@ -82,14 +62,7 @@ def _meta():
     return patch.object(whatsapp.httpx, "post", side_effect=_accepted)
 
 
-# --- the cache, without a database
-
-
-@pytest.fixture
-def clock():
-    clock = SimpleNamespace(now=1000.0)
-    with patch.object(resolve, "time", SimpleNamespace(monotonic=lambda: clock.now)):
-        yield clock
+# --- the channel
 
 
 def test_the_channel_built_without_a_handover_has_none():
@@ -108,45 +81,6 @@ def test_the_channel_built_without_a_handover_has_none():
     assert built.handover is None
 
 
-def test_the_inbox_channel_is_read_again_after_five_seconds(clock):
-    with patch.object(resolve, "read_inbox_channel", Mock(return_value=INBOX)) as read:
-        assert resolve.inbox_channel() is INBOX
-        clock.now += resolve.CACHE_SECONDS - 0.1
-        assert resolve.inbox_channel() is INBOX
-        assert read.call_count == 1
-        clock.now += 0.1
-        resolve.inbox_channel()
-        assert read.call_count == 2
-
-
-def test_no_inbox_channel_is_remembered_too(clock):
-    with patch.object(resolve, "read_inbox_channel", Mock(return_value=None)) as read:
-        assert resolve.inbox_channel() is None
-        assert resolve.inbox_channel() is None
-        assert read.call_count == 1
-
-
-@pytest.mark.parametrize("failing", ["more than one", "cannot be read"])
-def test_more_than_one_or_a_failed_read_is_raised_and_not_remembered(clock, failing):
-    with patch.object(resolve, "read_inbox_channel", NO_INBOX[failing]()) as read:
-        for _ in range(2):
-            with pytest.raises(resolve.ChannelUnavailable):
-                resolve.inbox_channel()
-    assert read.call_count == 2
-
-    with patch.object(resolve, "read_inbox_channel", Mock(return_value=INBOX)):
-        assert resolve.inbox_channel() is INBOX
-
-
-def test_clearing_the_cache_forgets_the_inbox_channel(clock):
-    with patch.object(resolve, "read_inbox_channel", Mock(return_value=INBOX)) as read:
-        resolve.inbox_channel()
-        resolve.clear_cache()
-        resolve.inbox_channel()
-
-    assert read.call_count == 2
-
-
 # --- the console's two sends: from the industry demo channel (CHAT-TASK-015)
 
 
@@ -157,8 +91,8 @@ def _held():
     assert handover.active(user_store.get(PHONE))
 
 
-# The industry demo channel, neither the CRM inbox channel nor the demo number
-# every unit test is otherwise served on.
+# The industry demo channel, neither INBOX nor the demo number every unit test
+# is otherwise served on.
 DEMO = _channel("3000000066", "demo-token-demo", "phone_app")
 
 NO_DEMO = {
@@ -186,9 +120,8 @@ def console_token():
 
 @pytest.fixture
 def demo():
-    """DEMO as this instance's industry demo channel; INBOX as its CRM inbox channel, to be passed over."""
-    with patch.object(resolve, "read_demo_channel", Mock(return_value=DEMO)), \
-            patch.object(resolve, "read_inbox_channel", Mock(return_value=INBOX)):
+    """DEMO as this instance's industry demo channel."""
+    with patch.object(resolve, "read_demo_channel", Mock(return_value=DEMO)):
         yield DEMO
 
 
@@ -338,95 +271,3 @@ def test_a_send_on_a_channel_that_hands_over_elsewhere_is_not_pushed_to_the_crm(
         crm_events.enqueue("handover_changed", crm_events.visitor(PHONE, None, None), handover={"active": True})
 
     assert queue == []
-
-
-# --- the query, against the migrated database
-
-
-def _copy_channel(url: str, phone_number_id: str) -> None:
-    """A second channel like the seeded one, of the same tenant and Meta App, on `phone_number_id`."""
-    columns = (
-        "tenant_id, kind, meta_app_id, waba_id, business_token_enc, coexistence, reply_scope, "
-        "reply_numbers, admin_numbers, daily_limit, handover, verification, bot_selection, bot_id, "
-        "status, created_at, updated_at"
-    )
-    _execute(
-        url,
-        f"INSERT INTO channel (phone_number_id, display_number, {columns})"
-        f" SELECT %s, %s, {columns} FROM channel WHERE phone_number_id = %s",
-        (phone_number_id, "60100000099", PNID),
-    )
-
-
-def _inbox_by_default(url: str) -> None:
-    """The seeded tenant's default handover written as crm_inbox, as one seeded before CHAT-TASK-152 has it."""
-    _execute(url, "UPDATE tenant SET default_handover = 'crm_inbox' WHERE slug = %s", (seed_demo.SLUG,))
-
-
-@pytest.mark.integration
-def test_the_seeded_channel_is_the_one_crm_inbox_channel(seeded):
-    _inbox_by_default(seeded)
-    channel = resolve.inbox_channel()
-
-    assert channel.phone_number_id == PNID
-    assert channel.business_token == TOKEN
-    assert channel.handover == "crm_inbox"
-    assert resolve.find_channel(PNID).handover == "crm_inbox"
-
-
-@pytest.mark.integration
-def test_the_channels_own_handover_outranks_its_tenants(seeded):
-    _inbox_by_default(seeded)
-    _execute(seeded, "UPDATE channel SET handover = 'workbench' WHERE phone_number_id = %s", (PNID,))
-
-    assert resolve.inbox_channel() is None
-    assert resolve.find_channel(PNID).handover == "workbench"
-
-    resolve.clear_cache()
-    _execute(seeded, "UPDATE tenant SET default_handover = 'phone_app' WHERE slug = %s", (seed_demo.SLUG,))
-    _execute(seeded, "UPDATE channel SET handover = 'crm_inbox' WHERE phone_number_id = %s", (PNID,))
-
-    assert resolve.inbox_channel().phone_number_id == PNID
-
-
-@pytest.mark.integration
-def test_a_tenant_that_hands_over_elsewhere_has_no_crm_inbox_channel(seeded):
-    _execute(seeded, "UPDATE channel SET handover = NULL WHERE phone_number_id = %s", (PNID,))
-    _execute(seeded, "UPDATE tenant SET default_handover = 'phone_app' WHERE slug = %s", (seed_demo.SLUG,))
-
-    assert resolve.inbox_channel() is None
-
-
-@pytest.mark.integration
-def test_two_crm_inbox_channels_are_refused_naming_both(seeded):
-    _inbox_by_default(seeded)
-    _copy_channel(seeded, OTHER_PNID)
-
-    with pytest.raises(resolve.ChannelUnavailable) as refused:
-        resolve.inbox_channel()
-
-    assert PNID in str(refused.value)
-    assert OTHER_PNID in str(refused.value)
-    assert TOKEN not in str(refused.value)
-
-
-@pytest.mark.integration
-def test_a_disabled_channel_does_not_count(seeded):
-    _inbox_by_default(seeded)
-    _copy_channel(seeded, OTHER_PNID)
-    _execute(seeded, "UPDATE channel SET status = 'disabled' WHERE phone_number_id = %s", (OTHER_PNID,))
-
-    assert resolve.inbox_channel().phone_number_id == PNID
-
-    resolve.clear_cache()
-    _execute(seeded, "UPDATE channel SET status = 'disabled' WHERE phone_number_id = %s", (PNID,))
-
-    assert resolve.inbox_channel() is None
-
-
-@pytest.mark.integration
-def test_a_suspended_tenants_channel_does_not_count(seeded):
-    _inbox_by_default(seeded)
-    _execute(seeded, "UPDATE tenant SET status = 'suspended' WHERE slug = %s", (seed_demo.SLUG,))
-
-    assert resolve.inbox_channel() is None

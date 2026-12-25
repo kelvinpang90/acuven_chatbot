@@ -18,12 +18,6 @@ no channel uses `turn_channel()` -- per turn, a context variable, the way the
 outbox and notify keep theirs. `verify_tokens` is every Meta App's verify
 token, for the webhook's subscription check; it is not on the channel.
 
-The CRM inbox channel (CHAT-TASK-029): the CRM's requests name no channel, so
-its replies and hand-backs use the one channel of this instance whose effective
-handover -- its own, else its tenant's default -- is crm_inbox. `inbox_channel`
-finds it; none is None, more than one is ChannelUnavailable, and nothing is
-guessed. That rule lasts until DESIGN_CRM_LINK section 9 step 5 (L-T8).
-
 The industry demo channel (CHAT-TASK-014): the one active WhatsApp channel of
 the industry demo tenant, whose slug the bots registry names. `demo_channel`
 finds it; none, or more than one, is ChannelUnavailable, and only a channel
@@ -53,13 +47,6 @@ pushes a linked channel's conversations as it does a CRM inbox channel's. It
 is as old as the cached channel too; the one command that links a channel sets
 its handover in the same transaction, and either says "push", so the moment of
 switching leaves no gap.
-
-Whether this instance is linked to the CRM at all (CHAT-TASK-103,
-DESIGN_CRM_LINK section 7 and section 15 rule 6): the CRM's old requests name
-no channel, so once any channel of the instance is linked -- disabled or not,
-whatever its tenant's status; until phase 3 there is one CRM per instance --
-they are all refused. `crm_linked` answers that, read at most `CACHE_SECONDS`
-ago like the rest; a read that fails is ChannelUnavailable and not remembered.
 
 Which bot answers (DESIGN.md section 5.1, one bot to a channel): the channel
 carries its `bot_selection` and, when that is single, the `bot_key` of its bot;
@@ -263,53 +250,6 @@ def read_channel_number(channel_id: int) -> str | None:
         ) from error
 
 
-def read_inbox_channel() -> ResolvedChannel | None:
-    """The CRM inbox channel, read now; None when there is none.
-
-    An active WhatsApp channel of an active tenant whose effective handover is
-    crm_inbox. More than one is ChannelUnavailable naming their numbers: which
-    of them the CRM meant is not ours to guess.
-    """
-    query = (
-        _channel_query()
-        .where(
-            Channel.kind == WHATSAPP,
-            Channel.status == ACTIVE,
-            Tenant.status == ACTIVE,
-            _HANDOVER == CRM_INBOX,
-        )
-        .order_by(Channel.phone_number_id)
-    )
-    try:
-        with tenancy_db.runtime_engine().connect() as connection:
-            rows = connection.execute(query).all()
-    except (tenancy_db.InstanceError, sa.exc.SQLAlchemyError) as error:
-        raise ChannelUnavailable(
-            f"cannot read the CRM inbox channel from the database ({type(error).__name__})"
-        ) from error
-    if not rows:
-        return None
-    if len(rows) > 1:
-        numbers = ", ".join(repr(row.phone_number_id) for row in rows)
-        raise ChannelUnavailable(
-            f"more than one active channel hands over to the CRM inbox ({numbers}); "
-            "the CRM names no channel, so none is chosen"
-        )
-    return _resolved(rows[0])
-
-
-def read_crm_linked() -> bool:
-    """Whether any channel of this instance is linked to the CRM, read now; disabled ones count."""
-    query = sa.select(Channel.id).where(Channel.crm_linked == sa.true()).limit(1)
-    try:
-        with tenancy_db.runtime_engine().connect() as connection:
-            return connection.execute(query).first() is not None
-    except (tenancy_db.InstanceError, sa.exc.SQLAlchemyError) as error:
-        raise ChannelUnavailable(
-            f"cannot read whether a channel is linked to the CRM from the database ({type(error).__name__})"
-        ) from error
-
-
 def read_demo_channel() -> ResolvedChannel:
     """The industry demo channel, read now.
 
@@ -365,22 +305,16 @@ def read_verify_tokens() -> tuple[str, ...]:
 _cache: dict[str, tuple[float, ResolvedChannel | None]] = {}
 # When the verify tokens were read, and what they were; None until they are.
 _verify_tokens_cache: tuple[float, tuple[str, ...]] | None = None
-# When the CRM inbox channel was read, and what it was -- "none" included; None until it is.
-_inbox_cache: tuple[float, ResolvedChannel | None] | None = None
 # When the industry demo channel was found, and what it was; None until it is.
 _demo_cache: tuple[float, ResolvedChannel] | None = None
-# When whether a channel is linked to the CRM was read, and the answer; None until it is.
-_crm_linked_cache: tuple[float, bool] | None = None
 
 
 def clear_cache() -> None:
     """Forget every channel and the verify tokens, so the next lookup reads them again (for tests)."""
-    global _verify_tokens_cache, _inbox_cache, _demo_cache, _crm_linked_cache
+    global _verify_tokens_cache, _demo_cache
     _cache.clear()
     _verify_tokens_cache = None
-    _inbox_cache = None
     _demo_cache = None
-    _crm_linked_cache = None
 
 
 def find_channel(phone_number_id: str) -> ResolvedChannel | None:
@@ -429,34 +363,6 @@ def verify_tokens() -> tuple[str, ...]:
     if cached is None or now - cached[0] >= CACHE_SECONDS:
         cached = (now, read_verify_tokens())
         _verify_tokens_cache = cached
-    return cached[1]
-
-
-def inbox_channel() -> ResolvedChannel | None:
-    """The CRM inbox channel, read at most `CACHE_SECONDS` ago; None when there is none.
-
-    More than one, like a read that fails, is raised and not remembered.
-    """
-    global _inbox_cache
-    now = time.monotonic()
-    cached = _inbox_cache
-    if cached is None or now - cached[0] >= CACHE_SECONDS:
-        cached = (now, read_inbox_channel())
-        _inbox_cache = cached
-    return cached[1]
-
-
-def crm_linked() -> bool:
-    """Whether any channel of this instance is linked to the CRM, read at most `CACHE_SECONDS` ago.
-
-    A read that fails is raised and not remembered.
-    """
-    global _crm_linked_cache
-    now = time.monotonic()
-    cached = _crm_linked_cache
-    if cached is None or now - cached[0] >= CACHE_SECONDS:
-        cached = (now, read_crm_linked())
-        _crm_linked_cache = cached
     return cached[1]
 
 
