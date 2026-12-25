@@ -4922,7 +4922,7 @@ tasks:
       AI 看到的对话历史、对顾客的答复都不变。推给 CRM 的事件，种类、次序与正文都不变；只有陌生人的 ai_reply，因为有了档案，visitor 会带上 BSUID 与昵称，与同一条来信的 customer_message 一致，有意接受。whatsapp_webhook.py 里 _dispatch_by_type、_start_over、_canned、_menu 的说明写着陌生人不留记录，一起改准。陌生人从此有一份保留 7 天的档案，导演台与管理指令 #list 会列出他们，这是批准过的（K-1）。
       现有测试里写着旧规则的要跟着改，别的不动：test_audit.py 的语音那条、陌生人不留记录那条、menu 开新记录那条；test_whatsapp_webhook.py 里只看过菜单不留档案的两条；test_webhook_assignment.py 里陌生人的两条；CHAT-TASK-141 加的测试里写死的先后次序，现在第一步是先写消息。
       明确不碰：我们发出去的消息与手机回音（CHAT-TASK-144）、原件、数据库结构、页面、推给 CRM 的正文、文档。登记时做过最小原型：产品代码约 170 行；含测试预计约 600 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-141
     acceptance_criteria:
