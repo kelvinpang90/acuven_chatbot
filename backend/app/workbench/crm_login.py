@@ -109,7 +109,8 @@ KEY_GRACE_SECONDS = 30
 MAX_CONVERSATION_ID = 2**63 - 1
 
 KEY_PREFIX = "chat:crm_login:"
-# As services/crm_send.py: Redis is one hop away, and down it must cost a second.
+# Redis is one hop away, and down it must cost a second, not a default
+# multi-second timeout: the colleague is waiting on the sign-in.
 CONNECT_TIMEOUT_SECONDS = 1.0
 OPERATION_TIMEOUT_SECONDS = 1.0
 
@@ -336,7 +337,7 @@ def _default_client(url: str):
     )
 
 
-# Swapped out by tests, the way services/crm_send.py does it.
+# Swapped out by tests, so they need no Redis.
 _client_factory = _default_client
 _client = None
 

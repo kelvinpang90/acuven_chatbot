@@ -32,9 +32,10 @@ channel as a string, the row marked `crm_pushed` before the event is queued, so
 the mark is never missing for an event the CRM has (`store.mark_pushed`). A
 caller that knows the customer's record hands over its `key_id`, and that row
 is the one; one that does not leaves the row to be found by the visitor's
-number, then their BSUID, and made, when there is none, under the record found
-the way `crm_send` finds it -- so a takeover that follows does not make a second
-row -- else under the number's filing identity. `delivery_status` carries none
+number, then their BSUID, and made, when there is none, under the key of the
+customer's record on file by that number, else that BSUID -- the key a takeover
+that follows files under, so it does not make a second row -- else under the
+number's filing identity. `delivery_status` carries none
 and reads nothing for it: the CRM ignores it, and it is about a message pushed
 long before. No turn channel, no row: the key is left out. The row is not read
 for an event the Redis breaker is about to drop; a database that fails is a
@@ -194,7 +195,7 @@ def _filing_identities(who: dict) -> list[str]:
 
 
 def _record_key(who: dict, fallback: str):
-    """What makes the row's key when the conversation has none: the record's, as `crm_send._record_for` finds it.
+    """What makes the row's key when the conversation has none: the `key_id` of the customer's record on file.
 
     By number, then by BSUID; neither on file, or the records not to be read,
     is `fallback`. Never raises.

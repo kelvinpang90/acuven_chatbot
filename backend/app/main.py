@@ -89,7 +89,8 @@ def create_app() -> FastAPI:
                 message_media.stop()
 
     app = FastAPI(title="AI Chatbot Demo", lifespan=lifespan)
-    # Both instances: the WhatsApp channel, and the CRM inbox's way back in.
+    # Both instances: the WhatsApp channel, and the CRM's notice that a
+    # visitor's owner changed.
     app.include_router(whatsapp_webhook_router)
     app.include_router(internal_crm_router)
     # Both instances, only when WORKBENCH_ENABLED is on (CHAT-TASK-045, CHAT-TASK-078, CHAT-TASK-083, CHAT-TASK-086).

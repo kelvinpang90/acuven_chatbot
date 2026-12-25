@@ -670,14 +670,12 @@ def test_the_industry_demos_channel_is_still_the_one_found(engine, migrated):
 
     assert _industry_rows(migrated) == industry
     assert resolve.read_demo_channel().phone_number_id == DEMO_PNID
-    assert resolve.read_inbox_channel().phone_number_id == DEMO_PNID
 
     # No longer given through the services: written as one stored before would be.
     _execute(migrated, "UPDATE tenant SET default_handover = 'crm_inbox' WHERE slug = %s", (SLUG,))
 
     assert _industry_rows(migrated) == industry
     assert resolve.read_demo_channel().phone_number_id == DEMO_PNID
-    assert resolve.read_inbox_channel().phone_number_id == DEMO_PNID
 
 
 # --- the command

@@ -10,7 +10,7 @@ import httpx
 import pytest
 
 from app import session_store as ss
-from app.config import settings
+from app.config import Settings, settings
 from app.services import whatsapp
 from app.session_store import session_store
 from app.tenancy import resolve
@@ -400,14 +400,12 @@ def test_a_wrapper_passes_a_channel_on_only_when_it_has_one(send):
 def test_without_a_channel_or_a_turn_channel_nothing_is_sent_and_nothing_is_read(send):
     with resolve.serving(None), \
             patch.object(resolve, "read_channel") as read, \
-            patch.object(resolve, "read_inbox_channel") as inbox, \
             _ok() as mock_post:
         with pytest.raises(whatsapp.ChannelUnavailable) as refused:
             send()
 
     mock_post.assert_not_called()
     read.assert_not_called()
-    inbox.assert_not_called()
     assert not isinstance(refused.value, whatsapp.WhatsAppSendError)
     assert "gave none" in str(refused.value)
 
@@ -594,3 +592,32 @@ def test_a_refused_message_is_not_remembered_and_still_raises():
     mark.assert_not_called()
     assert failure.value.status_code == 400
     assert failure.value.response is refusal
+
+
+# -- CRM_TEMPLATES left in the environment (CHAT-TASK-154) ------------------------
+#
+# The CRM's template sends are gone, and the setting with them (DESIGN_CRM_LINK
+# section 15 rule 19): a container still given the line starts as before.
+
+LEFTOVER_TEMPLATES = {
+    "as it was set": (
+        '[{"name": "order_update", "language": "en", "category": "UTILITY",'
+        ' "params": [{"label": "Order", "max_len": 20}], "body": "Your order {{1}} is ready."}]'
+    ),
+    # What the old checks stopped the process on: a slot with no param, listed twice.
+    "as the old checks refused": (
+        '[{"name": "a", "language": "en", "category": "UTILITY", "params": [], "body": "{{2}}"},'
+        ' {"name": "a", "language": "en", "category": "UTILITY", "params": [], "body": "{{2}}"}]'
+    ),
+    "not json": "not json at all",
+}
+
+
+@pytest.mark.parametrize("value", list(LEFTOVER_TEMPLATES.values()), ids=list(LEFTOVER_TEMPLATES))
+def test_crm_templates_left_in_the_environment_do_not_stop_the_settings(monkeypatch, value):
+    monkeypatch.setenv("CRM_TEMPLATES", value)
+
+    built = Settings(_env_file=None)
+
+    assert not hasattr(built, "crm_templates")
+    assert "crm_templates" not in Settings.model_fields
