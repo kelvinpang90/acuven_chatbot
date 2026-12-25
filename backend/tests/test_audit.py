@@ -458,10 +458,32 @@ def test_a_whatsapp_exchange_is_recorded_against_the_phone_number(recording):
     ]
 
 
+def _as_filed(recording) -> list[tuple]:
+    """The chat_messages rows as they stand: each INSERT's values with every UPDATE of it applied.
+
+    A customer's message is filed on arrival and the same row updated after
+    (CHAT-TASK-143). Row ids are counted as the fake cursor counts them.
+    """
+    rows: dict[int, list] = {}
+    next_id = 0
+    for sql, params in recording.statements:
+        if sql.startswith("INSERT"):
+            next_id += 1
+            if "INTO chat_messages" in sql:
+                rows[next_id] = list(params)
+        elif sql.startswith("UPDATE chat_messages") and params[-2] in rows:
+            row = rows[params[-2]]
+            row[0], row[3] = params[0], params[1]
+            if "content = %s" in sql:
+                row[5], row[6] = params[2], params[3]
+    return [tuple(row) for row in rows.values()]
+
+
 def test_a_voice_note_is_recorded_as_spoken_not_typed(recording):
     """The transcript is plain text by the time it is stored, so the column is
     the only thing that still knows the customer spoke -- which is half of what
-    task 36 exists to demonstrate."""
+    task 36 exists to demonstrate. Filed as `[voice]` the moment it arrives,
+    the same row then takes the words (CHAT-TASK-143)."""
     profile = user_store.get_or_create("60173948123")
     profile.bot_id = "retail"
     user_store.save(profile)
@@ -475,7 +497,9 @@ def test_a_voice_note_is_recorded_as_spoken_not_typed(recording):
         )
 
     rows = [params for _sql, params in recording.writes("chat_messages")]
-    assert [(p[4], p[5], p[6]) for p in rows][0] == ("user", "ada stock?", "voice")
+    assert [(p[4], p[5], p[6]) for p in rows][0] == ("user", "[voice]", "voice")
+    assert [(p[4], p[5], p[6]) for p in _as_filed(recording)][0] == ("user", "ada stock?", "voice")
+    assert len(rows) == 2, "the customer's row and the reply, no second row for the words"
 
 
 def test_tapping_a_product_off_the_list_is_recorded_as_a_tap(recording):
@@ -575,17 +599,27 @@ def test_the_menu_is_filed_as_the_line_the_crm_is_sent(recording):
     assert _chat_rows(recording)[-1][5] == crm_events.outbound_body(sent) == MENU_LINE
 
 
-def test_a_stranger_at_the_menu_still_leaves_no_transcript(recording):
-    """Task 32's rule stands (Kelvin, 2026-10-21): a number that only ever saw
-    the menu leaves nothing behind -- not a record, and not a conversation on the
-    console either. The CRM, which is told about every message, still has it."""
+def test_a_stranger_at_the_menu_is_on_the_console_with_a_record(recording):
+    """Task 32's rule is undone (Kelvin, 2026-12-25, K-1): a number that only
+    ever saw the menu has what it said and the menu on file, under a record
+    of its own -- or a channel with the workbench lists them and opens empty.
+    The history the model is replayed is as it was: none."""
     stranger = "60173948125"
 
     dispatch_message(_says(stranger, "hi", 1))
     dispatch_message({**_says(stranger, "", 2), "type": "sticker", "sticker": {"id": "s"}})
 
-    assert _chat_rows(recording) == []
-    assert user_store.get(stranger) is None
+    rows = _as_filed(recording)
+    assert [(p[4], p[5]) for p in rows] == [
+        ("user", "hi"),
+        ("assistant", MENU_LINE),
+        ("user", "[sticker]"),
+        ("assistant", MENU_LINE),
+    ]
+    on_file = user_store.get(stranger)
+    assert on_file.phone == stranger
+    assert {p[0] for p in rows} == {on_file.conversation_id}
+    assert on_file.history == []
 
 
 def test_a_known_customer_at_the_menu_who_sends_a_sticker_is_on_the_console(recording):
@@ -636,7 +670,9 @@ def test_every_other_way_back_to_the_menu_is_on_the_console(recording, bot_id, m
 def test_menu_opens_a_new_transcript_that_the_demo_picked_from_it_continues(recording):
     """`menu` still starts a new conversation (2026-09-15); it now opens with the
     word that started it, and the demo picked off the list carries on in it
-    rather than in a third one. What they tapped is a line of its own."""
+    rather than in a third one. What they tapped is a line of its own. The
+    word filed on arrival under the old conversation is moved to the new one
+    (CHAT-TASK-143)."""
     phone = "60173948127"
     profile = user_store.get_or_create(phone)
     profile.bot_id = "retail"
@@ -658,7 +694,7 @@ def test_menu_opens_a_new_transcript_that_the_demo_picked_from_it_continues(reco
         }
     )
 
-    after = _chat_rows(recording)[2:]
+    after = _as_filed(recording)[2:]
     assert [(p[4], p[5], p[6]) for p in after][:3] == [
         ("user", "menu", "text"),
         ("assistant", MENU_LINE, "text"),

@@ -401,13 +401,17 @@ def test_a_channel_that_does_not_assign_asks_the_handover_and_not_the_table():
     read.assert_not_called()
 
 
-def test_a_stranger_on_a_channel_that_does_not_assign_is_read_from_nowhere_and_shown_the_menu():
+def test_a_stranger_on_a_channel_that_does_not_assign_is_asked_of_the_handover_and_shown_the_menu():
+    """The record filed on arrival (CHAT-TASK-143) is asked of the handover, as anyone's is; never the assignment."""
     read = Mock(side_effect=AssertionError("the assignment was read"))
     with resolve.serving(NOT_ASSIGNING), patch.object(answering, "read", read), \
-            patch.object(conversation_store, "get", side_effect=AssertionError("the row was read")):
+            patch.object(handover, "active", return_value=False) as active:
         sent = dispatch_message(_message("sticker", {"id": "media-stk"}))
 
     assert _is_the_demo_menu(sent)
+    active.assert_called()
+    assert active.call_args.args[0].key_id == PHONE
+    read.assert_not_called()
 
 
 # --- the last message's moment
@@ -737,12 +741,14 @@ def test_a_voice_note_slow_to_hear_moves_it_on_again_after_it_is_filed(messaged)
     order = []
     messaged.side_effect = lambda *args, **kwargs: order.append(("row", kwargs.get("customer_at")))
     recorded = Mock(side_effect=lambda role, *args, **kwargs: order.append(("message", role)))
+    # Filed the moment it arrives, before anything else (CHAT-TASK-143).
+    arrived = Mock(side_effect=lambda content, source, **kwargs: order.append(("arrived", content)))
     with _clocked() as clock, _at_now(), _heard_in(clock, 6), patch.object(audit, "record_message", recorded), \
-            patch.object(llm, "get_reply", return_value=REPLY) as get_reply:
+            patch.object(audit, "arrive", arrived), patch.object(llm, "get_reply", return_value=REPLY) as get_reply:
         _customer()
         sent = dispatch_message(_sent_at(_voice(), _stamp(WROTE)))
 
-    assert order == [("row", WROTE), ("message", "user"), ("row", None)]
+    assert order == [("arrived", "[voice]"), ("row", WROTE), ("message", "user"), ("row", None)]
     # The second time without the customer's moment.
     assert messaged.call_args_list[1].args[1:] == (PHONE, NOW)
     assert messaged.call_args_list[1].kwargs == {}
@@ -834,7 +840,9 @@ def test_menu_from_a_stranger_ends_the_round_by_their_reference(ended):
 
     assert _is_the_demo_menu(sent)
     assert ended.call_args.kwargs["customer_ref"] == PHONE
-    assert on_file is None
+    # The record filed on arrival (CHAT-TASK-143), cleared like anyone's and given the menu's conversation.
+    assert (on_file.bot_id, on_file.history) == (None, [])
+    assert on_file.phone == PHONE and on_file.conversation_id
 
 
 def test_menu_tells_the_handovers_subscribers_nothing(ended):
