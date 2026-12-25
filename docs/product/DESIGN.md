@@ -11,6 +11,8 @@
 > **0.4 改了什么**（随 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) 2026-12-10 批准）：CRM 不再是接手方式，改为渠道上的「关联 CRM」，回复只在工作台（Kelvin 2026-12-09 定）。本文按那份设计第 10 节改了 §2、§4 表里的 CRM 一行、§5.5、§8.1、§8.2、§8.3、§8.4 与 §12 的阶段 2、3 两行，其余不变（§1 的图与 §13 照旧：切换前 CRM 收件箱通道仍在）。
 >
 > **2026-12-24 加了标注**（CHAT-TASK-132，[DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) 第 14 节 W-21）：§8.4 末尾、§12 阶段 2 一行各加一句，标出哪些已经做完、哪些还没做。只加标注，没有改任何决定与原文的意思，也不改版本与批准。
+>
+> **2026-12-25 改准现状**（登记 CHAT-TASK-152～154 时，[DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) 第 10 节）：Demo 的演示号已改成工作台并关联 CRM，§1 的图、§2、§4 表里的 CRM 一行、§5.5、§8.1、§8.3 里「过渡期保留」的说法改成现在的样子。不改任何决定，也不改版本与批准。
 
 ---
 
@@ -21,10 +23,10 @@
   顾客 ── WhatsApp ─┤                                                                   │
   顾客 ── 网页窗口 ─┤  入站 → 渠道解析(租户) → 白名单/管理指令 → 接手状态 → 机器人回复   │
                     │                              │                │                  │
-                    │                    人工接手通道(三选)     能力调用(接入契约)       │
+                    │                    人工接手通道(二选)     能力调用(接入契约)       │
                     │                   ├ 手机 App 回音         ├ 本地工具(仅 Demo)      │
-                    │                   ├ CRM 收件箱            └ 业务系统(网店/CRM/…)   │
-                    │                   └ 自带工作台                                     │
+                    │                   └ 自带工作台            └ 业务系统(网店/CRM/…)   │
+                    │                     (可关联 CRM)                                   │
                     │                                    用量 outbox → ai_billing_hub    │
                     └───────────────────────────────────────────────────────────────────┘
         Demo 实例：CHATBOT_ENV=demo（chatbot.acuventech.com，行业演示 + 网店样板）
@@ -57,7 +59,7 @@
 | 管理指令 | 无（导演台是网页） | `ADMIN_PHONES` 发 `#list`/`#hold`/`#bot` | 搬入，按渠道配管理号码 |
 | 白名单 | 无（demo 对所有人开放） | `AI_REPLY_ALLOWLIST`：空=不回，`*`=所有人 | 搬入，按渠道配；Demo 渠道配 `*` |
 | 原始数据落盘 | 无 | `{field}-{日期}.jsonl`，无保留期 | 搬入，加保留期（§11） |
-| CRM 对接 | J-04：签名事件推送、CRM 回复、模板（`crm_events.py`、`internal_crm.py`） | 无 | 过渡期保留，作为「CRM 收件箱」接手通道（§8）；切换后改为「关联 CRM」，CRM 回复与模板的部分删除（[DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md)） |
+| CRM 对接 | J-04：签名事件推送、CRM 回复、模板（`crm_events.py`、`internal_crm.py`） | 无 | Demo 2026-12-25 已切换：改为「关联 CRM」，留下推送、负责人通知与登录令牌；CRM 回复与模板的部分不再用，由 CHAT-TASK-153、154 删除（[DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md)） |
 | 导演台、演示数据重置、行业后台 | 有 | 无 | 只在 Demo 实例（§4） |
 | 网页聊天 | 只给运营者：要导演台令牌、按手机号冒充顾客（`routers/chat.py`） | 无 | 新增可嵌入聊天窗口（契约 §8）；运营者网页聊天只在 Demo |
 | 计费 | 本地按硬编码美元单价估算，不上报 | 无 | 上报 `ai_billing_hub`（§10） |
@@ -96,7 +98,7 @@
 | 现有前端：导演台、行业后台 `/admin`、运营者聊天页 | `frontend/src/pages/` | 仅 Demo；生产实例不部署现有前端容器，网页聊天窗口在 1b 另做 |
 | 演示数据种子与每晚重置 | `tasks/seed_*.py`、`tasks/cleanup.py` | 仅 Demo（H-01） |
 | 零售机器人「手机号即身份」查 ERP | `tools/erp.py:363-412` | 仅 Demo，与 B-05 的冲突见 Q-09 |
-| CRM 收件箱（J-04） | `crm_events.py`、`internal_crm.py`、`crm_send.py`、`crm_templates.py` | 两个实例都有：它是接手通道之一（§8），Demo 里接 `acuven_crm_demo`。切换后 `crm_send.py`、`crm_templates.py` 删除，`crm_events.py` 留作「关联 CRM」的推送；阶段 3 前「关联 CRM」只在 Demo 实例（[DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) L-2） |
+| CRM 收件箱（J-04） | `crm_events.py`、`internal_crm.py`、`crm_send.py`、`crm_templates.py` | 两个实例都有，Demo 里接 `acuven_crm_demo`。2026-12-25 切换后不再是接手通道：`crm_send.py`、`crm_templates.py` 由 CHAT-TASK-153 删除，`crm_events.py` 留作「关联 CRM」的推送，`internal_crm.py` 只留负责人通知；阶段 3 前「关联 CRM」只在 Demo 实例（[DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) L-2） |
 | 企业微信渠道、已停用网关入口 `/internal/whatsapp/inbound` | `routers/wecom_webhook.py`、`routers/internal_whatsapp.py` | 网关入口删除；企业微信代码保留、仅 Demo（Q-18） |
 | Coexistence、回音接管、管理指令、白名单、落盘 | 从 aichat 搬入 | 两个实例都有，按渠道配置 |
 | 网页聊天窗口、接入契约、工作台、计费上报 | 新增 | 两个实例都有 |
@@ -162,7 +164,7 @@ tenant ─┬─ meta_app_link ── meta_app（Meta App：app_id、app_secret�
 
 ### 5.5 Demo 租户
 
-Demo 实例迁移时生成：一个 `demo` 租户「行业演示」（demo 号渠道，`bot_selection=menu`，五个行业机器人从 `bots/data/*.json` 导入，白名单 `*`，接手方式 CRM 收件箱 + 导演台；切换到工作台并关联 CRM 后改为工作台 + 导演台，见 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) 第 9 节）；阶段 1b 再加一个 `demo` 租户「网店样板」。Demo 机器人的 JSON 继续留在仓库（本来就公开、是虚构业务）。
+Demo 实例迁移时生成：一个 `demo` 租户「行业演示」（demo 号渠道，`bot_selection=menu`，五个行业机器人从 `bots/data/*.json` 导入，白名单 `*`，接手方式工作台 + 导演台：演示号 2026-12-25 由 CRM 收件箱切换过来并关联 CRM，见 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) 第 9 节；种子新建租户时的默认值由 CHAT-TASK-152 改成工作台）；阶段 1b 再加一个 `demo` 租户「网店样板」。Demo 机器人的 JSON 继续留在仓库（本来就公开、是虚构业务）。
 
 ## 6. 三种交付形态
 
@@ -192,9 +194,9 @@ Demo 实例迁移时生成：一个 `demo` 租户「行业演示」（demo 号�
 
 同一对话同一时刻只有一个接手状态（R-4.6），字段：`state`（`ai` / `requested` / `human`）、`via`（谁触发：顾客要求、转人工工具、手机 App 回音、CRM 回复、工作台、导演台、管理指令）、`since`、`last_human_at`、`expires_at`、`hold`。
 
-- **进入**：顾客要人工（现有关键词与 `request_human_help` 工具）→ `requested`；同事任何一次回复（App 回音、CRM、工作台、导演台）→ `human`，`last_human_at` 更新。
+- **进入**：顾客要人工（现有关键词与 `request_human_help` 工具）→ `requested`；同事任何一次回复（App 回音、工作台、导演台；CRM 收件箱 2026-12-25 起只读）→ `human`，`last_human_at` 更新。
 - **计时**：`human` 状态下空闲（距最后一次同事动作）超过 24 小时自动回到 `ai`（现状 `HANDOVER_IDLE_SECONDS`，J-04 D2；aichat 也是 24 小时滑动）。`hold`（管理指令 `#hold`）把期限设为 30 天且不被新回音缩短（aichat `HANDOVER_HOLD_TTL_SECONDS`）。`requested` 的超时沿用现有 `services/handover.py` 的规则，阶段 0 不改行为。
-- **退出**：超时；同事交还（CRM handback、工作台「交还」、对话里发 `#bot`、管理指令 `#bot`）；Demo 里访客发 `menu`。
+- **退出**：超时；同事交还（工作台「交还」、对话里发 `#bot`、管理指令 `#bot`；CRM 的交还 2026-12-25 起不再用，接口由 CHAT-TASK-153 删除）；Demo 里访客发 `menu`。
 - 状态从现在的用户档案字段（`handover_since`、`handover_active_at`）与 aichat 的 `aichat:handover:{pnid}:{号}` 合成一份，放在 MySQL 的 `customer_conversation` 表里，一段对话一行（[DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) D-1、第 5.8 节）；读不到这一行时不回答这条消息；每次变化发一个内部事件，各通道按需订阅（CRM 通道转成现有的 `handover_changed` 推送；切换后改由「CRM 订阅者」推，它看渠道是否关联 CRM，不看接手方式，[DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) 6.4）。
 - **开了分配的工作台渠道**（R-9.x）：排队时 AI 继续回答；要人工后多久没人接按 R-9.27；接手中也识别顾客要人工。见 [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) 第 6、7 节。
 
@@ -214,7 +216,7 @@ Demo 实例迁移时生成：一个 `demo` 租户「行业演示」（demo 号�
 | 通道 | 来源 | 说明 |
 | --- | --- | --- |
 | 手机 App 回音 | aichat | 只对 coexistence 号存在。同事在手机 App 发的消息以回音（`smb_message_echoes`，顾客号码在 `to`）到达，记为同事回复、进入 `human`；自己发出的消息靠 `wamid` 记录排除。回音无条件生效，即使该渠道选的是别的接手方式（Q-27，R-4.3） |
-| CRM 收件箱 | 现有 J-04 | **过渡期保留，切换后删除**：现有签名事件推送与 `/internal/crm/*` 在切换前原样保留；切换后 CRM 不再是接手方式，改为渠道上的「关联 CRM」（只读副本与负责人），回复只在工作台，CRM 发回复的四个接口删除。见 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) |
+| CRM 收件箱 | 现有 J-04 | **已切换，代码待删**：2026-12-25 起 CRM 不再是接手方式，改为渠道上的「关联 CRM」（只读副本与负责人），回复只在工作台；签名事件推送与 `/internal/crm/owner` 留下。CRM 发回复的四个接口与这条通道由 CHAT-TASK-152～154 删除，`crm_inbox` 这个取值由之后的 L-T9 去掉。见 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) |
 | 自带工作台 | 新增（阶段 2） | 见 §8.4 |
 
 导演台的接管与回复（`/console/handover`、`/console/reply`）在 Demo 实例里保留，实现上改为调用同一状态机与发送路径；对开了分配的渠道，导演台只读（R-9.16）。

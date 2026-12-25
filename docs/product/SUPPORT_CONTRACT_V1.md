@@ -268,7 +268,7 @@ Chatbot 检查 `invocation_id` 属于一次未过期、未用过的登录链接�
 
 ## 10. 现有 CRM、ERP 客户端怎么逐步改成按契约对接
 
-现状（DESIGN §2、§4）：零售机器人直接用 ERP、CRM 的管理员邮箱密码换 JWT 调它们的业务接口（`services/api_client.py`、`erp_client.py`、`crm_client.py`），身份只认渠道号码；CRM 收件箱走 J-04 的专用签名接口。
+现状（DESIGN §2、§4）：零售机器人直接用 ERP、CRM 的管理员邮箱密码换 JWT 调它们的业务接口（`services/api_client.py`、`erp_client.py`、`crm_client.py`），身份只认渠道号码；CRM 关联走 J-04 的专用签名接口。
 
 迁移按「对方先提供、我方再切换、最后删除」三步走，每个系统单独进行（阶段 3）：
 
@@ -276,7 +276,7 @@ Chatbot 检查 `invocation_id` 属于一次未过期、未用过的登录链接�
 2. **Chatbot 切换**：Demo 租户为零售机器人接上这两个系统的 integration，机器人配置从本地工具名换成契约能力名；跑完零售剧本的真机演示。Demo 的「手机号即身份」在这一步改为核验后才能查（Q-09）。
 3. **删除**：删掉 `tools/erp.py`、`tools/crm.py`、`services/erp_client.py`、`services/crm_client.py` 及其配置项与测试。
 
-CRM 关联（原 CRM 收件箱，J-04；按 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) 切换后 CRM 只收只读副本、提供负责人与登录令牌，不再发回复）：在第 1 步之后改为按本契约 §2 的签名格式、挂在 `/acuven-support/v1/` 下的「CRM 关联」扩展（契约 `1.x` 增加），范围以那份设计第 7 节为准，两边同时切换；切换前现有 `/internal/crm/*` 与 `/internal/chatbot/events` 原样保留。
+CRM 关联（原 CRM 收件箱，J-04；按 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) 切换后 CRM 只收只读副本、提供负责人与登录令牌，不再发回复）：在第 1 步之后改为按本契约 §2 的签名格式、挂在 `/acuven-support/v1/` 下的「CRM 关联」扩展（契约 `1.x` 增加），范围以那份设计第 7 节为准，两边同时切换；切换前现有 `/internal/crm/owner` 与 `/internal/chatbot/events` 原样保留（CRM 发回复的四个接口不等到阶段 3，由 CHAT-TASK-153 删除）。
 
 Stock Core（含原 Inventory 的平台渠道能力）的接法等它深度融合（C-21）后期再定；它只按本契约开放能力（如查库存、查平台订单状态），不新增平台聊天渠道（Q-24）。
 
