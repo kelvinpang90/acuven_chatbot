@@ -42,7 +42,7 @@
 | 核验归并后跨渠道认「上一位同事」（R-9.17 后半） | 归并记录（R-1.4）还没有；本文只按同一渠道上的同一个身份认（D-25） |
 | 话术、提醒模板由租户自己改 | 首期写在代码里与由 Acuven 人员登记（第 10、11 节） |
 | 工作台里发图片、文件、语音 | 首期只发文本与已登记的模板（DESIGN §8.4） |
-| 租户停用后的整体删除（N-4） | 这件事还没有任何任务；将来做的时候要包括本文的表（第 12 节） |
+| 租户停用后的整体删除（N-4） | 不做成功能（Kelvin 2026-12-25 定），由人工删；删的时候要包括本文的表（第 12 节） |
 
 ### 1.3 依赖
 
@@ -591,7 +591,7 @@ CHAT-009 里改渠道接手方式、改租户默认接手方式的操作加两�
 - **Demo 实例**：工作台与分配在 Demo 实例上也有，重置按 D-20。
 - **预付费租户被停用**（Q-26）：按 D-21，阶段 3 做。
 - **保留期清理**（D-22）：每日清理按租户的 `retention_months` 删 `assignment_event`、未读的 `workbench_notice`；再删没有一轮在进行、`last_message_at` 早于保留期的 `customer_conversation` 行——删一行之前先删指着它的 `assignment_event`、`workbench_notice`、`agent_outbound`。推过 CRM 的对话行例外，不按期删（Kelvin 2026-12-18、12-24 定，[DESIGN_RETENTION.md](DESIGN_RETENTION.md) K-1、R-4）。
-- **租户整体删除**（N-4）：这件事还没有登记任何任务。将来做的时候，除了对话还要删：`customer_conversation`、`assignment_event`、`workbench_notice`、`agent_outbound`、会话、登录记录、组、类别、设置、渠道模板，最后删账号。
+- **租户整体删除**（N-4）：不做成功能（Kelvin 2026-12-25 定），由人工删。除了对话还要删：`customer_conversation`、`assignment_event`、`workbench_notice`、`agent_outbound`、会话、登录记录、组、类别、设置、渠道模板，最后删账号。
 - **换了接手方式的渠道**：对话行留着，`last_agent_id` 不清；重新开分配后仍然有效。
 
 ---
