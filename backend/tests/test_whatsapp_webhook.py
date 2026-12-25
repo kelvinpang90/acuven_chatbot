@@ -88,6 +88,8 @@ def test_every_canned_reply_is_written_in_all_three_languages():
         # Unknown language: all three, and WhatsApp refuses a body over 4096.
         assert len(message.pick(None).split(" / ")) == 3, f"{name} is not in three languages"
         assert len(message.pick(None)) <= 4096, f"{name} is too long for WhatsApp"
+        # The production instance's customers are not in a demo.
+        assert "demo" not in message.pick(None).lower(), f"{name} says demo"
 
 
 def test_extract_messages_reads_nested_meta_payload():

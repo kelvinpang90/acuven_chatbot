@@ -45,7 +45,9 @@ from app.workbench import answering, customer_texts, followup, grouping, inbound
 router = APIRouter(prefix="/webhook/whatsapp")
 logger = logging.getLogger(__name__)
 
-# The canned replies, written in all three languages the demo is sold in.
+# The canned replies, in all three languages. The production instance's real
+# customers read them too, so none says "demo", and none claims voice can be
+# read: it cannot on an instance without OPENAI_API_KEY.
 #
 # These are the only things a customer reads that the model did not write, and
 # they turn up mid-conversation. Seen on a real phone on 2026-09-11: a
@@ -57,16 +59,14 @@ logger = logging.getLogger(__name__)
 # word of theirs. `llm.FALLBACK_REPLY` has the same shape; anything added here
 # follows it too.
 RATE_LIMIT_MESSAGE = Localized(
-    zh="您今天在这个 demo 的消息次数已用完，请明天再试。",
-    en="You've reached today's message limit for this demo - please try again tomorrow.",
-    ms="Anda telah mencapai had mesej harian untuk demo ini - sila cuba lagi esok.",
+    zh="您今天的消息次数已用完，请明天再试。",
+    en="You've reached today's message limit - please try again tomorrow.",
+    ms="Anda telah mencapai had mesej harian - sila cuba lagi esok.",
 )
 UNSUPPORTED_TYPE_MESSAGE = Localized(
-    zh="抱歉，这个 demo 只能读文字、语音、图片和 PDF，请直接打字告诉我。",
-    en="Sorry, I can only read text, voice, photo and PDF messages in this demo - "
-    "please type your question instead.",
-    ms="Maaf, demo ini hanya boleh membaca teks, suara, gambar dan PDF - "
-    "sila taip soalan anda.",
+    zh="抱歉，这种消息我看不了，请直接打字告诉我。",
+    en="Sorry, I can't read this type of message - please type your question instead.",
+    ms="Maaf, saya tidak dapat membaca jenis mesej ini - sila taip soalan anda.",
 )
 # One line for both ways a voice note can come to nothing, because the customer's
 # next move is the same either way. Which of the two it was is on the console.
@@ -89,10 +89,10 @@ IMAGE_UNREADABLE_MESSAGE = Localized(
 # type the model cannot read at all -- and that one is worth naming, because
 # unlike a failed download it tells the customer something they can act on.
 DOCUMENT_UNREADABLE_MESSAGE = Localized(
-    zh="抱歉，这个文件我打不开，这个 demo 目前只能读 PDF，麻烦转成 PDF 再发一次。",
-    en="Sorry, I couldn't open that file - this demo can only read PDFs, "
+    zh="抱歉，这个文件我打不开，我目前只能读 PDF，麻烦转成 PDF 再发一次。",
+    en="Sorry, I couldn't open that file - I can only read PDFs, "
     "so please export it as a PDF and send it again.",
-    ms="Maaf, saya tidak dapat membuka fail itu - demo ini hanya boleh membaca PDF, "
+    ms="Maaf, saya tidak dapat membuka fail itu - saya hanya boleh membaca PDF, "
     "sila hantar semula dalam bentuk PDF.",
 )
 GREETING_SUFFIX_EN = "How can I help you today?"
@@ -916,7 +916,7 @@ def _dispatch_by_type(sender: Sender, message: dict, spoken: str, keywords: str)
         logger.info("Ignoring unsupported message type '%s' from %s", msg_type, sender.key)
         # Someone who has not picked a demo yet -- a stranger, or anyone back at
         # the menu -- gets the menu, whatever their first word was. A sticker is
-        # as likely an opener as "hi", and "this demo only reads text" is the
+        # as likely an opener as "hi", and "I can't read this" is the
         # wrong first thing to tell a person we have never spoken to. The
         # record is the one filed on arrival (`_file_arrival`); none, where that
         # could not be written. What the menu files for the message is what was
@@ -1453,9 +1453,8 @@ def _canned(sender: "Sender", message: Localized, their_words: str = "") -> list
     that would not transcribe, a photo that would not download, the daily cap.
     A cold review found all five, and they are the worst possible thing for the
     bot to say while somebody is typing, because they are the sentences that
-    announce there is a bot. "This demo can only read text, voice, photo and
-    PDF" arriving in the middle of a human conversation is the join made visible
-    in one line.
+    announce there is a bot. "I can't read this type of message" arriving in the
+    middle of a human conversation is the join made visible in one line.
 
     In the language of `their_words` if this message had any we can read, else
     the one on their record, else all three (task 38.1). Nothing is filed here:
