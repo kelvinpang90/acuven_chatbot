@@ -12,7 +12,7 @@ otherwise; on production the tool calls and the messages follow the seven
 (CHAT-TASK-135, DESIGN_RETENTION.md 1.0 sections 3 to 5), and then the
 coexistence sync files (CHAT-TASK-136), under COEXISTENCE_DIR in the test's
 temporary directory, for the channels a stand-in gives: none unless a test
-says otherwise.
+says otherwise; last, the config changes (CHAT-TASK-137).
 """
 import logging
 import os
@@ -311,7 +311,7 @@ def production(monkeypatch):
 
 @pytest.fixture
 def swept(monkeypatch):
-    """Every kind of 1 to 6, 8 and 9 recorded by name and one row deleted; 7 recorded; the count of the pushed too."""
+    """Every kind of 1 to 6, 8, 9 and 11 recorded by name and one row deleted; 7 recorded; the count of the pushed too."""
     names = []
 
     def sweep(engine, kind, report, out_of_time):
@@ -352,10 +352,13 @@ def test_on_production_the_two_follow_the_seven_then_the_pushed_are_counted(swep
 
     report = retention.clean(Untouchable(), now=NOW)
 
-    assert swept == [*retention.KINDS, retention.TOOL_CALLS, retention.MESSAGES, "pushed"]
+    assert swept == [*retention.KINDS, retention.TOOL_CALLS, retention.MESSAGES, "pushed", retention.CONFIG_CHANGES]
     assert list(report.deleted) == [*retention.KINDS, retention.TOOL_CALLS, retention.MESSAGES,
-                                    retention.COEXISTENCE_FILES]
-    assert "conversations 0, tool_calls 1, messages 1, coexistence_files 0, and 0 records" in report.line()
+                                    retention.COEXISTENCE_FILES, retention.CONFIG_CHANGES]
+    assert (
+        "conversations 0, tool_calls 1, messages 1, coexistence_files 0, config_changes 1, and 0 records"
+        in report.line()
+    )
 
 
 def test_example_6_the_instance_record_not_read_fails_the_two_and_does_the_seven(swept, monkeypatch, caplog):
@@ -371,7 +374,8 @@ def test_example_6_the_instance_record_not_read_fails_the_two_and_does_the_seven
     assert report.failed == dict.fromkeys(retention.PRODUCTION_ONLY, "RuntimeError")
     assert list(report.deleted) == list(retention.KINDS)
     assert (
-        "failed: tool_calls (RuntimeError), messages (RuntimeError), coexistence_files (RuntimeError)"
+        "failed: tool_calls (RuntimeError), messages (RuntimeError), coexistence_files (RuntimeError),"
+        " config_changes (RuntimeError)"
         in report.line()
     )
     [record] = [record for record in caplog.records if record.name == retention.__name__]
@@ -391,7 +395,7 @@ def test_on_production_the_tenants_retention_not_read_fails_the_two_as_well(swep
     assert swept == [retention.LOGIN_ATTEMPTS, retention.SESSIONS, retention.READ_NOTICES, retention.OUTBOUND]
     assert report.failed == dict.fromkeys(retention.BY_TENANT + retention.PRODUCTION_ONLY, "RuntimeError")
     [record] = [record for record in caplog.records if record.name == retention.__name__]
-    assert "tool_calls, messages, coexistence_files are left for tomorrow" in record.getMessage()
+    assert "tool_calls, messages, coexistence_files, config_changes are left for tomorrow" in record.getMessage()
 
 
 def test_one_of_the_two_failing_leaves_the_other_done(swept, production, monkeypatch, caplog):
@@ -405,7 +409,7 @@ def test_one_of_the_two_failing_leaves_the_other_done(swept, production, monkeyp
     with caplog.at_level(logging.INFO, logger=retention.__name__):
         report = retention.clean(Untouchable(), now=NOW)
 
-    assert swept[-3:] == [retention.TOOL_CALLS, retention.MESSAGES, "pushed"]
+    assert swept[-4:] == [retention.TOOL_CALLS, retention.MESSAGES, "pushed", retention.CONFIG_CHANGES]
     assert report.failed == {retention.TOOL_CALLS: "RuntimeError"}
     assert all(REF not in record.getMessage() for record in caplog.records)
 
@@ -420,7 +424,7 @@ def test_the_messages_failing_are_not_counted_for_the_crm(swept, production, mon
 
     report = retention.clean(Untouchable(), now=NOW)
 
-    assert swept[-2:] == [retention.TOOL_CALLS, retention.MESSAGES]
+    assert swept[-3:] == [retention.TOOL_CALLS, retention.MESSAGES, retention.CONFIG_CHANGES]
     assert report.failed == {retention.MESSAGES: "RuntimeError"}
 
 
@@ -448,7 +452,7 @@ def test_on_production_out_of_time_leaves_the_two_as_well_and_counts_nothing(pro
     assert report.out_of_time
     assert report.unfinished == [*retention.KINDS, *retention.PRODUCTION_ONLY]
     assert "left for tomorrow: login_attempts" in report.line()
-    assert "messages, coexistence_files (stopped at 30 seconds)" in report.line()
+    assert "messages, coexistence_files, config_changes (stopped at 30 seconds)" in report.line()
 
 
 # -- the coexistence sync files, on production alone (CHAT-TASK-136) ------------------------------
@@ -620,7 +624,7 @@ def test_the_channels_not_read_delete_no_file_fail_and_the_rest_are_done(
         report = retention.clean(Untouchable(), now=NOW)
 
     assert old.exists()
-    assert swept == [*retention.KINDS, *retention.AUDIT, "pushed"]
+    assert swept == [*retention.KINDS, *retention.AUDIT, "pushed", retention.CONFIG_CHANGES]
     assert report.failed == {retention.COEXISTENCE_FILES: "RuntimeError"}
     assert all(REF not in record.getMessage() for record in caplog.records)
 
@@ -702,13 +706,55 @@ def test_at_30_seconds_the_files_stop_and_the_rest_go_the_next_day(swept, produc
 
     report = retention.clean(Untouchable(), now=NOW, monotonic=lambda: next(moments, retention.SECONDS))
 
-    assert report.out_of_time and report.unfinished == [retention.COEXISTENCE_FILES]
+    assert report.out_of_time and report.unfinished == [retention.COEXISTENCE_FILES, retention.CONFIG_CHANGES]
     assert report.deleted[retention.COEXISTENCE_FILES] == 1
     assert [path.exists() for path in old] == [False, True, True]
-    assert "left for tomorrow: coexistence_files (stopped at 30 seconds)" in report.line()
+    assert "left for tomorrow: coexistence_files, config_changes (stopped at 30 seconds)" in report.line()
 
     report = retention.clean(Untouchable(), now=NOW + timedelta(days=1), monotonic=lambda: 0.0)
 
     assert not report.out_of_time and report.unfinished == []
     assert report.deleted[retention.COEXISTENCE_FILES] == 2
     assert not any(path.exists() for path in old)
+
+
+# -- the config changes, on production alone (CHAT-TASK-137) ------------------------------------
+
+
+def test_a_config_change_goes_by_its_tenants_cutoff_alone_never_without_a_tenant():
+    kind = retention._config_change_kind({1: CUTOFF, 2: datetime(2026, 11, 19)})
+
+    assert (kind.name, kind.table, kind.order) == (retention.CONFIG_CHANGES, "config_change", "id")
+    assert kind.where.startswith("tenant_id IS NOT NULL AND created_at < CASE tenant_id WHEN :tenant_0 ")
+    assert "ELSE" not in kind.where and "default" not in kind.where
+    assert kind.params == {"tenant_0": 1, "cutoff_0": CUTOFF, "tenant_1": 2, "cutoff_1": datetime(2026, 11, 19)}
+    assert retention._read(kind).text.endswith(f"WHERE {kind.where} ORDER BY id LIMIT :limit")
+    # No tenant with a cutoff: nothing can be.
+    assert retention._config_change_kind({}).where == "tenant_id IS NOT NULL AND created_at < NULL"
+
+
+def test_on_the_demo_the_config_changes_are_not_done_counted_nor_named(swept):
+    report = retention.clean(Untouchable(), now=NOW)
+
+    assert retention.CONFIG_CHANGES not in swept and retention.CONFIG_CHANGES not in report.deleted
+    assert "config_changes" not in report.line()
+
+
+def test_the_config_changes_failing_are_one_line_and_the_rest_are_done(swept, production, monkeypatch, caplog):
+    def sweep(engine, kind, report, out_of_time):
+        swept.append(kind.name)
+        if kind.name == retention.CONFIG_CHANGES:
+            raise RuntimeError(f"change of {REF} broke")
+        report.deleted[kind.name] += 1
+
+    monkeypatch.setattr(retention, "_sweep", sweep)
+
+    with caplog.at_level(logging.INFO, logger=retention.__name__):
+        report = retention.clean(Untouchable(), now=NOW)
+
+    assert swept == [*retention.KINDS, *retention.AUDIT, "pushed", retention.CONFIG_CHANGES]
+    assert report.failed == {retention.CONFIG_CHANGES: "RuntimeError"}
+    assert report.deleted[retention.TOOL_CALLS] == 1 and report.deleted[retention.CONFIG_CHANGES] == 0
+    [record] = [record for record in caplog.records if record.name == retention.__name__]
+    assert record.levelno == logging.ERROR
+    assert "config_changes" in record.getMessage() and REF not in record.getMessage()
