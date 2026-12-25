@@ -584,8 +584,13 @@ def _answer(message: dict, contact: dict | None) -> None:
                     raise
                 _say_instead_of_the_form(payload, fallback, refused)
             else:
+                # A customer who hid their number is addressed by `recipient` alone.
+                to = str(payload.get("to") or payload.get("recipient") or "")
                 crm_events.outbound("ai_reply", payload, response)
-                _last_message_now(str(payload.get("to") or ""))
+                # Once Meta has it, and before the row moves on (F-5).
+                if isinstance(payload, outbox.Unfiled):
+                    _file_sent(to, payload)
+                _last_message_now(to)
     except Exception as failure:
         logger.exception("Unhandled error processing WhatsApp message %s", message.get("id"))
         # The customer is looking at a chat where nothing arrived. Say so on the
@@ -601,6 +606,28 @@ def _answer(message: dict, contact: dict | None) -> None:
     finally:
         # After the replies, and whether or not they went (CHAT-TASK-068).
         _send_reminders()
+
+
+def _file_sent(to: str, payload: dict) -> None:
+    """A message Meta accepted that nothing filed when it was made, filed now (DESIGN_FULL_RECORD F-5).
+
+    As the line the CRM's inbox shows for it, under the conversation on the
+    customer's record as it reads now; no record, or one with no conversation
+    id, is nothing filed. The audit log only: the history is the model's.
+    Never raises: the kind of failure is a line of log, nothing of the
+    customer's, and the messages after this one go all the same.
+    """
+    try:
+        profile = user_store.get(to) if to else None
+        if profile is None or not profile.conversation_id:
+            return
+        audit.begin_for(profile, audit.WHATSAPP)
+        try:
+            audit.record_message("assistant", crm_events.outbound_body(payload))
+        finally:
+            audit.close()
+    except Exception as error:
+        logger.error("a message we sent was not filed (%s)", type(error).__name__)
 
 
 def _remind_later(engine, claims) -> None:
@@ -1433,14 +1460,15 @@ def _canned(sender: "Sender", message: Localized, their_words: str = "") -> list
     In the language of `their_words` if this message had any we can read, else
     the one on their record, else all three (task 38.1). Nothing is filed here:
     the customer's message was filed on arrival (`_file_arrival`), and the
-    apology itself is not.
+    apology is filed by `_answer` once Meta has it (`outbox.Unfiled`) -- the
+    audit log only, never the history.
     """
     profile = user_store.get(sender.key)
     if _person_has_it(profile, sender.key):
         logger.info("swallowing a canned reply to %s: a person has it", sender.key)
         return []
     known = language.detect(their_words) or (profile.language if profile else None)
-    return [whatsapp.build_text_message(sender.key, message.pick(known))]
+    return [outbox.Unfiled(whatsapp.build_text_message(sender.key, message.pick(known)))]
 
 
 def _asked_for_a_person(text: str) -> bool:
@@ -2122,8 +2150,9 @@ def _start_conversation(to: str, bot: BotConfig) -> list[dict]:
     payloads = [whatsapp.build_text_message(to, greeting)]
     if bot.quick_questions:
         buttons = [{"id": f"qq:{i}", "title": q.en} for i, q in enumerate(bot.quick_questions[:3])]
+        # Filed once sent (F-5): unlike the greeting, nothing files it here.
         payloads.append(
-            whatsapp.build_quick_reply_buttons(to, "Quick questions to get you started:", buttons)
+            outbox.Unfiled(whatsapp.build_quick_reply_buttons(to, "Quick questions to get you started:", buttons))
         )
     return payloads
 
