@@ -4677,7 +4677,7 @@ tasks:
       汇总里这一类的数是删掉的文件数。改准 retention.py 模块说明里说落盘文件不在这里删的那一句与类的清单，以及命令模块说明里该改的话；backend/app/channels/coexistence.py 只改开头说明里由谁删的那一句，不改代码。
       删了不能撤回，Meta 也不会再推一次，条件宁可少删。现在线上没有生产实例，合并后线上行为不变。
       明确不碰：别的各类的规则与次序、写落盘文件的代码、回调、数据库结构与迁移、模型、配置项、部署配置、页面。预计含测试约 400 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-022
       - CHAT-TASK-135

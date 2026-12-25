@@ -16,7 +16,9 @@ deleted. Numbers are plainly examples.
 The database is the demo's, as its instance record says, so the tool calls
 and the messages are never deleted -- except in the tests of CHAT-TASK-135 at
 the end, which write `production` on the record (CHATBOT_ENV left the demo's)
-and run on DESIGN_RETENTION.md section 5's day, 2028-02-10 at 04:00.
+and run on DESIGN_RETENTION.md section 5's day, 2028-02-10 at 04:00. On
+production the coexistence sync files go as well (CHAT-TASK-136), under
+COEXISTENCE_DIR in the test's temporary directory.
 
 The integration tests run in CI's integration job (see conftest's `mysql_url`).
 """
@@ -30,6 +32,7 @@ import pymysql
 import pytest
 import sqlalchemy as sa
 
+from app.config import settings
 from app.tenancy import db as tenancy_db
 from app.workbench import operations, retention
 from tests.test_migrations import (
@@ -69,6 +72,14 @@ MIDYEAR = datetime(2026, 6, 1, 12, 0, 0)
 LONG_AGO = datetime(2000, 1, 1, 12, 0, 0)
 YESTERDAY = NOW - DAY
 AUDIT_ID = "00000000-0000-4000-8000-000000000088"
+
+
+@pytest.fixture(autouse=True)
+def files(tmp_path, monkeypatch):
+    """COEXISTENCE_DIR, in the test's temporary directory."""
+    root = tmp_path / "coexistence"
+    monkeypatch.setattr(settings, "coexistence_dir", str(root))
+    return root
 
 
 @pytest.fixture
@@ -924,12 +935,13 @@ def test_the_instance_is_the_one_its_database_records_not_the_environments(world
 
 
 def test_example_6_claimed_then_the_instance_record_not_read_and_the_seven_alone_done(
-    production, engine, monkeypatch, caplog
+    production, engine, files, monkeypatch, caplog
 ):
     world = production
     _old_logins(world, 1)
     message = _message(world, world.first, LONG_AGO)
     call = _tool_call(world, world.first, LONG_AGO)
+    old_file = _put(files, retention.PRODUCTION, str(world.first_channel), OLD_FILE)
 
     def broken(connection):
         raise RuntimeError("the instance record broke")
@@ -942,7 +954,8 @@ def test_example_6_claimed_then_the_instance_record_not_read_and_the_seven_alone
     assert _done_on(world.url) == PROD_NOW.date()
     assert _ids(world.url, "workbench_login_attempt") == [] and report.deleted[retention.LOGIN_ATTEMPTS] == 1
     assert _ids(world.url, "chat_messages") == [message] and _ids(world.url, "tool_calls") == [call]
-    assert report.failed == dict.fromkeys(retention.AUDIT, "RuntimeError")
+    assert old_file.exists()
+    assert report.failed == dict.fromkeys(retention.PRODUCTION_ONLY, "RuntimeError")
     lines = _lines(caplog)
     assert [level for level, _ in lines] == [logging.ERROR, logging.WARNING]
     assert "instance record" in lines[0][1]
@@ -1040,7 +1053,7 @@ def test_the_tenants_retention_not_read_deletes_neither_not_even_without_a_tenan
 
     assert _ids(world.url, "chat_messages") == messages and _ids(world.url, "tool_calls") == calls
     assert _ids(world.url, "workbench_login_attempt") == []
-    assert report.failed == dict.fromkeys(retention.BY_TENANT + retention.AUDIT, "RuntimeError")
+    assert report.failed == dict.fromkeys(retention.BY_TENANT + retention.PRODUCTION_ONLY, "RuntimeError")
 
 
 def test_messages_of_web_chat_without_a_channel_a_customer_or_a_row_go_as_not_pushed(production, engine):
@@ -1135,10 +1148,10 @@ def test_past_30_seconds_the_two_stop_and_the_rest_go_the_next_day(production, e
 
     report = retention.clean(engine, now=PROD_NOW, monotonic=lambda: retention.SECONDS if spent else 0.0)
 
-    assert report.out_of_time and report.unfinished == [retention.TOOL_CALLS, retention.MESSAGES]
+    assert report.out_of_time and report.unfinished == list(retention.PRODUCTION_ONLY)
     assert report.deleted[retention.TOOL_CALLS] == 2
     assert _ids(world.url, "tool_calls") == calls[2:] and _ids(world.url, "chat_messages") == [message]
-    assert "left for tomorrow: tool_calls, messages (stopped at 30 seconds)" in report.line()
+    assert "left for tomorrow: tool_calls, messages, coexistence_files (stopped at 30 seconds)" in report.line()
 
     monkeypatch.setattr(retention, "_delete_batch", real_delete)
     monkeypatch.setattr(retention, "_pushed_left", real_pushed_left)
@@ -1199,3 +1212,73 @@ def test_the_reads_of_the_two_go_by_idx_created(production, engine):
             ).mappings().all()
             [target] = [row for row in plan if row["table"] == kind.table]
             assert target["key"] == "idx_created" and target["type"] != "ALL", (kind.name, dict(target))
+
+
+# -- the coexistence sync files on production (CHAT-TASK-136) --------------------------------------------
+
+OLD_FILE = "history-20000101.jsonl"
+
+
+def _put(root, *parts):
+    path = root.joinpath(*parts)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b'{"change": {}}\n')
+    return path
+
+
+def _names(directory) -> list[str]:
+    return sorted(path.name for path in directory.iterdir())
+
+
+def test_the_files_go_the_day_before_their_tenants_cutoff_and_stay_on_it(production, engine, files, caplog):
+    world = production
+    # The second tenant suspended, its channel disabled: its files go by its months all the same.
+    _execute(world.url, "UPDATE tenant SET status = 'suspended' WHERE id = %s", (world.second,))
+    _execute(world.url, "UPDATE channel SET status = 'disabled' WHERE id = %s", (world.second_channel,))
+    instance = files / retention.PRODUCTION
+    first, second, third = (instance / str(channel) for channel in (
+        world.first_channel, world.second_channel, world.third_channel
+    ))
+    # 12 months back from 2028-02-10: 2027-02-10; one month: 2028-01-10; 65535 months: none.
+    for name in ("history-20270209.jsonl", "history-20270210.jsonl", "smb_app_state_sync-20270601.jsonl"):
+        _put(first, name)
+    for name in ("history-20280109.jsonl", "history-20280110.jsonl", "smb_app_state_sync-20270601.jsonl"):
+        _put(second, name)
+    _put(third, OLD_FILE)
+    # A channel this database does not have.
+    stranger = _put(instance, str(world.third_channel + 1000), OLD_FILE)
+    # The demo's directory, never looked at here.
+    demo = _put(files, "demo", str(world.first_channel), OLD_FILE)
+
+    with caplog.at_level(logging.INFO, logger=retention.__name__):
+        report = retention.run_daily(engine, now=PROD_NOW)
+
+    assert _names(first) == ["history-20270210.jsonl", "smb_app_state_sync-20270601.jsonl"]
+    assert _names(second) == ["history-20280110.jsonl"]
+    assert _names(third) == [OLD_FILE]
+    assert stranger.exists() and demo.exists()
+    assert report.deleted[retention.COEXISTENCE_FILES] == 3
+    assert report.failed == {} and report.unfinished == []
+    lines = _lines(caplog)
+    assert [level for level, _ in lines] == [logging.WARNING, logging.INFO]
+    assert "left 1 coexistence entries untouched" in lines[0][1]
+    assert str(world.third_channel + 1000) not in lines[0][1]
+    assert "messages 0, coexistence_files 3, and 0 records" in lines[1][1]
+
+
+def test_on_the_demo_no_file_goes_and_the_line_is_as_before(world, engine, files, caplog):
+    kept = [
+        _put(files, env, str(world.first_channel), OLD_FILE) for env in ("demo", retention.PRODUCTION)
+    ]
+
+    with caplog.at_level(logging.INFO, logger=retention.__name__):
+        report = retention.run_daily(engine, now=PROD_NOW)
+
+    assert all(path.exists() for path in kept)
+    assert list(report.deleted) == list(retention.KINDS)
+    assert _lines(caplog) == [(
+        logging.INFO,
+        "the daily cleanup deleted login_attempts 0, sessions 0, read_notices 0, outbound 0, events 0,"
+        " unread_notices 0, conversations 0, and 0 records with the conversations; left for tomorrow: none;"
+        " failed: none",
+    )]
