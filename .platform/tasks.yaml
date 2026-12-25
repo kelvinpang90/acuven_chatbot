@@ -4991,7 +4991,7 @@ tasks:
       索引：chat_message_id 唯一；storage_name 唯一；status 与 next_try_at 一个，找到时候该取的；status 与 created_at 一个，找到期的；tenant_id、channel_id 各一个，给外键用。名字照 0006 的规矩。
       这张表不建 SQLAlchemy 模型：模型里写指向 chat_messages 的外键，换主密钥的命令会报错。所以 migrations/env.py 的 UNMODELLED_TABLES 与 tests/test_tenancy_db.py 的那份排除都要加上它。tests/test_migrations.py 的 HEAD 与列出全部表的地方随之改。
       明确不碰：现有的表、任何 app 下的代码、部署配置、文档。含测试预计约 350 行。
-    status: ready
+    status: done
     depends_on: []
     acceptance_criteria:
       - 从空库、从停在 0011 且已有消息的库升级都成功，已有的行一行不变；再升级一次不报错；有 integration 测试
