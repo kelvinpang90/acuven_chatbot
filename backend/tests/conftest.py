@@ -439,6 +439,18 @@ def _no_usage_reported():
         yield
 
 
+@pytest.fixture(autouse=True)
+def _no_originals_kept():
+    """The originals are neither registered nor fetched in any test, whatever the machine's .env says (CHAT-TASK-147).
+
+    On, every photo a test sends would be registered, and every app a test
+    starts would run a thread fetching from Meta. A test about it being on
+    turns it on itself, after this has run.
+    """
+    with patch.object(settings, "media_store_enabled", False):
+        yield
+
+
 @functools.cache
 def _database_of(url, worker):
     """The URL of this process's own database, created the first time."""

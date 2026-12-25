@@ -26,6 +26,7 @@ from app.services import (
     doc_store,
     handover,
     llm,
+    media_arrival,
     notify,
     outbox,
     transcribe,
@@ -614,8 +615,10 @@ def _file_sent(to: str, payload: dict) -> None:
     As the line the CRM's inbox shows for it, under the conversation on the
     customer's record as it reads now; no record, or one with no conversation
     id, is nothing filed. The audit log only: the history is the model's.
-    Never raises: the kind of failure is a line of log, nothing of the
-    customer's, and the messages after this one go all the same.
+    A file is registered against its row as the original, by the id we
+    uploaded it as (CHAT-TASK-147). Never raises: the kind of failure is a
+    line of log, nothing of the customer's, and the messages after this one
+    go all the same.
     """
     try:
         profile = user_store.get(to) if to else None
@@ -623,9 +626,10 @@ def _file_sent(to: str, payload: dict) -> None:
             return
         audit.begin_for(profile, audit.WHATSAPP)
         try:
-            audit.record_message("assistant", crm_events.outbound_body(payload))
+            row_id = audit.record_message("assistant", crm_events.outbound_body(payload))
         finally:
             audit.close()
+        media_arrival.register(row_id, resolve.turn_channel(), payload)
     except Exception as error:
         logger.error("a message we sent was not filed (%s)", type(error).__name__)
 
@@ -828,8 +832,10 @@ def _file_arrival(sender: Sender, message: dict) -> None:
     messages from a stranger at the same moment may each mint an id; the one
     saved last stands, and the other message's row stays under the other id
     (accepted: the workbench reads by customer). The row is remembered for the
-    rest of this message (`audit.arrive`). Never raises: whatever fails is a
-    line of log, and the message is handled all the same.
+    rest of this message (`audit.arrive`), and the original the message
+    carries registered against it (CHAT-TASK-147): a row only written later,
+    the first write having failed, has none. Never raises: whatever fails is
+    a line of log, and the message is handled all the same.
     """
     try:
         line = message_lines.line_of(message)
@@ -846,9 +852,10 @@ def _file_arrival(sender: Sender, message: dict) -> None:
         try:
             if created or minted:
                 user_store.save(profile)
-            audit.arrive(content, source, rewrite=_rewritten_later(message))
+            row_id = audit.arrive(content, source, rewrite=_rewritten_later(message))
         finally:
             audit.close()
+        media_arrival.register(row_id, resolve.turn_channel(), message)
     except Exception as error:
         # The kind of failure only: nothing of the customer's.
         logger.error("a customer's message was not filed on arrival (%s)", type(error).__name__)

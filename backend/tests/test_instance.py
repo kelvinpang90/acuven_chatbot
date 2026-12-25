@@ -12,7 +12,7 @@ import os
 import re
 import subprocess
 import sys
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from pathlib import Path
 from unittest.mock import patch
 
@@ -24,7 +24,7 @@ from app.config import Settings, settings
 from app.main import BotsError, create_app
 from app.routers.internal_crm import router as internal_crm_router
 from app.routers.whatsapp_webhook import router as whatsapp_webhook_router
-from app.services import crm_events, handover, usage_report
+from app.services import crm_events, handover, message_media, usage_report
 from app.tenancy import db as tenancy_db
 from app.tenancy import seed_demo
 from tests.test_migrations import at_head, empty
@@ -258,6 +258,88 @@ def test_a_usage_report_set_wrongly_still_starts_and_logs_why(monkeypatch, caplo
         entry.name == usage_report.logger.name and entry.levelno == logging.ERROR and named in entry.getMessage()
         for entry in caplog.records
     )
+
+
+# --- the originals' thread (CHAT-TASK-147) -----------------------------------
+
+
+def _calls_of_both(calls: list, fail: str | None = None):
+    """The usage report's start and stop and the originals', each saying it ran; `fail` raises after saying so."""
+
+    def said(name):
+        def call():
+            calls.append(name)
+            if name == fail:
+                raise RuntimeError(f"{name} failed")
+
+        return call
+
+    return (
+        patch.object(usage_report, "start", said("usage start")),
+        patch.object(usage_report, "stop", said("usage stop")),
+        patch.object(message_media, "start", said("media start")),
+        patch.object(message_media, "stop", said("media stop")),
+    )
+
+
+def test_the_originals_thread_starts_once_after_the_rest_and_stops_once_on_the_way_out():
+    calls = []
+    first, second, third, fourth = _calls_of_both(calls)
+    with patch.object(crm_events, "start", lambda: calls.append("crm events")), \
+            patch.object(handover, "start_expiry_loop", lambda: calls.append("expiry loop")), \
+            first, second, third, fourth:
+        with TestClient(_app_for(instance.DEMO)) as http:
+            assert http.get("/health").status_code == 200
+            assert calls == ["crm events", "expiry loop", "usage start", "media start"]
+
+    assert calls == ["crm events", "expiry loop", "usage start", "media start", "usage stop", "media stop"]
+
+
+@pytest.mark.parametrize(
+    "env, refusal, error",
+    [
+        ("staging", nullcontext, instance.InstanceError),
+        (instance.DEMO, _refused_database, tenancy_db.InstanceError),
+        (instance.DEMO, _refused_bots, BotsError),
+    ],
+)
+def test_a_refused_start_starts_no_originals_thread(env, refusal, error):
+    with patch.object(message_media, "start") as start, patch.object(message_media, "stop") as stop:
+        with refusal():
+            with pytest.raises(error):
+                with TestClient(_app_for(env)):
+                    pass
+
+    start.assert_not_called()
+    stop.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "fail, expected",
+    [
+        ("usage stop", ["usage start", "media start", "usage stop", "media stop"]),
+        ("media stop", ["usage start", "media start", "usage stop", "media stop"]),
+        ("media start", ["usage start", "media start", "usage stop", "media stop"]),
+    ],
+)
+def test_one_failing_leaves_the_other_stopped(fail, expected):
+    calls = []
+    first, second, third, fourth = _calls_of_both(calls, fail)
+    with first, second, third, fourth, suppress(Exception):
+        with TestClient(_app_for(instance.DEMO)):
+            pass
+
+    assert calls == expected
+
+
+def test_switched_off_the_lifespan_starts_no_originals_thread():
+    started = []
+    real = message_media.start
+    with patch.object(message_media, "start", lambda: started.append(real())):
+        with TestClient(_app_for(instance.DEMO)) as http:
+            assert http.get("/health").status_code == 200
+
+    assert started == [None]
 
 
 @pytest.mark.database_check
