@@ -12,7 +12,13 @@ the request's thread pool.
 - Anything else is a colleague's action: the conversation goes to them, `via`
   `phone_app` (`handover.hold`), and what they wrote goes into the customer's
   history, as the model will be replayed it once the AI has it back. An edit
-  takes over again without writing a second line; media takes over only.
+  of a text takes over again and is filed as a line of its own, `[edited]` and
+  the new text; media takes over and is filed as `message_lines` words a
+  customer's (DESIGN_FULL_RECORD F-5). Neither goes into the history, nor to
+  the CRM. Every line filed from here is `human`: anything else is shown as
+  the AI's. A conversation id minted for one is saved with the record before
+  the line is filed, and a record that had one is not saved, so nothing
+  another thread wrote meanwhile is undone.
 
 Every echo, whatever takeover the channel otherwise uses (Q-27). An echo id
 seen before, one we sent ourselves (CHAT-TASK-037), and a revoke are skipped --
@@ -53,7 +59,7 @@ import math
 from datetime import datetime
 
 from app.conversations import store as conversation_store
-from app.services import audit, crm_events, handover
+from app.services import audit, crm_events, handover, message_lines
 from app.services.user_store import identity, user_store
 from app.session_store import session_store
 from app.tenancy import db as tenancy_db
@@ -68,6 +74,8 @@ VIA_PHONE_APP = "phone_app"
 REASON = "a colleague replied from the WhatsApp Business app"
 REVOKE = "revoke"
 EDIT = "edit"
+# What an edited text is filed under, ahead of its new words (DESIGN_FULL_RECORD section 3).
+EDITED_MARKER = "[edited]"
 # assignment_event.reason of a round `#bot` ended.
 BOT_COMMAND = "bot_command"
 # The CRM's event for a colleague's reply from the phone (DESIGN_CRM_LINK.md 6.4).
@@ -144,6 +152,9 @@ def _carry_out(echo: dict, message_id: str, to: str, channel: resolve.ResolvedCh
         if handover.hold(profile, reason=REASON, via=VIA_PHONE_APP) is None:
             raise EchoNotHandled("the takeover was not written")
     if text is None or kind == EDIT:
+        line = _line_only(echo, text)
+        if line is not None:
+            _file_only(to, line)
         if kind != EDIT:
             _last_message(channel, profile.key_id, now)
         logger.info("A colleague took a conversation on %r from the phone", channel.phone_number_id)
@@ -165,6 +176,35 @@ def _carry_out(echo: dict, message_id: str, to: str, channel: resolve.ResolvedCh
     _tell_crm(echo, message_id, text, profile, channel)
     _last_message(channel, profile.key_id, now)
     logger.info("A colleague replied to a conversation on %r from the phone", channel.phone_number_id)
+
+
+def _line_only(echo: dict, text: str | None) -> str | None:
+    """What an echo kept out of the history is filed as: an edit's `[edited]` line, media's marker; None for nothing.
+
+    Nothing for a blank or misshapen text, nor for an edit to anything but text.
+    """
+    kind = echo.get("type")
+    if kind == EDIT:
+        return None if text is None else f"{EDITED_MARKER} {text}"
+    if kind == "text":
+        return None
+    line = message_lines.line_of(echo)
+    return None if line is None else line[0]
+
+
+def _file_only(to: str, line: str) -> None:
+    """File `line` as the colleague's, in the audit log only; a conversation id minted for it saved first."""
+    profile = user_store.get_or_create(to)
+    _check_online()
+    minted = not profile.conversation_id
+    audit.begin_for(profile, audit.WHATSAPP)
+    try:
+        if minted and not user_store.save(profile):
+            # Before the audit row, so Meta's retry does not write a second one.
+            raise EchoNotHandled("the conversation id was not saved")
+        audit.record_message("assistant", line, audit.HUMAN)
+    finally:
+        audit.close()
 
 
 def _now() -> datetime:

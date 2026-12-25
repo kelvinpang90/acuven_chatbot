@@ -78,6 +78,18 @@ class FlowForm(NamedTuple):
         )
 
 
+class Unfiled(dict):
+    """A message on its way out that nothing has filed yet: whoever sends it files it (DESIGN_FULL_RECORD F-5).
+
+    Marked where the message is made, because it cannot be told afterwards:
+    the demo list is filed and the options a tool leaves here are not, and
+    both are lists; the model's words are filed and a canned apology is not,
+    and both are text. Equal to the same dict unmarked, and sent as one.
+    """
+
+    __slots__ = ()
+
+
 # Anything a tool can leave behind for the reply to carry. Each knows how to
 # address itself, so this module never grows a branch per message type: the
 # outbox's job is when things go out, not what they are.
@@ -129,9 +141,9 @@ def add(item: Outgoing) -> bool:
 
 
 def drain(to: str) -> list[dict]:
-    """The queued items as messages for `to`, emptying the queue."""
+    """The queued items as messages for `to`, emptying the queue; each `Unfiled`, filed once it is sent."""
     pending = _pending.get()
     if not pending:
         return []
     _pending.set([])
-    return [item.build(to) for item in pending]
+    return [Unfiled(item.build(to)) for item in pending]
