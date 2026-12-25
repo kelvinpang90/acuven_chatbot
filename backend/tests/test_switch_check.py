@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from app import main, switch_check
-from app.services import message_media, usage_report
+from app.services import message_media, person_notice, usage_report
 from app.tenancy import db
 from tests.test_migrations import HEAD, VERSION_TABLE, at_head, empty, migrate, raw
 from tests.test_usage_report import API_KEY, SECRET, billing  # noqa: F401
@@ -103,7 +103,8 @@ def test_the_startup_checks_run_in_the_lifespan_order():
     with patch.object(switch_check.instance, "check", lambda env, settings: calls.append("instance")), \
             patch.object(db, "check_database", lambda url, env: calls.append("database")), \
             patch.object(switch_check, "check_revision", lambda url, script: calls.append("revision") or HEAD), \
-            patch.object(main, "check_bots", lambda env: calls.append("bots")):
+            patch.object(main, "check_bots", lambda env: calls.append("bots")), \
+            patch.object(person_notice, "check_configuration", lambda: None):
         assert switch_check.check("demo") == HEAD
 
     assert calls == ["instance", "revision", "database", "bots"]
@@ -132,11 +133,12 @@ def test_a_pass_exits_zero(capsys):
 
 @contextmanager
 def _the_four_pass(calls: list):
-    """The four checks before the usage report's, each passing and saying it ran."""
+    """The four checks before the usage report's, each passing and saying it ran; the last of all, passing."""
     with patch.object(switch_check.instance, "check", lambda env, read_from: calls.append("instance")), \
             patch.object(db, "check_database", lambda url, env: calls.append("database")), \
             patch.object(switch_check, "check_revision", lambda url, script: calls.append("revision") or HEAD), \
-            patch.object(main, "check_bots", lambda env: calls.append("bots")):
+            patch.object(main, "check_bots", lambda env: calls.append("bots")), \
+            patch.object(person_notice, "check_configuration", lambda: None):
         yield
 
 
@@ -205,7 +207,7 @@ def test_a_usage_report_set_wrongly_exits_non_zero_naming_the_variable(monkeypat
 # --- the originals' directory (CHAT-TASK-147) -------------------------------------
 
 
-def test_the_originals_directory_is_checked_last():
+def test_the_originals_directory_is_checked_after_the_usage_report():
     calls = []
     with _the_four_pass(calls), \
             patch.object(usage_report, "check_configuration", lambda env: calls.append("billing")), \
@@ -243,3 +245,26 @@ def test_switched_off_without_the_directory_the_check_passes_as_before(monkeypat
         assert switch_check.run() == 0
 
     assert capsys.readouterr().out == f"the switch check passed: the database is at migration {HEAD}\n"
+
+
+# --- telling a colleague that a customer waits (DESIGN_WAITING_NOTICE.md) -----------
+
+
+def test_the_waiting_customers_are_checked_last():
+    calls = []
+    with _the_four_pass(calls), \
+            patch.object(message_media, "check_configuration", lambda: calls.append("media")), \
+            patch.object(person_notice, "check_configuration", lambda: calls.append("waiting")):
+        assert switch_check.check("demo") == HEAD
+
+    assert calls == ["instance", "revision", "database", "bots", "media", "waiting"]
+
+
+def test_a_channel_with_nobody_to_tell_exits_non_zero_saying_why(capsys):
+    def refuse():
+        raise db.InstanceError("channel 3 has no admin numbers")
+
+    with _the_four_pass([]), patch.object(person_notice, "check_configuration", refuse):
+        assert switch_check.run() == 1
+
+    assert "the switch check refused: channel 3 has no admin numbers" in capsys.readouterr().err

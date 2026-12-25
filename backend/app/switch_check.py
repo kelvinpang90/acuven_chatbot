@@ -18,8 +18,11 @@ would start on the database as it is:
   does not refuse: there one set wrongly only leaves the report off and says so
   in the log (DESIGN_BILLING_USAGE.md B-7). Here it stops the deploy, naming
   what to fix, and the running container goes on serving;
-- last, with MEDIA_STORE_ENABLED on, that MEDIA_DIR is there and a file can be
-  written in it (CHAT-TASK-147): a volume not mounted stops the deploy.
+- with MEDIA_STORE_ENABLED on, that MEDIA_DIR is there and a file can be
+  written in it (CHAT-TASK-147): a volume not mounted stops the deploy;
+- last, that a channel answered from the phone app, and answering everyone, has
+  a number and a template to tell a colleague that a customer waits
+  (DESIGN_WAITING_NOTICE.md). The lifespan does not refuse it either.
 
 Nothing is written but that one trial file under MEDIA_DIR, deleted at once,
 and nothing is started beyond the reads: no billing client, no outbox opened
@@ -37,7 +40,7 @@ from alembic.script import ScriptDirectory
 
 from app import instance, main
 from app.config import settings
-from app.services import message_media, usage_report
+from app.services import message_media, person_notice, usage_report
 from app.tenancy import db
 
 ALEMBIC_INI = Path(__file__).resolve().parents[1] / "alembic.ini"
@@ -96,6 +99,9 @@ def check(env: str) -> str:
     # Off, nothing; on, MEDIA_DIR has to be a directory a file can be written
     # in (CHAT-TASK-147). The trial file is deleted at once.
     message_media.check_configuration()
+    # A customer who asks for a person on a channel answered from the phone app
+    # has to be told of to somebody (DESIGN_WAITING_NOTICE.md).
+    person_notice.check_configuration()
     return revision
 
 
