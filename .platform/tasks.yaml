@@ -5171,7 +5171,7 @@ tasks:
       六、带浏览器验收，只跑已有的步骤，确认没有弄坏；不加新步骤，不改验收脚本。
       七、frontend/tests/fixtures.ts 的假后端多一种答案：一段字节，带类型与应答头，有 Range 时回 206、Content-Range 与 Accept-Ranges，否则声音拖不动；现有的几种不变。下载的测试认浏览器的 download 事件与它的地址，那种请求不经过假后端。
       明确不碰：播放语音与视频、消息列表的读取、滚动规则（只加上面说的一处：重读最新一页时已显示的消息换了原件，而原来就在最底下，照现有的 80 像素算，也滚到最底）、回复框、后端、nginx、依赖与锁文件、docs/、.platform/。含测试预计约 1100 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-148
     acceptance_criteria:
