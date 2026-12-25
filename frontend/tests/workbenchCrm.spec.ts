@@ -715,6 +715,73 @@ test('an account from the CRM signing out itself: the sign-in says nothing', asy
   await expect(page.getByRole('alert')).toHaveCount(0)
 })
 
+// Since CHAT-TASK-138 a 401 to the changes while the sign-out has no answer, the clock moved by the test.
+function changesAsked(backend: FakeBackend): number {
+  return backend.calls.filter((call) => call.method === 'GET' && call.path === CHANGES).length
+}
+
+/** The page's clock moved on half a second at a time until the changes have been asked once more. */
+async function nextRound(page: Page, backend: FakeBackend) {
+  const count = changesAsked(backend) + 1
+  await expect
+    .poll(
+      async () => {
+        if (changesAsked(backend) < count) await page.clock.runFor(500)
+        return changesAsked(backend)
+      },
+      { timeout: 20_000, intervals: [50] },
+    )
+    .toBe(count)
+}
+
+test.describe('an account from the CRM signing out, the changes answered 401', () => {
+  test.beforeEach(async ({ page, backend }) => {
+    await page.clock.install({ time: new Date(Date.parse(NOW) - 60_000) })
+    await page.clock.pauseAt(new Date(NOW))
+    backend.on('GET', SESSION, () => AS_CRM)
+    backend.csrfToken = CRM_CSRF
+  })
+
+  test('while the sign-out has no answer: the sign-in says nothing, nor once it is answered', async ({ page, backend }) => {
+    const out = held()
+    backend.on('DELETE', SESSION, () => out.reply)
+    let changes: Reply = { status: 200, body: workbenchChanges() }
+    backend.on('GET', CHANGES, () => changes)
+    await page.goto('/workbench')
+    await listed(page)
+
+    changes = SIGNED_OUT
+    await button(page, EN.out).click()
+    await expect.poll(() => backend.calls.some((call) => call.method === 'DELETE')).toBe(true)
+    await nextRound(page, backend)
+    await expect(title(page, EN.in_h)).toBeVisible()
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    const done = page.waitForResponse((each) => each.request().method() === 'DELETE')
+    out.release(DONE)
+    await done
+    await settle()
+    await expect(title(page, EN.in_h)).toBeVisible()
+    await expect(page.getByRole('alert')).toHaveCount(0)
+  })
+
+  test('after a sign-out not confirmed: the sign-in says crm_out', async ({ page, backend }) => {
+    backend.on('DELETE', SESSION, () => UNREACHABLE)
+    let changes: Reply = { status: 200, body: workbenchChanges() }
+    backend.on('GET', CHANGES, () => changes)
+    await page.goto('/workbench')
+    await listed(page)
+
+    await button(page, EN.out).click()
+    await expect(page.getByRole('alert')).toHaveText(EN.not_out)
+    changes = SIGNED_OUT
+    await nextRound(page, backend)
+    await expect(title(page, EN.in_h)).toBeVisible()
+    const notice = page.getByRole('alert')
+    await expect(notice).toHaveText(CRM_EN.crm_out)
+    await expect(notice).toHaveClass(/wb-notice-warn/)
+  })
+})
+
 test.describe('on a 375-pixel phone', () => {
   test.use({ viewport: { width: 375, height: 812 } })
 

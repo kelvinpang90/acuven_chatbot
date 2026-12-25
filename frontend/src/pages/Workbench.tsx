@@ -54,7 +54,9 @@ import './Workbench.css'
 // The inbox's reads, and the requests later tasks add to it (CHAT-TASK-106):
 // a 401 goes to the sign-in with `expired`; a 403 password_change_required
 // reads the session again and lets the same rules pick the page. Signing out
-// keeps its own rules. An answer that comes after the page it was asked from
+// keeps its own rules; while its answer has not come, a 401 goes to the
+// sign-in with nothing said, the server having maybe ended the session for it
+// (CHAT-TASK-138), and once it was not confirmed, with `expired` again. An answer that comes after the page it was asked from
 // has gone -- signed out, gone to change the password -- does nothing: the
 // view a request was made from is compared with the one shown when it answers.
 //
@@ -81,7 +83,8 @@ import './Workbench.css'
 // come meanwhile waits for the answer, and then the last one starts over.
 //
 // An account bound to a CRM user signed out by the server goes to the sign-in
-// with `crm_out` where `expired` is; one signing out themselves as before.
+// with `crm_out` where `expired` is; one signing out themselves as before, a
+// 401 while that is on its way included.
 
 type View =
   | { kind: 'loading' }
@@ -177,6 +180,8 @@ export default function Workbench() {
   // A token on its way to the server, and the last one come meanwhile.
   const submitting = useRef(false)
   const waiting = useRef<Arrival | null>(null)
+  // The page a sign-out is on its way from, until its answer comes.
+  const signingOut = useRef<View | null>(null)
 
   const go = useCallback((next: View) => {
     current.current = next
@@ -342,7 +347,9 @@ export default function Workbench() {
     if (!samePage(current.current, here)) return true
     if (!(failure instanceof ApiError)) return false
     if (failure.status === 401) {
-      toLogin(signedOut(here.kind === 'home' || here.kind === 'password' ? here.session : null))
+      // The server may have ended the session for the sign-out on its way: nothing to tell.
+      const out = signingOut.current !== null && samePage(signingOut.current, here)
+      toLogin(out ? null : signedOut(here.kind === 'home' || here.kind === 'password' ? here.session : null))
       return true
     }
     if (failure.status === 403 && failure.message === PASSWORD_CHANGE_REQUIRED) {
@@ -356,9 +363,11 @@ export default function Workbench() {
   // told they may still be signed in.
   async function signOut(session: WorkbenchSession): Promise<boolean> {
     const here = current.current
+    signingOut.current = here
     try {
       await logOut(session.csrf_token)
     } catch (failure) {
+      if (signingOut.current === here) signingOut.current = null
       // Moved on meanwhile, by an answer to another request.
       if (!samePage(current.current, here)) return true
       if (failure instanceof ApiError && failure.status === 401) {
@@ -371,6 +380,7 @@ export default function Workbench() {
       }
       return false
     }
+    if (signingOut.current === here) signingOut.current = null
     if (samePage(current.current, here)) toLogin(null)
     return true
   }
