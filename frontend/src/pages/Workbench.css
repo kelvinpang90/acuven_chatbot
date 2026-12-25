@@ -3105,3 +3105,254 @@ li:last-child > .wb-alert,
   white-space: normal;
   overflow-wrap: anywhere;
 }
+
+/* -- a message's original (CHAT-TASK-150), after media.css --------------------- */
+
+.wb-bubble.wb-bubble-media {
+  box-sizing: border-box;
+  max-width: 100%;
+  padding: 5px;
+  white-space: normal;
+}
+
+/* A photo: a fixed 4:3 box, there before it is read, so the chat does not jump. */
+.wb-shot {
+  position: relative;
+  display: block;
+  box-sizing: border-box;
+  width: 264px;
+  max-width: 100%;
+  aspect-ratio: 4 / 3;
+  padding: 0;
+  border: 0;
+  border-radius: 3px 12px 12px 12px;
+  background: var(--wb-line);
+  overflow: hidden;
+}
+
+.wb-msg-ai .wb-shot,
+.wb-msg-person .wb-shot {
+  border-radius: 12px 12px 3px 12px;
+}
+
+.wb-shot img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.wb-caption {
+  max-width: 246px;
+  margin: 0;
+  padding: 8px 9px 5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.wb-sticker {
+  display: block;
+  width: 128px;
+  height: 128px;
+}
+
+.wb-transcript {
+  margin: 4px 8px 6px;
+  padding-top: 9px;
+  border-top: 1px solid var(--wb-line);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.wb-transcript small {
+  display: block;
+  margin-bottom: 2px;
+  font-size: 13px;
+  color: var(--wb-dim);
+}
+
+.wb-msg-ai .wb-transcript small {
+  color: inherit;
+}
+
+/* A file, and the card of an original not to be seen. */
+.wb-file {
+  box-sizing: border-box;
+  width: 300px;
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.wb-msg-ai .wb-file:focus-visible {
+  outline-color: var(--wb-on-accent);
+}
+
+.wb-file > svg {
+  flex: none;
+}
+
+.wb-file-icon {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  background: var(--wb-chip);
+  color: var(--wb-chip-text);
+}
+
+.wb-msg-ai .wb-file-icon {
+  background: var(--wb-on-accent);
+  color: var(--wb-reply);
+}
+
+.wb-file-icon.wb-file-icon-idle,
+.wb-file-icon.wb-file-icon-coming {
+  background: var(--wb-bg);
+  color: var(--wb-dim);
+}
+
+.wb-file-icon-coming {
+  animation: wb-bone 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wb-file-icon-coming {
+    animation: none;
+  }
+}
+
+.wb-facts {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.wb-facts strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.wb-facts span {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--wb-dim);
+  overflow-wrap: anywhere;
+}
+
+.wb-msg-ai .wb-facts span {
+  color: inherit;
+}
+
+.wb-media-note {
+  max-width: 300px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--wb-warn-text);
+  overflow-wrap: anywhere;
+}
+
+.wb-bubble-media .wb-media-link {
+  display: block;
+  margin: -8px 0 0 58px;
+}
+
+.wb-msg-ai .wb-bubble-media .wb-media-link {
+  color: var(--wb-on-accent);
+}
+
+/* The photo whole: the dialog filling a phone, wider than the others from 1000 pixels. */
+.wb-menu.wb-viewer {
+  max-width: 900px;
+  height: 100%;
+  margin: 0 auto;
+  overflow: hidden;
+}
+
+.wb-viewer .wb-sheet {
+  height: 100%;
+  min-width: 0;
+  gap: 14px;
+  padding: 12px;
+  border-width: 0;
+  border-radius: 0;
+}
+
+.wb-viewer .wb-sheet-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 17px;
+}
+
+.wb-viewer-ends {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.wb-viewer .wb-secondary {
+  width: auto;
+}
+
+.wb-viewer img {
+  display: block;
+  flex: 1;
+  width: 100%;
+  min-height: 40%;
+  object-fit: contain;
+  border-radius: 10px;
+  background: var(--wb-bg);
+}
+
+.wb-viewer-caption,
+.wb-viewer-said {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--wb-text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.wb-viewer-said {
+  color: var(--wb-dim);
+}
+
+@media (min-width: 1000px) {
+  .wb-menu.wb-viewer {
+    height: auto;
+    max-height: calc(100% - 48px);
+    margin: auto;
+    overflow-y: auto;
+  }
+
+  .wb-viewer .wb-sheet {
+    height: auto;
+    padding: 16px;
+    border: 1px solid var(--wb-line);
+    border-radius: 16px;
+  }
+
+  .wb-viewer img {
+    flex: none;
+    min-height: 0;
+    max-height: 66vh;
+  }
+}

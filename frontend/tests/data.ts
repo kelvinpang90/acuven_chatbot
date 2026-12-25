@@ -18,6 +18,7 @@ import type {
   WorkbenchDetail,
   WorkbenchGroup,
   WorkbenchGroupMember,
+  WorkbenchMedia,
   WorkbenchMember,
   WorkbenchMessage,
   WorkbenchNotice,
@@ -260,6 +261,11 @@ export function workbenchMessage(id: number, fields: Partial<WorkbenchMessage> =
     agent: null,
     ...fields,
   }
+}
+
+/** A message's original as the conversation gives it (CHAT-TASK-150): stored, shown in place, no file name or size unless said. */
+export function workbenchMedia(kind: WorkbenchMedia['kind'], fields: Partial<WorkbenchMedia> = {}): WorkbenchMedia {
+  return { kind, filename: null, bytes: null, status: 'stored', inline: kind !== 'document', ...fields }
 }
 
 /** The chat with +60100000101 on the boards inbox-desktop and chat-phone: the customer, the AI, and the one signed in. */
