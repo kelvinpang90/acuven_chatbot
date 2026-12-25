@@ -1,4 +1,7 @@
 fastapi>=0.115,<1.0
+# 0.39 is the first whose FileResponse answers a Range, which the workbench's
+# originals need (CHAT-TASK-148); said here, as the image keeps the older layer.
+starlette>=0.39,<2.0
 uvicorn[standard]>=0.32,<1.0
 pydantic-settings>=2.7,<3.0
 # 0.78 is the first with `output_config.effort`, which services/llm.py sends.

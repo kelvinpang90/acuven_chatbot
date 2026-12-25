@@ -1,4 +1,4 @@
-"""The workbench's reads: changes, the list, one conversation, its templates, the team, notices, presence (CHAT-TASK-078).
+"""The workbench's reads: changes, the list, one conversation, its originals, its templates, the team, notices, presence (CHAT-TASK-078).
 
 DESIGN_WORKBENCH.md 0.5 section 8, D-32, the end of 7.3, and W-12's
 endpoints, over CHAT-TASK-076's `app.workbench.views` and CHAT-TASK-077's
@@ -27,7 +27,7 @@ What counts as an operation (7.3), moving `idle_due_at` on through
 paging back through its messages, unless `background` is exactly `1` (D-32;
 any other value is as if not given); reading its templates; marking a notice
 read; going online or away. The changes, the list, the team and the list of
-notices do not count, nor does a 404.
+notices do not count, nor does an original, nor a 404.
 
 The operations' endpoints (`workbench_actions.py`, CHAT-TASK-083) share
 `changing`, `viewer_of`, `path_id`, `invalid`, `operation` and `as_json`.
@@ -58,13 +58,30 @@ every one given, by the same names (W-18 builds on these):
   `display_number`, `assignment_enabled`), `groups` (named).
 - `GET /conversations/{id}?before=&background=`: `before` a message's id to
   page back from. Answers `summary`, `messages` (`id`, `role`, `body`,
-  `source`, `created_at`, `agent` named or null), `has_older`, `events`
+  `source`, `created_at`, `agent` named or null, `media`: null, or `kind`,
+  `filename`, `bytes`, `status`, `inline`), `has_older`, `events`
   (`id`, `round_no`, `kind`, `from_account`, `to_account`, `from_group`,
   `to_group`, `actor_kind`, `actor_account`, `reason`, `category`,
   `created_at`), `window_closes_at`, `unsent` (`id`, `idempotency_key`,
   `body`, `status`, `created_at`); a page further back has `events`,
   `window_closes_at` and `unsent` null, and so is `window_closes_at` when the
   customer has not written.
+- `GET /conversations/{id}/messages/{message id}/media?download=`
+  (CHAT-TASK-148, DESIGN_FULL_RECORD.md 4.2): the message's original, as a
+  file, not JSON; `download` only `1`, else 422. The conversation not seen,
+  the message not of it, no original, one not `stored`: all one 404
+  not_found. A row stored whose file is not on disk is 404 as well, and an
+  error is logged naming the row's id alone. One shown in place (`inline`) is
+  given as the type recognised, `Content-Disposition: inline`; any other as
+  application/octet-stream, `attachment`, a PDF or a web page too, and with
+  `download=1` every one is `attachment`. The file name is the customer's, as
+  it was sent, else the kind, `-`, the message's id and, for a type
+  recognised, its suffix; Starlette escapes it. A `Range` is answered 206, one
+  not satisfiable 416, one written badly 400. Every one of these, 200 too,
+  carries `X-Content-Type-Options: nosniff`, `Content-Security-Policy:
+  default-src 'none'; sandbox` and `Cache-Control: private, no-store`; an
+  error in JSON carries the common no-store. No operation: the page loads its
+  images by itself.
 - `GET /conversations/{id}/templates`: `templates` (`id`, `name`,
   `language`, `body`, `slot_count`).
 - `GET /team`: `members` (`id`, `username`, `role`, `platform_staff`,
@@ -83,19 +100,29 @@ every one given, by the same names (W-18 builds on these):
 from __future__ import annotations
 
 import dataclasses
+import logging
+import os
+import stat
 from collections.abc import Callable
 from datetime import datetime
+from pathlib import Path
 from typing import Any, TypeVar
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
+from starlette.responses import FileResponse
+from starlette.types import Message, Receive, Scope, Send
 
 from app.routers import workbench
 from app.routers.workbench import NO_STORE, SignedIn
+from app.services import message_media
+from app.tenancy import db as tenancy_db
 from app.workbench import desk, views
 
 T = TypeVar("T")
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/workbench")
 
@@ -108,6 +135,25 @@ _SINCE_CHARS = 64
 # The one value of `background` that makes a read of the detail no operation (D-32).
 BACKGROUND = "1"
 PRESENCE_FIELDS = {"presence": (1, max(len(presence) for presence in desk.PRESENCES))}
+# The one value of `download` there is.
+DOWNLOAD = "1"
+# What every answer giving an original carries, its own 400 and 416 too (4.2).
+ORIGINAL_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+    "Cache-Control": "private, no-store",
+}
+# The suffix of a file name made up, by the type recognised.
+SUFFIXES = {
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/webp": "webp",
+    "audio/ogg": "ogg",
+    "audio/mpeg": "mp3",
+    "audio/aac": "aac",
+    "audio/mp4": "m4a",
+    "video/mp4": "mp4",
+}
 
 
 def invalid() -> Exception:
@@ -205,6 +251,14 @@ def _background(request: Request) -> bool:
     return request.query_params.getlist("background") == [BACKGROUND]
 
 
+def _download(request: Request) -> bool:
+    """Whether `download=1` was given; 422 for any other value, or given twice."""
+    given = _query(request, "download")
+    if given is not None and given != DOWNLOAD:
+        raise invalid()
+    return given is not None
+
+
 # -- what is answered -----------------------------------------------------------------
 
 
@@ -229,6 +283,49 @@ async def _run(work: Callable[..., T], *args, **kwargs) -> T:
         return await run_in_threadpool(work, *args, **kwargs)
     except views.ViewsUnavailable as error:  # desk.DeskUnavailable is one too
         raise workbench.unreachable(error) from None
+
+
+class OriginalResponse(FileResponse):
+    """A FileResponse whose start carries ORIGINAL_HEADERS, whatever it answers.
+
+    Its own 400 and 416 for a range written badly or past the file are
+    answers of their own, without the headers given: these are put on as the
+    start is sent, in place of any of the same names.
+    """
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        names = {name.lower().encode("latin-1") for name in ORIGINAL_HEADERS}
+        added = [(name.lower().encode("latin-1"), value.encode("latin-1")) for name, value in ORIGINAL_HEADERS.items()]
+
+        async def guarded(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                kept = [(name, value) for name, value in message.get("headers", ()) if name.lower() not in names]
+                message = {**message, "headers": kept + added}
+            await send(message)
+
+        await super().__call__(scope, receive, guarded)
+
+
+def _filename(found: views.StoredMedia) -> str:
+    """The customer's file name as sent; else the kind and the message's id, with the suffix of a type recognised."""
+    if found.filename:
+        return found.filename
+    made = f"{found.kind}-{found.message_id}"
+    suffix = SUFFIXES.get(found.mime_type)
+    return f"{made}.{suffix}" if suffix else made
+
+
+def _on_disk(found: views.StoredMedia) -> tuple[Path, os.stat_result] | None:
+    """The original's file and what the system says of it; None, and an error naming the row alone, when it is not there."""
+    try:
+        path = message_media.path_of(found.channel_id, found.storage_name)
+        stat_result = os.stat(path)
+    except (OSError, ValueError, tenancy_db.InstanceError):
+        stat_result = None
+    if stat_result is None or not stat.S_ISREG(stat_result.st_mode):
+        logger.error("workbench: the original %s is stored but its file is not there", found.id)
+        return None
+    return path, stat_result
 
 
 async def operation(viewer: views.Viewer) -> None:
@@ -288,6 +385,31 @@ async def conversation(
     if not _background(request):
         await operation(viewer)
     return _answer(as_json(found))
+
+
+@router.get("/conversations/{conversation_id}/messages/{message_id}/media")
+async def original(
+    conversation_id: str, message_id: str, request: Request, signed: SignedIn = Depends(workbench.password_changed)
+) -> Response:
+    """A message's stored original, as a file, a range of it if asked. No operation: the page loads images itself."""
+    found_conversation = path_id(conversation_id)
+    found_message = path_id(message_id)
+    download = _download(request)
+    found = await _run(views.media, viewer_of(signed), found_conversation, found_message, now=workbench.local_now())
+    if found is None:
+        raise _not_found()
+    # FileResponse answers a file not there with a 500: whether it is, is asked first.
+    on_disk = await run_in_threadpool(_on_disk, found)
+    if on_disk is None:
+        raise _not_found()
+    path, stat_result = on_disk
+    return OriginalResponse(
+        path,
+        media_type=found.mime_type if found.inline else message_media.OCTET_STREAM,
+        filename=_filename(found),
+        stat_result=stat_result,
+        content_disposition_type="inline" if found.inline and not download else "attachment",
+    )
 
 
 @router.get("/conversations/{conversation_id}/templates")
