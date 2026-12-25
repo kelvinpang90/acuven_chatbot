@@ -52,7 +52,8 @@ and `updated_at` stay. They are cleared before the supervisor is judged, so a
 refusal then rolls them back with the rest.
 
 `unlink` clears `crm_linked` and writes the channel's own handover as the
-caller gives it, one of the three and never empty, in one transaction. One
+caller gives it, phone_app or the workbench and never empty
+(`service.SELECTABLE_HANDOVERS`, section 15 rule 15), in one transaction. One
 not linked is answered with nothing changed, its handover left as it is, so
 this is not another way of changing a handover. Neither the instance nor the
 supervisor is judged, but the instance row is locked first all the same, so
@@ -79,7 +80,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
 from app.tenancy import service
-from app.tenancy.models import HANDOVERS, ConfigChange
+from app.tenancy.models import ConfigChange
 from app.workbench import operations, switch
 
 CONFIG_CHANGE = ConfigChange.__table__
@@ -186,11 +187,12 @@ def check_reason(reason: object) -> str:
 
 
 def check_handover(handover: object) -> str:
-    """The handover an unlinked channel is to have: one of the three, never empty."""
-    if not isinstance(handover, str) or handover not in HANDOVERS:
+    """The handover an unlinked channel is to have: one of `service.SELECTABLE_HANDOVERS`, never empty."""
+    if not isinstance(handover, str) or handover not in service.SELECTABLE_HANDOVERS:
         raise CrmLinkRefused(
             INVALID_HANDOVER,
-            f"the handover the channel is to have once unlinked is required, one of {', '.join(HANDOVERS)}; "
+            "the handover the channel is to have once unlinked is required, one of "
+            f"{', '.join(service.SELECTABLE_HANDOVERS)}; "
             f"got {handover!r}",
         )
     return handover

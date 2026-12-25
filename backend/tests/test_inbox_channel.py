@@ -528,8 +528,14 @@ def _copy_channel(url: str, phone_number_id: str) -> None:
     )
 
 
+def _inbox_by_default(url: str) -> None:
+    """The seeded tenant's default handover written as crm_inbox, as one seeded before CHAT-TASK-152 has it."""
+    _execute(url, "UPDATE tenant SET default_handover = 'crm_inbox' WHERE slug = %s", (seed_demo.SLUG,))
+
+
 @pytest.mark.integration
 def test_the_seeded_channel_is_the_one_crm_inbox_channel(seeded):
+    _inbox_by_default(seeded)
     channel = resolve.inbox_channel()
 
     assert channel.phone_number_id == PNID
@@ -540,6 +546,7 @@ def test_the_seeded_channel_is_the_one_crm_inbox_channel(seeded):
 
 @pytest.mark.integration
 def test_the_channels_own_handover_outranks_its_tenants(seeded):
+    _inbox_by_default(seeded)
     _execute(seeded, "UPDATE channel SET handover = 'workbench' WHERE phone_number_id = %s", (PNID,))
 
     assert resolve.inbox_channel() is None
@@ -562,6 +569,7 @@ def test_a_tenant_that_hands_over_elsewhere_has_no_crm_inbox_channel(seeded):
 
 @pytest.mark.integration
 def test_two_crm_inbox_channels_are_refused_naming_both(seeded):
+    _inbox_by_default(seeded)
     _copy_channel(seeded, OTHER_PNID)
 
     with pytest.raises(resolve.ChannelUnavailable) as refused:
@@ -574,6 +582,7 @@ def test_two_crm_inbox_channels_are_refused_naming_both(seeded):
 
 @pytest.mark.integration
 def test_a_disabled_channel_does_not_count(seeded):
+    _inbox_by_default(seeded)
     _copy_channel(seeded, OTHER_PNID)
     _execute(seeded, "UPDATE channel SET status = 'disabled' WHERE phone_number_id = %s", (OTHER_PNID,))
 
@@ -587,6 +596,7 @@ def test_a_disabled_channel_does_not_count(seeded):
 
 @pytest.mark.integration
 def test_a_suspended_tenants_channel_does_not_count(seeded):
+    _inbox_by_default(seeded)
     _execute(seeded, "UPDATE tenant SET status = 'suspended' WHERE slug = %s", (seed_demo.SLUG,))
 
     assert resolve.inbox_channel() is None

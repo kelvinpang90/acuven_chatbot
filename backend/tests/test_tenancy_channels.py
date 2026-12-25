@@ -157,12 +157,12 @@ def test_a_flag_is_true_or_false_and_nothing_else():
             service.check_flag(value, "coexistence")
 
 
-def test_a_channels_handover_is_one_of_three_or_none():
+def test_a_channels_handover_is_phone_app_or_the_workbench_or_none():
     assert service.check_handover(None) is None
-    for handover in service.HANDOVERS:
+    for handover in service.SELECTABLE_HANDOVERS:
         assert service.check_handover(handover) == handover
-    for handover in ("email", "", "Phone_App"):
-        with pytest.raises(service.Refused, match="channel handover"):
+    for handover in ("email", "", "Phone_App", "crm_inbox"):
+        with pytest.raises(service.Refused, match="channel handover must be one of phone_app, workbench"):
             service.check_handover(handover)
 
 
@@ -308,6 +308,7 @@ def test_every_write_needs_an_actor(operation, arguments, actor):
         ({"slug": "Acuven"}, "slug"),
         ({"coexistence": 1}, "coexistence"),
         ({"handover": "email"}, "handover"),
+        ({"handover": "crm_inbox"}, "channel handover must be one of phone_app, workbench; got 'crm_inbox'"),
         ({"daily_limit": 0}, "daily limit"),
         ({"business_token": "demo token"}, "business token"),
     ],
@@ -1043,7 +1044,7 @@ def _assigning(url, *, own, default):
     ("own", "default", "handover"),
     [
         ("workbench", "workbench", "phone_app"),
-        ("workbench", "crm_inbox", "crm_inbox"),
+        ("workbench", "crm_inbox", "phone_app"),
         ("workbench", "crm_inbox", None),
         (None, "workbench", "phone_app"),
     ],
@@ -1091,8 +1092,9 @@ def test_a_channel_not_whatsapps_is_not_handed_over_to_the_workbench(engine, mig
         assert _everything(migrated) == before
         allowed.assert_called_once_with("whatsapp")
 
-        # Another handover is not judged by it; nor is a workbench it already has through its tenant's default.
-        assert _run(engine, service.set_channel_handover, actor=ACTOR, phone_number_id=PNID, handover="crm_inbox").changed
+        # Another handover is not judged by it -- here its tenant's default, which tenant_row has as crm_inbox --
+        # nor is a workbench it already has through its tenant's default.
+        assert _run(engine, service.set_channel_handover, actor=ACTOR, phone_number_id=PNID, handover=None).changed
         _execute(migrated, "UPDATE tenant SET default_handover = 'workbench' WHERE id = %s", (ids["tenant"],))
         _execute(migrated, "UPDATE channel SET handover = NULL WHERE id = %s", (ids["channel"],))
         assert _run(engine, service.set_channel_handover, actor=ACTOR, phone_number_id=PNID, handover="workbench").changed
@@ -1112,6 +1114,89 @@ def test_a_channel_goes_back_to_its_tenants_handover(engine, migrated):
     assert outcome.changed
     assert _channels(migrated)[0]["handover"] is None
     assert _records(migrated)[0]["changes"] == {"handover": {"from": "phone_app", "to": None}}
+
+
+# --- crm_inbox is no longer given (DESIGN_CRM_LINK.md section 15 rule 15)
+
+NOT_SELECTABLE = "the channel handover must be one of phone_app, workbench; got 'crm_inbox'"
+
+
+@pytest.mark.integration
+def test_a_channel_is_not_created_handed_over_to_the_crm_inbox(engine, migrated):
+    _world(migrated)
+    before = _everything(migrated)
+
+    with pytest.raises(service.Refused) as refused:
+        _run(engine, service.create_channel, actor=ACTOR, handover="crm_inbox", **CHANNEL)
+
+    assert str(refused.value) == NOT_SELECTABLE
+    assert _everything(migrated) == before
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("own", ["phone_app", "workbench", None])
+def test_a_channel_is_not_handed_over_to_the_crm_inbox(engine, migrated, own):
+    _with_channel(migrated, handover=own)
+    before = _everything(migrated)
+
+    with pytest.raises(service.Refused) as refused:
+        _run(engine, service.set_channel_handover, actor=ACTOR, phone_number_id=PNID, handover="crm_inbox")
+
+    assert str(refused.value) == NOT_SELECTABLE
+    assert _everything(migrated) == before
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("handover", ["phone_app", "workbench"])
+def test_a_channel_already_on_the_crm_inbox_is_moved_off_it_and_recorded(engine, migrated, handover):
+    ids = _with_channel(migrated, handover="crm_inbox")
+
+    with engine.connect() as connection:
+        [shown] = service.list_channels(connection, "acuven")
+    assert shown.handover == "crm_inbox"
+
+    outcome = _run(engine, service.set_channel_handover, actor=ACTOR, phone_number_id=PNID, handover=handover)
+
+    assert outcome == service.Outcome(ids["channel"], True)
+    assert _channels(migrated)[0]["handover"] == handover
+    [record] = _records(migrated)
+    assert _what(record) == {
+        "tenant_id": ids["tenant"],
+        "actor": ACTOR,
+        "action": "channel.set_handover",
+        "target_type": "channel",
+        "target_id": ids["channel"],
+        "changes": {"handover": {"from": "crm_inbox", "to": handover}},
+    }
+
+
+@pytest.mark.integration
+def test_a_channel_still_follows_a_tenants_default_of_crm_inbox(engine, migrated):
+    # Accepted until the migration that takes the value out (L-T9): the default is the tenant's, as stored.
+    ids = _with_channel(migrated, handover="phone_app")
+    _execute(migrated, "UPDATE tenant SET default_handover = 'crm_inbox' WHERE id = %s", (ids["tenant"],))
+
+    outcome = _run(engine, service.set_channel_handover, actor=ACTOR, phone_number_id=PNID, handover=None)
+
+    assert outcome == service.Outcome(ids["channel"], True)
+    assert _channels(migrated)[0]["handover"] is None
+    [record] = _records(migrated)
+    assert (record["action"], record["changes"]) == (
+        "channel.set_handover", {"handover": {"from": "phone_app", "to": None}}
+    )
+
+
+@pytest.mark.integration
+def test_a_channel_is_still_created_following_a_tenants_default_of_crm_inbox(engine, migrated):
+    ids = _world(migrated)
+    _execute(migrated, "UPDATE tenant SET default_handover = 'crm_inbox' WHERE id = %s", (ids["tenant"],))
+
+    outcome = _run(engine, service.create_channel, actor=ACTOR, **CHANNEL)
+
+    [row] = _channels(migrated)
+    assert outcome == service.Outcome(row["id"], True)
+    assert row["handover"] is None
+    assert _records(migrated)[0]["changes"]["handover"] == {"from": None, "to": None}
 
 
 SAME = [

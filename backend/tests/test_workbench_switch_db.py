@@ -643,7 +643,7 @@ def test_switching_and_changing_handovers_at_once_neither_deadlocks_nor_breaks_t
             for _ in range(rounds_each)
             for step in (
                 lambda: handover(lambda c: service.set_tenant_default_handover(
-                    c, actor=ACTOR, slug="first-example", default_handover="crm_inbox"
+                    c, actor=ACTOR, slug="first-example", default_handover="phone_app"
                 )),
                 lambda: handover(lambda c: service.set_tenant_default_handover(
                     c, actor=ACTOR, slug="first-example", default_handover="workbench"

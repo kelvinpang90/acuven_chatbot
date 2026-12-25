@@ -383,7 +383,7 @@ def _viewer(url, tenant_id, username="tester") -> views.Viewer:
 
 
 def _industry_demo(url, app_id) -> tuple[int, int]:
-    """The industry demo tenant and its channel, as the demo seed leaves them: the CRM inbox's."""
+    """The industry demo tenant and its channel, as the demo seed left them before CHAT-TASK-152: the CRM inbox's."""
     tenant = _insert(url, "tenant", tenant_row(seed_demo.SLUG, kind="demo", default_handover="crm_inbox"))
     channel = _insert(url, "channel", channel_row(tenant, app_id, DEMO_PNID, bot_selection="menu"))
     return tenant, channel
@@ -662,6 +662,8 @@ def test_the_industry_demos_channel_is_still_the_one_found(engine, migrated):
         seed_demo.seed(
             connection, actor=ACTOR, app_id=APP_ID, app_name=APP_NAME, waba_id=DEMO_WABA_ID, display_number=DEMO_NUMBER
         )
+    # The demo seed's default is the workbench now (CHAT-TASK-152); one seeded before hands over to crm_inbox.
+    _execute(migrated, "UPDATE tenant SET default_handover = 'crm_inbox' WHERE slug = %s", (seed_demo.SLUG,))
     industry = _industry_rows(migrated)
 
     _seed(engine)
@@ -670,8 +672,8 @@ def test_the_industry_demos_channel_is_still_the_one_found(engine, migrated):
     assert resolve.read_demo_channel().phone_number_id == DEMO_PNID
     assert resolve.read_inbox_channel().phone_number_id == DEMO_PNID
 
-    with engine.begin() as connection:
-        service.set_tenant_default_handover(connection, actor=ACTOR, slug=SLUG, default_handover="crm_inbox")
+    # No longer given through the services: written as one stored before would be.
+    _execute(migrated, "UPDATE tenant SET default_handover = 'crm_inbox' WHERE slug = %s", (SLUG,))
 
     assert _industry_rows(migrated) == industry
     assert resolve.read_demo_channel().phone_number_id == DEMO_PNID

@@ -103,6 +103,31 @@ def test_the_models_lists_are_the_ones_checked():
     assert service.HANDOVERS == ("phone_app", "crm_inbox", "workbench")
 
 
+def test_crm_inbox_is_not_a_handover_that_can_be_given():
+    """DESIGN_CRM_LINK.md section 15 rule 15: the models' list without crm_inbox, in its order."""
+    assert service.SELECTABLE_HANDOVERS == ("phone_app", "workbench")
+    for handover in service.SELECTABLE_HANDOVERS:
+        assert service.check_handover(handover) == handover
+    assert service.check_handover(None) is None
+    with pytest.raises(service.Refused) as refused:
+        service.check_handover("crm_inbox")
+    assert str(refused.value) == "the channel handover must be one of phone_app, workbench; got 'crm_inbox'"
+
+
+@pytest.mark.parametrize(
+    ("operation", "arguments", "what"),
+    [
+        (service.create_tenant, {"slug": "acuven", "name": "Acuven", "kind": "internal"}, "default handover"),
+        (service.set_tenant_default_handover, {"slug": "acuven"}, "default handover"),
+    ],
+)
+def test_a_tenant_is_never_given_crm_inbox_as_its_default(operation, arguments, what):
+    # No connection at all: the refusal comes before anything would use one.
+    with pytest.raises(service.Refused) as refused:
+        operation(None, actor=ACTOR, default_handover="crm_inbox", **arguments)
+    assert str(refused.value) == f"the {what} must be one of phone_app, workbench; got 'crm_inbox'"
+
+
 @pytest.mark.parametrize("months", [1, 12, 65535])
 def test_retention_is_what_the_column_holds(months):
     assert service.check_retention_months(months) == months
@@ -180,7 +205,7 @@ def test_every_refusal_is_one_kind_of_error_and_not_the_vaults():
 # --- refused before the database or the vault is touched
 
 
-TENANT = {"slug": "acuven", "name": "Acuven", "kind": "internal", "default_handover": "crm_inbox"}
+TENANT = {"slug": "acuven", "name": "Acuven", "kind": "internal", "default_handover": "phone_app"}
 APP = {"app_id": "1000000001", "name": "Acuven Connect", "app_secret": SECRET, "verify_token": VERIFY}
 # What creating a tenant writes, besides the two timestamps.
 TENANT_COLUMNS = ("slug", "name", "kind", "status", "default_handover", "retention_months")
@@ -414,7 +439,7 @@ def test_a_tenant_is_created_active_and_recorded_with_every_column_it_wrote(engi
         slug="acuven",
         name="  Acuven Tech \n",
         kind="internal",
-        default_handover="crm_inbox",
+        default_handover="phone_app",
     )
 
     finished = datetime.now()
@@ -425,7 +450,7 @@ def test_a_tenant_is_created_active_and_recorded_with_every_column_it_wrote(engi
         "name": "Acuven Tech",
         "kind": "internal",
         "status": "active",
-        "default_handover": "crm_inbox",
+        "default_handover": "phone_app",
         "retention_months": 12,
     }
     # The process's local time, to the millisecond, as the audit rows are.
@@ -444,7 +469,7 @@ def test_a_tenant_is_created_active_and_recorded_with_every_column_it_wrote(engi
             "name": {"from": None, "to": "Acuven Tech"},
             "kind": {"from": None, "to": "internal"},
             "status": {"from": None, "to": "active"},
-            "default_handover": {"from": None, "to": "crm_inbox"},
+            "default_handover": {"from": None, "to": "phone_app"},
             "retention_months": {"from": None, "to": 12},
         },
         "created_at": row["created_at"],
@@ -494,6 +519,7 @@ def test_a_slug_already_taken_is_refused_and_the_transaction_goes_on(engine, mig
         {"name": " "},
         {"kind": "reseller"},
         {"default_handover": "email"},
+        {"default_handover": "crm_inbox"},
         {"retention_months": 0},
     ],
 )
@@ -640,6 +666,7 @@ def test_a_tenant_that_is_not_there_is_not_found(engine, migrated, operation, co
     [
         (service.set_tenant_status, {"status": "deleted"}),
         (service.set_tenant_default_handover, {"default_handover": "email"}),
+        (service.set_tenant_default_handover, {"default_handover": "crm_inbox"}),
         (service.set_tenant_retention_months, {"retention_months": 65536}),
     ],
 )
@@ -671,7 +698,7 @@ def _set_default(engine, default_handover):
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("default_handover", ["phone_app", "crm_inbox"])
+@pytest.mark.parametrize("default_handover", ["phone_app"])
 def test_the_default_does_not_leave_the_workbench_while_a_channel_following_it_assigns(engine, migrated, default_handover):
     tenant = _seed_tenant(migrated, default_handover="workbench")
     _seed_channel(migrated, tenant, "3000000001")

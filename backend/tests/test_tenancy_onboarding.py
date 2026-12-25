@@ -328,7 +328,7 @@ def _world(url, slug="acuven", kind="customer", app=True, bots=("retail",)):
     """A tenant with its active bots and, unless `app` is false, the Meta App APP_ID."""
     _write(
         url, service.create_tenant, actor=ACTOR, slug=slug, name=f"Tenant {slug}", kind=kind,
-        default_handover="crm_inbox",
+        default_handover="phone_app",
     )
     if app:
         _app(url)
@@ -472,6 +472,21 @@ def test_connect_channel_creates_a_coexistence_channel_answering_nobody(engine, 
     assert (row["waba_id"], row["display_number"]) == (WABA, DIGITS)
     assert _opened(row["business_token_enc"]) == TOKEN
     assert _records(migrated)[-1]["action"] == "channel.create"
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("there", [False, True])
+def test_connect_channel_never_hands_a_channel_over_to_the_crm_inbox(engine, migrated, there):
+    _world(migrated)
+    if there:
+        _channel(migrated)
+    before = _snapshot(migrated)
+
+    with pytest.raises(service.Refused) as refused:
+        _connect(engine, handover="crm_inbox")
+
+    assert str(refused.value) == "the channel handover must be one of phone_app, workbench; got 'crm_inbox'"
+    assert _snapshot(migrated) == before
 
 
 @pytest.mark.integration
@@ -690,6 +705,7 @@ def test_exchange_refuses_a_channel_elsewhere_and_changes_nothing(migrated, run,
     [
         (_exchange(actor=" "), None, "actor"),
         (_exchange("--handover", "email"), None, "channel handover"),
+        (_exchange("--handover", "crm_inbox"), None, "channel handover must be one of phone_app, workbench; got 'crm_inbox'"),
         (_exchange(), "UPDATE tenant SET status = 'suspended'", "suspended"),
         (_exchange(), "UPDATE bot SET status = 'disabled'", "disabled"),
         (_exchange(bot=("--bot-selection", "menu")), None, "demo"),
@@ -1012,8 +1028,9 @@ def test_exchange_help_says_what_the_operator_has_to_know(capsys, monkeypatch):
     assert code == cli.OK
     assert "--bot-selection, --bot-key and --handover that pass the checks too" in text
     assert "bot set-status" in text
-    assert "crm_inbox stops every CRM reply and push" in text
-    assert "industry-demo tenant stops the demo entry" in text
+    # The CRM inbox is no longer a handover that can be given (DESIGN_CRM_LINK.md section 15 rule 15).
+    assert "crm_inbox" not in text and "CRM reply and push" not in text
+    assert "Mind: a second channel of the industry-demo tenant stops the demo entry" in text
     assert "24 hours" in text and "Meta gives each once" in text
     assert "channel sync --sync-type history and channel sync --sync-type smb_app_state_sync" in text
     assert "not out" not in text and "do not take a number" not in text
