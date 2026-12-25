@@ -5,8 +5,8 @@ operations, `add` and `disable`, each on the channel with a phone_number_id;
 the operator commands are `channel-template add` and `disable`.
 
 A template is one Acuven staff submitted in the tenant's WABA and Meta
-approved: its purpose (`agent_reply`, `queue_reminder`, `timeout_reminder`),
-Meta's name and language for it, and its body. Nothing here asks Meta whether
+approved: its purpose (`agent_reply`, `queue_reminder`, `timeout_reminder`,
+`person_waiting`), Meta's name and language for it, and its body. Nothing here asks Meta whether
 it is approved; what is registered is taken as the operator gives it. Neither
 operation asks whether the channel assigns or is handed over to the workbench:
 a template can be registered first and assignment switched on after.
@@ -20,8 +20,10 @@ each as often as wanted; `slot_count` is the highest. Anything else in double
 braces is refused rather than taken as text -- a skipped number, `{{0}}`, a
 leading 0, spaces, a name, a `{{` or `}}` on its own, and three or more of the
 same brace in a row (two placeholders side by side are not). A single brace is
-text. A reminder's one parameter is the group's name (D-16): a reminder with
-other than one is refused; `agent_reply` takes up to `MAX_AGENT_SLOTS`.
+text. A reminder takes exactly what `REMINDER_SLOTS` says, and is refused with
+any other number: a supervisor's, the group's name alone (D-16); `person_waiting`
+the customer's last four digits and how many wait (DESIGN_WAITING_NOTICE.md).
+`agent_reply` takes up to `MAX_AGENT_SLOTS`.
 
 Each runs on the caller's Connection, in the caller's transaction, and neither
 commits nor rolls back, as app.tenancy.service's channel writes do. It takes
@@ -68,9 +70,14 @@ AGENT_REPLY = "agent_reply"
 # Meta's limits on a template's body and name.
 MAX_BODY_CHARS = 1024
 NAME_CHARS = TEMPLATE.c.name.type.length
-# What an agent_reply template may take; a reminder takes the group's name alone (D-16).
+# What an agent_reply template may take.
 MAX_AGENT_SLOTS = 10
-REMINDER_SLOTS = 1
+# What each reminder's parameters are, in their order.
+REMINDER_SLOTS = {
+    "queue_reminder": ("the group's name",),
+    "timeout_reminder": ("the group's name",),
+    "person_waiting": ("the last four digits of the customer's number", "how many customers are waiting"),
+}
 # ASCII only, as Meta has them: `en`, `zh_CN`, `fil`.
 NAME = re.compile(rf"[a-z0-9_]{{1,{NAME_CHARS}}}")
 LANGUAGE = re.compile(r"[a-z]{2,3}(_[A-Z]{2})?")
@@ -291,11 +298,13 @@ def check_body(text: object) -> Body:
 
 
 def check_slots(purpose: str, slot_count: int) -> int:
-    """A reminder takes the group's name alone (D-16); agent_reply up to `MAX_AGENT_SLOTS`."""
-    if purpose in REMINDER_PURPOSES and slot_count != REMINDER_SLOTS:
+    """A reminder takes exactly its `REMINDER_SLOTS`; agent_reply up to `MAX_AGENT_SLOTS`."""
+    slots = REMINDER_SLOTS.get(purpose)
+    if slots is not None and slot_count != len(slots):
+        named = " and ".join(f"{{{{{n}}}}}, {what}" for n, what in enumerate(slots, 1))
         raise TemplateRefused(
             INVALID_SLOTS,
-            f"a {purpose} template has exactly {REMINDER_SLOTS} parameter, {{{{1}}}}, the group's name (D-16); "
+            f"a {purpose} template has exactly {len(slots)} parameter{'s' if len(slots) > 1 else ''}: {named}; "
             f"this body has {slot_count}",
         )
     if slot_count > MAX_AGENT_SLOTS:
