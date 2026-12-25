@@ -18,7 +18,7 @@ from app.channels import admin_commands
 from app.services import crm_events, handover, whatsapp
 from app.services import user_store as user_store_module
 from app.services.user_store import user_store
-from app.tenancy import resolve
+from app.tenancy import resolve, service
 
 ADMIN = "60100000777"
 OTHER_ADMIN = "60100000778"
@@ -122,7 +122,11 @@ def test_a_channel_without_admin_numbers_has_no_admin():
 # --- the usage
 
 
-@pytest.mark.parametrize("text", ["hi", "#hold", "#bot", "#bot   ", "#hold abc", "#unknown 12", "list"])
+def test_a_number_is_as_long_as_one_registered_must_be():
+    assert admin_commands.MIN_NUMBER_DIGITS == service.MIN_NUMBER_DIGITS
+
+
+@pytest.mark.parametrize("text", ["hi", "#hold", "#bot", "#bot   ", "#hold abc", "#unknown 12", "list", "#hold 1234", "#bot …0001", "#hold 1234567"])
 def test_anything_else_is_answered_with_the_usage_in_five_lines(served, text):
     _command(text)
 

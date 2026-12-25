@@ -337,6 +337,29 @@ def test_one_answered_between_the_read_and_the_write_is_not_named_or_counted(wor
     assert world.noticed(SECOND) is None
 
 
+def test_one_who_asked_after_the_pass_began_is_left_to_the_next(world):
+    """Written now, the moment would be before the round began, and read as an earlier round's."""
+    _ask(world, FIRST, NOW + timedelta(milliseconds=1))
+
+    assert _claimed(world, NOW) == []
+    assert world.noticed(FIRST) is None
+    assert _claimed(world, NOW + timedelta(seconds=5)) == [("1111", 1)]
+
+
+def test_one_whose_round_is_another_by_the_write_is_left_to_the_next(world, monkeypatch):
+    _ask(world, FIRST, NOW)
+    take_up = person_notice._take_up
+
+    def asked_again_first(connection, rounds, now):
+        _execute(world.url, "UPDATE customer_conversation SET since = '2026-12-26 10:00:06', round_no = 2")
+        return take_up(connection, rounds, now)
+
+    monkeypatch.setattr(person_notice, "_take_up", asked_again_first)
+
+    assert _claimed(world, NOW + timedelta(seconds=5)) == []
+    assert world.noticed(FIRST) is None
+
+
 def test_a_channel_that_fails_is_a_line_and_is_claimed_on_the_next_pass(world, monkeypatch, caplog):
     _ask(world, FIRST, NOW)
     take_up = person_notice._take_up
@@ -419,5 +442,12 @@ def test_a_channel_for_everyone_lacking_one_is_refused_by_id(world, statement, s
 )
 def test_other_channels_need_neither(world, columns):
     world.set_channel(**{"reply_scope": "everyone", "admin_numbers": "[]", **columns})
+
+    person_notice.check_configuration()
+
+
+def test_a_suspended_tenants_channel_needs_neither(world):
+    world.set_channel(reply_scope="everyone", admin_numbers="[]")
+    _execute(world.url, "UPDATE tenant SET status = 'suspended'")
 
     person_notice.check_configuration()

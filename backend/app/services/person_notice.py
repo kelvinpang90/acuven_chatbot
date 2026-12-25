@@ -34,7 +34,9 @@ written on the channel meanwhile waits for it, as its INSERT checks the
 channel's row, so the lock is taken only on a channel with a notice due and
 held for these few statements, never while anything is sent. The conversations
 are read plainly, and each is written only if its round is still the one read
-and still waiting. `updated_at` is left alone, as it is what the workbench
+and still waiting. With `store.set_crm_owner` running on the instance too, a
+claim can still be the one MySQL picks to end a deadlock: nothing is written
+then, and it is claimed on the next pass. `updated_at` is left alone, as it is what the workbench
 reads for "something changed".
 
 A notice is not the customer's conversation: it is not written there, nor shown
