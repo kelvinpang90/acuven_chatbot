@@ -5345,7 +5345,7 @@ tasks:
       crm_events.py 判断推不推的 _not_the_crms 这一条不改：接手方式还是 crm_inbox 的渠道，没关联也照推，由去掉这个取值的 L-T9 一起改。理由在设计第 15 节第 16 条：L-T9 之前库里还可能有这个值，停推的话顾客的消息两边都看不到。
       四、测试照着改：conftest.py 去掉两个替身，未关联的测试渠道仍是 crm_inbox，它的说明里说与演示种子的租户一样的那半句改准；test_tenancy_resolve.py 去掉 crm_linked 函数的用例，渠道字段的用例留着；test_inbox_channel.py 只剩导演台发送与推送范围，去掉收件箱渠道的缓存与查库部分，文件名不改，开头说明改准；test_seed_acceptance.py 与 test_whatsapp.py 去掉对 read_inbox_channel 的调用，其余断言不变。环境里留着 CRM_TEMPLATES 也能启动的用例加在 test_whatsapp.py。
       明确不碰：handover.py 与 conversations/rules.py，它们的 via 默认值与说明里还说到 CRM 回复、交还，由 L-T9 一起收；四个旧接口与 internal_crm.py（CHAT-TASK-153 已删）、crm_send_secret 两把密钥、环境变量示例与文档（登记时已改好）、数据库结构、接手状态机。改的时候若发现允许路径之外还有代码（不算注释）引用被删的东西，停下写明。含测试预计约 550 行，大半是删除。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-153
     acceptance_criteria:
