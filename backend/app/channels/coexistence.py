@@ -14,8 +14,10 @@ deduplicated -- a change Meta sends twice is two lines.
 
 The callback (CHAT-023) answers Meta 500 when `record` raises, so that Meta
 sends it again: every failure is raised, and a line counts as written only
-once it is on the disk. `tasks/cleanup_coexistence.py` deletes the files past
-their tenant's retention.
+once it is on the disk. The files past their tenant's retention are deleted
+by `channels/coexistence_files.py`: every day on the production instance, by
+the daily cleanup (workbench/retention.py), and on either instance when
+`tasks/cleanup_coexistence.py` is run.
 """
 from __future__ import annotations
 

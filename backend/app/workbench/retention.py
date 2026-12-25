@@ -1,4 +1,4 @@
-"""The daily cleanup: what is past its retention, deleted once a day (CHAT-TASK-088, CHAT-TASK-135).
+"""The daily cleanup: what is past its retention, deleted once a day (CHAT-TASK-088, 135, 136).
 
 DESIGN_WORKBENCH.md 0.5 sections 3, 7.3 (每天一次的清理) and 12 (保留期清理),
 D-22 and W-16; DESIGN_RETENTION.md 1.0 sections 3 to 5 for 8 and 9 below.
@@ -55,18 +55,30 @@ On the production instance alone, by the database's own instance record
    and counted apart afterwards: more than none is one line of error with the
    count alone, not a failure of 9. Not counted on a day 9 failed or the
    time ran out.
+10. `COEXISTENCE_FILES` (CHAT-TASK-136): the coexistence sync files on disk,
+   {COEXISTENCE_DIR}/{the instance record's env}/{channel id}/, those
+   channels/coexistence_files.py deletes for tasks/cleanup_coexistence.py,
+   and no other: of a file named by a day before the date of its channel's
+   tenant's cutoff. Every channel's id and tenant read once, disabled
+   channels and tenants not active included. Symbolic links, names it does
+   not recognise and the directories of channels the database does not have
+   are left and counted: more than none is one line of warning with the
+   count alone. No directory is no files. A file not deleted is one line of
+   error with the channel's id, the file's name and the error's type, and a
+   directory not read one with the channel's id and the type; the rest go
+   on, and 10 has failed. Counted: the files deleted.
 
 A row of 8 or 9 without a tenant is kept `DEFAULT_MONTHS`, the tenants'
 default; only `tenant_id IS NULL` is, so a tenant whose cutoff falls before the
-year 1 still has nothing deleted. On any other instance -- the demo -- 8 and 9
+year 1 still has nothing deleted. On any other instance -- the demo -- 8 to 10
 are not done, not counted and not named in the log line (K-1); the instance
 record read in error has them failed, and the seven done all the same.
 
 A tenant's retention is cleanup_coexistence.py's `cutoff`: today,
 `retention_months` calendar months back, the month's last day when it is
 shorter, from that day's midnight. A tenant whose cutoff falls before the
-year 1 has nothing of 5 to 9 deleted; the tenants' retention not read, none
-of 5 to 9 is done.
+year 1 has nothing of 5 to 10 deleted; the tenants' retention not read, none
+of 5 to 10 is done.
 
 How: 1 to 6, 8 and 9 each read the ids with a plain read, at most `BATCH`,
 and delete them by id in a short transaction of their own
@@ -88,8 +100,10 @@ would scan the primary key for a DELETE by conversation, locking every row,
 and a single-table DELETE takes no FORCE INDEX -- so a locking read through
 the index picks the ids, and the DELETE goes by them.
 
+10 has no ceiling of its own: it deletes file by file, after the rows.
+
 The whole of it takes at most `SECONDS` by the monotonic clock, looked at
-before each batch and each row of 7; then it stops, and the rest is the next
+before each batch, each row of 7 and each file of 10; then it stops, and the rest is the next
 day's. The loop's timers wait meanwhile: every due moment is on its row, and
 none is missed. A kind that fails, or a row of 7, is one line in the log, and
 the rest goes on. At the end, one line: how many of each were deleted, which
@@ -99,9 +113,10 @@ a customer's number.
 Never deleted here: `model_usage`, not a row and not a column, the customer's
 number included (K-2); `chat_messages` and `tool_calls` on any instance but
 production; `config_change`, accounts, groups, categories, settings,
-templates. Not here either: the coexistence sync files (tasks/cleanup_coexistence.py) and the
-demo's reset. The caller gives the moment; the monotonic clock is the only
-one read here. Moments are naive datetimes in the container's local time, cut
+templates; the coexistence sync files on any instance but production
+(tasks/cleanup_coexistence.py deletes the demo's when it is run). Not here
+either: the demo's reset. The caller gives the moment; the monotonic clock is
+the only one read here. Moments are naive datetimes in the container's local time, cut
 to the millisecond as DATETIME(3) keeps them.
 """
 from __future__ import annotations
@@ -113,11 +128,14 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from functools import partial
+from pathlib import Path
 from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
+from app.channels import coexistence_files
+from app.config import settings
 from app.tenancy import db as tenancy_db
 from app.workbench import operations
 
@@ -153,6 +171,9 @@ BY_TENANT = (EVENTS, UNREAD_NOTICES, CONVERSATIONS)
 TOOL_CALLS = "tool_calls"
 MESSAGES = "messages"
 AUDIT = (TOOL_CALLS, MESSAGES)
+# 10, after them, on the production instance alone too (CHAT-TASK-136).
+COEXISTENCE_FILES = "coexistence_files"
+PRODUCTION_ONLY = (*AUDIT, COEXISTENCE_FILES)
 PRODUCTION = "production"
 # How long a row of 8 or 9 without a tenant is kept: app/tenancy/service.py's
 # DEFAULT_RETENTION_MONTHS, copied rather than imported as `tenant_cutoff` is (the tests keep the two equal).
@@ -166,6 +187,8 @@ _CLAIM = sa.text(
     " WHERE singleton = 1 AND (daily_cleanup_on IS NULL OR daily_cleanup_on < :today)"
 )
 _RETENTION = sa.text("SELECT id, retention_months FROM tenant ORDER BY id")
+# Every channel, whatever its status or its tenant's.
+_CHANNELS = sa.text("SELECT id, tenant_id FROM channel ORDER BY id")
 
 # The conversations' rows that may be due, after `:after`, smallest first: a plain read. Never one pushed to the CRM.
 _CANDIDATES = (
@@ -254,8 +277,8 @@ def conversation_expired(row: Mapping[str, Any], cutoff: datetime) -> bool:
 class Cleanup:
     """What one day's cleanup came to.
 
-    `deleted`: the rows of each kind, by its name, 8 and 9 there only on
-    production; `attached`: the
+    `deleted`: the rows of each kind, by its name, and the files of 10, 8 to
+    10 there only on production; `attached`: the
     `assignment_event`, `workbench_notice` and `agent_outbound` rows deleted
     with the conversations', counted there and not in their own kinds.
     `unfinished`: the kinds with rows left for the next day, in order;
@@ -495,6 +518,64 @@ def _conversations(
         after = rows[-1][0]
 
 
+# -- the coexistence sync files (CHAT-TASK-136) -------------------------------------------------
+
+
+def _channels(engine: Engine) -> dict[str, int]:
+    """Every channel's tenant by the channel's id, as its directory is named."""
+    with engine.connect() as connection:
+        return {str(channel_id): tenant_id for channel_id, tenant_id in connection.execute(_CHANNELS)}
+
+
+def _file_not_deleted(report: Cleanup, channel: str, name: str, error: OSError) -> None:
+    logger.error(
+        "the daily cleanup could not delete the coexistence file %s/%s (%s); the rest go on",
+        channel,
+        name,
+        type(error).__name__,
+    )
+    report.failed.setdefault(COEXISTENCE_FILES, type(error).__name__)
+
+
+def _coexistence_files(
+    engine: Engine, env: str, cutoffs: Mapping[int, datetime], report: Cleanup, out_of_time: Callable[[], bool]
+) -> None:
+    """10: each channel's files before the date of its tenant's cutoff, in `env`'s directory, file by file."""
+    channels = _channels(engine)
+    instance_dir = Path(settings.coexistence_dir) / env
+    counts = coexistence_files.Counts()
+    try:
+        for channel, directory in coexistence_files.channel_dirs(instance_dir, channels, counts):
+            cutoff = cutoffs.get(channels[channel])
+            try:
+                finished = coexistence_files.clean_channel(
+                    directory,
+                    None if cutoff is None else cutoff.date(),
+                    counts,
+                    failed=partial(_file_not_deleted, report, channel),
+                    stop=out_of_time,
+                )
+            except OSError as error:  # the next channel all the same; this one is tried again tomorrow
+                logger.error(
+                    "the daily cleanup could not read the coexistence files of channel %s (%s); the rest go on",
+                    channel,
+                    type(error).__name__,
+                )
+                report.failed.setdefault(COEXISTENCE_FILES, type(error).__name__)
+                continue
+            if not finished:
+                report.unfinished.append(COEXISTENCE_FILES)
+                return
+    finally:
+        report.deleted[COEXISTENCE_FILES] = counts.deleted
+        if counts.untouched:
+            logger.warning(
+                "the daily cleanup left %s coexistence entries untouched: symbolic links, names that are not a sync"
+                " file or not a channel of this database; python -m app.tasks.cleanup_coexistence counts them too",
+                counts.untouched,
+            )
+
+
 # -- the day's cleanup ------------------------------------------------------------------------
 
 
@@ -510,7 +591,7 @@ def _instance(engine: Engine) -> str | None:
 
 
 def clean(engine: Engine, *, now: datetime, monotonic: Callable[[], float] = time.monotonic) -> Cleanup:
-    """The seven kinds at `now`, in order, then on production 8 and 9, within `SECONDS`; nothing is raised.
+    """The seven kinds at `now`, in order, then on production 8 to 10, within `SECONDS`; nothing is raised.
 
     Not claimed: `run_daily` claims.
     """
@@ -523,21 +604,21 @@ def clean(engine: Engine, *, now: datetime, monotonic: Callable[[], float] = tim
             report.out_of_time = True
         return report.out_of_time
 
-    # Before the first kind, whatever the time: on any instance but production 8 and 9 are not so much as named.
+    # Before the first kind, whatever the time: on any instance but production 8 to 10 are not so much as named.
     try:
         production = _instance(engine) == PRODUCTION
     except Exception as error:  # the seven all the same
         logger.error(
             "the daily cleanup could not read the instance record (%s); %s are left for tomorrow",
             type(error).__name__,
-            ", ".join(AUDIT),
+            ", ".join(PRODUCTION_ONLY),
         )
         production = False
-        for kind in AUDIT:
+        for kind in PRODUCTION_ONLY:
             report.failed[kind] = type(error).__name__
     if production:
-        report.deleted.update(dict.fromkeys(AUDIT, 0))
-    by_tenant = BY_TENANT + AUDIT if production else BY_TENANT
+        report.deleted.update(dict.fromkeys(PRODUCTION_ONLY, 0))
+    by_tenant = BY_TENANT + PRODUCTION_ONLY if production else BY_TENANT
 
     try:
         cutoffs = _retention(engine, now.date())
@@ -575,6 +656,8 @@ def clean(engine: Engine, *, now: datetime, monotonic: Callable[[], float] = tim
                 logger.error(
                     "the daily cleanup could not count the messages kept for the CRM (%s)", type(error).__name__
                 )
+        # The directory named by the instance record's value, `PRODUCTION` here, as this instance writes its files.
+        run(COEXISTENCE_FILES, partial(_coexistence_files, engine, PRODUCTION, cutoffs, report, out_of_time))
     return report
 
 

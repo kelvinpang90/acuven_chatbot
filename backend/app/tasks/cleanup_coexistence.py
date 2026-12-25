@@ -14,27 +14,32 @@ the database has, and deletes only a regular file named exactly
 than the channel's cutoff: today, retention_months calendar months back, on
 the last day of that month when it has no such day. A file of the cutoff day
 itself is kept. A cutoff before the year 1 deletes nothing of that channel.
+Which files those are is `channels/coexistence_files.py`'s, the one
+implementation it shares with the daily cleanup (workbench/retention.py),
+which deletes the same on the production instance every day (CHAT-TASK-136);
+run by hand, it does the same on either instance, and says what it left.
 
 Left untouched, and counted: symbolic links, anything it does not recognise,
 and the directory of a channel the database does not have -- counted once,
 whatever is in it. It counts what is directly in the instance's directory and
 in each channel's, and goes no deeper. No directory is no files: the report
 is zeros and the exit code 0. A file it cannot delete is reported by name and
-the rest are still deleted; the exit code is then 1.
+the rest are still deleted; the exit code is then 1. A directory it cannot
+read stops it, with the exit code 1.
 """
 from __future__ import annotations
 
 import calendar
-import os
-import re
 import sys
-from dataclasses import dataclass
 from datetime import date
+from functools import partial
 from pathlib import Path
 
 import sqlalchemy as sa
 
-from app.channels.coexistence import SYNC_FIELDS
+from app.channels import coexistence_files
+# Here as it always was, for those who name it by this module.
+from app.channels.coexistence_files import file_date as file_date
 from app.config import settings
 from app.tenancy import db
 from app.tenancy.models import Channel, Tenant
@@ -48,16 +53,9 @@ FAILED = 1
 # the app's own reads, but not for ever on a server that says nothing.
 READ_TIMEOUT_SECONDS = 30.0
 
-_FILE_NAME = re.compile(rf"({'|'.join(map(re.escape, SYNC_FIELDS))})-([0-9]{{8}})\.jsonl")
 
-
-@dataclass
-class Report:
-    deleted: int = 0
-    kept: int = 0
-    # Symbolic links, names it does not recognise, channels the database does not have.
-    untouched: int = 0
-    failed: int = 0
+class Report(coexistence_files.Counts):
+    """What was found, counted, and said as the report's lines."""
 
     def lines(self) -> list[str]:
         lines = [
@@ -89,18 +87,6 @@ def cutoff(today: date, months: int) -> date | None:
     return date(year, month, min(today.day, calendar.monthrange(year, month)[1]))
 
 
-def file_date(name: str) -> date | None:
-    """The day a sync file of this name was written, or None when it is not one."""
-    match = _FILE_NAME.fullmatch(name)
-    if match is None:
-        return None
-    digits = match.group(2)
-    try:
-        return date(int(digits[:4]), int(digits[4:6]), int(digits[6:]))
-    except ValueError:
-        return None
-
-
 def _read_retention(url: str | None, env: str) -> dict[str, int]:
     """Every channel's id, as its directory is named, and its tenant's retention_months.
 
@@ -129,39 +115,17 @@ def _read_retention(url: str | None, env: str) -> dict[str, int]:
     return {str(channel_id): months for channel_id, months in rows}
 
 
-def _clean_channel(directory: Path, before: date | None, report: Report) -> None:
-    with os.scandir(directory) as entries:
-        for entry in sorted(entries, key=lambda entry: entry.name):
-            day = file_date(entry.name)
-            if entry.is_symlink() or not entry.is_file(follow_symlinks=False) or day is None:
-                report.untouched += 1
-            elif before is None or day >= before:
-                report.kept += 1
-            else:
-                try:
-                    os.unlink(entry.path)
-                except OSError as error:
-                    report.failed += 1
-                    print(
-                        f"{PROG}: error: cannot delete {directory.name}/{entry.name} ({type(error).__name__})",
-                        file=sys.stderr,
-                    )
-                else:
-                    report.deleted += 1
+def _not_deleted(channel: str, name: str, error: OSError) -> None:
+    print(f"{PROG}: error: cannot delete {channel}/{name} ({type(error).__name__})", file=sys.stderr)
 
 
 def clean(instance_dir: Path, retention: dict[str, int], today: date) -> Report:
     """Delete what is past its retention under `instance_dir`; what was found, counted."""
     report = Report()
-    if not instance_dir.exists():
-        return report
-    with os.scandir(instance_dir) as entries:
-        listed = sorted(entries, key=lambda entry: entry.name)
-    for entry in listed:
-        if entry.is_symlink() or not entry.is_dir(follow_symlinks=False) or entry.name not in retention:
-            report.untouched += 1
-            continue
-        _clean_channel(Path(entry.path), cutoff(today, retention[entry.name]), report)
+    for channel, directory in coexistence_files.channel_dirs(instance_dir, retention, report):
+        coexistence_files.clean_channel(
+            directory, cutoff(today, retention[channel]), report, failed=partial(_not_deleted, channel)
+        )
     return report
 
 
