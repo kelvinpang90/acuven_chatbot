@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from app import main, switch_check
-from app.services import usage_report
+from app.services import message_media, usage_report
 from app.tenancy import db
 from tests.test_migrations import HEAD, VERSION_TABLE, at_head, empty, migrate, raw
 from tests.test_usage_report import API_KEY, SECRET, billing  # noqa: F401
@@ -200,3 +200,46 @@ def test_a_usage_report_set_wrongly_exits_non_zero_naming_the_variable(monkeypat
     for secret in (API_KEY, SECRET):
         assert secret not in refused
     assert list(billing.folder.iterdir()) == []
+
+
+# --- the originals' configuration (CHAT-TASK-147) -------------------------------
+
+
+def test_the_originals_are_checked_last():
+    calls = []
+    with _the_four_pass(calls), \
+            patch.object(usage_report, "check_configuration", lambda env: calls.append("billing")), \
+            patch.object(message_media, "check_configuration", lambda: calls.append("media")):
+        assert switch_check.check("demo") == HEAD
+
+    assert calls == ["instance", "revision", "database", "bots", "billing", "media"]
+
+
+def test_switched_on_with_no_media_dir_exits_non_zero_saying_why(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(switch_check.settings, "media_store_enabled", True)
+    monkeypatch.setattr(switch_check.settings, "media_dir", str(tmp_path / "not-mounted"))
+    with _the_four_pass([]):
+        assert switch_check.run() == 1
+
+    refused = capsys.readouterr().err
+    assert refused.startswith("the switch check refused: ")
+    assert "MEDIA_DIR" in refused and "mounted" in refused
+    assert not (tmp_path / "not-mounted").exists()
+
+
+def test_switched_on_with_a_media_dir_passes_and_leaves_nothing_in_it(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(switch_check.settings, "media_store_enabled", True)
+    monkeypatch.setattr(switch_check.settings, "media_dir", str(tmp_path))
+    with _the_four_pass([]):
+        assert switch_check.run() == 0
+
+    assert "the switch check passed" in capsys.readouterr().out
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_switched_off_with_no_media_dir_the_check_passes_as_before(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(switch_check.settings, "media_dir", str(tmp_path / "not-mounted"))
+    with _the_four_pass([]):
+        assert switch_check.run() == 0
+
+    assert f"the switch check passed: the database is at migration {HEAD}" in capsys.readouterr().out

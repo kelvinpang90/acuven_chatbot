@@ -439,6 +439,18 @@ def _no_usage_reported():
         yield
 
 
+@pytest.fixture(autouse=True)
+def _no_originals_stored():
+    """MEDIA_STORE_ENABLED is off in every test, whatever the machine's .env says (CHAT-TASK-147).
+
+    On, every message with a file the tests send would register its original,
+    and every app the tests start would start the thread fetching them. A test
+    about it being on turns it on itself, after this has run.
+    """
+    with patch.object(settings, "media_store_enabled", False):
+        yield
+
+
 @functools.cache
 def _database_of(url, worker):
     """The URL of this process's own database, created the first time."""
