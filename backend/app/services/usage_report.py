@@ -228,10 +228,13 @@ def stop() -> None:
     try:
         run.accepting = False
         run.stopping.set()
-        try:
-            run.queue.put_nowait(_WAKE)
-        except queue.Full:
-            pass
+        # Only a live writer takes the wake-up; one whose client could not be
+        # built has ended, and the wake-up would stay queued as if a call.
+        if run.thread.is_alive():
+            try:
+                run.queue.put_nowait(_WAKE)
+            except queue.Full:
+                pass
         run.thread.join(STOP_SECONDS)
         if run.thread.is_alive():
             logger.error(

@@ -390,6 +390,7 @@ def test_three_hundred_calls_are_three_hundred_rows_as_the_design_lists_them(mon
     clock.advance(60)
     wait_for(lambda: checks)
     usage_report.stop()
+    audit.close()
 
     found = rows(billing.outbox)
     assert len(found) == 300
