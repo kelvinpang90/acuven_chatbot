@@ -561,9 +561,9 @@ def test_the_detail(client, fake):
         "summary": SUMMARY_JSON,
         "messages": [
             {"id": 11, "role": "user", "body": "Is my order ready?", "source": "whatsapp",
-             "created_at": _iso(MOMENT), "agent": None},
+             "created_at": _iso(MOMENT), "agent": None, "media": None},
             {"id": 12, "role": "assistant", "body": "It is.", "source": "workbench",
-             "created_at": _iso(MOMENT), "agent": {"id": 2, "name": "alice"}},
+             "created_at": _iso(MOMENT), "agent": {"id": 2, "name": "alice"}, "media": None},
         ],
         "has_older": True,
         "events": [
