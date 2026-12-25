@@ -1248,7 +1248,8 @@ TEMPLATE_ADD_DESCRIPTION = (
     "--body-file, UTF-8: a leading byte order mark is dropped, line ends made one, and surrounding whitespace "
     f"taken off; it must then be 1 to {templates.MAX_BODY_CHARS} characters. Its placeholders are {{{{1}}}}, "
     "{{2}} ..., numbered from 1 with none skipped, each as often as wanted; anything else in double braces is "
-    f"refused. A reminder has exactly one, the group's name; {templates.AGENT_REPLY} up to "
+    "refused. queue_reminder and timeout_reminder have exactly one, the group's name; person_waiting exactly two, "
+    f"the last four digits of the customer's number and how many are waiting; {templates.AGENT_REPLY} up to "
     f"{templates.MAX_AGENT_SLOTS}. The same name and language registered again with the same purpose and body "
     "enables it again when it is disabled, and changes nothing when it is active. The channel need not assign "
     "its conversations, nor be handed over to the workbench, yet."
@@ -1662,7 +1663,7 @@ COMMANDS: list[Command] = [
     # channel-template
     Command(
         CHANNEL_TEMPLATE, "add",
-        "register a template Meta approved for a channel: an agent reply, or a supervisors' reminder",
+        "register a template Meta approved for a channel: an agent reply, or a reminder to colleagues",
         _template_add_arguments, _template_add,
         operation=templates.add, description=TEMPLATE_ADD_DESCRIPTION,
     ),

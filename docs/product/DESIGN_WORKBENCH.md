@@ -351,7 +351,7 @@ Core 那份设计明说了几条没有采用的加固。它们是针对少数几
 ### 5.12 `chat_messages` 加一列，`channel_template` 新表
 
 - `chat_messages.agent_account_id`：外键，可空。工作台发出的回复写发送人；页面据此显示是哪位同事回的。「手机回复」的标记沿用 CHAT-020 回音通道记下的来源。
-- `channel_template`：`id`；`channel_id`；`purpose`（`CHECK IN ('agent_reply','queue_reminder','timeout_reminder')`）；`name`、`language`，`(channel_id, name, language)` 唯一，两种提醒用途各自 `(channel_id, purpose)` 只能有一条启用的；`body TEXT`（过审的正文，同事发模板时照它记进对话）；`slot_count`；`status`（`CHECK IN ('active','disabled')`）。由 Acuven 人员登记已在 Meta 过审的模板；`agent_reply` 是 24 小时窗口外同事能发的（DESIGN §8.4），后两种是主管提醒（第 10 节）。
+- `channel_template`：`id`；`channel_id`；`purpose`（`CHECK IN ('agent_reply','queue_reminder','timeout_reminder')`；迁移 0013 起另有 `person_waiting`，是手机 App 接手的渠道用的，见 [DESIGN_WAITING_NOTICE.md](DESIGN_WAITING_NOTICE.md)）；`name`、`language`，`(channel_id, name, language)` 唯一，两种提醒用途各自 `(channel_id, purpose)` 只能有一条启用的；`body TEXT`（过审的正文，同事发模板时照它记进对话）；`slot_count`；`status`（`CHECK IN ('active','disabled')`）。由 Acuven 人员登记已在 Meta 过审的模板；`agent_reply` 是 24 小时窗口外同事能发的（DESIGN §8.4），后两种是主管提醒（第 10 节）。
 
 ---
 
