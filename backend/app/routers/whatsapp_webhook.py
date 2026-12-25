@@ -15,7 +15,7 @@ from datetime import datetime
 from fastapi import APIRouter, BackgroundTasks, Request, Response
 from fastapi.concurrency import run_in_threadpool
 
-from app.bots.registry import BotConfig, get_bot, list_bots
+from app.bots.registry import BotConfig, get_bot, list_bots, tenant_bot
 from app.channels import admin_commands, allowlist, coexistence, echo
 from app.config import settings
 from app.console import events
@@ -766,6 +766,8 @@ def _dispatch_message(message: dict, contact: dict | None) -> list[dict]:
         logger.info("Skipping duplicate WhatsApp message %s", message_id)
         return []
 
+    # First, so the row filed next names the bot too.
+    _settle_bot(sender, message)
     # Filed before anything decides who answers it (DESIGN_FULL_RECORD F-1):
     # over the cap, with a colleague, unreadable or of a kind nothing reads,
     # every message the customer sent is on the record.
@@ -852,6 +854,42 @@ def _file_arrival(sender: Sender, message: dict) -> None:
         logger.error("a customer's message was not filed on arrival (%s)", type(error).__name__)
 
 
+def _channel_bot() -> str | None:
+    """The key of the one bot that answers the turn's channel; None where the customer picks one off the menu."""
+    channel = resolve.turn_channel()
+    return channel.bot_key if channel is not None and channel.bot_selection == resolve.SINGLE else None
+
+
+def _find_bot(bot_id: str) -> BotConfig | None:
+    """The bot `bot_id` of the channel's tenant where the channel has one bot, of the industry demo elsewhere."""
+    if _channel_bot() is None:
+        return get_bot(bot_id)
+    return tenant_bot(resolve.turn_channel().tenant_slug, bot_id)
+
+
+def _settle_bot(sender: Sender, message: dict) -> None:
+    """On a channel with one bot, the customer's record says that bot, before anything asks which they picked.
+
+    So nobody there meets the demo list. Written once, at their first message
+    or after the channel was given another bot. Not for what the customer did
+    not write, which makes no record (`_file_arrival`).
+    """
+    key = _channel_bot()
+    if key is None or message.get("type") in NOT_CUSTOMER_WRITING:
+        return
+    profile = user_store.get_or_create(sender.key)
+    if profile.bot_id == key:
+        return
+    _remember_identity(profile, sender)
+    profile.bot_id = key
+    user_store.save(profile)
+
+
+def _is_menu(text: str) -> bool:
+    """Whether `text` asks for the demo list; never on a channel with one bot, where `menu` is a word like any other."""
+    return _channel_bot() is None and text.strip().lower() in MENU_KEYWORDS
+
+
 def _rewritten_later(message: dict) -> bool:
     """Whether a later step's words take the place of the row filed on arrival: a voice note's, a form's."""
     kind = message.get("type")
@@ -922,6 +960,9 @@ def _dispatch_by_type(sender: Sender, message: dict, spoken: str, keywords: str)
         # could not be written. What the menu files for the message is what was
         # filed on arrival, and nothing for a reaction taken back or a notice of
         # Meta's: neither was filed at all.
+        if _channel_bot() is not None and msg_type in NOT_CUSTOMER_WRITING:
+            # A thumbs-up on what we said is no question: nothing to answer.
+            return []
         profile = user_store.get(sender.key)
         if not _person_has_it(profile, sender.key) and (profile is None or profile.bot_id is None):
             their_line, source = message_lines.line_of(message) or ("", audit.OTHER)
@@ -968,7 +1009,7 @@ def _menu_words(message: dict, spoken: str) -> dict | None:
         said = str(block.get("text") or "")
     else:
         said = ""
-    if kind in ("text", "audio") and said.strip().lower() in MENU_KEYWORDS:
+    if kind in ("text", "audio") and _is_menu(said):
         return None
     return {"text": said if said.strip() else None}
 
@@ -1517,7 +1558,7 @@ def _handle_text_message(
     `KEYWORDS`, as ever; `NO_KEYWORDS`, neither; `GROUPED`, the message just
     set the group, and asking for a person in it is only recorded.
     """
-    if keywords == KEYWORDS and text.strip().lower() in MENU_KEYWORDS:
+    if keywords == KEYWORDS and _is_menu(text):
         logger.info("Menu reset requested by %s", sender.key)
         if not _start_over(sender, by_menu=True):
             return []
@@ -1666,7 +1707,13 @@ def _reply(
         logger.info("No bot selected yet for %s, showing bot list", sender.key)
         return _menu(sender, "" if filed else text, source)
 
-    bot = get_bot(profile.bot_id)
+    bot = _find_bot(profile.bot_id)
+    if not bot and _channel_bot() is not None:
+        # Its one bot is gone: the tenant services refuse to disable a bot an
+        # active channel uses, so something is wrong, and there is no menu to offer.
+        logger.error("channel %s: its bot %r is not among its tenant's active bots", resolve.turn_channel().id,
+                     profile.bot_id)
+        return _canned(sender, llm.FALLBACK_REPLY)
     if not bot:
         # A demo that was retired between one message and the next. Not `menu`:
         # on a channel that assigns, a round in the queue stays there (6.3).
@@ -2134,7 +2181,7 @@ def _resolve_quick_question(bot_id: str, button_id: str) -> str | None:
         index = int(button_id.removeprefix("qq:"))
     except ValueError:
         return None
-    bot = get_bot(bot_id)
+    bot = _find_bot(bot_id)
     if not bot or index >= len(bot.quick_questions):
         return None
     return bot.quick_questions[index].en
