@@ -26,7 +26,7 @@
 
 - [ ] **[Chatbot] 只能在 Demo 实例上做。** `backend/.env` 里 `CHATBOT_ENV=demo`。做成的样子：不是 Demo 时第五部分的 `crm-link enable` 会拒绝（`not_demo`），什么都不改。
 - [ ] **[Chatbot] 工作台已打开。** `backend/.env` 里 `WORKBENCH_ENABLED=true`，打开 `<工作台地址>/workbench/` 能看到工作台的页面。
-- [ ] **[Chatbot] 记下演示号现在的样子。** `python -m app.tenancy.cli tenant list` 查租户代号，再 `python -m app.tenancy.cli tenant show --slug <租户代号>`，记下演示号那一行的 `phone_number_id`、`handover=…` 原文（是渠道自己的 `crm_inbox`，还是 `the tenant's default (crm_inbox)`）与 `crm_linked=false`。关掉关联时要对照。
+- [ ] **[Chatbot] 记下演示号现在的样子。** `python -m app.tenancy.cli tenant list` 查租户代号，再 `python -m app.tenancy.cli tenant show --slug <租户代号>`，记下演示号那一行的 `phone_number_id`、`handover=…` 原文（是渠道自己的 `crm_inbox`，还是 `the tenant's default (crm_inbox)`）与 `crm_linked=false`。只作记录：旧值是 `crm_inbox` 的，关掉关联时也不要改回去（第八部分）。
 - [ ] **[Chatbot] 这个渠道没有开自动分配。** `tenant show` 不显示这一项，也没有只读的命令能直接查。`crm-link enable` 遇到开着的会拒绝（`assigning`）、什么都不改；那时先关掉再重跑：
 
   ```
