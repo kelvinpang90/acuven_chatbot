@@ -21,7 +21,7 @@
 | 不做 | 原因 |
 | --- | --- |
 | Demo 实例的任何新删除 | Kelvin 定（第 2 节） |
-| 顾客要求删除、租户停用后 30 天内删除（N-4） | 不做成功能（Kelvin 2026-12-25 定），由人工删。Demo 上人工删对话的，要先通知 CRM（`crm_events.enqueue_purge`），否则 CRM 的副本会留下 |
+| 顾客或停用的租户要求删除（N-4） | 不做成功能（Kelvin 2026-12-25 定），由人工删。Demo 上人工删对话的，要先通知 CRM（`crm_events.enqueue_purge`），否则 CRM 的副本会留下 |
 | 共存号的原始落盘文件 | 已有清理命令 `app.tasks.cleanup_coexistence`，但现在没有任何东西定时调用它。接生产客服号之前要补上定时，另行登记（CHAT-TASK-136，只在生产实例上做） |
 | `config_change` 里的号码 | 保留期跟随租户（SCHEMA_PHASE0），还没有清理，另行登记（CHAT-TASK-137，只在生产实例上做） |
 
