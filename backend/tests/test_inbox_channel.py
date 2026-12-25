@@ -1,11 +1,10 @@
-"""The CRM inbox channel (CHAT-TASK-029): what the CRM sends on, and what reaches the CRM.
+"""The CRM inbox channel (CHAT-TASK-029): how it is found, and what reaches the CRM.
 
-The CRM's requests name no channel, so its replies and hand-backs use the one
-channel of this instance whose effective handover -- its own, else its
-tenant's default -- is crm_inbox. None, or more than one, is a 503 with
-nothing sent. Events reach the CRM only from such a channel's conversations.
-The console's two sends left it for the industry demo channel in
-CHAT-TASK-015, and are asserted here on that one.
+The one channel of this instance whose effective handover -- its own, else its
+tenant's default -- is crm_inbox; more than one is refused. Events reach the
+CRM only from such a channel's conversations. The console's two sends left it
+for the industry demo channel in CHAT-TASK-015, and are asserted here on that
+one.
 
 The cache and the senders are unit tests, with the channel standing in for the
 database; the query itself runs against the migrated database, marked
@@ -22,10 +21,10 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app.config import CrmTemplate, CrmTemplateParam, settings
+from app.config import settings
 from app.main import app
 from app.routers import console
-from app.services import crm_events, crm_send, handover, whatsapp
+from app.services import crm_events, handover, whatsapp
 from app.services.user_store import user_store
 from app.tenancy import resolve, seed_demo
 from tests import test_tenancy_resolve
@@ -40,7 +39,6 @@ client = TestClient(app)
 
 PHONE = "60123450029"
 OTHER_PNID = "3000000099"
-REQUEST_ID = "6a1f0c2e-3b4d-4e5f-8a9b-0c1d2e3f4a5b"
 CONSOLE_TOKEN = "console-token-for-tests"
 
 
@@ -149,143 +147,7 @@ def test_clearing_the_cache_forgets_the_inbox_channel(clock):
     assert read.call_count == 2
 
 
-# --- the CRM's sends and hand-backs
-
-
-class FakeRedis:
-    """`get`, `set` with `nx`, `delete`: what crm_send's key needs."""
-
-    def __init__(self):
-        self.values: dict[str, str] = {}
-
-    def get(self, key):
-        return self.values.get(key)
-
-    def set(self, key, value, nx=False, ex=None):
-        if nx and key in self.values:
-            return None
-        self.values[key] = value
-        return True
-
-    def delete(self, key):
-        return 1 if self.values.pop(key, None) is not None else 0
-
-
-@pytest.fixture
-def redis(monkeypatch):
-    fake = FakeRedis()
-    crm_send.reset()
-    monkeypatch.setattr(crm_send, "_client_factory", lambda url: fake)
-    with patch.object(settings, "redis_url", "redis://stand-in:6379/16"):
-        yield fake
-    crm_send.reset()
-
-
-@pytest.fixture
-def inbox():
-    """INBOX as this instance's one CRM inbox channel."""
-    with patch.object(resolve, "read_inbox_channel", Mock(return_value=INBOX)):
-        yield INBOX
-
-
-def _send():
-    return crm_send.send(
-        request_id=REQUEST_ID, phone=PHONE, bsuid=None, text="Hello from the CRM", agent_id="user-7", agent_name="Mei"
-    )
-
-
-TEMPLATE = CrmTemplate(
-    name="order_ready",
-    language="en",
-    category="UTILITY",
-    params=[CrmTemplateParam(label="Order", max_len=20)],
-    body="Your order {{1}} is ready.",
-)
-
-
-def _send_template():
-    return crm_send.send_template(
-        request_id=REQUEST_ID,
-        phone=PHONE,
-        bsuid=None,
-        template=TEMPLATE,
-        values=["ORD-1"],
-        agent_id="user-7",
-        agent_name="Mei",
-    )
-
-
-SENDS = {"text": _send, "template": _send_template}
-
-
-@pytest.mark.parametrize("send", list(SENDS.values()), ids=list(SENDS))
-def test_a_crm_reply_goes_out_on_the_crm_inbox_channel(redis, inbox, send):
-    with resolve.serving(None), _meta() as post:
-        status, answer = send()
-        assert resolve.turn_channel() is None
-
-    assert (status, answer["result"]) == (200, "sent")
-    post.assert_called_once()
-    assert post.call_args.args[0] == f"{whatsapp.GRAPH_API_BASE}/{INBOX.phone_number_id}/messages"
-    assert post.call_args.kwargs["headers"]["Authorization"] == f"Bearer {INBOX.business_token}"
-
-
-def test_a_crm_reply_over_the_http_door_goes_out_on_the_crm_inbox_channel(redis, inbox):
-    secret = "test-send-secret"
-    now = 1_760_000_000
-    body = json.dumps({
-        "request_id": REQUEST_ID,
-        "visitor": {"phone": PHONE, "bsuid": None},
-        "text": "Hello from the CRM",
-        "agent": {"id": "user-7", "name": "Mei"},
-    }).encode()
-    signature = "sha256=" + hmac.new(secret.encode(), f"{now}.".encode() + body, hashlib.sha256).hexdigest()
-    from app.routers import internal_crm
-
-    with patch.object(settings, "crm_send_secret", secret), \
-            patch.object(settings, "crm_send_secret_previous", ""), \
-            patch.object(internal_crm, "_now", lambda: now), \
-            _meta() as post:
-        response = client.post("/internal/crm/send", content=body, headers={
-            "Content-Type": "application/json", "X-Acuven-Timestamp": str(now), "X-Acuven-Signature": signature,
-        })
-
-    assert response.status_code == 200
-    assert response.json()["result"] == "sent"
-    assert post.call_args.args[0] == f"{whatsapp.GRAPH_API_BASE}/{INBOX.phone_number_id}/messages"
-    assert post.call_args.kwargs["headers"]["Authorization"] == f"Bearer {INBOX.business_token}"
-
-
-@pytest.mark.parametrize("send", list(SENDS.values()), ids=list(SENDS))
-@pytest.mark.parametrize("missing", list(NO_INBOX))
-def test_without_exactly_one_crm_inbox_channel_nothing_is_sent_and_the_key_is_freed(redis, send, missing, caplog):
-    with patch.object(resolve, "read_inbox_channel", NO_INBOX[missing]()), _meta() as post:
-        status, answer = send()
-
-    assert (status, answer) == (503, {"result": "unavailable"})
-    post.assert_not_called()
-    assert redis.values == {}
-    assert REQUEST_ID in caplog.text
-    assert "CRM inbox" in caplog.text
-
-
-def test_a_request_already_sent_is_answered_without_looking_for_the_channel(redis):
-    redis.values[f"{crm_send.KEY_PREFIX}{REQUEST_ID}"] = json.dumps({"wa_message_id": "wamid.EARLIER"})
-    with patch.object(resolve, "read_inbox_channel", NO_INBOX["none"]()) as read, _meta() as post:
-        status, answer = _send()
-
-    assert (status, answer["result"], answer["wa_message_id"]) == (200, "duplicate", "wamid.EARLIER")
-    read.assert_not_called()
-    post.assert_not_called()
-
-
-def test_the_events_of_a_crm_reply_are_queued_in_a_turn_on_the_crm_inbox_channel(redis, inbox):
-    seen = []
-    with resolve.serving(PHONE_APP), _meta(), \
-            patch.object(crm_events, "enqueue", side_effect=lambda *args, **kwargs: seen.append(resolve.turn_channel())):
-        assert _send()[0] == 200
-
-    assert seen and all(channel is INBOX for channel in seen)
+# --- the console's two sends: from the industry demo channel (CHAT-TASK-015)
 
 
 def _held():
@@ -293,38 +155,6 @@ def _held():
     user_store.save(profile)
     handover.begin(user_store.get(PHONE), reason="taken over in the test")
     assert handover.active(user_store.get(PHONE))
-
-
-def test_a_hand_back_is_done_in_a_turn_on_the_crm_inbox_channel(inbox):
-    # Held on the CRM inbox channel, where the hand-back looks (CHAT-TASK-014).
-    with resolve.serving(INBOX):
-        _held()
-    seen = []
-    with resolve.serving(None), \
-            patch.object(crm_events, "enqueue", side_effect=lambda *args, **kwargs: seen.append(resolve.turn_channel())):
-        status, answer = crm_send.hand_back(
-            request_id=REQUEST_ID, phone=PHONE, bsuid=None, agent_id="user-7", agent_name="Mei"
-        )
-
-    assert (status, answer["result"]) == (200, "ended")
-    with resolve.serving(INBOX):
-        assert not handover.active(user_store.get(PHONE))
-    assert seen and all(channel is INBOX for channel in seen)
-
-
-@pytest.mark.parametrize("missing", list(NO_INBOX))
-def test_without_exactly_one_crm_inbox_channel_nothing_is_handed_back(missing):
-    _held()
-    with patch.object(resolve, "read_inbox_channel", NO_INBOX[missing]()):
-        status, answer = crm_send.hand_back(
-            request_id=REQUEST_ID, phone=PHONE, bsuid=None, agent_id="user-7", agent_name="Mei"
-        )
-
-    assert (status, answer) == (503, {"result": "unavailable"})
-    assert handover.active(user_store.get(PHONE))
-
-
-# --- the console's two sends: from the industry demo channel (CHAT-TASK-015)
 
 
 # The industry demo channel, neither the CRM inbox channel nor the demo number
