@@ -1,5 +1,5 @@
-/* 网页聊天窗口的样式。颜色取自工作台的两套主题，变量名换成 --wc-*。
-   实现时按钮的那一段放进 loader.js 的 Shadow DOM，其余放在 iframe 里。 */
+/* 网页聊天窗口的样式，只有白色一套，颜色多数取自工作台的白色主题，变量名换成 --wc-*。
+   哪些由 loader.js 画、哪些在 iframe 里，见 README。.host、.site、.keyboard 只是衬底，不要做。 */
 :root {
   color-scheme: light;
   --wc-panel: #ffffff; /* 窗口底色 */
@@ -20,27 +20,6 @@
   --wc-wa-row: #e6f7ed; /* 顶上那一条 */
   --wc-wa-text: #0b5c37;
   --wc-veil: rgba(15, 27, 51, 0.45); /* 确认框后面 */
-}
-:root[data-wc-theme='dark'] {
-  color-scheme: dark;
-  --wc-panel: #101722;
-  --wc-line: #263247;
-  --wc-text: #eef3fc;
-  --wc-dim: #a9b6cd;
-  --wc-ai: #1d2738;
-  --wc-me: #1b5fe6;
-  --wc-on-me: #ffffff;
-  --wc-link: #8ab8ff;
-  --wc-field-line: #7083a4;
-  --wc-off: #263247;
-  --wc-off-text: #a9b6cd;
-  --wc-error: #ff9c90;
-  --wc-focus: #7fb0ff;
-  --wc-wa: #25d366;
-  --wc-on-wa: #06281a;
-  --wc-wa-row: #10291d;
-  --wc-wa-text: #7fe0ab;
-  --wc-veil: rgba(0, 0, 0, 0.6);
 }
 * { box-sizing: border-box; }
 body { margin: 0; font: 15px/1.5 system-ui, -apple-system, 'Segoe UI', Roboto, 'PingFang SC', 'Microsoft YaHei', sans-serif; }
