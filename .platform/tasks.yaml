@@ -5734,7 +5734,7 @@ tasks:
       四、送给模型的历史除了现有的 20 轮，总长不超过 24 KB（按 UTF-8 算文字），超了从最旧的整句丢，丢完以访客的话开头；最后一句访客的话一定留着，哪怕它自己就超过。传进来的历史不改动。
       五、判断是不是要找真人的 _asked_for_a_person 与它用的两条规则，从 backend/app/routers/whatsapp_webhook.py 抽到新模块 backend/app/services/human_request.py，连同说明一起搬，行为不变，WhatsApp 回调改用它。同一模块放网页窗口的固定回答，三种语言，与 COPY.md 的 human 一行逐字相同。
       明确不碰：WhatsApp 与运营者网页聊天的提示词、工具与超时，模型选择，机器人配置，接口。含测试预计约 600 行。
-    status: ready
+    status: done
     depends_on: []
     acceptance_criteria:
       - 网页访客的请求里没有工具，机器人声明了找真人或别的工具时也没有；系统提示里有公司资料、不许编、日历与新的访客说明，没有现有的四段顾客说明；有测试
