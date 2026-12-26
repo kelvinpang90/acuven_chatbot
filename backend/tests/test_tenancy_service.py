@@ -104,9 +104,8 @@ def test_the_models_lists_are_the_ones_checked():
 
 
 def test_crm_inbox_is_not_a_handover_that_can_be_given():
-    """DESIGN_CRM_LINK.md section 15 rule 15: the models' list without crm_inbox, in its order."""
-    assert service.SELECTABLE_HANDOVERS == ("phone_app", "workbench")
-    for handover in service.SELECTABLE_HANDOVERS:
+    """DESIGN_CRM_LINK.md section 15 rules 15 and 21: any of the models' list, which has no crm_inbox."""
+    for handover in service.HANDOVERS:
         assert service.check_handover(handover) == handover
     assert service.check_handover(None) is None
     with pytest.raises(service.Refused) as refused:

@@ -53,9 +53,9 @@ change. A refusal says why and what to do. `tenant show` says whether each
 channel is linked.
 
 Every handover argument -- a tenant's default, a channel's own, the one
-`crm-link disable` sets -- takes only `service.SELECTABLE_HANDOVERS`: the CRM
-inbox is no longer one, the CRM having no reply box (CHAT-TASK-152,
-DESIGN_CRM_LINK.md section 15 rule 15). One already stored is shown as it is.
+`crm-link disable` sets -- takes one of `service.HANDOVERS`, the models' list
+(DESIGN_CRM_LINK.md section 15 rules 15 and 21); the CRM inbox is not one, the
+CRM having no reply box.
 
 The `channel-template` commands (CHAT-TASK-073, DESIGN_WORKBENCH.md sections 5.12,
 9 and W-15) register and disable a channel's templates Meta approved:
@@ -111,8 +111,8 @@ BUSINESS_TOKEN = "business token"
 # Where a bot's configuration, read from --file, goes among the inputs.
 CONFIG = "config"
 FLAGS = {"true": True, "false": False}
-# The handovers an argument can give, as its help lists them (DESIGN_CRM_LINK.md section 15 rule 15).
-HANDOVER_CHOICES = " or ".join(service.SELECTABLE_HANDOVERS)
+# The handovers an argument can give, as its help lists them (DESIGN_CRM_LINK.md section 15 rules 15 and 21).
+HANDOVER_CHOICES = " or ".join(service.HANDOVERS)
 
 GROUPS = {
     "tenant": "tenants, and the record of configuration changes",
@@ -1154,7 +1154,7 @@ CRM_LINK_HINTS = {
     crm_link.INVALID_REASON: f"say why in --reason and run the command again; {NOTHING_WRITTEN}",
     crm_link.INVALID_CHANNEL: f"{_NOT_FOUND_HINT}; {NOTHING_WRITTEN}",
     crm_link.CHANNEL_NOT_FOUND: f"{_NOT_FOUND_HINT}; {NOTHING_WRITTEN}",
-    crm_link.INVALID_HANDOVER: f"give --handover as one of {', '.join(service.SELECTABLE_HANDOVERS)}; {NOTHING_WRITTEN}",
+    crm_link.INVALID_HANDOVER: f"give --handover as one of {', '.join(service.HANDOVERS)}; {NOTHING_WRITTEN}",
     crm_link.NOT_DEMO: (
         f"until phase 3 a channel is linked only in the {service.DEMO} instance: run this there, with "
         f"CHATBOT_ENV and MYSQL_URL naming it, or leave this channel unlinked; {NOTHING_WRITTEN}"
@@ -1184,7 +1184,7 @@ def _crm_link_arguments(parser: argparse.ArgumentParser) -> None:
 def _crm_unlink_arguments(parser: argparse.ArgumentParser) -> None:
     _crm_link_arguments(parser)
     parser.add_argument(
-        "--handover", required=True, choices=service.SELECTABLE_HANDOVERS,
+        "--handover", required=True, choices=service.HANDOVERS,
         help="the channel's own handover once unlinked; no default",
     )
 
