@@ -224,6 +224,11 @@ class Settings(BaseSettings):
     # `workbench/classify.py`. Empty means the same model the bots answer with.
     assignment_classify_model: str = ""
 
+    # The web chat window's endpoints under /api/widget/ (CHAT-TASK-168,
+    # DESIGN_WEB_CHAT.md W-6): `routers/widget.py`. Off by default on both
+    # instances; off, none of its routes is mounted and every path is a 404.
+    web_chat_enabled: bool = False
+
     # Guards everything under /console: the live tool feed, and from task 37.1
     # the audit log behind it. Empty means the console is closed rather than
     # open -- the opposite of how the chat routes read an empty password, and
