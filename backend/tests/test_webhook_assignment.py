@@ -48,6 +48,10 @@ ASSIGNING = resolve.ResolvedChannel(
 )
 # A workbench channel that does not.
 NOT_ASSIGNING = dataclasses.replace(ASSIGNING, id=671, phone_number_id="3000000671", assignment_enabled=False)
+# A channel that hands over to the phone App: not the workbench's.
+PHONE_APP = dataclasses.replace(
+    ASSIGNING, id=672, phone_number_id="3000000672", handover="phone_app", assignment_enabled=False
+)
 
 _seq = iter(range(1, 1_000_000))
 
@@ -450,8 +454,8 @@ def test_every_workbench_channel_writes_it(messaged, channel):
 
 
 def test_another_channel_does_not(messaged):
-    _customer()
-    with patch.object(llm, "get_reply", return_value=REPLY):
+    with resolve.serving(PHONE_APP), patch.object(llm, "get_reply", return_value=REPLY):
+        _customer()
         dispatch_message(_text("hello?"))
 
     messaged.assert_not_called()
@@ -682,8 +686,8 @@ def test_a_phone_echo_moves_the_last_message_on_but_not_the_customers(messaged, 
 
 
 def test_another_channel_writes_no_moment_of_the_customers(messaged):
-    _customer()
-    with patch.object(llm, "get_reply", return_value=REPLY):
+    with resolve.serving(PHONE_APP), patch.object(llm, "get_reply", return_value=REPLY):
+        _customer()
         dispatch_message(_sent_at(_text("hello?"), _stamp(WROTE)))
 
     messaged.assert_not_called()
@@ -801,7 +805,8 @@ def test_a_duplicate_is_not_moved_on_again_however_slow(messaged):
 
 
 def test_another_channel_is_not_moved_on_again_however_slow(messaged):
-    with _clocked() as clock, _heard_in(clock, 60), patch.object(llm, "get_reply", return_value=REPLY):
+    with resolve.serving(PHONE_APP), _clocked() as clock, _heard_in(clock, 60), \
+            patch.object(llm, "get_reply", return_value=REPLY):
         _customer()
         dispatch_message(_voice())
 

@@ -1,11 +1,11 @@
-"""The console's two sends, and what reaches the CRM from a crm_inbox channel (CHAT-TASK-029).
+"""The console's two sends, and what reaches the CRM from a channel linked to it (CHAT-TASK-029, CHAT-TASK-158).
 
 The CRM's requests that sent on the one channel handing over to the CRM inbox
 are gone (DESIGN_CRM_LINK section 9 step 5, L-T8), and with them the lookup of
 that channel. What is left: the console's two sends, which left that channel
 for the industry demo channel in CHAT-TASK-015 and are asserted here on that
-one; and the push, which a channel whose effective handover -- its own, else
-its tenant's default -- is crm_inbox still gets, linked or not, until L-T9.
+one; and the push, which only a channel linked to the CRM gets, whatever its
+handover (L-T9).
 
 All unit tests, with the channels standing in for the database. Every
 credential is a short example value.
@@ -34,7 +34,9 @@ PHONE = "60123450029"
 CONSOLE_TOKEN = "console-token-for-tests"
 
 
-def _channel(phone_number_id: str, token: str, handover_: str | None) -> resolve.ResolvedChannel:
+def _channel(
+    phone_number_id: str, token: str, handover_: str | None, crm_linked: bool = False
+) -> resolve.ResolvedChannel:
     return resolve.ResolvedChannel(
         id=int(phone_number_id[-2:]),
         phone_number_id=phone_number_id,
@@ -46,11 +48,12 @@ def _channel(phone_number_id: str, token: str, handover_: str | None) -> resolve
         business_token=token,
         app_secret=f"demo-secret-{phone_number_id[-2:]}",
         handover=handover_,
+        crm_linked=crm_linked,
     )
 
 
 # Not the demo number every unit test is otherwise served on.
-INBOX = _channel("3000000077", "demo-token-inbox", "crm_inbox")
+LINKED = _channel("3000000077", "demo-token-linked", "workbench", crm_linked=True)
 PHONE_APP = _channel("3000000088", "demo-token-phone-app", "phone_app")
 
 
@@ -91,7 +94,7 @@ def _held():
     assert handover.active(user_store.get(PHONE))
 
 
-# The industry demo channel, neither INBOX nor the demo number every unit test
+# The industry demo channel, neither LINKED nor the demo number every unit test
 # is otherwise served on.
 DEMO = _channel("3000000066", "demo-token-demo", "phone_app")
 
@@ -209,7 +212,7 @@ def test_an_unusable_number_is_a_400_before_the_channel_is_looked_for(console_to
     post.assert_not_called()
 
 
-# --- what reaches the CRM: only a CRM inbox channel's conversations
+# --- what reaches the CRM: only a linked channel's conversations
 
 
 @pytest.fixture
@@ -248,24 +251,24 @@ def _receipt(channel: resolve.ResolvedChannel) -> httpx.Response:
 
 @pytest.fixture
 def channels():
-    known = {INBOX.phone_number_id: INBOX, PHONE_APP.phone_number_id: PHONE_APP}
+    known = {LINKED.phone_number_id: LINKED, PHONE_APP.phone_number_id: PHONE_APP}
     with patch.object(resolve, "read_channel", Mock(side_effect=lambda number: known.get(number))):
         yield known
 
 
-def test_a_conversation_on_a_channel_that_hands_over_elsewhere_is_not_pushed_to_the_crm(queue, channels):
+def test_a_conversation_on_a_channel_not_linked_is_not_pushed_to_the_crm(queue, channels):
     assert _receipt(PHONE_APP).status_code == 200
 
     assert queue == []
 
 
-def test_a_conversation_on_the_crm_inbox_channel_is_pushed_to_the_crm(queue, channels):
-    assert _receipt(INBOX).status_code == 200
+def test_a_conversation_on_a_linked_channel_is_pushed_to_the_crm(queue, channels):
+    assert _receipt(LINKED).status_code == 200
 
     assert [event["type"] for event in queue] == ["delivery_status"]
 
 
-def test_a_send_on_a_channel_that_hands_over_elsewhere_is_not_pushed_to_the_crm(queue):
+def test_a_send_on_a_channel_not_linked_is_not_pushed_to_the_crm(queue):
     with resolve.serving(PHONE_APP), _meta():
         crm_events.outbound("ai_reply", whatsapp.build_text_message(PHONE, "hi"), whatsapp.send_text_message(PHONE, "hi"))
         crm_events.enqueue("handover_changed", crm_events.visitor(PHONE, None, None), handover={"active": True})

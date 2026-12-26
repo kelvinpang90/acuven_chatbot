@@ -43,10 +43,8 @@ inbound message goes; it is as old as the cached channel.
 
 Whether the channel is linked to the CRM (CHAT-TASK-098, DESIGN_CRM_LINK
 section 6.4): the channel carries `crm_linked`, and app.services.crm_events
-pushes a linked channel's conversations as it does a CRM inbox channel's. It
-is as old as the cached channel too; the one command that links a channel sets
-its handover in the same transaction, and either says "push", so the moment of
-switching leaves no gap.
+pushes a linked channel's conversations, and no other channel's, whatever its
+handover (CHAT-TASK-158). It is as old as the cached channel too.
 
 Which bot answers (DESIGN.md section 5.1, one bot to a channel): the channel
 carries its `bot_selection` and, when that is single, the `bot_key` of its bot;
@@ -85,8 +83,6 @@ CACHE_SECONDS = 5.0
 # taken from the tenancy service, which only the cli and the seed import.
 ACTIVE = "active"
 WHATSAPP = "whatsapp"
-# The handover that puts a channel's conversations in the CRM's inbox.
-CRM_INBOX = "crm_inbox"
 # The bot selection of a channel answered by one bot, its `bot_key`.
 SINGLE = "single"
 

@@ -2,7 +2,7 @@
 
 DESIGN_CRM_LINK.md 0.3 section 6.4's first two points, section 14's
 `conversation_ref` and section 15 points 3 and 4: an event is pushed from a
-channel linked to the CRM or one handing over to the CRM inbox; every one but
+channel linked to the CRM and from no other (CHAT-TASK-158); every one but
 `delivery_status` carries the id of its conversation's row, made with the AI
 where there was none, and the row is marked `crm_pushed` before the event is
 queued.
@@ -10,11 +10,10 @@ queued.
 Every test here is marked `integration` and starts from an empty database
 migrated to head as the demo instance, read and written through the app's
 runtime engine, with one tenant written straight in -- its default handover
-the phone app -- and four WhatsApp channels of it: `linked`, handed over to the
-workbench and linked to the CRM; `plain`, handed over to the workbench and not
-linked; `phone`, handed over to the phone app; `inbox`, the demo number's,
-following the tenant's default but handed to the code as handing over to the
-CRM inbox. The other channels are handed to the code as the cache would have them; the customer records are in memory,
+the phone app -- and three WhatsApp channels of it: `linked`, handed over to
+the workbench and linked to the CRM, as the demo number is; `plain`, handed
+over to the workbench and not linked; `phone`, handed over to the phone app.
+The channels are handed to the code as the cache would have them; the customer records are in memory,
 the CRM's queue in a stand-in Redis, and Meta answers every send with an id.
 Nothing reaches Meta or the CRM. Numbers are plainly examples.
 
@@ -118,7 +117,6 @@ class World:
     linked: resolve.ResolvedChannel
     plain: resolve.ResolvedChannel
     phone: resolve.ResolvedChannel
-    inbox: resolve.ResolvedChannel
 
 
 def _resolved(channel_id: int, number: str, tenant: int, handover: str, crm_linked: bool = False):
@@ -154,7 +152,6 @@ def world(mysql_url, monkeypatch) -> World:
     linked = channel("111", "60111000111", handover="workbench", crm_linked=1)
     plain = channel("222", "60111000222", handover="workbench")
     phone = channel("333", "60111000333", handover="phone_app")
-    inbox = channel("444", "60111000444")
     with patch.object(settings, "mysql_url", url):
         yield World(
             url,
@@ -163,7 +160,6 @@ def world(mysql_url, monkeypatch) -> World:
             _resolved(linked, "111", tenant, "workbench", crm_linked=True),
             _resolved(plain, "222", tenant, "workbench"),
             _resolved(phone, "333", tenant, "phone_app"),
-            _resolved(inbox, "444", tenant, "crm_inbox"),
         )
     tenancy_db.drop_runtime_engine()
 
@@ -261,21 +257,20 @@ def _taken_over_on_the_console(channel, key: str):
 # --- which channels -----------------------------------------------------------
 
 
-def test_of_the_four_channels_only_the_linked_one_and_the_crm_inbox_are_pushed(world, queue):
-    for channel in (world.linked, world.plain, world.phone, world.inbox):
+def test_of_the_three_channels_only_the_linked_one_is_pushed(world, queue):
+    for channel in (world.linked, world.plain, world.phone):
         with _conversation_statements() as sent:
             _push(channel, key_id=PHONE)
         if channel in (world.plain, world.phone):
             assert sent == [], channel.phone_number_id
 
     events = queue()
-    assert len(events) == 2
-    linked, inbox = _row(world, world.linked), _row(world, world.inbox)
-    assert [event["conversation_ref"] for event in events] == [str(linked["id"]), str(inbox["id"])]
-    for row in (linked, inbox):
-        assert (row["state"], row["round_no"], row["crm_pushed"]) == ("ai", 0, 1)
+    assert len(events) == 1
+    linked = _row(world, world.linked)
+    assert [event["conversation_ref"] for event in events] == [str(linked["id"])]
+    assert (linked["state"], linked["round_no"], linked["crm_pushed"]) == ("ai", 0, 1)
     assert _row(world, world.plain) is None and _row(world, world.phone) is None
-    assert _count(world) == 2
+    assert _count(world) == 1
 
 
 def test_with_no_turn_channel_the_event_is_queued_and_names_no_conversation(world, queue):
@@ -291,7 +286,6 @@ def test_with_no_turn_channel_the_event_is_queued_and_names_no_conversation(worl
 def test_switched_off_the_conversations_are_neither_read_nor_written(world, redis):
     with _conversation_statements() as sent:
         _push(world.linked, key_id=PHONE)
-        _push(world.inbox, key_id=PHONE)
 
     assert sent == []
     assert _count(world) == 0
@@ -305,23 +299,23 @@ def test_every_event_of_a_conversation_names_its_row_and_the_receipt_reads_nothi
     with _meta(), \
             patch.object(session_store, "check_and_increment_daily_count", return_value=False), \
             patch("app.routers.console.settings.console_token", CONSOLE_TOKEN), \
-            patch.object(resolve, "read_demo_channel", return_value=world.inbox):
+            patch.object(resolve, "read_demo_channel", return_value=world.linked):
         # The customer writes and the bot answers (the day's cap: no model asked).
-        whatsapp_webhook._handle_incoming_message(_text("hi", 1), {"wa_id": PHONE}, world.inbox)
-        _on_file(world.inbox, PHONE)
+        whatsapp_webhook._handle_incoming_message(_text("hi", 1), {"wa_id": PHONE}, world.linked)
+        _on_file(world.linked, PHONE)
         headers = {"X-Console-Token": CONSOLE_TOKEN}
         # The director takes over, replies and gives it back.
         assert client.post("/console/handover", json={"key_id": PHONE, "active": True}, headers=headers).status_code == 200
         assert client.post("/console/reply", json={"key_id": PHONE, "text": "Kelvin here."}, headers=headers).status_code == 200
         assert client.post("/console/handover", json={"key_id": PHONE, "active": False}, headers=headers).status_code == 200
         # And takes it over again, straight to a colleague.
-        assert _taken_over_on_the_console(world.inbox, PHONE)
+        assert _taken_over_on_the_console(world.linked, PHONE)
         with _conversation_statements() as receipt:
             whatsapp_webhook._forward_status(
-                {"id": "wamid.out.1", "status": "read", "timestamp": "1760000100", "recipient_id": PHONE}, world.inbox
+                {"id": "wamid.out.1", "status": "read", "timestamp": "1760000100", "recipient_id": PHONE}, world.linked
             )
 
-    row = _row(world, world.inbox)
+    row = _row(world, world.linked)
     assert row["crm_pushed"] == 1
     assert _count(world) == 1
     events = queue()
@@ -340,36 +334,36 @@ def test_every_event_of_a_conversation_names_its_row_and_the_receipt_reads_nothi
 
 
 def test_a_visitor_with_only_a_bsuid_row_is_named_by_it_and_no_row_is_made(world, queue):
-    with resolve.serving(world.inbox):
-        handover.begin(_on_file(world.inbox, BSUID))
-    theirs = _row(world, world.inbox, BSUID)
+    with resolve.serving(world.linked):
+        handover.begin(_on_file(world.linked, BSUID))
+    theirs = _row(world, world.linked, BSUID)
 
-    _push(world.inbox, "agent_reply", crm_events.visitor(PHONE, BSUID, None))
+    _push(world.linked, "agent_reply", crm_events.visitor(PHONE, BSUID, None))
 
     assert queue()[-1]["conversation_ref"] == str(theirs["id"])
     assert _count(world) == 1
-    assert _row(world, world.inbox, BSUID)["crm_pushed"] == 1
+    assert _row(world, world.linked, BSUID)["crm_pushed"] == 1
 
 
 def test_an_event_for_a_visitor_filed_by_their_bsuid_and_the_takeover_after_it_name_one_row(world, queue):
-    _on_file(world.inbox, BSUID)
+    _on_file(world.linked, BSUID)
 
     # Named by number and BSUID with no key handed over: the row is made under the record, the BSUID.
-    _push(world.inbox, who=crm_events.visitor(PHONE, BSUID, None))
-    assert _taken_over_on_the_console(world.inbox, BSUID)
+    _push(world.linked, who=crm_events.visitor(PHONE, BSUID, None))
+    assert _taken_over_on_the_console(world.linked, BSUID)
 
     message, = [event for event in queue() if event["type"] == "customer_message"]
     taken, = [event for event in queue() if event["type"] == "handover_changed"]
-    row = _row(world, world.inbox, BSUID)
+    row = _row(world, world.linked, BSUID)
     assert message["conversation_ref"] == taken["conversation_ref"] == str(row["id"])
     assert row["state"] == rules.HUMAN
     assert _count(world) == 1
 
 
 def test_a_row_deleted_after_it_was_read_is_made_again_and_the_event_names_the_new_one(world, queue):
-    with resolve.serving(world.inbox):
-        handover.begin(_on_file(world.inbox, PHONE))
-    old = _row(world, world.inbox)["id"]
+    with resolve.serving(world.linked):
+        handover.begin(_on_file(world.linked, PHONE))
+    old = _row(world, world.linked)["id"]
     _execute(world.url, "UPDATE customer_conversation SET crm_pushed = 0 WHERE id = %s", (old,))
     marked = conversation_store._mark_pushed
 
@@ -378,9 +372,9 @@ def test_a_row_deleted_after_it_was_read_is_made_again_and_the_event_names_the_n
         return marked(row_id)
 
     with patch.object(conversation_store, "_mark_pushed", side_effect=cleaned_up_first):
-        _push(world.inbox, key_id=PHONE)
+        _push(world.linked, key_id=PHONE)
 
-    row = _row(world, world.inbox)
+    row = _row(world, world.linked)
     assert row["id"] != old
     assert (row["state"], row["crm_pushed"]) == ("ai", 1)
     assert queue()[-1]["conversation_ref"] == str(row["id"])
@@ -390,23 +384,24 @@ def test_a_row_deleted_after_it_was_read_is_made_again_and_the_event_names_the_n
 
 
 def test_the_mark_moves_nothing_else_and_a_second_push_writes_nothing(world, queue):
-    with resolve.serving(world.inbox):
-        handover.begin(_on_file(world.inbox, PHONE))
+    with resolve.serving(world.linked):
+        handover.begin(_on_file(world.linked, PHONE))
     _execute(world.url, "UPDATE customer_conversation SET crm_pushed = 0, updated_at = %s", (MORNING,))
-    before = _row(world, world.inbox)
+    before = _row(world, world.linked)
 
-    _push(world.inbox, key_id=PHONE)
-    assert _row(world, world.inbox) == {**before, "crm_pushed": 1}
+    _push(world.linked, key_id=PHONE)
+    assert _row(world, world.linked) == {**before, "crm_pushed": 1}
 
     with _conversation_statements() as sent:
-        _push(world.inbox, key_id=PHONE)
+        _push(world.linked, key_id=PHONE)
     assert [statement.lstrip().split()[0].upper() for statement in sent] == ["SELECT"]
-    assert _row(world, world.inbox) == {**before, "crm_pushed": 1}
+    assert _row(world, world.linked) == {**before, "crm_pushed": 1}
     assert [event["conversation_ref"] for event in queue()][-2:] == [str(before["id"])] * 2
 
 
-def test_the_workbench_lists_and_changes_show_nothing_more_for_a_push_on_the_demo_channel(world, queue):
-    _insert(world.url, "customer_conversation", conversation_row(world.tenant, world.plain.id, "60950000001",
+def test_the_workbench_lists_and_changes_show_nothing_more_for_a_push_of_a_conversation_already_there(world, queue):
+    """The linked channel is the workbench's: the customer's conversation is on it before the push."""
+    _insert(world.url, "customer_conversation", conversation_row(world.tenant, world.linked.id, PHONE,
                                                                  updated_at=MORNING))
     viewer = views.Viewer(world.tenant, world.supervisor, "supervisor")
     now = datetime.now()
@@ -418,10 +413,10 @@ def test_the_workbench_lists_and_changes_show_nothing_more_for_a_push_on_the_dem
 
     before = seen()
     assert [summary.id for summary in before[0]] != []
-    _push(world.inbox, key_id=PHONE)
+    _push(world.linked, key_id=PHONE)
     _push(world.phone, key_id=PHONE)
 
-    assert _row(world, world.inbox)["crm_pushed"] == 1
+    assert _row(world, world.linked)["crm_pushed"] == 1
     assert seen() == before
 
 
@@ -432,7 +427,7 @@ def test_a_database_that_cannot_be_reached_queues_the_event_without_a_conversati
     tenancy_db.drop_runtime_engine()
     with patch.object(settings, "mysql_url", "mysql://app:pw@127.0.0.1:1/chatbot"), \
             caplog.at_level(logging.WARNING):
-        _push(world.inbox, "agent_reply", crm_events.visitor(PHONE, BSUID, None))
+        _push(world.linked, "agent_reply", crm_events.visitor(PHONE, BSUID, None))
     tenancy_db.drop_runtime_engine()
 
     (event,) = queue()
