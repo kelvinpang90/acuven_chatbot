@@ -10,11 +10,11 @@ queued.
 Every test here is marked `integration` and starts from an empty database
 migrated to head as the demo instance, read and written through the app's
 runtime engine, with one tenant written straight in -- its default handover
-the CRM inbox -- and four WhatsApp channels of it: `linked`, handed over to the
+the phone app -- and four WhatsApp channels of it: `linked`, handed over to the
 workbench and linked to the CRM; `plain`, handed over to the workbench and not
 linked; `phone`, handed over to the phone app; `inbox`, the demo number's,
-handing over to the CRM inbox by the tenant's default. The channels are handed
-to the code as the cache would have them; the customer records are in memory,
+following the tenant's default but handed to the code as handing over to the
+CRM inbox. The other channels are handed to the code as the cache would have them; the customer records are in memory,
 the CRM's queue in a stand-in Redis, and Meta answers every send with an id.
 Nothing reaches Meta or the CRM. Numbers are plainly examples.
 
@@ -143,7 +143,7 @@ def world(mysql_url, monkeypatch) -> World:
     at_head(monkeypatch, mysql_url, "demo")
     tenancy_db.drop_runtime_engine()
     url = mysql_url
-    tenant = _insert(url, "tenant", tenant_row("first-example", default_handover="crm_inbox"))
+    tenant = _insert(url, "tenant", tenant_row("first-example", default_handover="phone_app"))
     app_id = _insert(url, "meta_app", meta_app_row())
     _insert(url, "assignment_settings", settings_row(tenant))
     supervisor = _insert(url, "workbench_account", account_row(tenant, "ding", role="supervisor"))

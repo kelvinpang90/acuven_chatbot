@@ -383,8 +383,8 @@ def _viewer(url, tenant_id, username="tester") -> views.Viewer:
 
 
 def _industry_demo(url, app_id) -> tuple[int, int]:
-    """The industry demo tenant and its channel, as the demo seed left them before CHAT-TASK-152: the CRM inbox's."""
-    tenant = _insert(url, "tenant", tenant_row(seed_demo.SLUG, kind="demo", default_handover="crm_inbox"))
+    """The industry demo tenant and its channel, handed over off the workbench: to the phone app."""
+    tenant = _insert(url, "tenant", tenant_row(seed_demo.SLUG, kind="demo", default_handover="phone_app"))
     channel = _insert(url, "channel", channel_row(tenant, app_id, DEMO_PNID, bot_selection="menu"))
     return tenant, channel
 
@@ -415,7 +415,7 @@ def test_a_colleague_of_the_tenant_sees_exactly_the_two_conversations_with_their
 @pytest.mark.integration
 def test_the_industry_demos_colleagues_and_the_acceptance_tenants_see_none_of_each_others(engine, migrated, app):
     industry, industry_channel = _industry_demo(migrated, app)
-    # Handed over to the CRM inbox, the industry demo's list is empty whatever it holds: so it is moved.
+    # Handed over to the phone app, the industry demo's list is empty whatever it holds: so it is moved.
     _execute(migrated, "UPDATE channel SET handover = 'workbench' WHERE id = %s", (industry_channel,))
     theirs = _insert(
         migrated, "customer_conversation", conversation_row(industry, industry_channel, "60123456789", last_message_at=NOW)
@@ -596,9 +596,9 @@ def test_the_slug_taken_by_another_kind_of_tenant_is_refused(engine, migrated, a
 
 @pytest.mark.integration
 def test_the_tenant_whose_default_handover_was_changed_is_refused_without_its_channel(engine, migrated, app):
-    _insert(migrated, "tenant", tenant_row(SLUG, kind="demo", default_handover="crm_inbox"))
+    _insert(migrated, "tenant", tenant_row(SLUG, kind="demo", default_handover="phone_app"))
 
-    _refused(engine, migrated, "hands over to crm_inbox by default")
+    _refused(engine, migrated, "hands over to phone_app by default")
 
 
 @pytest.mark.integration
@@ -631,7 +631,6 @@ def test_the_fake_number_on_another_meta_app_is_refused(engine, migrated, app):
     ("change", "says"),
     [
         ("handover = 'phone_app'", "handed over to phone_app"),
-        ("handover = 'crm_inbox'", "handed over to crm_inbox"),
         ("assignment_enabled = 1", "assigns its conversations"),
         ("reply_scope = 'everyone'", "answers everyone"),
         ("reply_scope = 'listed'", "answers listed"),
@@ -662,8 +661,8 @@ def test_the_industry_demos_channel_is_still_the_one_found(engine, migrated):
         seed_demo.seed(
             connection, actor=ACTOR, app_id=APP_ID, app_name=APP_NAME, waba_id=DEMO_WABA_ID, display_number=DEMO_NUMBER
         )
-    # The demo seed's default is the workbench now (CHAT-TASK-152); one seeded before hands over to crm_inbox.
-    _execute(migrated, "UPDATE tenant SET default_handover = 'crm_inbox' WHERE slug = %s", (seed_demo.SLUG,))
+    # The demo seed's default is the workbench now (CHAT-TASK-152); one moved off it hands over to phone_app.
+    _execute(migrated, "UPDATE tenant SET default_handover = 'phone_app' WHERE slug = %s", (seed_demo.SLUG,))
     industry = _industry_rows(migrated)
 
     _seed(engine)
@@ -671,8 +670,8 @@ def test_the_industry_demos_channel_is_still_the_one_found(engine, migrated):
     assert _industry_rows(migrated) == industry
     assert resolve.read_demo_channel().phone_number_id == DEMO_PNID
 
-    # No longer given through the services: written as one stored before would be.
-    _execute(migrated, "UPDATE tenant SET default_handover = 'crm_inbox' WHERE slug = %s", (SLUG,))
+    # The acceptance tenant's moved off the workbench too, written straight in.
+    _execute(migrated, "UPDATE tenant SET default_handover = 'phone_app' WHERE slug = %s", (SLUG,))
 
     assert _industry_rows(migrated) == industry
     assert resolve.read_demo_channel().phone_number_id == DEMO_PNID

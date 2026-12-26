@@ -152,6 +152,8 @@ def _on_every_handover(url) -> dict[str, int]:
     """
     _with_an_assigned_conversation(url)
     [(first, follows_crm_inbox)] = _select(url, f"SELECT tenant_id, id FROM {CHANNEL}")
+    # Its tenant is the earlier helper's: at 0009 the column still holds `crm_inbox`, so it is written straight in.
+    _execute(url, f"UPDATE tenant SET default_handover = 'crm_inbox' WHERE id = {first}")
     [(app,)] = _select(url, "SELECT id FROM meta_app")
     conn = raw(url)
     try:
@@ -269,7 +271,7 @@ def test_the_writes_from_before_0010_still_go_in_with_the_defaults(migrated):
     """The container from before this migration runs on during the switch, naming none of its columns."""
     conn = raw(migrated)
     try:
-        tenant = insert(conn, "tenant", tenant_row("acuven"))
+        tenant = insert(conn, "tenant", tenant_row("acuven", default_handover="crm_inbox"))
         app = insert(conn, "meta_app", meta_app_row())
         # Following the tenant's `crm_inbox`: a row made after the migration is not marked.
         channel = insert(conn, CHANNEL, channel_row(tenant, app, "111"))
