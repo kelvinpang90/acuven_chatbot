@@ -63,6 +63,14 @@ The `channel-template` commands (CHAT-TASK-073, DESIGN_WORKBENCH.md sections 5.1
 --reason, in the command's one transaction as the channel commands are. `add`
 reads the body from a UTF-8 file; the tidying and every check are the module's.
 
+The `web-channel` commands (CHAT-TASK-163, DESIGN_WEB_CHAT.md section 4.1) are
+CHAT-TASK-162's seven operations on a web chat channel, in the command's one
+transaction as the channel commands are. `create` names the tenant by --slug,
+the others the channel by --site-key; the allowed origins are --allowed-origin
+given once for each, all of them at once, replacing the list whole. `create`
+prints the new site_key and how to enable the channel, which starts disabled.
+`tenant show` shows a web chat channel by its own fields, with no Meta ones.
+
 Credentials are never arguments, where the shell's history and the process
 list would keep them: they are read from standard input, without echo when it
 is a terminal and one per line when it is not. A workbench account's temporary
@@ -119,6 +127,7 @@ GROUPS = {
     "meta-app": "the Meta Apps the instance's channels are reached through",
     "bot": "a tenant's bots",
     "channel": "a tenant's WhatsApp channels",
+    "web-channel": "a tenant's web chat channels, the chat window on a website",
     "credentials": "the encrypted credentials: re-encrypting and checking them",
     "demo": "the Demo instance's own tenants: the industry demo, and the workbench acceptance tenant",
     "workbench-account": "a tenant's workbench accounts",
@@ -130,6 +139,7 @@ WORKBENCH_ACCOUNT = "workbench-account"
 ASSIGNMENT = "assignment"
 CHANNEL_TEMPLATE = "channel-template"
 CRM_LINK = "crm-link"
+WEB_CHANNEL = "web-channel"
 
 
 class Failure(Exception):
@@ -384,6 +394,75 @@ def _bot_choice(args: argparse.Namespace) -> str:
     return f"bot selection {args.bot_selection}" + (f", bot {args.bot_key!r}" if args.bot_key else "")
 
 
+# --- web chat channels (CHAT-TASK-163)
+
+
+def _site_key(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--site-key", required=True, help="the web chat channel's site_key")
+
+
+def _allowed_origins(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--allowed-origin",
+        dest="allowed_origins",
+        action="append",
+        required=True,
+        metavar="ORIGIN",
+        help=(
+            f"a site that may embed the window, https://host or https://host:port; once for each, 1 to "
+            f"{service.MAX_ORIGINS}, all of them: they replace the list whole"
+        ),
+    )
+
+
+def _contact_number(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--contact-number", required=True, help="the number \"continue on WhatsApp\" goes to, country code first"
+    )
+
+
+def _privacy_url(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--privacy-url", required=True, help="the privacy policy's https address")
+
+
+def _web_channel_create_arguments(parser: argparse.ArgumentParser) -> None:
+    _slug(parser)
+    _bot_key(parser, required=True)
+    _allowed_origins(parser)
+    _contact_number(parser)
+    _privacy_url(parser)
+    parser.add_argument(
+        "--site-daily-limit",
+        type=int,
+        default=service.DEFAULT_SITE_DAILY_LIMIT,
+        help=f"messages the whole site is answered a day (default {service.DEFAULT_SITE_DAILY_LIMIT})",
+    )
+
+
+def _web_channel_named(site_key: str) -> str:
+    return f"web chat channel {site_key!r}"
+
+
+def _web_channel_create(connection: Connection, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
+    created = service.create_web_channel(
+        connection,
+        actor=args.actor,
+        slug=args.slug,
+        bot_key=args.bot_key,
+        allowed_origins=args.allowed_origins,
+        contact_number=args.contact_number,
+        privacy_url=args.privacy_url,
+        site_daily_limit=args.site_daily_limit,
+    )
+    return Result([
+        f"created {_web_channel_named(created.site_key)} of tenant {args.slug!r} (id {created.id}); "
+        "recorded in config_change",
+        f"site_key {created.site_key}",
+        f"the channel is {service.DISABLED}: once it is set up, enable it with {PROG} {WEB_CHANNEL} set-status "
+        f"--actor ACTOR --site-key {created.site_key} --status {service.ACTIVE}",
+    ])
+
+
 # --- the read-only commands
 
 
@@ -403,6 +482,16 @@ def _list_tenants(connection: Connection, args: argparse.Namespace, inputs: dict
     return Result([_tenant_line(tenant) for tenant in tenants] or ["no tenants"])
 
 
+def _web_channel_lines(channel: service.ChannelView) -> list[str]:
+    """A web chat channel as stored: no Meta field, and its handover its own, never the tenant's default (D-3)."""
+    return [
+        f"  {channel.site_key}  id={channel.id}  kind={channel.kind}  status={channel.status}",
+        f"    bot={channel.bot_key}  handover={channel.handover}  site_daily_limit={channel.site_daily_limit}",
+        f"    allowed_origins={', '.join(channel.allowed_origins or []) or '(none)'}",
+        f"    contact_number={channel.contact_number}  privacy_url={channel.privacy_url}",
+    ]
+
+
 def _show_tenant(connection: Connection, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
     tenant = service.get_tenant(connection, args.slug)
     bots = service.list_bots(connection, args.slug)
@@ -416,6 +505,9 @@ def _show_tenant(connection: Connection, args: argparse.Namespace, inputs: dict[
         )
     lines.append(f"channels: {len(channels)}")
     for channel in channels:
+        if channel.kind == service.WEBCHAT:
+            lines += _web_channel_lines(channel)
+            continue
         handover = channel.handover or f"the tenant's default ({tenant.default_handover})"
         lines += [
             f"  {channel.phone_number_id}  id={channel.id}  kind={channel.kind}  status={channel.status}  "
@@ -1557,6 +1649,56 @@ COMMANDS: list[Command] = [
         f"show a channel's number as Meta has it: {', '.join(whatsapp_onboard.STATUS_FIELDS)}; changes nothing",
         _phone_number_id, _channel_check, own_transactions=True,
     ),
+    # web-channel
+    Command(
+        WEB_CHANNEL, "create",
+        "add a web chat channel to a tenant, disabled, with a new site_key; it answers with one bot and hands "
+        "over to no one, only giving the WhatsApp link",
+        _web_channel_create_arguments, _web_channel_create,
+        operation=service.create_web_channel,
+    ),
+    _write(
+        WEB_CHANNEL, "set-origins", "replace the sites that may embed a web chat channel",
+        service.set_web_channel_origins,
+        lambda parser: (_site_key(parser), _allowed_origins(parser)),
+        lambda args, inputs: {"site_key": args.site_key, "allowed_origins": args.allowed_origins},
+        lambda args: f"{_web_channel_named(args.site_key)}: allowed origins {', '.join(args.allowed_origins)}",
+    ),
+    _write(
+        WEB_CHANNEL, "set-contact-number", "set the number a web chat channel's \"continue on WhatsApp\" goes to",
+        service.set_web_channel_contact_number,
+        lambda parser: (_site_key(parser), _contact_number(parser)),
+        lambda args, inputs: {"site_key": args.site_key, "contact_number": args.contact_number},
+        lambda args: f"{_web_channel_named(args.site_key)}: contact number set",
+    ),
+    _write(
+        WEB_CHANNEL, "set-privacy-url", "set a web chat channel's privacy policy address",
+        service.set_web_channel_privacy_url,
+        lambda parser: (_site_key(parser), _privacy_url(parser)),
+        lambda args, inputs: {"site_key": args.site_key, "privacy_url": args.privacy_url},
+        lambda args: f"{_web_channel_named(args.site_key)}: privacy URL {args.privacy_url}",
+    ),
+    _write(
+        WEB_CHANNEL, "set-site-daily-limit", "set how many messages a web chat channel's whole site is answered a day",
+        service.set_web_channel_site_daily_limit,
+        lambda parser: (_site_key(parser), parser.add_argument("--site-daily-limit", type=int, required=True)),
+        lambda args, inputs: {"site_key": args.site_key, "site_daily_limit": args.site_daily_limit},
+        lambda args: f"{_web_channel_named(args.site_key)}: site daily limit {args.site_daily_limit}",
+    ),
+    _write(
+        WEB_CHANNEL, "set-bot", "set which bot a web chat channel answers with",
+        service.set_web_channel_bot,
+        lambda parser: (_site_key(parser), _bot_key(parser, required=True)),
+        lambda args, inputs: {"site_key": args.site_key, "bot_key": args.bot_key},
+        lambda args: f"{_web_channel_named(args.site_key)}: bot {args.bot_key!r}",
+    ),
+    _write(
+        WEB_CHANNEL, "set-status", "enable or disable a web chat channel",
+        service.set_web_channel_status,
+        lambda parser: (_site_key(parser), parser.add_argument("--status", required=True, help="active or disabled")),
+        lambda args, inputs: {"site_key": args.site_key, "status": args.status},
+        lambda args: f"{_web_channel_named(args.site_key)}: status {args.status}",
+    ),
     # credentials
     Command(
         "credentials", "reencrypt",
@@ -1685,6 +1827,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog=PROG,
         description=(
             "Configure this instance's tenants, Meta Apps, bots and channels (DESIGN.md section 5.4), "
+            "its web chat channels (DESIGN_WEB_CHAT.md section 4.1), "
             "its workbench accounts (DESIGN_WORKBENCH.md section 4.3), whether a channel assigns its "
             "conversations (section 9) and a channel's templates (section 5.12)."
         ),
