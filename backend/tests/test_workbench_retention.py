@@ -227,7 +227,9 @@ def test_the_messages_next_batch_is_read_after_the_last_row_and_one_kept_is_coun
 
     monkeypatch.setattr(operations, "transaction", transaction)
     monkeypatch.setattr(media_cleanup, "message_files", lambda engine, ids: (0, {13} & set(ids)))
+    # 9 is named in the report only once clean() does it on production.
     report = retention.Cleanup()
+    report.deleted[retention.MESSAGES] = 0
 
     retention._sweep(engine, messages, report, lambda: False)
 
