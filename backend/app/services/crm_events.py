@@ -18,13 +18,11 @@ Two promises, and everything below serves one of them:
    looked at before then. That holds only with one consumer, which is the same
    single-process assumption `session_store` has always made.
 
-Only the conversations of a channel linked to the CRM, or one that hands over
-to the CRM inbox, are the CRM's (CHAT-TASK-029, CHAT-TASK-098, DESIGN_CRM_LINK
-section 6.4): an event in a turn on any other channel is not queued, and
-nothing is read or written for it. One with no turn channel, or a channel that
-does not say how it hands over, is queued as before. The channel is as old as
-`resolve`'s cache; the command that links a channel sets both at once, and
-either says "push", so switching leaves no gap.
+Only the conversations of a channel linked to the CRM are the CRM's
+(CHAT-TASK-098, CHAT-TASK-158, DESIGN_CRM_LINK section 6.4): an event in a
+turn on any other channel, however it hands over, is not queued, and nothing
+is read or written for it. One with no turn channel is queued as before. The
+channel is as old as `resolve`'s cache.
 
 Every event but `delivery_status` names its conversation (CHAT-TASK-098, 6.4,
 section 14): `conversation_ref`, the id of the conversation's row on the turn's
@@ -171,14 +169,9 @@ DELIVERY_STATUS = "delivery_status"
 
 
 def _not_the_crms() -> bool:
-    """Whether the turn in progress is on a channel the CRM is not told of: not linked, and handing over elsewhere."""
+    """Whether the turn in progress is on a channel the CRM is not told of: one not linked, however it hands over."""
     channel = resolve.turn_channel()
-    return (
-        channel is not None
-        and not channel.crm_linked
-        and channel.handover is not None
-        and channel.handover != resolve.CRM_INBOX
-    )
+    return channel is not None and not channel.crm_linked
 
 
 def _filing_identities(who: dict) -> list[str]:

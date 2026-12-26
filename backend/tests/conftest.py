@@ -138,11 +138,10 @@ def _demo_channel_from_the_settings(phone_number_id):
 
     The one channel is the demo number's, its token WHATSAPP_ACCESS_TOKEN: what
     the senders used before CHAT-TASK-012, so a test that patches either setting
-    still sees its value go out. It is not linked to the CRM, as the demo
-    seed's is not, and hands over to the CRM inbox (CHAT-TASK-029), as a demo
-    tenant seeded before CHAT-TASK-152 still may -- a fresh seed hands over to
-    the workbench -- so its conversations are pushed to the CRM as such a
-    channel's are until L-T9. It has no daily limit of its own, so
+    still sees its value go out. It hands over to the workbench and is linked
+    to the CRM, as the demo number online is (CHAT-TASK-158), so its
+    conversations are pushed to the CRM. It does not assign. It has no daily
+    limit of its own, so
     `session_store` counts against its constructor's (CHAT-TASK-014). It
     answers everyone, as the demo seed's does (CHAT-TASK-018).
     """
@@ -158,9 +157,10 @@ def _demo_channel_from_the_settings(phone_number_id):
         app_id="1000000001",
         business_token=settings.whatsapp_access_token,
         app_secret=settings.whatsapp_app_secret,
-        handover="crm_inbox",
+        handover="workbench",
         daily_limit=None,
         reply_scope="everyone",
+        crm_linked=True,
     )
 
 
