@@ -5858,7 +5858,7 @@ tasks:
       五、宽度、位置、手机满屏、安全区、宿主页面不跟着滚动且关上后回到原位、跟着 visualViewport 缩短、Esc、焦点回到按钮、减少动态效果，照 README。
       六、页面测试 frontend/tests/widgetLoader.spec.ts：从磁盘读 loader.js，用拦截的请求造出宿主页面与假的 iframe 页面，两个不同来源；共用的部分放 frontend/tests/widget.ts。
       明确不碰：窗口里面（CHAT-TASK-171、172）、接口、现有前端的页面与测试夹具、nginx。含测试预计约 1300 行；按钮与响应头要一起才能验，所以不拆。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-168
     acceptance_criteria:
