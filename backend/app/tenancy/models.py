@@ -10,7 +10,8 @@ tables already there, from sections 5.7, 5.8's bottom half and 5.10; 0008 the
 moment the customer last wrote, from section 5.8 and D-30; 0009 the day the
 daily cleanup last ran, from section 7.3 and D-22; 0010 the columns linking to
 the CRM, from DESIGN_CRM_LINK.md section 5; 0014 the handovers without
-`crm_inbox`, from that section's last row), and
+`crm_inbox`, from that section's last row; 0015 the web chat channel, from
+DESIGN_WEB_CHAT.md section 4.1 and section 13, rule 1), and
 tests/test_tenancy_db.py compares them with Alembic's autogenerate so neither
 can drift from the other unnoticed. The
 migration does not import this module: a migration is frozen once it has run,
@@ -55,7 +56,15 @@ INSTANCES = ("demo", "production")
 TENANT_KINDS = ("internal", "customer", "demo")
 TENANT_STATUSES = ("active", "suspended", "closed")
 HANDOVERS = ("phone_app", "workbench")
-CHANNEL_KINDS = ("whatsapp",)
+# A web chat channel hands over to no one and only gives the WhatsApp link
+# (DESIGN_WEB_CHAT.md D-3). Only `channel.handover`'s CHECK takes it: a tenant's
+# default and a WhatsApp channel's are one of `HANDOVERS`.
+WHATSAPP_LINK = "whatsapp_link"
+CHANNEL_HANDOVERS = (*HANDOVERS, WHATSAPP_LINK)
+CHANNEL_KINDS = ("whatsapp", "webchat")
+# The columns only a WhatsApp channel has, and those only a web chat channel has (D-1, D-2).
+META_COLUMNS = ("meta_app_id", "phone_number_id", "waba_id", "display_number", "business_token_enc")
+WEBCHAT_COLUMNS = ("site_key", "allowed_origins", "contact_number", "privacy_url", "site_daily_limit")
 REPLY_SCOPES = ("nobody", "listed", "everyone")
 BOT_SELECTIONS = ("single", "menu")
 ON_OFF = ("active", "disabled")
@@ -127,6 +136,11 @@ def one_of(column: str, values: tuple[str, ...]) -> str:
     return f"{column} IN ({', '.join(repr(value) for value in values)})"
 
 
+def all_are(condition: str, columns: tuple[str, ...]) -> str:
+    """`condition` (such as "IS NULL") of every one of `columns`, joined by AND."""
+    return " AND ".join(f"{column} {condition}" for column in columns)
+
+
 class Base(DeclarativeBase):
     pass
 
@@ -195,14 +209,34 @@ class Channel(Base):
     __table_args__ = (
         # The inbound routing key (DESIGN.md section 5.2): unique across the
         # instance, not per tenant.
+        # Any number of web chat channels, which have none, share no value.
         UniqueConstraint("phone_number_id", name="uq_channel_phone_number_id"),
+        # The web chat's public identifier, unique across the instance too.
+        UniqueConstraint("site_key", name="uq_channel_site_key"),
         CheckConstraint(one_of("kind", CHANNEL_KINDS), name="ck_channel_kind"),
         CheckConstraint(one_of("reply_scope", REPLY_SCOPES), name="ck_channel_reply_scope"),
-        CheckConstraint(one_of("handover", HANDOVERS), name="ck_channel_handover"),
+        CheckConstraint(one_of("handover", CHANNEL_HANDOVERS), name="ck_channel_handover"),
         CheckConstraint(
             one_of("bot_selection", BOT_SELECTIONS), name="ck_channel_bot_selection"
         ),
         CheckConstraint(one_of("status", ON_OFF), name="ck_channel_status"),
+        # By kind, as "not this kind, or all of these" (DESIGN_WEB_CHAT.md section
+        # 13, rule 1). A NULL compared makes a CHECK pass, so each comparison of a
+        # column that may be empty says first whether it is.
+        CheckConstraint(
+            f"kind <> 'whatsapp' OR ({all_are('IS NOT NULL', META_COLUMNS)}"
+            f" AND {all_are('IS NULL', WEBCHAT_COLUMNS)}"
+            f" AND (handover IS NULL OR handover <> '{WHATSAPP_LINK}'))",
+            name="ck_channel_whatsapp_fields",
+        ),
+        CheckConstraint(
+            f"kind <> 'webchat' OR ({all_are('IS NULL', META_COLUMNS)}"
+            f" AND {all_are('IS NOT NULL', WEBCHAT_COLUMNS)}"
+            f" AND handover IS NOT NULL AND handover = '{WHATSAPP_LINK}'"
+            " AND bot_selection = 'single' AND bot_id IS NOT NULL"
+            " AND coexistence = 0 AND assignment_enabled = 0 AND crm_linked = 0)",
+            name="ck_channel_webchat_fields",
+        ),
         TABLE_OPTIONS,
     )
 
@@ -211,13 +245,15 @@ class Channel(Base):
         ID, ForeignKey("tenant.id", name="fk_channel_tenant_id", ondelete="RESTRICT")
     )
     kind: Mapped[str] = mapped_column(String(16))
-    meta_app_id: Mapped[int] = mapped_column(
+    # The five Meta columns: a WhatsApp channel's, empty on a web chat channel
+    # since migration 0015.
+    meta_app_id: Mapped[int | None] = mapped_column(
         ID, ForeignKey("meta_app.id", name="fk_channel_meta_app_id", ondelete="RESTRICT")
     )
-    phone_number_id: Mapped[str] = mapped_column(String(32))
-    waba_id: Mapped[str] = mapped_column(String(32))
-    display_number: Mapped[str] = mapped_column(String(20))
-    business_token_enc: Mapped[bytes] = mapped_column(SECRET)
+    phone_number_id: Mapped[str | None] = mapped_column(String(32))
+    waba_id: Mapped[str | None] = mapped_column(String(32))
+    display_number: Mapped[str | None] = mapped_column(String(20))
+    business_token_enc: Mapped[bytes | None] = mapped_column(SECRET)
     # "0" rather than false(): MySQL reports the default of a BOOLEAN back as
     # '0', and the two have to read the same to the autogenerate comparison.
     coexistence: Mapped[bool] = mapped_column(Boolean, server_default="0")
@@ -238,6 +274,16 @@ class Channel(Base):
     assignment_enabled: Mapped[bool] = mapped_column(Boolean, server_default="0")
     # Linked to the CRM (DESIGN_CRM_LINK.md section 5), added by migration 0010.
     crm_linked: Mapped[bool] = mapped_column(Boolean, server_default="0")
+    # A web chat channel's (DESIGN_WEB_CHAT.md section 4.1), added by migration
+    # 0015, empty on a WhatsApp channel. No database default: the daily limit's
+    # is in the code, or every WhatsApp channel would get one too.
+    site_key: Mapped[str | None] = mapped_column(String(32))
+    # The sites that may embed the window.
+    allowed_origins: Mapped[list[str] | None] = mapped_column(JSON)
+    # Where "continue on WhatsApp" goes: digits only, as `display_number`.
+    contact_number: Mapped[str | None] = mapped_column(String(20))
+    privacy_url: Mapped[str | None] = mapped_column(String(512))
+    site_daily_limit: Mapped[int | None] = mapped_column(mysql.INTEGER(unsigned=True))
 
 
 class Bot(Base):

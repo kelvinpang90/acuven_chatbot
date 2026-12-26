@@ -18,7 +18,7 @@ from sqlalchemy import CheckConstraint
 
 from app import instance
 from app.tenancy import db
-from app.tenancy.models import INSTANCES, Base
+from app.tenancy.models import INSTANCES, META_COLUMNS, WEBCHAT_COLUMNS, Base
 from tests.test_migrations import (
     AUDIT_TABLES,
     LATER,
@@ -46,6 +46,7 @@ from tests.test_migrations import (
 )
 from tests.test_assignment_columns_migration import ASSIGNMENT_CHECKS
 from tests.test_crm_link_migration import CRM_USER_CHECK
+from tests.test_webchat_channel_migration import OTHER_SITE_KEY, webchat_row
 
 ER_DUP_ENTRY = 1062
 ER_CHECK_CONSTRAINT_VIOLATED = 3819
@@ -56,9 +57,12 @@ REFUSED = [
     ("tenant", "kind", "reseller"),
     ("tenant", "status", "deleted"),
     ("tenant", "default_handover", "email"),
-    ("channel", "kind", "webchat"),
+    # A web chat channel's own handover is no tenant's default (DESIGN_WEB_CHAT.md D-3).
+    ("tenant", "default_handover", "whatsapp_link"),
+    ("channel", "kind", "wecom"),
     ("channel", "reply_scope", "some"),
     ("channel", "handover", "email"),
+    ("channel", "handover", "crm_inbox"),
     ("channel", "bot_selection", "random"),
     ("channel", "status", "suspended"),
     ("bot", "status", "closed"),
@@ -84,6 +88,8 @@ AI_NO_ROUND = "ck_customer_conversation_ai_no_round"
 ROUND_TIMES = "ck_customer_conversation_round_times"
 STAFF_EXPIRY = "ck_workbench_account_platform_staff_expires_at"
 SESSION_TIMES = "ck_workbench_session_expires_after_created"
+WHATSAPP_FIELDS = "ck_channel_whatsapp_fields"
+WEBCHAT_FIELDS = "ck_channel_webchat_fields"
 # A conversation in a round: what keeps a refused `state` or `via` clear of the two above.
 IN_A_ROUND = {"state": "requested", "via": "customer", "since": MOMENT, "expires_at": MOMENT}
 
@@ -186,7 +192,7 @@ def test_every_check_is_named_after_its_table():
 def test_every_check_is_exercised_below():
     exercised = {f"ck_{table}_{column}" for table, column, _ in REFUSED}
     exercised |= {"ck_chatbot_instance_singleton", "ck_chatbot_instance_env"}
-    exercised |= {AI_NO_ROUND, ROUND_TIMES, STAFF_EXPIRY, SESSION_TIMES}
+    exercised |= {AI_NO_ROUND, ROUND_TIMES, STAFF_EXPIRY, SESSION_TIMES, WHATSAPP_FIELDS, WEBCHAT_FIELDS}
     # The conversation's assignment, across columns: test_assignment_columns_migration's.
     exercised |= set(ASSIGNMENT_CHECKS)
     # The bound account's password and staff, across columns: test_crm_link_migration's.
@@ -398,6 +404,77 @@ def test_a_session_ends_after_it_begins(migrated, expires_at):
 
     assert error.args[0] == ER_CHECK_CONSTRAINT_VIOLATED
     assert SESSION_TIMES in str(error)
+
+
+# What a WhatsApp channel and a web chat channel are given of the other kind's
+# columns. The Meta App's id is the one the test makes.
+APP = "the test's Meta App"
+META_VALUES = {
+    "meta_app_id": APP,
+    "phone_number_id": "444",
+    "waba_id": "2000000004",
+    "display_number": "60123456781",
+    "business_token_enc": b"\x00not-a-ciphertext",
+}
+WEBCHAT_VALUES = {column: webchat_row(0, 0)[column] for column in WEBCHAT_COLUMNS}
+# DESIGN_WEB_CHAT.md D-2 and D-3, one column at a time: each refused by its kind's CHECK alone.
+WHATSAPP_REFUSED = {
+    **{f"without-{column}": {column: None} for column in META_COLUMNS},
+    **{f"with-{column}": {column: WEBCHAT_VALUES[column]} for column in WEBCHAT_COLUMNS},
+    "handed-to-the-whatsapp-link": {"handover": "whatsapp_link"},
+}
+WEBCHAT_REFUSED = {
+    **{f"with-{column}": {column: META_VALUES[column]} for column in META_COLUMNS},
+    **{f"without-{column}": {column: None} for column in WEBCHAT_COLUMNS},
+    # Empty would follow the tenant's default: it has to say whatsapp_link.
+    **{f"handed-to-{handover}": {"handover": handover} for handover in ("phone_app", "workbench", None)},
+    "coexistence": {"coexistence": 1},
+    "assigning": {"assignment_enabled": 1},
+    "linked-to-the-crm": {"crm_linked": 1},
+    "bot-menu": {"bot_selection": "menu"},
+    "bot-menu-without-bot": {"bot_selection": "menu", "bot_id": None},
+    "without-bot": {"bot_id": None},
+}
+
+
+def _with_app(overrides: dict, app: int) -> dict:
+    return {column: app if value == APP else value for column, value in overrides.items()}
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("overrides", WHATSAPP_REFUSED.values(), ids=WHATSAPP_REFUSED.keys())
+def test_a_whatsapp_channel_has_the_meta_columns_alone(migrated, overrides):
+    conn = raw(migrated)
+    try:
+        tenant = insert(conn, "tenant", tenant_row("acuven"))
+        app = insert(conn, "meta_app", meta_app_row())
+        # Every handover a WhatsApp channel may have goes in.
+        for n, handover in enumerate(("phone_app", "workbench", None)):
+            insert(conn, "channel", channel_row(tenant, app, f"11{n}", handover=handover))
+        error = _refused(conn, "channel", {**channel_row(tenant, app, "222"), **_with_app(overrides, app)})
+    finally:
+        conn.close()
+
+    assert error.args[0] == ER_CHECK_CONSTRAINT_VIOLATED
+    assert WHATSAPP_FIELDS in str(error)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("overrides", WEBCHAT_REFUSED.values(), ids=WEBCHAT_REFUSED.keys())
+def test_a_web_chat_channel_has_its_own_columns_alone_and_one_fixed_bot(migrated, overrides):
+    conn = raw(migrated)
+    try:
+        tenant = insert(conn, "tenant", tenant_row("acuven"))
+        app = insert(conn, "meta_app", meta_app_row())
+        bot = insert(conn, "bot", bot_row(tenant))
+        # A web chat channel as it should be goes in, so the refusal below is the CHECK's.
+        insert(conn, "channel", webchat_row(tenant, bot))
+        error = _refused(conn, "channel", {**webchat_row(tenant, bot, OTHER_SITE_KEY), **_with_app(overrides, app)})
+    finally:
+        conn.close()
+
+    assert error.args[0] == ER_CHECK_CONSTRAINT_VIOLATED
+    assert WEBCHAT_FIELDS in str(error)
 
 
 @pytest.mark.integration
