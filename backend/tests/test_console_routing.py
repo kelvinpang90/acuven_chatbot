@@ -105,6 +105,41 @@ def test_every_console_route_is_proxied_by_the_dev_server(_repo):
     )
 
 
+WIDGET_PREFIXES = ("/api/widget/", "/widget/")
+
+
+def test_the_chat_window_is_proxied_with_the_visitors_address(_repo):
+    """The chat window's two prefixes (DESIGN_WEB_CHAT 6), which the tests above
+    never look at because they start from /console routes.
+
+    In nginx each has its own rule handing on the X-Real-IP it was given: under
+    the generic /api/ rule the window would rate-limit every visitor as the one
+    address of infra_nginx, and /widget/ would be answered by the SPA. Under
+    vite, /api already carries the API and /widget has to carry the rest.
+    """
+    nginx = (_repo / "frontend" / "nginx.conf").read_text(encoding="utf-8")
+    blocks = dict(re.findall(r"location\s+(?:=\s+)?(\S+)\s*\{([^}]*)\}", nginx))
+    for prefix in WIDGET_PREFIXES:
+        assert prefix in blocks, f"frontend/nginx.conf has no `location {prefix}` rule."
+        body = blocks[prefix]
+        assert "proxy_pass http://ai_chatbot_backend:8000;" in body, (
+            f"`location {prefix}` in frontend/nginx.conf does not go to the backend."
+        )
+        real_ip = re.findall(r"proxy_set_header\s+X-Real-IP\s+(\S+);", body)
+        assert real_ip == ["$http_x_real_ip"], (
+            f"`location {prefix}` sets X-Real-IP to {real_ip}, not the "
+            "$http_x_real_ip it was given."
+        )
+
+    vite = (_repo / "frontend" / "vite.config.ts").read_text(encoding="utf-8")
+    proxied = set(re.findall(r"'(/[^']*)'\s*:", vite))
+    missing = [p for p in WIDGET_PREFIXES if not _covered(p.rstrip("/"), proxied)]
+    assert not missing, (
+        f"{missing} are not in the vite proxy map, so they will not work under "
+        "`npm run dev`. Add them to frontend/vite.config.ts."
+    )
+
+
 def test_the_route_list_is_not_empty(_repo):
     """A guard on the guard: if `_console_paths` ever stopped finding anything,
     both tests above would pass by having nothing to check."""
