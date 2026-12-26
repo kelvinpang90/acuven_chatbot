@@ -235,7 +235,7 @@ def test_every_refusal_of_the_link_has_a_hint_to_act_on():
         refused = crm_link.CrmLinkRefused(kind, "what is wrong")
         assert cli._refusal(refused) == f"what is wrong; {hint}"
     assert cli.CRM_LINK_HINTS[crm_link.INVALID_HANDOVER] == (
-        f"give --handover as one of {', '.join(service.SELECTABLE_HANDOVERS)}; {cli.NOTHING_WRITTEN}"
+        f"give --handover as one of {', '.join(service.HANDOVERS)}; {cli.NOTHING_WRITTEN}"
     )
     assert "crm_inbox" not in cli.CRM_LINK_HINTS[crm_link.INVALID_HANDOVER]
 

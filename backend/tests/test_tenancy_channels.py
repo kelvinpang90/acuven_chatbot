@@ -159,7 +159,7 @@ def test_a_flag_is_true_or_false_and_nothing_else():
 
 def test_a_channels_handover_is_phone_app_or_the_workbench_or_none():
     assert service.check_handover(None) is None
-    for handover in service.SELECTABLE_HANDOVERS:
+    for handover in service.HANDOVERS:
         assert service.check_handover(handover) == handover
     for handover in ("email", "", "Phone_App", "crm_inbox"):
         with pytest.raises(service.Refused, match="channel handover must be one of phone_app, workbench"):

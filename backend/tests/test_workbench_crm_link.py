@@ -76,8 +76,8 @@ def test_each_of_the_two_handovers_is_taken(handover):
 
 
 def test_the_handovers_taken_are_the_services():
-    # DESIGN_CRM_LINK.md section 15 rule 15: crm_inbox is no longer given.
-    assert service.SELECTABLE_HANDOVERS == ("phone_app", "workbench")
+    # DESIGN_CRM_LINK.md section 15 rules 15 and 21: the models' list, which has no crm_inbox.
+    assert service.HANDOVERS == ("phone_app", "workbench")
     with pytest.raises(crm_link.CrmLinkRefused) as refused:
         crm_link.check_handover("crm_inbox")
     assert refused.value.kind == crm_link.INVALID_HANDOVER

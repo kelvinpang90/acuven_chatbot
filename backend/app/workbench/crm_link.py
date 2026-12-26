@@ -53,7 +53,7 @@ refusal then rolls them back with the rest.
 
 `unlink` clears `crm_linked` and writes the channel's own handover as the
 caller gives it, phone_app or the workbench and never empty
-(`service.SELECTABLE_HANDOVERS`, section 15 rule 15), in one transaction. One
+(`service.HANDOVERS`, section 15 rules 15 and 21), in one transaction. One
 not linked is answered with nothing changed, its handover left as it is, so
 this is not another way of changing a handover. Neither the instance nor the
 supervisor is judged, but the instance row is locked first all the same, so
@@ -187,12 +187,12 @@ def check_reason(reason: object) -> str:
 
 
 def check_handover(handover: object) -> str:
-    """The handover an unlinked channel is to have: one of `service.SELECTABLE_HANDOVERS`, never empty."""
-    if not isinstance(handover, str) or handover not in service.SELECTABLE_HANDOVERS:
+    """The handover an unlinked channel is to have: one of `service.HANDOVERS`, never empty."""
+    if not isinstance(handover, str) or handover not in service.HANDOVERS:
         raise CrmLinkRefused(
             INVALID_HANDOVER,
             "the handover the channel is to have once unlinked is required, one of "
-            f"{', '.join(service.SELECTABLE_HANDOVERS)}; "
+            f"{', '.join(service.HANDOVERS)}; "
             f"got {handover!r}",
         )
     return handover
