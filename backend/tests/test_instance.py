@@ -24,6 +24,7 @@ from app.config import Settings, settings
 from app.main import BotsError, create_app
 from app.routers.internal_crm import router as internal_crm_router
 from app.routers.whatsapp_webhook import router as whatsapp_webhook_router
+from app.routers.widget import router as widget_router
 from app.services import crm_events, handover, message_media, usage_report
 from app.tenancy import db as tenancy_db
 from app.tenancy import seed_demo
@@ -85,6 +86,32 @@ def test_demo_mounts_every_route():
 @pytest.mark.parametrize("env", instance.INSTANCES)
 def test_health_whatsapp_and_the_crm_inbox_are_on_both_instances(env):
     app = _app_for(env)
+    assert [path for path in SHARED_PATHS if not _mounted(app, path)] == []
+
+
+WIDGET_PATHS = _paths(widget_router)
+
+
+def test_the_web_chat_switch_is_off_by_default():
+    assert Settings.model_fields["web_chat_enabled"].default is False
+    assert len(WIDGET_PATHS) == 4
+
+
+@pytest.mark.parametrize("env", instance.INSTANCES)
+def test_switched_off_no_web_chat_path_is_mounted(env):
+    with patch.object(settings, "web_chat_enabled", False):
+        app = _app_for(env)
+    assert [path for path in WIDGET_PATHS if _mounted(app, path)] == []
+    http = TestClient(app)
+    assert http.get("/api/widget/v1/config", params={"site_key": "ws_" + "0" * 24}).status_code == 404
+    assert http.post("/api/widget/v1/messages", json={}).status_code == 404
+
+
+@pytest.mark.parametrize("env", instance.INSTANCES)
+def test_switched_on_every_web_chat_path_is_mounted_on_both_instances(env):
+    with patch.object(settings, "web_chat_enabled", True):
+        app = _app_for(env)
+    assert [path for path in WIDGET_PATHS if not _mounted(app, path)] == []
     assert [path for path in SHARED_PATHS if not _mounted(app, path)] == []
 
 
