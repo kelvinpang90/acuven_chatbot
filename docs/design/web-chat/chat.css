@@ -1,0 +1,129 @@
+/* 网页聊天窗口的样式。颜色取自工作台的两套主题，变量名换成 --wc-*。
+   实现时按钮的那一段放进 loader.js 的 Shadow DOM，其余放在 iframe 里。 */
+:root {
+  color-scheme: light;
+  --wc-panel: #ffffff; /* 窗口底色 */
+  --wc-line: #d8e2f1; /* 分隔线 */
+  --wc-text: #0f1b33; /* 正文 */
+  --wc-dim: #4d5d7a; /* 次要文字 */
+  --wc-ai: #edf2fb; /* AI 的气泡 */
+  --wc-me: #1557e0; /* 访客的气泡、发送键、按钮 */
+  --wc-on-me: #ffffff; /* 上面几处的字 */
+  --wc-link: #1450c0; /* 链接、快捷问题 */
+  --wc-field-line: #7686a5; /* 输入框与次要按钮的边 */
+  --wc-off: #e3e9f3; /* 还不能按的发送键 */
+  --wc-off-text: #4d5d7a;
+  --wc-error: #b42318; /* 没发出去 */
+  --wc-focus: #1e6bfe; /* 键盘焦点框 */
+  --wc-wa: #25d366; /* WhatsApp 按钮 */
+  --wc-on-wa: #06281a;
+  --wc-wa-row: #e6f7ed; /* 顶上那一条 */
+  --wc-wa-text: #0b5c37;
+  --wc-veil: rgba(15, 27, 51, 0.45); /* 确认框后面 */
+}
+:root[data-wc-theme='dark'] {
+  color-scheme: dark;
+  --wc-panel: #101722;
+  --wc-line: #263247;
+  --wc-text: #eef3fc;
+  --wc-dim: #a9b6cd;
+  --wc-ai: #1d2738;
+  --wc-me: #1b5fe6;
+  --wc-on-me: #ffffff;
+  --wc-link: #8ab8ff;
+  --wc-field-line: #7083a4;
+  --wc-off: #263247;
+  --wc-off-text: #a9b6cd;
+  --wc-error: #ff9c90;
+  --wc-focus: #7fb0ff;
+  --wc-wa: #25d366;
+  --wc-on-wa: #06281a;
+  --wc-wa-row: #10291d;
+  --wc-wa-text: #7fe0ab;
+  --wc-veil: rgba(0, 0, 0, 0.6);
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.5 system-ui, -apple-system, 'Segoe UI', Roboto, 'PingFang SC', 'Microsoft YaHei', sans-serif; }
+button, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 3px solid var(--wc-focus); outline-offset: 2px; }
+
+/* 宿主网站：只是衬底，不是要做的东西 */
+.host { position: relative; height: 900px; overflow: hidden; background: #0a0a0a; }
+.host.phone { width: 390px; height: 844px; margin: 0 auto; }
+.site { padding: 0 12%; }
+.site i { display: block; background: #1b1b1b; border-radius: 8px; }
+.site .bar { height: 14px; width: 150px; margin: 24px 0 130px; }
+.site .big { height: 58px; width: 46%; margin-bottom: 18px; background: #242424; }
+.site .big.two { width: 38%; background: #17326b; margin-bottom: 40px; }
+.site .row { height: 14px; width: 40%; margin-bottom: 14px; }
+.phone .site .big { width: 90%; height: 40px; }
+.phone .site .big.two { width: 70%; }
+.phone .site .row { width: 80%; }
+
+/* 收起时的按钮 */
+.launch { position: absolute; right: 24px; bottom: 24px; display: flex; align-items: center; gap: 10px; height: 56px; padding: 0 22px 0 18px; border: 0; border-radius: 28px; background: var(--wc-me); color: var(--wc-on-me); font-weight: 600; font-size: 16px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35); }
+.phone .launch { right: 16px; bottom: 16px; width: 56px; padding: 0; justify-content: center; }
+.phone .launch span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+/* 窗口 */
+.wc { position: absolute; right: 24px; bottom: 24px; width: 400px; height: 660px; max-height: calc(100% - 48px); display: flex; flex-direction: column; background: var(--wc-panel); color: var(--wc-text); border-radius: 16px; overflow: hidden; box-shadow: 0 12px 48px rgba(0, 0, 0, 0.4); }
+.phone .wc { inset: 0; width: auto; height: auto; max-height: none; border-radius: 0; padding-top: 44px; }
+.phone .wc::before { content: ''; position: absolute; inset: 0 0 auto; height: 44px; background: var(--wc-panel); }
+.head { display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 16px; border-bottom: 1px solid var(--wc-line); }
+.mark { flex: none; width: 36px; height: 36px; border-radius: 50%; background: var(--wc-me); color: var(--wc-on-me); display: grid; place-items: center; }
+.who { flex: 1; min-width: 0; }
+.who h1 { margin: 0; font-size: 15px; line-height: 1.3; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.who p { margin: 0; font-size: 13px; line-height: 1.3; color: var(--wc-dim); }
+.plain { height: 44px; padding: 0 10px; border: 0; border-radius: 8px; background: none; font-size: 14px; color: var(--wc-dim); white-space: nowrap; }
+.icon { width: 44px; padding: 0; display: grid; place-items: center; }
+.person { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 16px; background: var(--wc-wa-row); color: var(--wc-wa-text); font-size: 14px; font-weight: 600; text-decoration: none; }
+.person svg:last-child { margin-left: auto; }
+
+.log { flex: 1; min-height: 0; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+.msg { max-width: 86%; padding: 10px 14px; border-radius: 16px; white-space: pre-line; overflow-wrap: anywhere; }
+.msg.ai { align-self: flex-start; background: var(--wc-ai); border-bottom-left-radius: 4px; }
+.msg.me { align-self: flex-end; background: var(--wc-me); color: var(--wc-on-me); border-bottom-right-radius: 4px; }
+.chips { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.chip { min-height: 44px; padding: 8px 16px; border: 1px solid var(--wc-field-line); border-radius: 22px; background: none; color: var(--wc-link); font-size: 14px; font-weight: 600; text-align: left; }
+.wa { align-self: flex-start; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 18px; border-radius: 22px; background: var(--wc-wa); color: var(--wc-on-wa); font-weight: 650; text-decoration: none; }
+.dots { display: flex; gap: 5px; padding: 15px 16px; }
+.dots b { width: 7px; height: 7px; border-radius: 50%; background: var(--wc-dim); animation: wc-dot 1.2s infinite; }
+.dots b:nth-child(2) { animation-delay: 0.2s; }
+.dots b:nth-child(3) { animation-delay: 0.4s; }
+@keyframes wc-dot { 0%, 60%, 100% { opacity: 0.35; } 30% { opacity: 1; } }
+.trouble { align-self: flex-end; display: flex; align-items: center; gap: 4px; margin-top: -8px; font-size: 14px; color: var(--wc-error); text-align: right; }
+.full { padding: 14px; border: 1px solid var(--wc-line); border-radius: 12px; text-align: center; }
+.full p { margin: 0 0 12px; }
+.trouble button { height: 44px; padding: 0 8px; border: 0; background: none; color: var(--wc-link); font-weight: 650; }
+.note { align-self: center; max-width: 90%; text-align: center; font-size: 13px; color: var(--wc-dim); }
+
+.foot { border-top: 1px solid var(--wc-line); padding: 8px 12px 12px; }
+.phone .foot { padding-bottom: 28px; }
+.phone.keys .foot { padding-bottom: 10px; }
+.notice { margin: 0 4px 8px; font-size: 12px; line-height: 1.4; color: var(--wc-dim); }
+.notice a { color: var(--wc-link); }
+.ask { display: flex; align-items: flex-end; gap: 8px; }
+.ask textarea { flex: 1; min-width: 0; height: 44px; max-height: 120px; resize: none; padding: 9px 14px; border: 1px solid var(--wc-field-line); border-radius: 22px; background: var(--wc-panel); font-size: 16px; line-height: 24px; }
+.ask textarea::placeholder { color: var(--wc-dim); opacity: 1; }
+.send { flex: none; width: 44px; height: 44px; border: 0; border-radius: 50%; display: grid; place-items: center; background: var(--wc-me); color: var(--wc-on-me); }
+.send:disabled { background: var(--wc-off); color: var(--wc-off-text); cursor: default; }
+
+.middle { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 32px; text-align: center; }
+.middle h2 { margin: 0; font-size: 18px; }
+.middle p { margin: 0; color: var(--wc-dim); }
+.spin { width: 28px; height: 28px; border: 3px solid var(--wc-line); border-top-color: var(--wc-me); border-radius: 50%; animation: wc-spin 0.9s linear infinite; }
+@keyframes wc-spin { to { transform: rotate(360deg); } }
+
+.veil { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; background: var(--wc-veil); }
+.sure { width: 100%; max-width: 320px; padding: 20px; border-radius: 14px; background: var(--wc-panel); }
+.sure h2 { margin: 0 0 6px; font-size: 17px; }
+.sure p { margin: 0 0 18px; color: var(--wc-dim); }
+.sure button { width: 100%; height: 44px; border-radius: 22px; font-weight: 650; }
+.sure .yes { border: 0; background: var(--wc-me); color: var(--wc-on-me); }
+.sure .no { margin-top: 8px; border: 1px solid var(--wc-field-line); background: none; }
+
+/* 示意手机键盘弹起，不是要做的东西 */
+.phone.keys .wc { bottom: 336px; }
+.keyboard { position: absolute; inset: auto 0 0; height: 336px; background: #cfd3da; }
+@media (prefers-reduced-motion: reduce) { .dots b, .spin { animation: none; } .dots b { opacity: 0.7; } }
