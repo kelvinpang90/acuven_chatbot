@@ -5705,7 +5705,7 @@ tasks:
       五、对话锁：占的时候存 message_id 与一个随机值，90 秒自动过期；占不到时说出占着的是不是同一个 message_id；放锁时核对随机值与删除在 Redis 上一步完成，只放自己的。Redis 坏了退回内存，占与放可能落在两边，放的时候两边都核对。
       六、处理名额：每个进程同时最多 8 个，占不到立刻说满了、不等。锁与名额都做成不管怎么退出都会放掉的写法。
       明确不碰：session_store.py 与 WhatsApp 的每日计数、接口、user_store.py、配置项。含测试预计约 700 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-164
     acceptance_criteria:
