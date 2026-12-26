@@ -5373,3 +5373,165 @@ tasks:
       - lint.check
     creates_branch: true
     creates_pull_request: true
+  - id: CHAT-TASK-155
+    title: CRM 衔接：接手代码去掉只给 CRM 发回复与交还用的部分
+    purpose: >-
+      照 docs/product/DESIGN_CRM_LINK.md（下称设计）第 9 节第 5 步与第 15 节第 21 条，是 L-T9 的第一条。CRM 发回复与交还的接口已在 CHAT-TASK-153 删掉，backend/app/services/handover.py 里剩下几样没有产品代码在用，这里收掉。不改数据库，线上行为不变。
+      一、hold 的 via 改成必填的关键字参数，不再默认是 crm；现有的两个调用方（导演台接手、手机 App 的回音）本来就写明了，不改。常量 VIA_CRM 删掉。hold 的返回值不变。
+      二、删掉 release 与 crm_state 两个函数，产品代码里没有调用方。内部的 _crm_state 留着，推送事件与 hold 的返回值还在用。通知名单 _CRM_TOLD、_ENDS 与 Change 的说明里去掉 release。
+      三、把 handover.py 与 backend/app/conversations/rules.py 里拿 CRM 回复、CRM 交还作说明的注释与文档字符串改准：同事的动作现在是工作台或导演台的接手与回复、手机 App 的回音、管理号码的命令；held 现在由手机回音的交还在用。仍然成立的不改：接手变化照样推给 CRM，推送用的时刻就是写进行里的时刻。
+      四、rules.VIAS 里的 crm 留着，加一句说明：以前 CRM 同事接手过的行还是这个值，只是不再写入。
+      五、测试照着改。test_handover.py 里只为 release 与 crm_state 写的断言去掉；借它们验别的规则的，换成 end、park、hold 的返回值或推送出去的事件，规则要留着：写库失败时谁都不通知、每次提交的变化都通知订阅者且带的时刻与库里一致、推给 CRM 的到期时刻是最后一次动作之后一整天、读不到对话时 held 抛 ConversationUnavailable。对已经结束的对话再交还、接手时长算 0 的那一条，在 release 删掉后走不到，连同只为它写的说明一起删；_console_on_end 里没有开始时刻时算 0 的写法留着。test_handover.py 与 test_admin_commands.py 里不带 via 调 hold 的写明来源。
+      明确不碰：接手方式 crm_inbox、推送范围、数据库、工作台、接手状态机的规则本身、文档。改的时候若发现允许路径之外还有代码（不算注释）引用被删的东西，停下写明，不自行扩大范围。含测试预计约 200 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-154
+    acceptance_criteria:
+      - handover 里没有 release、crm_state 两个函数与 VIA_CRM 常量；hold 不带 via 是 TypeError；后端产品代码里没有对它们的引用
+      - 导演台接手、手机 App 回音、管理号码的挂起与交还、顾客要人工、到时自动交还，写进库的状态与来源、推给 CRM 的事件、导演台上的显示都与之前一样；test_crm_events.py、test_crm_events_wiring.py、test_crm_events_db.py 与手机回音的测试不改就通过
+      - 上面第五点列出的四条规则都还有测试；库上验证 hold 的那条 integration 测试改用导演台作来源，仍核对返回值与库里提交的行一致
+      - rules.py 的改动只有注释与文档字符串；VIAS 仍是七种、次序不变，test_conversation_rules.py 与 test_conversation_store.py 不改就通过
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/services/handover.py
+      - backend/app/conversations/rules.py
+      - backend/tests/test_handover.py
+      - backend/tests/test_admin_commands.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-156
+    title: CRM 衔接：测试数据不再随手用 CRM 收件箱这个旧接手方式
+    purpose: >-
+      照 docs/product/DESIGN_CRM_LINK.md（下称设计）第 15 节第 21 条，是 L-T9 的第二条，只改测试，为去掉 crm_inbox 这个取值的迁移（CHAT-TASK-157）铺路。现在很多测试的租户默认接手方式是 crm_inbox，多半只是要一个不是工作台的取值；迁移之后库里放不进它，这些测试会全部变红，先在这里换掉，迁移那一条就只剩真正有关的几处。
+      一、backend/tests/test_migrations.py 的 tenant_row，default_handover 的默认值由 crm_inbox 改成 workbench。
+      二、测试自己写明 crm_inbox、只是要一个不是工作台的取值的，换成 phone_app，断言里的文字跟着改：test_workbench_views_db.py（变量名 crm_inbox 一起改准）、test_workbench_crm_scope_db.py、test_crm_owner_db.py、test_crm_owner_api_db.py、test_workbench_crm_link_db.py、test_assignment_cli.py、test_seed_acceptance.py。最后一个里，默认接手方式被改过而拒绝的那条换成 phone_app；渠道被挪作他用的参数表里 crm_inbox 那一行与 phone_app 那一行重复，删掉；行业演示渠道仍找得到的那条，把租户默认值改成 crm_inbox 的两处换成 phone_app；几处说明改准。test_workbench_crm_link_db.py 里改租户默认值的那条，原来是从 crm_inbox 改成 phone_app，起点换成 phone_app 后要改成别的取值才算有变化。
+      三、参数表里与 phone_app 并列的 crm_inbox：test_workbench_switch_db.py 去掉用到它的两行，按自己的设置打开的那条把租户默认值换成 phone_app；test_person_notice_db.py 去掉那一个取值；test_tenancy_channels.py 里开着分配时不许改接手方式的参数表，默认值 crm_inbox 的两行换成 phone_app。
+      四、靠 tenant_row 的旧默认值才成立的，自己写明默认值：test_tenancy_channels.py 里不是 WhatsApp 的渠道那条与 test_tenancy_service.py 里提交与回滚的那条，都用 phone_app，说明跟着改；test_tenancy_service.py 里默认值只有跟随它的是 WhatsApp 渠道才能改成工作台的那条，起点用 phone_app，中间那步别的默认值不受此限，先用 SQL 直接把默认值写成 workbench，再经服务层改成 phone_app，仍断言有变化。test_crm_link_migration.py 验的就是 0010 那一版怎么对待 crm_inbox，那时的库放得进它，以后也不用再改：靠旧默认值的那个租户是别的文件的辅助函数建的，在 _on_every_handover 里调用辅助函数之后用 UPDATE 把它的默认值写成 crm_inbox，不改辅助函数。test_workbench_templates_db.py 只改开头说明里说租户默认值是 CRM 收件箱的那句。
+      五、test_crm_events_db.py 的 world 里，租户默认值换成 phone_app；手里那个渠道对象的接手方式仍是 crm_inbox，推送范围的断言一条不改（由 CHAT-TASK-158 改）。
+      留着不动，由 CHAT-TASK-157 收：验库里已有旧值怎么读、怎么改走的测试，在 test_tenancy_channels.py、test_tenancy_cli.py、test_tenancy_resolve.py、test_seed_demo.py、test_workbench_crm_link_cli.py 这五个文件里。给 crm_inbox 被拒绝的测试一律留着。
+      明确不碰：产品代码、迁移、conftest.py、文档。允许路径超过 12 个而没有再拆：全是同一种替换，每个文件只改几行，合计约 100 行，拆开没有好处。
+    status: ready
+    depends_on:
+      - CHAT-TASK-154
+    acceptance_criteria:
+      - tenant_row 不写 default_handover 时是 workbench
+      - 改动之后，标 integration 的测试里仍往库里写 crm_inbox 的，只剩 test_crm_link_migration.py（在 0010 那一版的库上）与上面列明留给 CHAT-TASK-157 的五个文件
+      - 每条被改的测试验的还是原来那条规则：断言除接手方式的取值与说明文字外不变；除上面写明去掉的几个重复参数外，没有删掉测试
+      - 产品代码一行不改；unit 与 integration 全部通过
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/tests/test_migrations.py
+      - backend/tests/test_workbench_views_db.py
+      - backend/tests/test_workbench_crm_scope_db.py
+      - backend/tests/test_crm_owner_db.py
+      - backend/tests/test_crm_owner_api_db.py
+      - backend/tests/test_workbench_crm_link_db.py
+      - backend/tests/test_assignment_cli.py
+      - backend/tests/test_seed_acceptance.py
+      - backend/tests/test_workbench_switch_db.py
+      - backend/tests/test_person_notice_db.py
+      - backend/tests/test_workbench_templates_db.py
+      - backend/tests/test_tenancy_channels.py
+      - backend/tests/test_tenancy_service.py
+      - backend/tests/test_crm_link_migration.py
+      - backend/tests/test_crm_events_db.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-157
+    title: CRM 衔接：数据库去掉接手方式 CRM 收件箱，还有这个值就不迁移
+    purpose: >-
+      照 docs/product/DESIGN_CRM_LINK.md（下称设计）第 5 节表的最后一行与第 15 节第 21、22 条，是 L-T9 的第三条。
+      前置条件（所以先登记为 blocked）：运营者在 Demo 与生产两个实例上逐个租户核对过，租户默认值与渠道自己的接手方式都没有 crm_inbox。没有核对就上线，迁移会拒绝执行、部署变红，原来的容器继续服务，不会丢数据。
+      一、新迁移 0014，接在 0013 之后，写法照 0013：每一步失败只说是哪一步、异常类型与 MySQL 错误号。先查 tenant.default_handover 与 channel.handover 里有没有 crm_inbox，停用的也算；有就抛出专门的拒绝异常，一条 DDL 都没做，信息里写有哪些租户与渠道，只写它们在库里的 id，每个渠道旁边写上它所属租户的 id（运营者先用 tenant list 按 id 找到租户代号，再用 tenant show 按 id 找到渠道），并说用哪两条命令改掉。部署日志是公开的，所以不写租户代号、号码与 phone_number_id。
+      二、没有就把 ck_tenant_default_handover 与 ck_channel_handover 换成只收 phone_app 与 workbench；每张表用一条 ALTER 同时去掉旧约束、加上新约束，任何时候都有约束。中途失败后重跑接着做：已经换过的表跳过，看 information_schema 里约束的内容判断；约束根本不存在的不当作换过，按这一步出错处理。
+      三、降级把两条约束换回三种取值，同样可以重跑；数据不变，不会拒绝。
+      四、backend/app/tenancy/models.py 的 HANDOVERS 改成 phone_app 与 workbench 两种，次序不变，开头的说明加上这一版迁移。service.py 的 SELECTABLE_HANDOVERS 不用改，结果一样，由 CHAT-TASK-159 收。
+      五、测试：新文件 backend/tests/test_handover_values_migration.py，照 test_person_waiting_migration.py 的写法，按版本号升级而不是到 head。test_migrations.py 的 HEAD 改成 0014。验库里已有旧值的测试，迁移之后库里放不进去，逐条处理：test_tenancy_channels.py、test_tenancy_cli.py、test_seed_demo.py 里只为旧值写的删掉，里面同时验了别的规则的（从一种接手方式改成另一种并记进 config_change，渠道跟随租户默认值）换成 phone_app 与 workbench 留着；test_tenancy_resolve.py 里的换成 phone_app；test_workbench_crm_link_cli.py 里关掉一个没关联的渠道、显示库里的值而不是命令给的值的那条，库里存 phone_app，命令改给 workbench，两边仍要不同。test_tenancy_service.py 只改 HANDOVERS 是三种取值的那条断言。给 crm_inbox 被拒绝的测试留着。
+      明确不碰：customer_conversation.via 的 crm（历史行要用）；推送范围与 resolve.CRM_INBOX（CHAT-TASK-158）；已经有的迁移；文档。上一版代码在新约束下照常运行：CHAT-TASK-152 之后没有地方再写 crm_inbox。含测试预计约 400 行。
+    status: blocked
+    depends_on:
+      - CHAT-TASK-156
+    acceptance_criteria:
+      - 库里没有 crm_inbox 时升级成功：两条约束只收 phone_app 与 workbench，crm_inbox 写不进去，渠道的接手方式仍可为空；别的表、列、索引与所有数据一个字不变；有 integration 测试
+      - 租户默认值或渠道自己的接手方式有一处是 crm_inbox（停用的租户与渠道也算）就拒绝：库的结构、数据与版本号都没变，信息里有每一个的 id，渠道还带所属租户的 id，没有租户代号、名称、号码与 phone_number_id；改掉之后再跑就成功；有 integration 测试
+      - 第一张表换完、第二张还没换时重跑，结果与一次跑完一样；某一步出错时（包括约束不存在）说明是哪一步、不带 SQL 与数据，修好后重跑接着做；有 integration 测试
+      - 降级后两条约束与 0013 时一样，再升级又与 0014 一样；有 integration 测试
+      - models.HANDOVERS 只有 phone_app 与 workbench，与库里两条约束收的取值一致；有测试
+      - 新建租户、改默认值、新建渠道、改接手方式、关掉关联时给 crm_inbox 仍被拒，拒绝的文字不变；demo seed 与 acceptance seed 在新库上照常
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置与已有的迁移；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/migrations/versions/0014_handover_without_crm_inbox.py
+      - backend/app/tenancy/models.py
+      - backend/tests/test_handover_values_migration.py
+      - backend/tests/test_migrations.py
+      - backend/tests/test_tenancy_channels.py
+      - backend/tests/test_tenancy_service.py
+      - backend/tests/test_tenancy_cli.py
+      - backend/tests/test_tenancy_resolve.py
+      - backend/tests/test_seed_demo.py
+      - backend/tests/test_workbench_crm_link_cli.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-158
+    title: CRM 衔接：只有关联了 CRM 的渠道才推给 CRM
+    purpose: >-
+      照 docs/product/DESIGN_CRM_LINK.md（下称设计）6.4 与第 15 节第 16、21 条，是 L-T9 的第四条。CHAT-TASK-157 上线之后库里不会再有 crm_inbox，所以这一条不改变线上任何渠道的行为。先登记为 blocked，与 CHAT-TASK-157 一起放开。
+      一、backend/app/services/crm_events.py：正在处理的这一轮有渠道、而渠道没有关联 CRM，就不推；接手方式不再看。没有本轮渠道的照旧推。渠道对象没写接手方式的，原来没关联也推，现在不推：从库里读出来的渠道一定有接手方式，只有测试手造的对象会没有。模块开头的说明随之改准。
+      二、backend/app/tenancy/resolve.py：删掉 CRM_INBOX 常量，开头说到 CRM 收件箱渠道的地方改准。渠道的 handover 字段不动。
+      三、测试照着改。conftest.py 的替身渠道改成工作台并关联 CRM，与线上的演示号一样，说明改准。test_webhook_assignment.py 里拿替身渠道当不走工作台的渠道用的三条，改成自己写明一个手机 App 的渠道。test_crm_events.py、test_crm_events_db.py、test_inbox_channel.py 里以 CRM 收件箱渠道验推送的，改用关联了 CRM 的渠道，断言不变；四种渠道各推不推的两条改成三种，只有关联的推；没写接手方式而推的那条改成没关联就不推，关联了的不管接手方式照推那条留着。只有一条不能照断言不变来换：test_crm_events_db.py 里推送之后工作台的列表与变化不多出东西的那条，关联的渠道本来就在工作台里，第一次推送会建出对话行、主管看得到；改成推送之前关联的渠道上先有这位顾客的对话行，断言推送不改变列表与变化，不用工作台不会有的组合绕过去。
+      明确不碰：SELECTABLE_HANDOVERS（CHAT-TASK-159）、crm_linked 怎么打开与关掉、负责人通知、事件的内容与次序、数据库、文档。别的测试里手造的渠道对象把 crm_inbox 当作不是工作台的一种取值的，不碰库、照样通过，留着。含测试预计约 200 行。
+    status: blocked
+    depends_on:
+      - CHAT-TASK-155
+      - CHAT-TASK-157
+    acceptance_criteria:
+      - 关联了 CRM 的渠道，每种事件照样推，内容、次序与对话编号不变；没关联的渠道，不管接手方式是什么、有没有写，都不推，也不读顾客记录、不写对话行；没有本轮渠道的照旧推；有测试
+      - 从签名的回调请求走进来的送达回执：关联的渠道推，手机 App 的渠道不推；有测试，沿用 test_inbox_channel.py 现有的两条
+      - 后端产品代码里没有 resolve.CRM_INBOX；crm_events.py 判断推不推时不看接手方式
+      - test_crm_events_wiring.py 不改就通过；test_webhook_assignment.py 里改的三条验的规则不变
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/services/crm_events.py
+      - backend/app/tenancy/resolve.py
+      - backend/tests/conftest.py
+      - backend/tests/test_crm_events.py
+      - backend/tests/test_crm_events_db.py
+      - backend/tests/test_inbox_channel.py
+      - backend/tests/test_webhook_assignment.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-159
+    title: CRM 衔接：能选的接手方式与全部接手方式合成一份清单
+    purpose: >-
+      照 docs/product/DESIGN_CRM_LINK.md（下称设计）第 15 节第 15、21 条，是 L-T9 的最后一条，只收拾代码，不改行为。CHAT-TASK-152 为了不让人再选 crm_inbox，在 backend/app/tenancy/service.py 里另设了 SELECTABLE_HANDOVERS；CHAT-TASK-157 之后 models.HANDOVERS 本来就没有它，两份清单一样了。
+      一、删掉 SELECTABLE_HANDOVERS，service.py、cli.py 与 backend/app/workbench/crm_link.py 里用到它的地方改用 service 里已经导入的 HANDOVERS。拒绝的文字、命令行的选项与提示一个字不变，说明与注释改准。
+      二、test_tenancy_service.py、test_tenancy_channels.py、test_workbench_crm_link.py、test_workbench_crm_link_cli.py 里用到 SELECTABLE_HANDOVERS 的改用 HANDOVERS；与已有断言重复的那一条合并。给 crm_inbox 被拒绝的测试留着。
+      明确不碰：校验的规则与次序、推送范围、数据库、文档。先登记为 blocked，与 CHAT-TASK-157 一起放开。含测试预计约 50 行。
+    status: blocked
+    depends_on:
+      - CHAT-TASK-157
+      - CHAT-TASK-158
+    acceptance_criteria:
+      - 后端代码与测试里没有 SELECTABLE_HANDOVERS；除已有的迁移、它们的说明与 rules 的历史来源外，后端产品代码里搜不到把 crm_inbox 当取值用的地方
+      - 新建与修改租户、渠道、关掉关联时的拒绝文字，命令行的选项、帮助与提示，与之前逐字一样；它们的测试除常量名外不变
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/tenancy/service.py
+      - backend/app/tenancy/cli.py
+      - backend/app/workbench/crm_link.py
+      - backend/tests/test_tenancy_service.py
+      - backend/tests/test_tenancy_channels.py
+      - backend/tests/test_workbench_crm_link.py
+      - backend/tests/test_workbench_crm_link_cli.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
