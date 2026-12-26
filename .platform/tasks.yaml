@@ -5515,7 +5515,7 @@ tasks:
       一、删掉 SELECTABLE_HANDOVERS，service.py、cli.py 与 backend/app/workbench/crm_link.py 里用到它的地方改用 service 里已经导入的 HANDOVERS。拒绝的文字、命令行的选项与提示一个字不变，说明与注释改准。
       二、test_tenancy_service.py、test_tenancy_channels.py、test_workbench_crm_link.py、test_workbench_crm_link_cli.py 里用到 SELECTABLE_HANDOVERS 的改用 HANDOVERS；与已有断言重复的那一条合并。给 crm_inbox 被拒绝的测试留着。
       明确不碰：校验的规则与次序、推送范围、数据库、文档。含测试预计约 50 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-157
       - CHAT-TASK-158
