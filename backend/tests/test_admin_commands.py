@@ -166,7 +166,7 @@ def test_a_list_shows_the_last_day_newest_first_with_who_has_each(served):
     _seen("60123450055", now - 24 * 60 * 60 - 1, "too old")
     handover.park(second)
     handover.begin(third)
-    handover.hold(fourth)
+    handover.hold(fourth, via=handover.VIA_CONSOLE)
 
     _command("  #LIST  ")
 
