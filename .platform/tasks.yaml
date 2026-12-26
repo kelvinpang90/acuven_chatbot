@@ -5446,7 +5446,7 @@ tasks:
     purpose: >-
       照 docs/product/DESIGN_CRM_LINK.md（下称设计）第 5 节表的最后一行与第 15 节第 21、22 条，是 L-T9 的第三条。
       前置条件（所以先登记为 blocked）：运营者在 Demo 与生产两个实例上逐个租户核对过，租户默认值与渠道自己的接手方式都没有 crm_inbox。没有核对就上线，迁移会拒绝执行、部署变红，原来的容器继续服务，不会丢数据。
-      一、新迁移 0014，接在 0013 之后，写法照 0013：每一步失败只说是哪一步、异常类型与 MySQL 错误号。先查 tenant.default_handover 与 channel.handover 里有没有 crm_inbox，停用的也算；有就抛出专门的拒绝异常，一条 DDL 都没做，信息里写有哪些租户与渠道，只写它们在库里的 id（tenant list 与 tenant show 都显示 id），并说用哪两条命令改掉。部署日志是公开的，所以不写租户代号、号码与 phone_number_id。
+      一、新迁移 0014，接在 0013 之后，写法照 0013：每一步失败只说是哪一步、异常类型与 MySQL 错误号。先查 tenant.default_handover 与 channel.handover 里有没有 crm_inbox，停用的也算；有就抛出专门的拒绝异常，一条 DDL 都没做，信息里写有哪些租户与渠道，只写它们在库里的 id，每个渠道旁边写上它所属租户的 id（运营者先用 tenant list 按 id 找到租户代号，再用 tenant show 按 id 找到渠道），并说用哪两条命令改掉。部署日志是公开的，所以不写租户代号、号码与 phone_number_id。
       二、没有就把 ck_tenant_default_handover 与 ck_channel_handover 换成只收 phone_app 与 workbench；每张表用一条 ALTER 同时去掉旧约束、加上新约束，任何时候都有约束。中途失败后重跑接着做：已经换过的表跳过，看 information_schema 里约束的内容判断；约束根本不存在的不当作换过，按这一步出错处理。
       三、降级把两条约束换回三种取值，同样可以重跑；数据不变，不会拒绝。
       四、backend/app/tenancy/models.py 的 HANDOVERS 改成 phone_app 与 workbench 两种，次序不变，开头的说明加上这一版迁移。service.py 的 SELECTABLE_HANDOVERS 不用改，结果一样，由 CHAT-TASK-159 收。
@@ -5457,7 +5457,7 @@ tasks:
       - CHAT-TASK-156
     acceptance_criteria:
       - 库里没有 crm_inbox 时升级成功：两条约束只收 phone_app 与 workbench，crm_inbox 写不进去，渠道的接手方式仍可为空；别的表、列、索引与所有数据一个字不变；有 integration 测试
-      - 租户默认值或渠道自己的接手方式有一处是 crm_inbox（停用的租户与渠道也算）就拒绝：库的结构、数据与版本号都没变，信息里有每一个的 id，没有租户代号、名称、号码与 phone_number_id；改掉之后再跑就成功；有 integration 测试
+      - 租户默认值或渠道自己的接手方式有一处是 crm_inbox（停用的租户与渠道也算）就拒绝：库的结构、数据与版本号都没变，信息里有每一个的 id，渠道还带所属租户的 id，没有租户代号、名称、号码与 phone_number_id；改掉之后再跑就成功；有 integration 测试
       - 第一张表换完、第二张还没换时重跑，结果与一次跑完一样；某一步出错时（包括约束不存在）说明是哪一步、不带 SQL 与数据，修好后重跑接着做；有 integration 测试
       - 降级后两条约束与 0013 时一样，再升级又与 0014 一样；有 integration 测试
       - models.HANDOVERS 只有 phone_app 与 workbench，与库里两条约束收的取值一致；有测试
@@ -5518,6 +5518,7 @@ tasks:
     status: blocked
     depends_on:
       - CHAT-TASK-157
+      - CHAT-TASK-158
     acceptance_criteria:
       - 后端代码与测试里没有 SELECTABLE_HANDOVERS；除已有的迁移、它们的说明与 rules 的历史来源外，后端产品代码里搜不到把 crm_inbox 当取值用的地方
       - 新建与修改租户、渠道、关掉关联时的拒绝文字，命令行的选项、帮助与提示，与之前逐字一样；它们的测试除常量名外不变
