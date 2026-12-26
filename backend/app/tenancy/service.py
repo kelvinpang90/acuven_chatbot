@@ -115,8 +115,8 @@ ER_DUP_ENTRY = 1062
 
 BOT_KEY_CHARS = BOT.c.bot_key.type.length
 META_ID_CHARS = CHANNEL.c.phone_number_id.type.length
-# Phase 0 has WhatsApp channels only, and every new one is this kind.
-[WHATSAPP] = CHANNEL_KINDS
+# Every new channel made here is WhatsApp's: nothing makes a web chat channel yet.
+WHATSAPP, _WEBCHAT = CHANNEL_KINDS
 SINGLE, MENU = BOT_SELECTIONS
 # The handover whose channels can assign their conversations (R-9.1, R-9.32).
 WORKBENCH = "workbench"

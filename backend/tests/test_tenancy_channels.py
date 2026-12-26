@@ -161,7 +161,8 @@ def test_a_channels_handover_is_phone_app_or_the_workbench_or_none():
     assert service.check_handover(None) is None
     for handover in service.HANDOVERS:
         assert service.check_handover(handover) == handover
-    for handover in ("email", "", "Phone_App", "crm_inbox"):
+    # whatsapp_link is a web chat channel's alone (DESIGN_WEB_CHAT.md D-3).
+    for handover in ("email", "", "Phone_App", "crm_inbox", "whatsapp_link"):
         with pytest.raises(service.Refused, match="channel handover must be one of phone_app, workbench"):
             service.check_handover(handover)
 
@@ -255,7 +256,9 @@ def test_the_models_lists_are_the_ones_checked():
     assert service.BOT_SELECTIONS == ("single", "menu")
     assert service.REPLY_SCOPES == ("nobody", "listed", "everyone")
     assert service.ON_OFF == ("active", "disabled")
-    assert service.CHANNEL_KINDS == ("whatsapp",)
+    # The web chat's kind is the models' since migration 0015; every channel made here is WhatsApp's.
+    assert service.CHANNEL_KINDS == ("whatsapp", "webchat")
+    assert service.WHATSAPP == "whatsapp"
 
 
 # --- refused before the database or the vault is touched
@@ -309,6 +312,7 @@ def test_every_write_needs_an_actor(operation, arguments, actor):
         ({"coexistence": 1}, "coexistence"),
         ({"handover": "email"}, "handover"),
         ({"handover": "crm_inbox"}, "channel handover must be one of phone_app, workbench; got 'crm_inbox'"),
+        ({"handover": "whatsapp_link"}, "channel handover must be one of phone_app, workbench; got 'whatsapp_link'"),
         ({"daily_limit": 0}, "daily limit"),
         ({"business_token": "demo token"}, "business token"),
     ],
@@ -319,6 +323,21 @@ def test_a_refused_channel_is_refused_before_the_database_or_the_vault(arguments
             service.create_channel(None, actor=ACTOR, **{**CHANNEL, **arguments})
 
     encrypt.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("operation", "arguments"),
+    [
+        (service.set_channel_handover, {"phone_number_id": PNID}),
+        (service.connect_channel, CHANNEL),
+    ],
+)
+def test_no_whatsapp_channel_is_handed_over_to_the_whatsapp_link(operation, arguments):
+    """DESIGN_WEB_CHAT.md D-3: only the channel column's CHECK takes it, for web chat channels."""
+    # No connection at all: the refusal comes before anything would use one.
+    with pytest.raises(service.Refused) as refused:
+        operation(None, actor=ACTOR, handover="whatsapp_link", **arguments)
+    assert str(refused.value) == "the channel handover must be one of phone_app, workbench; got 'whatsapp_link'"
 
 
 def test_a_refused_business_token_never_reaches_the_vault():

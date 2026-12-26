@@ -21,7 +21,7 @@ import pytest
 import sqlalchemy as sa
 
 from app.config import settings
-from app.tenancy import db, service, vault
+from app.tenancy import db, models, service, vault
 from tests.test_migrations import MOMENT, at_head, channel_row, insert, meta_app_row, raw, tenant_row
 
 BACKEND = Path(__file__).resolve().parents[1]
@@ -125,6 +125,26 @@ def test_a_tenant_is_never_given_crm_inbox_as_its_default(operation, arguments, 
     with pytest.raises(service.Refused) as refused:
         operation(None, actor=ACTOR, default_handover="crm_inbox", **arguments)
     assert str(refused.value) == f"the {what} must be one of phone_app, workbench; got 'crm_inbox'"
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        lambda handover: service.create_tenant(
+            None, actor=ACTOR, slug="acuven", name="Acuven", kind="internal", default_handover=handover
+        ),
+        lambda handover: service.set_tenant_default_handover(
+            None, actor=ACTOR, slug="acuven", default_handover=handover
+        ),
+    ],
+    ids=["create_tenant", "set_tenant_default_handover"],
+)
+def test_a_tenant_never_follows_the_whatsapp_link(operation):
+    """DESIGN_WEB_CHAT.md D-3: whatsapp_link is a web chat channel's own handover, never a default."""
+    assert models.CHANNEL_HANDOVERS == (*service.HANDOVERS, "whatsapp_link")
+    with pytest.raises(service.Refused) as refused:
+        operation("whatsapp_link")
+    assert str(refused.value) == "the default handover must be one of phone_app, workbench; got 'whatsapp_link'"
 
 
 @pytest.mark.parametrize("months", [1, 12, 65535])
