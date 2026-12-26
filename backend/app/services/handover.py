@@ -61,12 +61,11 @@ HANDOVER_TOOL = "handover"
 
 # Who started a round, as the row records it (CHAT-TASK-021). `begin` is the
 # customer's way in, and the tool's, each naming itself; `touch` is the
-# console's reply, `hold` the CRM's and the console's takeover, `park` a
-# management number's `#hold` (CHAT-TASK-019).
+# console's reply, `hold` the console's takeover and the phone app's echo, each
+# naming itself, `park` a management number's `#hold` (CHAT-TASK-019).
 VIA_CUSTOMER = "customer"
 VIA_TOOL = "tool"
 VIA_CONSOLE = "console"
-VIA_CRM = "crm"
 VIA_ADMIN = "admin"
 
 # What `mode` answers: held by `#hold`, with a colleague, waiting for one, or
@@ -128,9 +127,9 @@ _begun: ContextVar[list | None] = ContextVar("handover_begun", default=None)
 class Change:
     """One committed change to a conversation's takeover, as its subscribers are told it.
 
-    `function` is the one that made it: `begin`, `touch`, `hold`, `release`,
-    `end` or `park`. `before` is the row as it was, `after` as committed. `at`
-    is the moment the CRM is told: `release`'s caller's, the moment the round
+    `function` is the one that made it: `begin`, `touch`, `hold`, `end` or
+    `park`. `before` is the row as it was, `after` as committed. `at` is the
+    moment the CRM is told, the one written on the row: the moment the round
     ended for `end`, the start for `begin`, the colleague's action for the rest.
     """
 
@@ -294,7 +293,7 @@ def _console_on_end(profile, before: Handover, at: float) -> None:
     """Tell the console and the log that the round `before` ended at `at`.
 
     How long it was held is counted from `before.since`, and is 0 where there
-    is none -- a CRM hand-back of a conversation somebody had just ended.
+    is none.
     """
     key_id = profile.key_id
     held_for = max(0, int(at - _seconds(before.since))) if before.since is not None else 0
@@ -345,16 +344,18 @@ def touch(profile) -> bool:
     return True
 
 
-def hold(profile, reason: str = "", *, via: str = VIA_CRM) -> dict | None:
+def hold(profile, reason: str = "", *, via: str) -> dict | None:
     """Start a takeover already with a colleague, or renew the one in progress:
-    a person replying from the CRM (task 41.3), or taking it over on the
-    console (`VIA_CONSOLE`, CHAT-TASK-021).
+    a person taking it over on the console (`VIA_CONSOLE`, CHAT-TASK-021), or
+    answering from the phone app, seen as its echo.
 
-    Returns the takeover as the CRM is told it, `crm_state` plus `occurred_at`
-    (the row's `last_human_at`), worked out from the row as it was committed --
-    the very value `handover_changed` was queued with, so the answer and the
-    event agree (contract R3). None when the database did not take it: then no
-    event was queued either, and the answer must not report one.
+    `via` is who acted, and has no default: each caller names itself.
+
+    Returns the takeover as the CRM is told it, `active` and `expires_at` plus
+    `occurred_at` (the row's `last_human_at`), worked out from the row as it
+    was committed -- the very value `handover_changed` was queued with, so the
+    answer and the event agree. None when the database did not take it: then
+    no event was queued either, and the answer must not report one.
     """
     if profile is None:
         return None
@@ -391,32 +392,6 @@ def park(profile, reason: str = "") -> bool:
     return True
 
 
-def release(profile, at: float) -> dict | None:
-    """Give a held conversation back as of `at`, for the CRM's hand-back.
-
-    `at` is the caller's: the hand-back answers with the same moment the event
-    carries (task 42.1). Not checked first -- the caller has -- so it always
-    ends as of `at` and always tells the CRM, even when someone else ended it
-    a moment before. Returns `crm_state` as the committed row has it, or None
-    when the database did not take it.
-    """
-    try:
-        before, after = _change(profile, rules.end, at)
-    except ConversationUnavailable as error:
-        logger.error("handover of %s not released, the conversation was not written: %s", profile.key_id, error)
-        return None
-    _notify(Change("release", profile, before, after, at))
-    return _crm_state(after)
-
-
-def crm_state(profile) -> dict:
-    """This customer's takeover as the CRM is told it: `active` and `expires_at`.
-
-    Read off the row. Raises ConversationUnavailable when it cannot be read.
-    """
-    return _crm_state(_row(profile))
-
-
 def _crm_state(row: Handover | None) -> dict:
     """`row` as the CRM is told it: held, lapsed or not, and the expiry on the row."""
     if rules.held(row):
@@ -435,8 +410,8 @@ def _tell_crm(profile, at: float, row: Handover) -> None:
 
     `at` is the moment of the change, the one written on the row. Letting the
     queue read its own clock instead was a second reading that could land in
-    the next second -- and a CRM send answers with this moment and the event
-    must carry the same one (task 41.3, contract section 5). `row` is the row
+    the next second -- and `hold` answers with this moment and the event must
+    carry the same one. `row` is the row
     as committed, so the state told is the state stored. The record's `key_id`
     goes with it: the conversation the event names is the row just changed
     (CHAT-TASK-098).
@@ -453,9 +428,9 @@ def _tell_crm(profile, at: float, row: Handover) -> None:
 # What the two subscribers below are told of, by the function that made the
 # change. Every change is the CRM's -- a round starting, renewed or ending; the
 # console is shown a round starting and a round ending, never a renewal.
-_CRM_TOLD = ("begin", "touch", "hold", "park", "end", "release")
+_CRM_TOLD = ("begin", "touch", "hold", "park", "end")
 _STARTS = ("begin", "hold", "park")
-_ENDS = ("end", "release")
+_ENDS = ("end",)
 
 
 def _crm_subscriber(change: Change) -> None:
@@ -477,7 +452,7 @@ subscribe(_console_subscriber)
 
 
 def held(profile) -> bool:
-    """Whether the conversation is not with the AI, lapsed or not: what the CRM's hand-back checks.
+    """Whether the conversation is not with the AI, lapsed or not: what the phone app's hand-back checks.
 
     False for nobody on file, without reading. Raises ConversationUnavailable
     when the row cannot be read.
