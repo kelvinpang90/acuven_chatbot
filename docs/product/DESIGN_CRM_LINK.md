@@ -16,6 +16,8 @@
 >
 > 2026-12-26 补：L-T8 已上线，登记 L-T9（CHAT-TASK-155～159），补的规则写在第 15 节第 21、22 条。不改批准的决定。
 >
+> 2026-12-27 补：L-T9 已上线，第 9 节五步全部做完。第 5 节、6.4、第 9 节的进度、第 11 节 L-T8、L-T9 两行改成现在的样子，别的文档一并改准的列在第 10 节末。不改批准的决定。
+>
 > 起因：Kelvin 2026-12-09 在本仓库会话里定了两件事（第 1.1 节 K-1、K-2）：人工回复界面归 Chatbot，自带工作台是**唯一**的回复界面；CRM 保留对话正文的只读副本。本文写怎么落：CRM 怎么进到工作台、谁能看哪段对话、只读副本怎么同步与删除、J-04 的接口哪些留哪些删、两个仓库按什么顺序切换。
 >
 > 本文改了已批准的内容：hub `DECISIONS.md` 的 E-21（④ 与说明栏）与 J-04，[REQUIREMENTS.md](REQUIREMENTS.md) R-4.1、R-4.6，[REQUIREMENTS_ASSIGNMENT.md](REQUIREMENTS_ASSIGNMENT.md) 第 18 条与 R-9.1 的验收，[DESIGN.md](DESIGN.md) §8，[DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) D-9，[SUPPORT_CONTRACT_V1.md](SUPPORT_CONTRACT_V1.md) §10。本仓库里的这些改动已在同一个 PR 里改好（第 10 节），随本文一起批准；hub 与 CRM 仓库的改动在批准后各自另开会话做。
@@ -135,7 +137,7 @@ K-1 的理由：CRM 收件箱的收发全靠调 Chatbot（CRM 自己的 Meta 接
 | `workbench_account` | 加 `crm_user_ref VARCHAR(64)` 可空，`(tenant_id, crm_user_ref)` 唯一；`password_hash` 改为可空。约束：`crm_user_ref` 非空时 `password_hash` 为空、不是 Acuven 人员的账号；`crm_user_ref` 为空时 `password_hash` 非空 |
 | `customer_conversation` | 加 `crm_owner_ref VARCHAR(64)` 可空、`crm_owner_set_at DATETIME(3)` 可空、`crm_pushed BOOLEAN` 非空默认 `false`。`crm_owner_set_at` 存 CRM 给的 UTC 时刻，与本库「容器本地时间」的约定不同，只拿来和 CRM 的时刻比，不与本地时间比。`crm_pushed`：这段对话推过任何事件给 CRM 就置真，之后不清（6.5）；迁移时把接手方式是 `crm_inbox` 的渠道上已有的行置真（J-04 时代推过的） |
 | `workbench_login_attempt` | 结果多几种取值：`crm_token_invalid`、`crm_token_reused`、`crm_user_unlinked`；用户名摘要一栏对令牌登录记 `crm:` 加 CRM 用户编号的摘要（令牌验不过签时记空） |
-| `tenant.default_handover`、`channel.handover` | 第 9 节第 5 步另一版迁移：`crm_inbox` 从取值里去掉。库里还有 `crm_inbox` 的值时迁移拒绝执行、报出是哪些租户与渠道，由运营者先逐个切换，不自动改写。`customer_conversation.via` 的 `crm` 留着（历史行要用），之后不再写入 |
+| `tenant.default_handover`、`channel.handover` | 第 9 节第 5 步另一版迁移：`crm_inbox` 从取值里去掉。库里还有 `crm_inbox` 的值时迁移拒绝执行、报出是哪些租户与渠道，由运营者先逐个切换，不自动改写。已由迁移 0014 做完（CHAT-TASK-157，2026-12-26）。`customer_conversation.via` 的 `crm` 留着（历史行要用），之后不再写入 |
 
 服务层校验（运营命令与将来的自助后台走同一处）：
 
@@ -198,7 +200,7 @@ K-1 的理由：CRM 收件箱的收发全靠调 Chatbot（CRM 自己的 Meta 接
 
 ### 6.4 只读副本
 
-- **推送范围**：渠道 `crm_linked` 为真，**或**接手方式是 `crm_inbox`（切换前的现状），就推。推送由「CRM 订阅者」做：它订阅接手状态变化与消息记录，按上面这条判断，不再挂在 CRM 收件箱接手通道上。所以第 2 步上线后演示号照推，第 4 步回退时也照推。第 5 步删掉旧接口之后这条判断先不变，由 L-T9 改成只看 `crm_linked`（第 15 节第 16 条）。
+- **推送范围**：渠道 `crm_linked` 为真才推，不看接手方式（CHAT-TASK-158，2026-12-26 起）。推送由「CRM 订阅者」做：它订阅接手状态变化与消息记录，按上面这条判断，不再挂在 CRM 收件箱接手通道上。在那之前，接手方式是 `crm_inbox` 的渠道没关联也推，所以第 2 步上线后演示号照推、第 4 步回退时也照推；第 5 步删掉旧接口之后又留到 L-T9 才去掉（第 15 节第 16 条）。
 - 每个事件加 `conversation_ref`（`customer_conversation.id`）。CRM 存在每条消息上，并把最近一次的记在联系人上（签令牌时用）。事件入队时把对话行的 `crm_pushed` 置真。
 - 新事件：
   - `workbench_reply`：工作台发出的文本或模板（模板照 `channel_template.body` 填好参数后的正文，另带模板名称与语言），带 `wa_message_id` 与回复人的 `crm_user_ref`（没绑定的为 `null`）。在「回复成功」那一步（DESIGN_WORKBENCH 6.3）入队；结果不明（`unknown`）的不推。
@@ -266,7 +268,7 @@ K-1 的理由：CRM 收件箱的收发全靠调 Chatbot（CRM 自己的 Meta 接
 
 2026-12-18 改先后（Kelvin 定）：第 2 步不等「前提」，L-T1～L-T6 先做、先上线，`crm_linked` 保持关着。「前提」那一行改为第 4 步的前提：工作台能登录、看、回、交还之前，不打开任何渠道的关联。
 
-2026-12-25 进度：第 4 步做完（真机验收通过），第 5 步 CRM 那半（第 8 节第 4、5 项）同日全部上线，CRM 里已经没有回复框与交还。所以第 4 步那一格写的回退从这一天起就不再适用：渠道改回 `crm_inbox` 也没有地方能回复。第 5 步 Chatbot 那半登记为 CHAT-TASK-152～154（L-T8），L-T9 在它们之后。2026-12-26：L-T8 已上线，L-T9 登记为 CHAT-TASK-155～159。
+2026-12-25 进度：第 4 步做完（真机验收通过），第 5 步 CRM 那半（第 8 节第 4、5 项）同日全部上线，CRM 里已经没有回复框与交还。所以第 4 步那一格写的回退从这一天起就不再适用：渠道改回 `crm_inbox` 也没有地方能回复。第 5 步 Chatbot 那半登记为 CHAT-TASK-152～154（L-T8），L-T9 在它们之后。2026-12-26：L-T8 已上线，L-T9 登记为 CHAT-TASK-155～159，同日全部上线，五步到此做完。
 
 ---
 
@@ -301,6 +303,14 @@ K-1 的理由：CRM 收件箱的收发全靠调 Chatbot（CRM 自己的 Meta 接
 | SUPPORT_CONTRACT_V1.md §10 | 切换前保留的只有 `/internal/crm/owner` 与事件推送 |
 | docs/crm-link-setup.md | 验收第 9 条与第八部分：CRM 里没有回复框了，关掉关联时不能再选 `crm_inbox` |
 
+2026-12-27 L-T9 上线后再改准的（只改现状的说法，不改决定）：
+
+| 文件与位置 | 改成 |
+| --- | --- |
+| DESIGN.md §2、§4 表的 CRM 一行，§5.5，§8.1，§8.2，§8.3 的 CRM 收件箱一行 | 「待删」「由某任务删」改为已经删掉 |
+| SCHEMA_PHASE0.md 3.2、3.4 | 阶段 0 的取值留着，注明迁移 0014 去掉了 `crm_inbox` |
+| docs/crm-link-setup.md | 第一部分记录旧值、第四部分 `CRM_TEMPLATES`、第八部分 `--handover` 能填什么，照现在的命令写 |
+
 不改的（2026-12-10 批准时）：DESIGN.md §1 的图与 §13 的 CHAT-020、021（切换前 CRM 收件箱通道仍在）；SCHEMA_PHASE0.md（它描述阶段 0 的表，`crm_inbox` 的去掉由第 5 节那一版迁移做，L-T9）。
 
 **其它仓库**（批准后另开会话）：
@@ -327,8 +337,8 @@ K-1 的理由：CRM 收件箱的收发全靠调 Chatbot（CRM 自己的 Meta 接
 | L-T5 | 规则 | `messages_purged` 的入队函数（出错就抛）、422 不进死信；给将来的删除任务调用 | L-T4 |
 | L-T6 | 接口 | 运营命令：开通绑定 CRM 的账号（不问密码）、渠道打开与关掉关联（一个事务里连同接手方式）；W-15 的接手方式校验加上关联 CRM | L-T2、W-15 |
 | L-T7 | 前端 | 片段令牌的落地：读、抹、已登录别的账号时确认、过期提示、换会话、打开指定对话；`/changes` 带 `held`、处理 `gone` | L-T3、W-18 |
-| L-T8 | 删除 | 第 9 节第 5 步：删 `/internal/crm/send`、`/send-template`、`/templates`、`/handback`，`services/crm_send.py`、`services/crm_templates.py`，`CRM_TEMPLATES`，CRM 收件箱接手通道，及相应测试。登记为 CHAT-TASK-152（不能再选 `crm_inbox`）、153（接口与服务）、154（设置与渠道查找） | 第 5 步 CRM 那半已上线（2026-12-25） |
-| L-T9 | 数据库 | 第 5 节最后一行那版迁移：去掉 `crm_inbox` 取值；还有这个值时拒绝执行，所以上线前先由运营者把还是这个值的租户默认值与渠道改掉。推送范围同时改成只看 `crm_linked`（第 15 节第 16 条）。登记为 CHAT-TASK-155（接手代码收尾）、156（测试数据）、157（迁移）、158（推送范围）、159（合并清单） | L-T8；线上 2026-12-26 核对过，没有 `crm_inbox` 了 |
+| L-T8 | 删除 | 第 9 节第 5 步：删 `/internal/crm/send`、`/send-template`、`/templates`、`/handback`，`services/crm_send.py`、`services/crm_templates.py`，`CRM_TEMPLATES`，CRM 收件箱接手通道，及相应测试。登记为 CHAT-TASK-152（不能再选 `crm_inbox`）、153（接口与服务）、154（设置与渠道查找），2026-12-26 都已上线 | 第 5 步 CRM 那半已上线（2026-12-25） |
+| L-T9 | 数据库 | 第 5 节最后一行那版迁移：去掉 `crm_inbox` 取值；还有这个值时拒绝执行，所以上线前先由运营者把还是这个值的租户默认值与渠道改掉。推送范围同时改成只看 `crm_linked`（第 15 节第 16 条）。登记为 CHAT-TASK-155（接手代码收尾）、156（测试数据）、157（迁移）、158（推送范围）、159（合并清单），2026-12-26 都已上线 | L-T8；线上 2026-12-26 核对过，没有 `crm_inbox` 了 |
 | L-T10 | 文档 | 配置步骤；`docs/data-flow-pdpa.md`、`docs/data-flow-pdpa.en.md` 按第 4 节更新 | L-T6 |
 
 **`acuven_crm_demo`**：第 8 节五项，各自一个任务，按第 9 节的顺序。

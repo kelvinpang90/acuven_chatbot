@@ -26,7 +26,7 @@
 
 - [ ] **[Chatbot] 只能在 Demo 实例上做。** `backend/.env` 里 `CHATBOT_ENV=demo`。做成的样子：不是 Demo 时第五部分的 `crm-link enable` 会拒绝（`not_demo`），什么都不改。
 - [ ] **[Chatbot] 工作台已打开。** `backend/.env` 里 `WORKBENCH_ENABLED=true`，打开 `<工作台地址>/workbench/` 能看到工作台的页面。
-- [ ] **[Chatbot] 记下演示号现在的样子。** `python -m app.tenancy.cli tenant list` 查租户代号，再 `python -m app.tenancy.cli tenant show --slug <租户代号>`，记下演示号那一行的 `phone_number_id`、`handover=…` 原文（是渠道自己的 `crm_inbox`，还是 `the tenant's default (crm_inbox)`）与 `crm_linked=false`。只作记录：旧值是 `crm_inbox` 的，关掉关联时也不要改回去（第八部分）。
+- [ ] **[Chatbot] 记下演示号现在的样子。** `python -m app.tenancy.cli tenant list` 查租户代号，再 `python -m app.tenancy.cli tenant show --slug <租户代号>`，记下演示号那一行的 `phone_number_id`、`handover=…` 原文（是渠道自己的值，还是 `the tenant's default (…)`；值只会是 `workbench` 或 `phone_app`）与 `crm_linked=false`。只作记录：关掉关联时要自己指定接手方式，不会自动改回旧值（第八部分）。
 - [ ] **[Chatbot] 这个渠道没有开自动分配。** `tenant show` 不显示这一项，也没有只读的命令能直接查。`crm-link enable` 遇到开着的会拒绝（`assigning`）、什么都不改；那时先关掉再重跑：
 
   ```
@@ -65,7 +65,7 @@
 
 ## 四、模板
 
-- 顾客最后一条消息超过 24 小时，窗口就关了，只能发模板。工作台用的是用 `channel-template` 登记的、用途为 `agent_reply` 的模板，**不是**环境配置里的 `CRM_TEMPLATES`（那是 CRM 收件箱以前用的，已经没有用处，CHAT-TASK-154 上线后设置也没有了，环境文件里留着这一行不影响线上启动）。没登记，工作台在窗口关着时就什么都发不了。
+- 顾客最后一条消息超过 24 小时，窗口就关了，只能发模板。工作台用的是用 `channel-template` 登记的、用途为 `agent_reply` 的模板，**不是**环境配置里的 `CRM_TEMPLATES`（那是 CRM 收件箱以前用的，设置已由 CHAT-TASK-154 删掉，环境文件里留着这一行不影响线上启动）。没登记，工作台在窗口关着时就什么都发不了。
 - **[Chatbot]** 模板先在 Meta 审批通过；把 Meta 批准的正文原样存成 UTF-8 文本文件，`docker cp <正文文件> <后端容器>:<容器内路径>` 放进容器，再登记：
 
   ```
@@ -124,7 +124,7 @@
 
 ## 八、关掉关联
 
-不想再推给 CRM、也不想再按 CRM 的负责人收窄可见范围时用。**这不是退回 CRM 收件箱**：CRM 收件箱 2026-12-25 起是只读的，`--handover` 不要填 `crm_inbox`，填了顾客要人工就没有地方能回复（CHAT-TASK-152 上线后命令会直接拒绝）。
+不想再推给 CRM、也不想再按 CRM 的负责人收窄可见范围时用。**这不是退回 CRM 收件箱**：CRM 收件箱 2026-12-25 起是只读的，`crm_inbox` 这个接手方式也已去掉；`--handover` 只能填 `workbench` 或 `phone_app`，填别的命令直接拒绝、什么都不改。
 
 1. **[Chatbot]** 一条命令关掉关联，接手方式照旧用工作台：
 
