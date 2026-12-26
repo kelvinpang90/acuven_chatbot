@@ -37,7 +37,8 @@
 
 ### 已阻塞
 - `CHAT-TASK-157` CRM 衔接：数据库去掉接手方式 CRM 收件箱，还有这个值就不迁移｜阻塞：要运营者先在 Demo 与生产两个实例上核对，把租户默认值与渠道自己的接手方式里的 crm_inbox 改掉，否则迁移拒绝执行、部署变红
-- `CHAT-TASK-158` CRM 衔接：只有关联了 CRM 的渠道才推给 CRM，代码里去掉旧接手方式的特别处理｜阻塞：等 CHAT-TASK-157 上线，与它一起放开
+- `CHAT-TASK-158` CRM 衔接：只有关联了 CRM 的渠道才推给 CRM｜阻塞：等 CHAT-TASK-157，与它一起放开
+- `CHAT-TASK-159` CRM 衔接：能选的接手方式与全部接手方式合成一份清单｜阻塞：等 CHAT-TASK-157，与它一起放开
 - 待登记：阶段 0 真机验收：Demo 实例抽演一段行业对话与一次 CRM 接手（Kelvin）｜阻塞：原定在 CRM 衔接第 4 步之前做，第 4 步 2026-12-25 已先做完，CRM 收件箱回不了顾客了，接手那一半照原写法做不了，怎么处理等 Kelvin 定
 - 待登记：共存号手机回音真机验收：同事在手机 App 回复后 AI 让位、发 #bot 交还（R-4.3，Kelvin）｜阻塞：唯一的共存号是 Acuven 客服号，要等阶段 1a 用 Embedded Signup 接到生产实例（生产实例 2026-12-25 已部署，备用号已备好、还没接）；Demo 号不是共存号、没有手机 App；须 Kelvin 拿手机做，自动任务做不了
 
@@ -628,19 +629,23 @@
 - [ ] **CHAT-152 不能再把渠道或租户改成由 CRM 收件箱接手，演示种子默认改成工作台**（Worker）
 - [ ] **CHAT-153 删掉 CRM 发回复、发模板、取模板与交还的四个旧接口**（Worker）
 - [ ] **CHAT-154 删掉只给旧接口用的模板设置与 CRM 收件箱渠道查找**（Worker）
-- **CRM 衔接 L-T9：去掉接手方式 CRM 收件箱**（CHAT-155 至 158，2026-12-26 会话登记；155、156 为 ready，157、158 为 blocked；设计 [DESIGN_CRM_LINK.md](product/DESIGN_CRM_LINK.md) 第 5 节，登记时补的规则在它的第 15 节第 21、22 条）
-  - 拆法：155 收接手代码里没人用的部分，156 只改测试数据，这两条不等线上；157 迁移，158 推送范围只看有没有关联。迁移排在推送范围前面：万一线上还有漏改的，是部署变红，而不是悄悄不推了。
-  - **放开 157、158 之前，运营者要做的**（两个实例各做一遍，容器里跑，写法见 [workbench-setup.md](workbench-setup.md) 开头）：
-    1. `tenant list` 看每个租户的 `default_handover`；对每个租户跑 `tenant show --slug <租户代号>`，看每个渠道的 `handover`。
-    2. 默认值是 `crm_inbox` 的：`tenant set-default-handover --actor <你的名字> --slug <租户代号> --default-handover workbench`。跟随默认值的渠道会一起变，先看清有没有这样的渠道。
-    3. 渠道自己是 `crm_inbox` 的：`channel set-handover --actor <你的名字> --phone-number-id <编号> --handover workbench`。
-    4. 再看一遍，两处都没有 `crm_inbox`，结果记在这里，再由会话把两条改成 ready。
+- **CRM 衔接 L-T9：去掉接手方式 CRM 收件箱**（CHAT-155 至 159，2026-12-26 会话登记；155、156 为 ready，157 至 159 为 blocked；设计 [DESIGN_CRM_LINK.md](product/DESIGN_CRM_LINK.md) 第 5 节，登记时补的规则在它的第 15 节第 21、22 条）
+  - 拆法：155 收接手代码里没人用的部分，156 只改测试数据，这两条不等线上；157 迁移，158 推送范围只看有没有关联，159 收掉多出来的一份清单。迁移排在推送范围前面：万一线上还有漏改的，是部署变红，而不是悄悄不推了。
+  - **放开 157 至 159 之前，运营者要做的**（两个实例各做一遍，容器里跑，写法见 [workbench-setup.md](workbench-setup.md) 开头）：
+    1. `tenant list` 看每个租户的 `default_handover`；对每个租户跑 `tenant show --slug <租户代号>`，看每个渠道的 `handover` 与 `crm_linked`。
+    2. 有 `crm_inbox` 的，逐个定改成哪一种：在工作台回复的用 `workbench`，在手机上回复的用 `phone_app`。生产实例还没有工作台入口，用 `phone_app`：改成 `workbench` 的话，顾客要人工时没有人看得到，提醒同事的 WhatsApp 通知也只管手机 App 的渠道。
+    3. 没关联 CRM 的渠道，从 `crm_inbox` 改走就立刻不再推给 CRM；还要推的，用 `crm-link enable` 关联（会把它改成工作台，只有 Demo 能用）。
+    4. 渠道自己是 `crm_inbox`，或跟随默认值、但不该跟着变的，先改渠道：`channel set-handover --actor <你的名字> --phone-number-id <编号> --handover <workbench 或 phone_app>`。
+    5. 再改租户默认值，跟随它的渠道会一起变：`tenant set-default-handover --actor <你的名字> --slug <租户代号> --default-handover <workbench 或 phone_app>`。
+    6. 再看一遍，两处都没有 `crm_inbox`，结果记在这里，再由会话把三条改成 ready。
   - 登记前在 `8014ae8` 上做了四份最小原型，没有提交，在本机 MySQL 9.6 上跑：迁移一份跑了全部后端测试，另外三份跑了全部单元测试或相关的真库测试。变红的都在允许路径内，除了 4 条不改代码也红的（3 条是 9.6 与 8.0 的差别，1 条只在 Windows 上）。CI 用的 8.0 上没有跑过。
-  - 上线后会话要收的文档：DESIGN.md 与 crm-link-setup.md 里还说到 `crm_inbox` 的地方。
+  - 上线后会话要收的文档：DESIGN.md、crm-link-setup.md 与 SCHEMA_PHASE0.md 里还说到 `crm_inbox` 的地方，DESIGN_CRM_LINK.md 6.4 的推送范围。
+  - 冷审（2026-12-26）：没有 P1，P2 2（158 有一条测试照条文换渠道必红；上面给运营者的步骤原来一律改成工作台，会悄悄停推，生产上还会没人接手），P3 7，都已改。预审指出 158 可以拆，拆出 159。
 - [ ] **CHAT-155 接手代码去掉只给 CRM 发回复与交还用的部分**（Worker）
 - [ ] **CHAT-156 测试数据不再随手用 CRM 收件箱这个旧接手方式**（Worker）
 - [ ] **CHAT-157 数据库去掉接手方式 CRM 收件箱，还有这个值就不迁移**（Worker；等运营者核对线上）
-- [ ] **CHAT-158 只有关联了 CRM 的渠道才推给 CRM，代码里去掉旧接手方式的特别处理**（Worker；等 157）
+- [ ] **CHAT-158 只有关联了 CRM 的渠道才推给 CRM**（Worker；等 157）
+- [ ] **CHAT-159 能选的接手方式与全部接手方式合成一份清单**（Worker；等 157）
 - [x] **W-17 的 Demo 部分：工作台接口的来源地址转发**（会话，未编号；设计 [DESIGN_WORKBENCH.md](product/DESIGN_WORKBENCH.md) 4.4；Kelvin 2026-12-18 定先单做 Demo）
   - 设计把 W-17 排在 CHAT-025（生产部署）之后；拆成两半，Demo 先做，生产留在「后续计划」。
   - `frontend/nginx.conf` 给 `/api/workbench/` 单独一段，把边缘写的 `X-Real-IP` 原样传下去；其余路径照旧。开发服务器不用改，`/api` 已经整段转发。
