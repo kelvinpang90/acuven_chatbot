@@ -451,7 +451,7 @@ def test_a_whatsapp_channel_has_the_meta_columns_alone(migrated, overrides):
         # Every handover a WhatsApp channel may have goes in.
         for n, handover in enumerate(("phone_app", "workbench", None)):
             insert(conn, "channel", channel_row(tenant, app, f"11{n}", handover=handover))
-        error = _refused(conn, "channel", channel_row(tenant, app, "222", **_with_app(overrides, app)))
+        error = _refused(conn, "channel", {**channel_row(tenant, app, "222"), **_with_app(overrides, app)})
     finally:
         conn.close()
 
@@ -469,9 +469,7 @@ def test_a_web_chat_channel_has_its_own_columns_alone_and_one_fixed_bot(migrated
         bot = insert(conn, "bot", bot_row(tenant))
         # A web chat channel as it should be goes in, so the refusal below is the CHECK's.
         insert(conn, "channel", webchat_row(tenant, bot))
-        error = _refused(
-            conn, "channel", webchat_row(tenant, bot, **{"site_key": OTHER_SITE_KEY, **_with_app(overrides, app)})
-        )
+        error = _refused(conn, "channel", {**webchat_row(tenant, bot, OTHER_SITE_KEY), **_with_app(overrides, app)})
     finally:
         conn.close()
 

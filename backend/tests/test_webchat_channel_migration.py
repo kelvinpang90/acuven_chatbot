@@ -335,7 +335,8 @@ def test_the_alter_is_all_or_nothing(mysql_url, monkeypatch):
     url = _at_0014(mysql_url, monkeypatch)
     channel = _structure(url, [CHANNEL])
     # CHECK names are one namespace per database: the last clause of the ALTER cannot be added.
-    _execute(url, f"ALTER TABLE {TENANT} ADD CONSTRAINT {WEBCHAT_CHECK} CHECK (id > 0)")
+    # Not on `id`: MySQL lets no CHECK name an AUTO_INCREMENT column.
+    _execute(url, f"ALTER TABLE {TENANT} ADD CONSTRAINT {WEBCHAT_CHECK} CHECK (slug <> '')")
 
     with pytest.raises(RuntimeError) as failed:
         migrate(monkeypatch, url, "demo", target=TARGET)

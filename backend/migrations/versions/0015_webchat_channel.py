@@ -35,7 +35,9 @@ ALTER is skipped. A failing step raises `WebchatMigrationError` naming the
 step, the exception's type and MySQL's error number, and nothing else, as 0014
 does: the deployment log is public.
 
-Downgrading takes it all back in one ALTER, as safely run again. It refuses,
+Downgrading takes it all back in one ALTER, as safely run again, with foreign
+key checks off for that ALTER only: MySQL will not make `meta_app_id`, the
+column of a foreign key, NOT NULL otherwise. It refuses,
 raising `WebchatDowngradeRefused` before any DDL, while a web chat channel is
 in the table, a disabled one too: the table before has no place for it, and
 nothing is deleted for anyone. The refusal names each by its id in this
@@ -197,4 +199,13 @@ def downgrade() -> None:
             *(f"DROP COLUMN {column}" for column in WEBCHAT_COLUMNS),
             *(f"MODIFY COLUMN {column} {type_} NOT NULL" for column, type_ in META_COLUMNS.items()),
         ]
-        _execute(f"ALTER TABLE {CHANNEL} " + ", ".join(clauses))
+        # MySQL refuses NULL to NOT NULL on `meta_app_id`, the column of a foreign
+        # key, while it checks foreign keys (error 1832). Every row left is a
+        # WhatsApp channel, which ck_channel_whatsapp_fields gives a `meta_app_id`,
+        # so the checks are turned off for this session's one ALTER, and back after.
+        checks = _execute("SELECT @@SESSION.foreign_key_checks").scalar()
+        _execute("SET SESSION foreign_key_checks = 0")
+        try:
+            _execute(f"ALTER TABLE {CHANNEL} " + ", ".join(clauses))
+        finally:
+            _execute("SET SESSION foreign_key_checks = :checks", checks=int(checks))
