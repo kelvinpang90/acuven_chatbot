@@ -5575,7 +5575,7 @@ tasks:
       五、backend/app/tenancy/models.py：CHANNEL_KINDS 加 webchat；HANDOVERS 仍是两种，另设 CHANNEL_HANDOVERS 是它加上 whatsapp_link，只给渠道列的约束用；开头的说明加上这一版。backend/app/tenancy/service.py 里把 CHANNEL_KINDS 拆成唯一一项的那一行必须同时改，否则一导入就报错；其余不改，新建 WhatsApp 渠道、改接手方式仍只收 HANDOVERS。
       六、测试：新文件 backend/tests/test_webchat_channel_migration.py，照 test_handover_values_migration.py 的写法按版本号升级；test_migrations.py 的 HEAD 改成 0015；test_tenancy_channels.py 里断言只有一种渠道的那条改准；test_tenancy_db.py 里拿 webchat 当被拒取值的换成别的，两条跨列约束单独测。
       明确不碰：建与改网页渠道的操作（CHAT-TASK-162）、渠道解析、命令行、已有的迁移。上一版代码在新表上照常运行。含测试预计约 700 行。
-    status: ready
+    status: done
     depends_on: []
     acceptance_criteria:
       - 从 0014 升级后，已有渠道的每一列值不变，五个新列为空；别的表、列、索引与数据不变；有 integration 测试
