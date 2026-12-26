@@ -334,6 +334,7 @@
 6. **开场白不进上下文**，只存进对话记录。窗口每次打开都从 `GET /config` 拿开场白，放在取回的对话前面。
 7. **渠道停用后，进程内的渠道缓存最多还认 5 秒**，与 WhatsApp 渠道一样。
 8. **清理的读法**：第 9 类同一天内从上一批最后一行的时间与编号接着读，不从头翻。每天第一批仍要翻过最前面的网页对话，量大了再看要不要加索引。
+9. **一个 IP 的「每分钟」从第一条起算 60 秒**，不按钟表的分钟，这样「过一分钟再试」一定行。
 
 **接口的样子**，前后端都照这里。前缀 `/api/widget/v1`，`site_key` 是查询参数；凭据放 `Authorization: Bearer`；语言只认 `en`、`zh`、`ms`，其余当 `en`。
 
@@ -343,7 +344,7 @@
 | `POST /conversations` | `{"language"}` | 201：`{"credential"}` |
 | `GET /messages` | 凭据 | 200：`{"messages": [{"role", "content"}]}`，`role` 是 `user` 或 `assistant` |
 | `POST /messages` | 凭据，`{"message_id", "text"}` | 200：`{"reply", "person"}`，`person` 为真表示这是找真人的固定回答 |
-| `POST /conversations/end` | 凭据，`{}` | 204；对话已经不在也是 204 |
+| `POST /conversations/end` | 凭据，`{}` | 204；对话已经不在也是 204；Redis 上没删成是 503，窗口照样当作结束（第 7 节的视觉稿规则），上下文最多再留 24 小时 |
 
 出错时照工作台现有的写法，`detail` 是一个代码：
 

@@ -5570,7 +5570,7 @@ tasks:
       照 docs/product/DESIGN_WEB_CHAT.md（下称设计）4.1 的 D-1 至 D-3、新列表与第 13 节第 1 条，只做数据库与模型。
       一、新迁移 0015，接在 0014 之后，写法照 0014：每一步失败只说是哪一步、异常类型与 MySQL 错误号；部署日志是公开的，不写租户信息、号码与 SQL。channel 表的改动用一条 ALTER 做完，要么全成要么全没做，重跑时看表的现状决定做不做。
       二、列：meta_app_id、phone_number_id、waba_id、display_number、business_token_enc 改成可空，类型、外键与唯一键不变。新增五列，都可空、没有数据库默认值：site_key 最长 32 的字符串，全实例唯一；allowed_origins 是 JSON；contact_number 与 display_number 同类型；privacy_url 最长 512；site_daily_limit 与 daily_limit 同类型。
-      三、约束：ck_channel_kind 收 whatsapp 与 webchat；ck_channel_handover 收 phone_app、workbench、whatsapp_link；另加两条按 kind 分的，写成不是这一种或者满足条件。WhatsApp 渠道：五个 Meta 列非空，五个新列全空，handover 不是 whatsapp_link（可以为空）。网页渠道：五个 Meta 列全空，五个新列非空，handover 写明是 whatsapp_link，bot_selection 是 single 且 bot_id 非空，coexistence、assignment_enabled、crm_linked 都是关。比较可空列时 NULL 会让 CHECK 算通过，所以每处先写非空判断。租户默认接手方式的约束不动。
+      三、约束：ck_channel_kind 收 whatsapp 与 webchat；ck_channel_handover 收 phone_app、workbench、whatsapp_link；另加 ck_channel_whatsapp_fields 与 ck_channel_webchat_fields 两条按 kind 分的，写成不是这一种或者满足条件。WhatsApp 渠道：五个 Meta 列非空，五个新列全空，handover 不是 whatsapp_link（可以为空）。网页渠道：五个 Meta 列全空，五个新列非空，handover 写明是 whatsapp_link，bot_selection 是 single 且 bot_id 非空，coexistence、assignment_enabled、crm_linked 都是关。比较可空列时 NULL 会让 CHECK 算通过，所以每处先写非空判断。租户默认接手方式的约束不动。
       四、降级：库里还有网页渠道就拒绝，一条 DDL 都不做，信息里只写渠道与租户在库里的 id；没有就恢复成 0014 的样子。
       五、backend/app/tenancy/models.py：CHANNEL_KINDS 加 webchat；HANDOVERS 仍是两种，另设 CHANNEL_HANDOVERS 是它加上 whatsapp_link，只给渠道列的约束用；开头的说明加上这一版。backend/app/tenancy/service.py 里把 CHANNEL_KINDS 拆成唯一一项的那一行必须同时改，否则一导入就报错；其余不改，新建 WhatsApp 渠道、改接手方式仍只收 HANDOVERS。
       六、测试：新文件 backend/tests/test_webchat_channel_migration.py，照 test_handover_values_migration.py 的写法按版本号升级；test_migrations.py 的 HEAD 改成 0015；test_tenancy_channels.py 里断言只有一种渠道的那条改准；test_tenancy_db.py 里拿 webchat 当被拒取值的换成别的，两条跨列约束单独测。
@@ -5602,11 +5602,11 @@ tasks:
     title: 网页聊天：渠道服务能建、改、启停网页渠道
     purpose: >-
       照 docs/product/DESIGN_WEB_CHAT.md（下称设计）4.1 的 D-3、D-4、新列表与第 13 节第 2 条，只做 backend/app/tenancy/service.py 这一层。
-      一、新建网页渠道：给租户代号、机器人、允许的网站、WhatsApp 号码、隐私政策网址，全站每天条数可不给，默认 1000 写在代码里。服务生成 site_key（ws_ 加 24 位随机十六进制）并连同结果返回；渠道先是停用；接手方式写明 whatsapp_link；daily_limit 用现有的默认值。
-      二、改允许的网站、改号码、改隐私政策网址、改全站上限、换机器人、启停，各一个操作，都按 site_key 找渠道，锁的次序照现有的 _lock_channel（先租户后渠道）。每个操作照现有写法进 config_change，值没变就不记。启用时机器人必须是启用的，与 WhatsApp 渠道一样。
-      三、校验：允许的网站 1 至 10 个，不重复，每个恰好是 https 来源，即协议、主机与可选端口，不收通配符、路径、查询、账号、结尾斜线，存成小写并去掉默认端口；只有库里记录的实例是 Demo 时另收 http 的本机名加端口。隐私政策网址只收 https，不带账号，长度不超过列宽。号码用现有的 check_number。site_key 格式不对的当作找不到。拒绝的话不带号码。
+      一、新建网页渠道：给租户代号、机器人、允许的网站、WhatsApp 号码、隐私政策网址，全站每天条数可不给，默认 1000 写在代码里。函数叫 create_web_channel，结果是新的小数据类，有渠道 id 与 site_key；服务生成 site_key（ws_ 加 24 位随机十六进制）；config_change 的动作沿用 channel.create。渠道先是停用；接手方式写明 whatsapp_link；daily_limit 用现有的默认值。
+      二、改允许的网站、改号码、改隐私政策网址、改全站上限、换机器人、启停，各一个操作，叫 set_web_channel_ 加 origins、contact_number、privacy_url、site_daily_limit、bot、status，动作名是 channel. 加 set_ 与同样的词，都按 site_key 找渠道，锁的次序照现有的 _lock_channel（先租户后渠道）。每个操作照现有写法进 config_change，值没变就不记。启用时机器人必须是启用的，与 WhatsApp 渠道一样。
+      三、校验：允许的网站 1 至 10 个，每个恰好是 https 来源，即协议、主机与可选端口，不收通配符、路径、查询、账号、结尾斜线；主机是 ASCII 域名（中文域名要先写成 punycode），不收 IP；先化成小写、去掉默认端口，再查重复，照给的次序存，次序变了也算改动。只有库里记录的实例是 Demo 时另收 http 的 localhost，必须写端口，照原样存。隐私政策网址只收 https，不带账号，长度不超过列宽。号码用现有的 check_number。site_key 格式不对的当作找不到。拒绝的话不带号码。
       四、网页渠道的机器人除了 request_human_help 不能声明别的工具：新建与换机器人时查；重新导入一个正被任一网页渠道（停用的也算）使用的机器人时，新配置带了别的工具就拒绝，说出是哪些工具与哪些 site_key，不带的照常导入。
-      五、已有的操作认得网页渠道：set_bot_status 拒绝停用时，网页渠道列它的 site_key，现在的写法遇到空的 phone_number_id 会崩；list_channels 对 Meta App 改成外连接，否则网页渠道悄悄不见；ChannelView 的 Meta 字段可以为空，末尾加上五个新列。其余按 phone_number_id 找渠道的操作本来就够不着网页渠道，不改。
+      五、已有的操作认得网页渠道：set_bot_status 拒绝停用时，只有 WhatsApp 渠道时文字一个字不变，有网页渠道时另列它们的 site_key，现在的写法遇到空的 phone_number_id 会崩；list_channels 对 Meta App 改成外连接，否则网页渠道悄悄不见；ChannelView 的 Meta 字段可以为空，末尾加上五个新列。其余按 phone_number_id 找渠道的操作本来就够不着网页渠道，不改。
       六、测试放新文件 backend/tests/test_tenancy_web_channels.py。另在 test_workbench_views_db.py 加一条：租户有网页渠道时，主管看到的渠道筛选与对话列表里没有它；views.py 不用改。
       明确不碰：命令行（CHAT-TASK-163）、渠道解析（CHAT-TASK-164）、数据库结构、WhatsApp 渠道的规则与拒绝的文字。含测试预计约 1000 行。
     status: ready
@@ -5660,8 +5660,8 @@ tasks:
       照 docs/product/DESIGN_WEB_CHAT.md（下称设计）4.2、第 13 节第 3、5、7 条与「给实现的人」。
       一、backend/app/tenancy/resolve.py：新函数按 site_key 找网页渠道，格式不对直接答没有、不查库；另走一条不连 Meta App、不解密的查询；5 秒缓存的写法照 find_channel，clear_cache 一并清掉；数据库读不到照旧是 ChannelUnavailable。停用的渠道与租户照样返回，由调用者看状态。ResolvedChannel 末尾加 kind（默认 whatsapp）与 site_key、allowed_origins、contact_number、privacy_url、site_daily_limit，号码不进 repr；网页渠道的 phone_number_id、app_id 与两样凭据是空字符串。WhatsApp 渠道的查询与结果不变。
       二、backend/app/services/whatsapp.py 的 sending_channel：得到的是网页渠道就抛 ChannelUnavailable，不管是给的还是本轮的，一个请求都不发。取媒体与上传也经过它。
-      三、backend/app/services/user_store.py：identity 先认网页访客编号（web- 加 40 位小写十六进制，整串匹配），原样返回；get_or_create 给网页访客建档案时 phone 与 user_id 都留空；网页访客的档案不管写在 Redis 还是内存，有效期都是 24 小时，其余仍是 7 天；save 加一个可选项，只在档案还在时才写，Redis 上一步完成，返回值照旧表示有没有落到该落的地方；UserProfile 末尾加一个可空字段 web_last，存上一句的 message_id、回答与找真人标记。旧档案照样读得出。
-      四、新模块 backend/app/services/webchat_visitor.py：生成 32 字节随机凭据，用网址安全的文字表示；凭据格式检查；由凭据算访客编号（web- 加 SHA-256 十六进制的前 40 位）；开新对话（存下窗口的语言、机器人与新的对话编号，没有存进 Redis 就删掉内存里那份并报读不到）；按凭据取档案，分清三种结果：有、确实没有、读不到，读不到看 user_store 的 offline；结束对话就是删档案。凭据不进日志、异常与 repr。
+      三、backend/app/services/user_store.py：identity 先认网页访客编号（web- 加 40 位小写十六进制，整串匹配），原样返回；get_or_create 给网页访客建档案时 phone 与 user_id 都留空；网页访客的档案不管写在 Redis 还是内存，有效期都是 24 小时，其余仍是 7 天；save 加一个可选项，只在档案还在时才写，Redis 上一步完成，返回值照旧表示有没有落到该落的地方；delete 加返回值，说明 Redis 上有没有删成；UserProfile 末尾加一个可空字段 web_last，存上一句的 message_id、回答与找真人标记。旧档案照样读得出。
+      四、新模块 backend/app/services/webchat_visitor.py：生成 32 字节随机凭据，用网址安全的文字表示；凭据格式检查；由凭据算访客编号（web- 加 SHA-256 十六进制的前 40 位）；开新对话（存下窗口的语言、机器人与新的对话编号，没有存进 Redis 就删掉内存里那份并报读不到）；按凭据取档案，分清三种结果：有、确实没有、读不到，读不到看 user_store 的 offline；结束对话就是删档案，Redis 上没删成就报读不到，不假装结束了。凭据不进日志、异常与 repr。
       明确不碰：接口、限流、模型调用、WhatsApp 顾客的键与规则、数据库结构、导演台。含测试预计约 900 行。
     status: ready
     depends_on:
@@ -5695,7 +5695,7 @@ tasks:
       照 docs/product/DESIGN_WEB_CHAT.md（下称设计）5.1 第 4 步、A-1、A-4 与第 6 节，做一个新模块 backend/app/services/webchat_limits.py，还没有人调用。
       一、连 Redis 的写法照 backend/app/session_store.py：1 秒超时，失败后 30 秒内不再试、退回进程内存，键里带实例与渠道 id。
       二、发一句的计数，次序是对话、IP、全站，前一道不过后一道不加：这段对话当天（渠道的 daily_limit）；同一 IP 每分钟 10 条、当天 100 条；全站当天（渠道的 site_daily_limit）。IP 每分钟那一道先于每天那一道。结果是通过、minute 或 day。新开对话另有一道：同一 IP 当天 50 段，不过是 day。
-      三、当天按服务器本地日期算。每分钟与每天的键到时自己过期，凡是键名里有来源的都不超过 24 小时；内存里的计数也要清掉过期的，不能只增不减。来源先用 backend/app/workbench/sessions.py 的 normalize_source 归一（IPv6 按 64 位前缀），键里只放 SHA-256 摘要。日志里没有来源与摘要。
+      三、当天按服务器本地日期算。一分钟从第一条起算 60 秒，不按钟表的分钟，这样过一分钟再试一定行。每分钟与每天的键到时自己过期，计数与设有效期在 Redis 上一步完成，不能留下不会过期的键；凡是键名里有来源的都不超过 24 小时；内存里的计数也要清掉过期的，不能只增不减。来源先用 backend/app/workbench/sessions.py 的 normalize_source 归一（IPv6 按 64 位前缀），键里只放 SHA-256 摘要。日志里没有来源与摘要。
       四、全站当天第一次超过上限时记一行 error，写渠道 id 与上限；同一天不再记。
       五、对话锁：占的时候存 message_id 与一个随机值，90 秒自动过期；占不到时说出占着的是不是同一个 message_id；放锁时核对随机值与删除在 Redis 上一步完成，只放自己的。Redis 坏了退回内存，占与放可能落在两边，放的时候两边都核对。
       六、处理名额：每个进程同时最多 8 个，占不到立刻说满了、不等。锁与名额都做成不管怎么退出都会放掉的写法。
@@ -5755,7 +5755,7 @@ tasks:
     purpose: >-
       照 docs/product/DESIGN_WEB_CHAT.md（下称设计）5.1 第 2 至 9 步与第 13 节第 3 至 6 条，做一个新模块 backend/app/services/webchat_turn.py，把前几条的零件串起来，还没有接口。收的是已经找到、启用着的网页渠道，凭据，来源地址，message_id 与文字；返回回答与找真人标记，或说明为什么没有回答的几种结果，由 CHAT-TASK-168 换成状态码。
       一、次序照设计：取访客档案（没有、读不到分开说）；message_id 与档案里的上一句相同就原样返回，不计数、不问模型、不记录；占锁，占不到分同一句与另一句；占到后重新读一次档案，再查一次上一句，后面都用新读到的档案；占名额；过限流。锁与名额不管从哪一步退出都放掉。
-      二、限流不过的不存、不问模型。过了之后存访客的话；这段对话的第一句之前先存开场白。开场白照现有运营者网页聊天的组法：免责声明加一句问候，按档案里的语言；它只进对话记录，不进上下文。组开场白的函数放在这个模块里，CHAT-TASK-168 的接口共用。
+      二、限流不过的不存、不问模型。过了之后存访客的话；这段对话的第一句之前先存开场白。开场白照现有运营者网页聊天的组法：免责声明加一句问候，按档案里的语言；它只进对话记录，不进上下文。先组开场白再更新语言，存下的才与窗口上显示的一样。组开场白的函数放在这个模块里，CHAT-TASK-168 的接口共用。
       三、语言照现有的 language.remember 跟着访客写的语言更新。要找真人就用 CHAT-TASK-166 的固定回答并带标记，不问模型；否则用它的网页回复函数。
       四、存回答，更新上下文与 web_last，只在档案还在时才写回去。没写回去也照样返回回答。
       五、记录走现有的 audit：整个过程在 resolve.serving 这个渠道与 audit.begin_for 之内，channel 是 WEBCHAT；数据库写不进时照答。不建 customer_conversation 行，不走 handover 与 conversations，不推 CRM，不发控制台事件。机器人不在或停用了，当作渠道用不了。日志里没有访客的话、凭据与来源。
@@ -5847,8 +5847,8 @@ tasks:
     purpose: >-
       照 docs/product/DESIGN_WEB_CHAT.md（下称设计）W-1 至 W-3、W-7、5.3 与第 13 节最后一段，外观与规则照 docs/design/web-chat/README.md 里写明归 loader.js 的部分，画板 closed、opening、off，文案照同目录 COPY.md。
       一、文件放 backend/app/widget/，手写、不经构建：loader.js、frame.html、chat.js、chat.css。这一条只写 loader.js；frame.html 只有引用后两个文件的空壳，后两个文件先只有一行说明，由 CHAT-TASK-171 写。
-      二、新路由文件 backend/app/routers/widget_page.py，与接口用同一个开关，只提供这四个名字，类型写对并带 nosniff。loader.js 缓存 5 分钟；frame 不缓存；另两个的查询参数 v 等于正在跑的提交号时长期缓存，否则不缓存。frame 按渠道给 CSP：默认全禁，脚本、样式、连接只许同源，frame-ancestors 是渠道允许的网站；渠道不存在、停用、数据库读不到，分别是 404、404、503，都带 frame-ancestors 为 none。frame 不把查询参数写进页面。
-      三、loader.js：从自己的脚本标签读 site_key 与语言，语言没写就看宿主页面的 html lang，都认不出用英文，点开那一刻定下来；同一页放了两次只画一个按钮。按钮与外框在 Shadow DOM 里，样式用可构造样式表，不用 style 标签。没点开时不产生任何请求。点开先画打开中，再建 iframe，收到准备好了才盖上去；10 秒没等到就移除 iframe、显示现在用不了，迟到的不理会；关上再点重新试；已经打开过的关上只是藏起来，对话还在。
+      二、新路由文件 backend/app/routers/widget_page.py，与接口用同一个开关，只提供这四个名字，类型写对并带 nosniff。loader.js 缓存 5 分钟；frame 不缓存；另两个的查询参数 v 等于正在跑的提交号时长期缓存，否则不缓存。frame 按渠道给 CSP：默认全禁，脚本、样式、连接只许同源，frame-ancestors 是渠道允许的网站；渠道不存在、停用、数据库读不到，分别是 404、404、503，都带 frame-ancestors 为 none。frame 不把查询参数写进页面；frame.html 里用一个固定的占位符写版本，由路由换成提交号，CHAT-TASK-171 照用；没有提交号的构建一律不长期缓存。
+      三、loader.js：从自己的脚本标签读 site_key 与语言，语言没写就看宿主页面的 html lang，只看语言标记的第一段，所以 zh-CN 是中文、ms-MY 是马来文；都认不出用英文，点开那一刻定下来；同一页放了两次只画一个按钮。按钮与外框在 Shadow DOM 里，样式用可构造样式表，不用 style 标签。没点开时不产生任何请求。点开先画打开中，再建 iframe，收到准备好了才盖上去；10 秒没等到就移除 iframe、显示现在用不了，迟到的不理会；关上再点重新试；已经打开过的关上只是藏起来，对话还在；每次打开、iframe 盖上去之后，把焦点交给 iframe，里面放在哪里由窗口自己定。
       四、只认来自自己的 iframe、且来源是 loader.js 所在域名的两条消息。宿主照契约放进队列的命令，之前的与之后的都收下、不处理、不报错。
       五、宽度、位置、手机满屏、安全区、宿主页面不跟着滚动且关上后回到原位、跟着 visualViewport 缩短、Esc、焦点回到按钮、减少动态效果，照 README。
       六、页面测试 frontend/tests/widgetLoader.spec.ts：从磁盘读 loader.js，用拦截的请求造出宿主页面与假的 iframe 页面，两个不同来源；共用的部分放 frontend/tests/widget.ts。
@@ -5885,7 +5885,7 @@ tasks:
       照 docs/design/web-chat/ 的 README.md（写明归 iframe 的部分）、COPY.md、chat.css，画板 welcome、typing、chat、keyboard、person；接口照 docs/product/DESIGN_WEB_CHAT.md（下称设计）第 13 节。只写 backend/app/widget/ 里的 frame.html、chat.js、chat.css，手写、不经构建、不用框架。
       一、打开时读地址里的 site_key 与语言，取 config，画好顶上那一条就告诉宿主页面准备好了，不等旧对话；没有旧对话时画开场白与快捷问题；config 取不到就不说，外面自己会显示现在用不了。关闭键与 Esc 告诉宿主页面关上。
       二、发第一句之前才新开对话；凭据存 localStorage，键名带 site_key，浏览器不让存就只放内存。有凭据时接着取回旧对话，取的途中对话区留空、发送键是灰的，取到后画在开场白后面；取不回来的各种情况由 CHAT-TASK-172 做，这一条里先都当作没有旧对话，但不清掉凭据。
-      三、每一句生成一个 UUID 当 message_id；正在回答时显示三个点，发送键是灰的，可以先打字；答复带找真人标记时在那句下面放 WhatsApp 按钮。发失败的样子由 CHAT-TASK-172 做，这一条里先把字留在输入框。
+      三、每一句生成一个 UUID 当 message_id；正在回答时显示三个点，发送键是灰的，可以先打字；答复带找真人标记时在那句下面放 WhatsApp 按钮。发失败的样子由 CHAT-TASK-172 做，这一条里先把那句话留在对话区、发送键恢复，别的不做。输入框最多 1000 个 UTF-16 单位，用 maxlength 拦住，不另写提示；它不会多于后端数的字数。窗口得到焦点时，焦点放进输入框，触屏设备上放在窗口本身。
       四、AI 的回答一律当纯文字放进页面，只认一对星号的粗体与 https 链接，链接新标签页打开、不带来源；绝不用 innerHTML 一类的写法。
       五、输入框、快捷问题、滚动、焦点、读屏、触屏上的 Enter、输入法选字、字号与可点大小、减少动态效果，照 README。窗口填满外框，不判断桌面还是手机。脚本与样式都在自己的文件里，不写内联，CSP 不许。
       六、页面测试新文件 frontend/tests/widgetChat.spec.ts，从磁盘读窗口文件给浏览器，带上设计 5.3 的 CSP，接口是假的；沿用 frontend/tests/widget.ts。
@@ -5917,10 +5917,10 @@ tasks:
     title: 网页聊天：窗口里没发出去、到上限、过期与结束对话
     purpose: >-
       照 docs/product/DESIGN_WEB_CHAT.md（下称设计）5.1 的出错表与表后那一段、第 13 节的错误代码，外观照 docs/design/web-chat/ 的 README.md、COPY.md，画板 failed、slow、limit、stopped、lost、fresh、end。接着写 CHAT-TASK-171 的窗口。
-      一、发一句出错：401 清掉凭据、自动开新对话并用同一个 message_id 重发一次，显示 fresh 那一行，再 401 就当没发出去，不循环；404 是 stopped；409 同一句的每 2 秒再问，最多 60 秒，之后当没发出去，另一句的直接当没发出去；429 的 minute 是 slow，day 是 limit；其余（503、断网、403、422、没写原因的 429）是 failed。新开对话时出的错，照同样的规则落在那一句上。
+      一、发一句出错：401 清掉凭据、自动开新对话并用同一个 message_id 重发一次，显示 fresh 那一行，再 401 就当没发出去，不循环；404 是 stopped；409 同一句的每 2 秒再问，从第一次 409 起最多 60 秒，期间三个点与灰的发送键不变，之后当没发出去，另一句的直接当没发出去；429 的 minute 是 slow，day 是 limit；其余（503、断网、403、422、没写原因的 429）是 failed。新开对话时出的错，照同样的规则落在那一句上。
       二、failed 与 slow 的重试用同一个 message_id；limit 没有重试，给 WhatsApp 按钮。访客那句话留在原处。后来又发了别的一句，前一句的重试撤掉，只写未发送。说明不画成 AI 的气泡，用 alert 读出来。
       三、取回旧对话出错：503 与断网是 lost，凭据留着，没有开场白与快捷问题，发送键是灰的，给重试；404 是 stopped；401 清掉凭据，显示 fresh 的说明、开场白与快捷问题。
-      四、结束对话：说过话之后才有这个键；先弹确认框，焦点留在框里，Esc 先关框再关窗口。确认后立刻清掉凭据、回到 welcome，不等接口；接口失败不提示；结束之后才到的回答与出错都不理会，包括正在每 2 秒再问的那一句。
+      四、结束对话：说过话之后才有这个键，lost 时也有，因为之前说过话；先弹确认框，焦点留在框里，Esc 先关框再关窗口。确认后立刻清掉凭据、回到 welcome，焦点放进输入框（触屏设备上放在窗口本身），不等接口；接口失败不提示；结束之后才到的回答与出错都不理会，包括正在每 2 秒再问的那一句。
       五、页面测试新文件 frontend/tests/widgetTrouble.spec.ts，沿用 frontend/tests/widget.ts；widgetChat.spec.ts 里因 CHAT-TASK-171 的临时做法而写的断言改准。
       明确不碰：loader.js、后端代码、已有的样子。含测试预计约 1000 行。
     status: ready
