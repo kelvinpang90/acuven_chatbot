@@ -5799,7 +5799,7 @@ tasks:
       四、message_id 是 UUID，text 去掉两头空白后 1 至 1000 字，而且编得成 UTF-8：JSON 转义能写出孤立的代理字符，存 Redis 与 MySQL 时会抛异常，让与 WhatsApp 共用的两个存储停用 30 秒，所以在进入流程之前就答 422。多余的字段不理会。来源地址、媒体类型与读 JSON 用 backend/app/routers/workbench.py 现成的函数。数据库、Redis 与模型的调用放进工作线程，不卡事件循环；渠道的上下文变量要在工作线程的函数里进入，同步依赖里设的传不到。
       五、config 的 WhatsApp 链接用 WhatsApp 官方的短链接格式加渠道的号码；开场白用 CHAT-TASK-167 里组好的那个；名字与快捷问题按语言取。读这个接口不写任何东西、不计数。
       明确不碰：处理一句话的规则、转发配置（CHAT-TASK-169）、窗口的页面与脚本（CHAT-TASK-170）、工作台的接口。含测试预计约 900 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-167
     acceptance_criteria:
