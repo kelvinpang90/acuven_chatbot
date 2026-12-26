@@ -5535,3 +5535,413 @@ tasks:
       - lint.check
     creates_branch: true
     creates_pull_request: true
+  - id: CHAT-TASK-160
+    title: 网页聊天：每日清理不删网页对话
+    purpose: >-
+      照 docs/product/DESIGN_WEB_CHAT.md（下称设计）K-3、4.3 与第 13 节第 8 条。网页对话的内容永久保存，生产实例的每日清理现在不分渠道，满保留期就会删掉，要先排除。
+      一、backend/app/services/audit.py 加常量 WEBCHAT，值是 webchat，与 WEB 并列，注释说清楚两者的分别：WEB 是运营者的网页聊天，WEBCHAT 是嵌在网站上的窗口。
+      二、backend/app/workbench/retention.py：第 9 类（chat_messages）自己的条件加上 channel 不是 webchat，读与删共用同一份条件。只加在第 9 类上：_audit_due 是第 8、9 类共用的，tool_calls 没有 channel 列。channel 列非空，不用处理空值。
+      三、第 9 类的读法改成同一天内从上一批最后一行的 created_at 与 id 接着读，不再每批从最早一行翻起，否则永久保留的行越积越多，每批都要翻一遍。原件删不掉而留到明天的消息照旧跳过、照旧计数。其他各类的读法不变。
+      四、retention.py 开头第 9 点的说明，以及 backend/app/tenancy/cli.py 里设保留期那条命令的帮助，写明网页聊天的对话不受保留期管。
+      明确不碰：第 8 类与其他各类的规则、用量记录、推过 CRM 的对话怎么数、每天的时间与批数上限、数据库结构、文档。含测试预计约 300 行。
+    status: ready
+    depends_on: []
+    acceptance_criteria:
+      - 生产实例上，过了保留期的 webchat 消息一行都不删，同一租户过期的 whatsapp 与 web 消息照删；tenant_id 为空的行也一样；有 integration 测试
+      - 最早的几批全是 webchat 消息时，后面过期的 WhatsApp 消息当天仍删得到；有 integration 测试
+      - 消息多于一批时，第二批从上一批最后一行之后读；同一时刻的多行跨批不漏不重；原件删不掉的消息留着、计数不变，后面的照删；有测试
+      - tool_calls 照旧按保留期删；其他各类的删除、上限、汇总与日志不变，它们现有的测试不改就通过
+      - 设保留期的命令，帮助里说明网页聊天的对话不受它管；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/services/audit.py
+      - backend/app/workbench/retention.py
+      - backend/app/tenancy/cli.py
+      - backend/tests/test_workbench_retention.py
+      - backend/tests/test_workbench_retention_db.py
+      - backend/tests/test_tenancy_cli.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-161
+    title: 网页聊天：渠道表放得下网页渠道
+    purpose: >-
+      照 docs/product/DESIGN_WEB_CHAT.md（下称设计）4.1 的 D-1 至 D-3、新列表与第 13 节第 1 条，只做数据库与模型。
+      一、新迁移 0015，接在 0014 之后，写法照 0014：每一步失败只说是哪一步、异常类型与 MySQL 错误号；部署日志是公开的，不写租户信息、号码与 SQL。channel 表的改动用一条 ALTER 做完，要么全成要么全没做，重跑时看表的现状决定做不做。
+      二、列：meta_app_id、phone_number_id、waba_id、display_number、business_token_enc 改成可空，类型、外键与唯一键不变。新增五列，都可空、没有数据库默认值：site_key 最长 32 的字符串，全实例唯一；allowed_origins 是 JSON；contact_number 与 display_number 同类型；privacy_url 最长 512；site_daily_limit 与 daily_limit 同类型。
+      三、约束：ck_channel_kind 收 whatsapp 与 webchat；ck_channel_handover 收 phone_app、workbench、whatsapp_link；另加两条按 kind 分的，写成不是这一种或者满足条件。WhatsApp 渠道：五个 Meta 列非空，五个新列全空，handover 不是 whatsapp_link（可以为空）。网页渠道：五个 Meta 列全空，五个新列非空，handover 写明是 whatsapp_link，bot_selection 是 single 且 bot_id 非空，coexistence、assignment_enabled、crm_linked 都是关。比较可空列时 NULL 会让 CHECK 算通过，所以每处先写非空判断。租户默认接手方式的约束不动。
+      四、降级：库里还有网页渠道就拒绝，一条 DDL 都不做，信息里只写渠道与租户在库里的 id；没有就恢复成 0014 的样子。
+      五、backend/app/tenancy/models.py：CHANNEL_KINDS 加 webchat；HANDOVERS 仍是两种，另设 CHANNEL_HANDOVERS 是它加上 whatsapp_link，只给渠道列的约束用；开头的说明加上这一版。backend/app/tenancy/service.py 里把 CHANNEL_KINDS 拆成唯一一项的那一行必须同时改，否则一导入就报错；其余不改，新建 WhatsApp 渠道、改接手方式仍只收 HANDOVERS。
+      六、测试：新文件 backend/tests/test_webchat_channel_migration.py，照 test_handover_values_migration.py 的写法按版本号升级；test_migrations.py 的 HEAD 改成 0015；test_tenancy_channels.py 里断言只有一种渠道的那条改准；test_tenancy_db.py 里拿 webchat 当被拒取值的换成别的，两条跨列约束单独测。
+      明确不碰：建与改网页渠道的操作（CHAT-TASK-162）、渠道解析、命令行、已有的迁移。上一版代码在新表上照常运行。含测试预计约 700 行。
+    status: ready
+    depends_on: []
+    acceptance_criteria:
+      - 从 0014 升级后，已有渠道的每一列值不变，五个新列为空；别的表、列、索引与数据不变；有 integration 测试
+      - 合格的网页渠道写得进去；两种渠道各自缺一个必填列、多一个不该有的列、接手方式是对方的或（网页渠道）为空、网页渠道开了共存、分配或关联 CRM、机器人是菜单或为空，逐条被拒；有 integration 测试
+      - 两个网页渠道不能用同一个 site_key；多个网页渠道的 phone_number_id 都为空时不冲突；有 integration 测试
+      - 迁移失败后重跑、已经做完再跑，结果与一次跑完一样；失败的信息只有步骤、异常类型与错误号；有 integration 测试
+      - 库里有网页渠道时降级被拒，结构、数据与版本号不变，信息里只有 id；没有时降级后与 0014 一样，再升级又与 0015 一样；有 integration 测试
+      - 模型与迁移后的库比较没有差别；租户默认接手方式写不进 whatsapp_link，service 里各操作也不收它；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置与已有的迁移；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/migrations/versions/0015_webchat_channel.py
+      - backend/app/tenancy/models.py
+      - backend/app/tenancy/service.py
+      - backend/tests/test_webchat_channel_migration.py
+      - backend/tests/test_migrations.py
+      - backend/tests/test_tenancy_channels.py
+      - backend/tests/test_tenancy_service.py
+      - backend/tests/test_tenancy_db.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-162
+    title: 网页聊天：渠道服务能建、改、启停网页渠道
+    purpose: >-
+      照 docs/product/DESIGN_WEB_CHAT.md（下称设计）4.1 的 D-3、D-4、新列表与第 13 节第 2 条，只做 backend/app/tenancy/service.py 这一层。
+      一、新建网页渠道：给租户代号、机器人、允许的网站、WhatsApp 号码、隐私政策网址，全站每天条数可不给，默认 1000 写在代码里。服务生成 site_key（ws_ 加 24 位随机十六进制）并连同结果返回；渠道先是停用；接手方式写明 whatsapp_link；daily_limit 用现有的默认值。
+      二、改允许的网站、改号码、改隐私政策网址、改全站上限、换机器人、启停，各一个操作，都按 site_key 找渠道，锁的次序照现有的 _lock_channel（先租户后渠道）。每个操作照现有写法进 config_change，值没变就不记。启用时机器人必须是启用的，与 WhatsApp 渠道一样。
+      三、校验：允许的网站 1 至 10 个，不重复，每个恰好是 https 来源，即协议、主机与可选端口，不收通配符、路径、查询、账号、结尾斜线，存成小写并去掉默认端口；只有库里记录的实例是 Demo 时另收 http 的本机名加端口。隐私政策网址只收 https，不带账号，长度不超过列宽。号码用现有的 check_number。site_key 格式不对的当作找不到。拒绝的话不带号码。
+      四、网页渠道的机器人除了 request_human_help 不能声明别的工具：新建与换机器人时查；重新导入一个正被任一网页渠道（停用的也算）使用的机器人时，新配置带了别的工具就拒绝，说出是哪些工具与哪些 site_key，不带的照常导入。
+      五、已有的操作认得网页渠道：set_bot_status 拒绝停用时，网页渠道列它的 site_key，现在的写法遇到空的 phone_number_id 会崩；list_channels 对 Meta App 改成外连接，否则网页渠道悄悄不见；ChannelView 的 Meta 字段可以为空，末尾加上五个新列。其余按 phone_number_id 找渠道的操作本来就够不着网页渠道，不改。
+      六、测试放新文件 backend/tests/test_tenancy_web_channels.py。另在 test_workbench_views_db.py 加一条：租户有网页渠道时，主管看到的渠道筛选与对话列表里没有它；views.py 不用改。
+      明确不碰：命令行（CHAT-TASK-163）、渠道解析（CHAT-TASK-164）、数据库结构、WhatsApp 渠道的规则与拒绝的文字。含测试预计约 1000 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-161
+    acceptance_criteria:
+      - 新建的网页渠道是停用的，各列与设计 4.1 一致，site_key 格式对、每次不同；config_change 里有新建的一条；有 integration 测试
+      - 六种修改各自生效并记下改前改后，值相同不记；site_key 找不到、租户或机器人不存在、启用时机器人停用，都拒绝且库不变；有 integration 测试
+      - 网站清单为空、超过 10 个、有重复、带路径或通配符或账号、用 http，都拒绝；http 的本机名加端口只有 Demo 实例收；隐私网址不是 https 拒绝；有测试
+      - 声明了 request_human_help 以外工具的机器人，新建渠道、换机器人、重新导入三处都拒绝，信息里有工具名；没有网页渠道用它时，导入照旧；有 integration 测试
+      - 停用被网页渠道使用中的机器人时拒绝并列出 site_key，两种渠道都在用时都列得出；list_channels 两种渠道都列出，WhatsApp 渠道的内容不变；有 integration 测试
+      - 主管的工作台渠道筛选与对话列表里没有网页渠道；有 integration 测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/tenancy/service.py
+      - backend/tests/test_tenancy_web_channels.py
+      - backend/tests/test_tenancy_channels.py
+      - backend/tests/test_tenancy_service.py
+      - backend/tests/test_workbench_views_db.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-163
+    title: 网页聊天：管理网页渠道的运营命令
+    purpose: >-
+      照 docs/product/DESIGN_WEB_CHAT.md（下称设计）4.1，把 CHAT-TASK-162 的操作接到 backend/app/tenancy/cli.py，规则都在服务层，命令只收参数、打印结果。
+      一、新的一组命令 web-channel：create、set-origins、set-contact-number、set-privacy-url、set-site-daily-limit、set-bot、set-status。除 create 用租户代号外，都用 --site-key 指定渠道；都要 --actor，写法与提示照现有 channel 那一组。允许的网站可以重复给同一个参数，一次给全、整份替换。
+      二、create 成功后打印渠道 id、site_key，并说明渠道还是停用的、用哪条命令启用。
+      三、tenant show 列渠道时认得网页渠道：显示 site_key、允许的网站、WhatsApp 号码、隐私政策网址、全站上限、机器人、状态，不显示 Meta 的各项，也不把接手方式说成跟租户默认。WhatsApp 渠道的输出一个字不变。
+      明确不碰：服务层的规则、channel 那一组命令、文档。含测试预计约 450 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-162
+    acceptance_criteria:
+      - 七条命令各自把参数原样交给服务层对应的操作，成功、没有变化、被拒绝时的输出与退出码照现有命令的写法；有测试
+      - create 的输出里有 site_key，与库里的一致，并说明渠道是停用的；有 integration 测试
+      - 从命令行走一遍：建渠道、改网站、启用、停用，tenant show 每一步显示的都与库一致；有 integration 测试
+      - tenant show 里两种渠道并列时不报错，WhatsApp 渠道的几行与之前逐字一样；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/tenancy/cli.py
+      - backend/tests/test_tenancy_cli.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-164
+    title: 网页聊天：认出网页渠道，访客档案只留 24 小时
+    purpose: >-
+      照 docs/product/DESIGN_WEB_CHAT.md（下称设计）4.2、第 13 节第 3、5、7 条与「给实现的人」。
+      一、backend/app/tenancy/resolve.py：新函数按 site_key 找网页渠道，格式不对直接答没有、不查库；另走一条不连 Meta App、不解密的查询；5 秒缓存的写法照 find_channel，clear_cache 一并清掉；数据库读不到照旧是 ChannelUnavailable。停用的渠道与租户照样返回，由调用者看状态。ResolvedChannel 末尾加 kind（默认 whatsapp）与 site_key、allowed_origins、contact_number、privacy_url、site_daily_limit，号码不进 repr；网页渠道的 phone_number_id、app_id 与两样凭据是空字符串。WhatsApp 渠道的查询与结果不变。
+      二、backend/app/services/whatsapp.py 的 sending_channel：得到的是网页渠道就抛 ChannelUnavailable，不管是给的还是本轮的，一个请求都不发。取媒体与上传也经过它。
+      三、backend/app/services/user_store.py：identity 先认网页访客编号（web- 加 40 位小写十六进制，整串匹配），原样返回；get_or_create 给网页访客建档案时 phone 与 user_id 都留空；网页访客的档案不管写在 Redis 还是内存，有效期都是 24 小时，其余仍是 7 天；save 加一个可选项，只在档案还在时才写，Redis 上一步完成，返回值照旧表示有没有落到该落的地方；UserProfile 末尾加一个可空字段 web_last，存上一句的 message_id、回答与找真人标记。旧档案照样读得出。
+      四、新模块 backend/app/services/webchat_visitor.py：生成 32 字节随机凭据，用网址安全的文字表示；凭据格式检查；由凭据算访客编号（web- 加 SHA-256 十六进制的前 40 位）；开新对话（存下窗口的语言、机器人与新的对话编号，没有存进 Redis 就删掉内存里那份并报读不到）；按凭据取档案，分清三种结果：有、确实没有、读不到，读不到看 user_store 的 offline；结束对话就是删档案。凭据不进日志、异常与 repr。
+      明确不碰：接口、限流、模型调用、WhatsApp 顾客的键与规则、数据库结构、导演台。含测试预计约 900 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-161
+    acceptance_criteria:
+      - 按 site_key 找得到网页渠道，字段与库一致；没有的、格式不对的答没有，格式不对的不碰数据库；数据库读不到是 ChannelUnavailable 且不缓存；有测试与 integration 测试
+      - find_channel、channel_by_id、演示渠道与验签凭据的结果与之前一样，库里有网页渠道时也一样；channel_by_id 给网页渠道的 id 答没有；有 integration 测试
+      - 本轮或给定的是网页渠道时，发消息、发文件与取媒体都报错，没有任何对外请求；有测试
+      - 网页访客的档案键带完整编号，phone 为空，有效期 24 小时，每次写入重新算；WhatsApp 顾客的键、phone 与 7 天不变；有测试
+      - 只在还在时才写：档案删掉之后再写，Redis 与内存两种情况都不会把它写回来；有测试
+      - Redis 正常而没有档案是没有，Redis 读写失败是读不到；开新对话时 Redis 坏了报读不到，恢复之后也找不到那段对话；没有配置 Redis 时用内存照常；有测试
+      - 同一凭据总算出同一编号，日志、异常与 repr 里没有凭据；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/tenancy/resolve.py
+      - backend/app/services/whatsapp.py
+      - backend/app/services/user_store.py
+      - backend/app/services/webchat_visitor.py
+      - backend/tests/test_tenancy_resolve.py
+      - backend/tests/test_whatsapp.py
+      - backend/tests/test_whatsapp_media.py
+      - backend/tests/test_user_store.py
+      - backend/tests/test_webchat_visitor.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-165
+    title: 网页聊天：限流、同一段对话一次一句、同时最多处理八句
+    purpose: >-
+      照 docs/product/DESIGN_WEB_CHAT.md（下称设计）5.1 第 4 步、A-1、A-4 与第 6 节，做一个新模块 backend/app/services/webchat_limits.py，还没有人调用。
+      一、连 Redis 的写法照 backend/app/session_store.py：1 秒超时，失败后 30 秒内不再试、退回进程内存，键里带实例与渠道 id。
+      二、发一句的计数，次序是对话、IP、全站，前一道不过后一道不加：这段对话当天（渠道的 daily_limit）；同一 IP 每分钟 10 条、当天 100 条；全站当天（渠道的 site_daily_limit）。IP 每分钟那一道先于每天那一道。结果是通过、minute 或 day。新开对话另有一道：同一 IP 当天 50 段，不过是 day。
+      三、当天按服务器本地日期算。每分钟与每天的键到时自己过期，凡是键名里有来源的都不超过 24 小时；内存里的计数也要清掉过期的，不能只增不减。来源先用 backend/app/workbench/sessions.py 的 normalize_source 归一（IPv6 按 64 位前缀），键里只放 SHA-256 摘要。日志里没有来源与摘要。
+      四、全站当天第一次超过上限时记一行 error，写渠道 id 与上限；同一天不再记。
+      五、对话锁：占的时候存 message_id 与一个随机值，90 秒自动过期；占不到时说出占着的是不是同一个 message_id；放锁时核对随机值与删除在 Redis 上一步完成，只放自己的。Redis 坏了退回内存，占与放可能落在两边，放的时候两边都核对。
+      六、处理名额：每个进程同时最多 8 个，占不到立刻说满了、不等。锁与名额都做成不管怎么退出都会放掉的写法。
+      明确不碰：session_store.py 与 WhatsApp 的每日计数、接口、user_store.py、配置项。含测试预计约 700 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-164
+    acceptance_criteria:
+      - 每一道刚好到上限的那条通过，再下一条不过，原因分得清 minute 与 day；过了一分钟、换了一天又能通过；有测试
+      - 前一道不过时，后面几道的计数一个都没加；IP 每分钟不过时，对话那一道已经加了；有测试
+      - 同一个 64 位前缀下的两个 IPv6 算一个来源，两个 IPv4 分开算；键与日志里没有原来的地址，键名带来源的有效期都不超过 24 小时；有测试
+      - 全站超过上限当天只记一行 error，第二天再超过再记；有测试
+      - 锁占着时同一个 message_id 与别的 message_id 得到不同的答复；90 秒后能重新占；过期后被别人占去的锁，原来那位放不掉；有测试
+      - 第 9 个名额占不到，放掉一个又能占；处理中抛异常时锁与名额都放掉；有测试，用多个线程
+      - Redis 中途断掉时计数、占锁、放锁都不抛异常，退回内存照样限得住；恢复后回到 Redis；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 执行并通过
+    allowed_change_paths:
+      - backend/app/services/webchat_limits.py
+      - backend/tests/test_webchat_limits.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-166
+    title: 网页聊天：AI 怎么回答网页访客，找真人时答哪一句
+    purpose: >-
+      照 docs/product/DESIGN_WEB_CHAT.md（下称设计）5.2、A-3、A-6、W-5 与 docs/design/web-chat/COPY.md 的 human 一行。
+      一、backend/app/services/llm.py 加一个给网页访客用的回复函数，收机器人、语言与历史，返回文字。稳定的那一块（人设、公司资料、不许编、个人资料请求）与日历照旧共用；访客说明整块另写，不用现有的顾客资料模板、没有手机号的说明、匿名说明与工具收回的说明。
+      二、访客说明用英文写，说清楚：对方是网站访客，身份不知道；不要向他要姓名、电话、邮箱、地址，他自己说了也不承诺有人联系；这里没有同事在看，不说帮您转接、同事会联系您；这里没有任何工具，前面说到要叫工具找真人的地方，一律改成请他按窗口里的 WhatsApp 按钮；要找真人、要资料里没有的报价、要查看更正或删除自己的资料，也请他按那个按钮；按访客写的语言回答。
+      三、一律不给工具，不看机器人配置里写了什么。只问一次：关掉客户端自己的重试，连接等 5 秒、读等 40 秒；WhatsApp 用的客户端设置不变。失败、拒答、写到上限、没有文字时，照现有规则回那句致歉，用访客的语言。用量记录照旧。
+      四、送给模型的历史除了现有的 20 轮，总长不超过 24 KB（按 UTF-8 算文字），超了从最旧的整句丢，丢完以访客的话开头；最后一句访客的话一定留着，哪怕它自己就超过。传进来的历史不改动。
+      五、判断是不是要找真人的 _asked_for_a_person 与它用的两条规则，从 backend/app/routers/whatsapp_webhook.py 抽到新模块 backend/app/services/human_request.py，连同说明一起搬，行为不变，WhatsApp 回调改用它。同一模块放网页窗口的固定回答，三种语言，与 COPY.md 的 human 一行逐字相同。
+      明确不碰：WhatsApp 与运营者网页聊天的提示词、工具与超时，模型选择，机器人配置，接口。含测试预计约 600 行。
+    status: ready
+    depends_on: []
+    acceptance_criteria:
+      - 网页访客的请求里没有工具，机器人声明了找真人或别的工具时也没有；系统提示里有公司资料、不许编、日历与新的访客说明，没有现有的四段顾客说明；有测试
+      - 访客说明里上面第二点的每一条都在；有测试
+      - 网页的请求只发一次，连接与读的超时是 5 秒与 40 秒，遇到限速与超时都不重试、回致歉；WhatsApp 路径的客户端设置与请求内容不变；有测试
+      - 历史超过 24 KB 时从最旧的丢，中文按字节算，剩下的第一句是访客的话、最后一句是正在问的那句；单独一句就超过时只剩它；没超过时一句不少；传入的历史没被改；有测试
+      - 拒答、写到上限、没有文字、接口报错时回访客语言的致歉；每次调用的用量照旧记一次；有测试
+      - test_handover.py 里判断找真人的各例不改内容就通过，只改从哪里导入；固定回答的三种文字与 COPY.md 一致；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
+    allowed_change_paths:
+      - backend/app/services/llm.py
+      - backend/app/services/human_request.py
+      - backend/app/routers/whatsapp_webhook.py
+      - backend/tests/test_llm.py
+      - backend/tests/test_human_request.py
+      - backend/tests/test_handover.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-167
+    title: 网页聊天：收到访客一句话之后的整个流程
+    purpose: >-
+      照 docs/product/DESIGN_WEB_CHAT.md（下称设计）5.1 第 2 至 9 步与第 13 节第 3 至 6 条，做一个新模块 backend/app/services/webchat_turn.py，把前几条的零件串起来，还没有接口。收的是已经找到、启用着的网页渠道，凭据，来源地址，message_id 与文字；返回回答与找真人标记，或说明为什么没有回答的几种结果，由 CHAT-TASK-168 换成状态码。
+      一、次序照设计：取访客档案（没有、读不到分开说）；message_id 与档案里的上一句相同就原样返回，不计数、不问模型、不记录；占锁，占不到分同一句与另一句；占到后重新读一次档案，再查一次上一句，后面都用新读到的档案；占名额；过限流。锁与名额不管从哪一步退出都放掉。
+      二、限流不过的不存、不问模型。过了之后存访客的话；这段对话的第一句之前先存开场白。开场白照现有运营者网页聊天的组法：免责声明加一句问候，按档案里的语言；它只进对话记录，不进上下文。组开场白的函数放在这个模块里，CHAT-TASK-168 的接口共用。
+      三、语言照现有的 language.remember 跟着访客写的语言更新。要找真人就用 CHAT-TASK-166 的固定回答并带标记，不问模型；否则用它的网页回复函数。
+      四、存回答，更新上下文与 web_last，只在档案还在时才写回去。没写回去也照样返回回答。
+      五、记录走现有的 audit：整个过程在 resolve.serving 这个渠道与 audit.begin_for 之内，channel 是 WEBCHAT；数据库写不进时照答。不建 customer_conversation 行，不走 handover 与 conversations，不推 CRM，不发控制台事件。机器人不在或停用了，当作渠道用不了。日志里没有访客的话、凭据与来源。
+      六、新开对话与取回对话也放在这里：新开先过 IP 每天新开的那一道，再开；取回返回上下文里的对话，不含开场白。
+      明确不碰：接口与配置、前几条模块的规则、WhatsApp 的流程、audit.py。含测试预计约 900 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-160
+      - CHAT-TASK-164
+      - CHAT-TASK-165
+      - CHAT-TASK-166
+    acceptance_criteria:
+      - 第一句之后对话记录里依次是开场白、问题、回答三行，channel 是 webchat，租户、渠道与访客编号都对；第二句只多两行；没有 customer_conversation 行；有 integration 测试
+      - 同一个 message_id 再来一次，拿到同一个回答与标记，没有新的记录、计数与模型调用；占到锁之后才发现已经答过的也一样；有测试
+      - 同一段对话两句同时到，第二句被告知在处理，同一句与另一句分得清；第二句等到锁之后用的是含第一句的上下文；有测试
+      - 限流不过、名额满了、档案没有、档案读不到，各自的结果分得清，没有记录、没有模型调用，锁与名额都放掉；模型或记录抛异常时也放掉；有测试
+      - 说要找真人时不问模型，回固定的一句、带标记，记录照存；有测试
+      - 回答途中对话被结束，回答照样返回，档案没有被写回来；Redis 中途断掉、数据库写不进时照答；有测试
+      - 推 CRM、发 WhatsApp、控制台事件与接手状态都没有被调用；日志里没有访客的话、凭据与来源；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/services/webchat_turn.py
+      - backend/tests/test_webchat_turn.py
+      - backend/tests/test_webchat_turn_db.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-168
+    title: 网页聊天：窗口用的五个接口与总开关
+    purpose: >-
+      照 docs/product/DESIGN_WEB_CHAT.md（下称设计）第 5 节、W-6、第 3 节关于来源的两层、第 13 节的接口表，新路由文件 backend/app/routers/widget.py，流程都在 CHAT-TASK-167 的模块里。
+      一、backend/app/config.py 加 web_chat_enabled，默认关；backend/app/main.py 只在它打开时挂上这组路由，两个实例一样。两份环境变量示例已由登记的 PR 写好，不用改。
+      二、五个接口的路径、参数、答复与错误代码照设计第 13 节的表。响应一律带 no-store。渠道不存在、停用、租户停用、机器人不能用，一律同一个 404，不分辨；site_key 格式不对的不查库；数据库读不到是 503。
+      三、写接口只收 JSON，请求体不超过 8 KB；Sec-Fetch-Site 必须是 same-origin，没有这个头时要求有 Origin 且主机与 Host 相同，其余答 403。不能照搬工作台的检查，它放过 same-site。不给任何跨域许可。
+      四、message_id 是 UUID，text 去掉两头空白后 1 至 1000 字，多余的字段不理会。来源地址、媒体类型与读 JSON 用 backend/app/routers/workbench.py 现成的函数。数据库、Redis 与模型的调用放进工作线程，不卡事件循环；渠道的上下文变量要在工作线程的函数里进入，同步依赖里设的传不到。
+      五、config 的 WhatsApp 链接用 WhatsApp 官方的短链接格式加渠道的号码；开场白用 CHAT-TASK-167 里组好的那个；名字与快捷问题按语言取。读这个接口不写任何东西、不计数。
+      明确不碰：处理一句话的规则、转发配置（CHAT-TASK-169）、窗口的页面与脚本（CHAT-TASK-170）、工作台的接口。含测试预计约 900 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-167
+    acceptance_criteria:
+      - 开关默认是关的，关着时这组路径都是 404；打开后 Demo 与生产两种实例都有；有测试
+      - 从新开对话、发一句、取回对话到结束对话走一遍，答复的字段与设计第 13 节一致；结束之后同一凭据答 401，再结束一次仍是 204；有测试
+      - 设计第 13 节错误表里的每一个代码都有一条测试；渠道停用、租户停用、不存在三种的 404 完全一样
+      - 写接口在 Sec-Fetch-Site 是 same-site、cross-site、none，或没有这个头而 Origin 不符、没有 Origin 时都答 403，什么都没做；不是 JSON 答 415；超过 8 KB、字数不对、message_id 不是 UUID 答 422；有测试
+      - 所有答复都有 no-store，没有任何跨域许可的头；预检请求得不到许可；有测试
+      - 模型回答慢时，别的请求照样有答复；有测试
+      - config 三种语言的名字、开场白、快捷问题、链接都对，读它不产生记录与计数；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/routers/widget.py
+      - backend/app/config.py
+      - backend/app/main.py
+      - backend/tests/test_widget_api.py
+      - backend/tests/test_instance.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-169
+    title: 网页聊天：Demo 的转发规则把窗口的请求交给后端
+    purpose: >-
+      照 docs/product/DESIGN_WEB_CHAT.md（下称设计）第 6 节最后一条，只改转发。
+      一、frontend/nginx.conf 加两段，写法与注释照 /api/workbench/ 那段：/api/widget/ 把收到的 X-Real-IP 原样传下去，否则通用的 /api/ 会把它改写成上一跳的地址，全世界就只有一个来源；/widget/ 转给后端，头与它一样，现在它会落到单页应用，拿到 200 的首页。/api/widget/ 的等待时间用 nginx 默认的 60 秒，不另设。
+      二、frontend/vite.config.ts 加 /widget；/api 已经整段转发。
+      三、deploy/proxy.sh 照现有写法加检查：/api/widget/ 下的路径后端收到边缘写的地址，边缘没写就不编；/widget/ 下的路径到后端而不是页面；原有几条不变。它由必需检查 integration 执行。
+      四、backend/tests/test_console_routing.py 加一条：两个前缀在两份配置里都有，nginx 那段传的是收到的 X-Real-IP。现有的只看 /console 开头的路由，漏了不会变红。
+      明确不碰：共享的 nginx、生产域名的转发、后端代码、别的转发规则。含测试预计约 120 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-168
+    acceptance_criteria:
+      - proxy.sh 里新加的几条通过，原有的几条不改就通过；由必需检查 integration 执行
+      - 去掉两份配置里的任一段，test_console_routing.py 会变红；由必需检查 unit 执行
+      - 别的路径的转发与传的头不变；首页、/workbench/ 与 /console 仍是页面
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署工作流、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit、integration 与 frontend 执行并通过
+    allowed_change_paths:
+      - frontend/nginx.conf
+      - frontend/vite.config.ts
+      - deploy/proxy.sh
+      - backend/tests/test_console_routing.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-170
+    title: 网页聊天：网站上的按钮与窗口外框，以及页面的响应头
+    purpose: >-
+      照 docs/product/DESIGN_WEB_CHAT.md（下称设计）W-1 至 W-3、W-7、5.3 与第 13 节最后一段，外观与规则照 docs/design/web-chat/README.md 里写明归 loader.js 的部分，画板 closed、opening、off，文案照同目录 COPY.md。
+      一、文件放 backend/app/widget/，手写、不经构建：loader.js、frame.html、chat.js、chat.css。这一条只写 loader.js；frame.html 只有引用后两个文件的空壳，后两个文件先只有一行说明，由 CHAT-TASK-171 写。
+      二、新路由文件 backend/app/routers/widget_page.py，与接口用同一个开关，只提供这四个名字，类型写对并带 nosniff。loader.js 缓存 5 分钟；frame 不缓存；另两个的查询参数 v 等于正在跑的提交号时长期缓存，否则不缓存。frame 按渠道给 CSP：默认全禁，脚本、样式、连接只许同源，frame-ancestors 是渠道允许的网站；渠道不存在、停用、数据库读不到，分别是 404、404、503，都带 frame-ancestors 为 none。frame 不把查询参数写进页面。
+      三、loader.js：从自己的脚本标签读 site_key 与语言，语言没写就看宿主页面的 html lang，都认不出用英文，点开那一刻定下来；同一页放了两次只画一个按钮。按钮与外框在 Shadow DOM 里，样式用可构造样式表，不用 style 标签。没点开时不产生任何请求。点开先画打开中，再建 iframe，收到准备好了才盖上去；10 秒没等到就移除 iframe、显示现在用不了，迟到的不理会；关上再点重新试；已经打开过的关上只是藏起来，对话还在。
+      四、只认来自自己的 iframe、且来源是 loader.js 所在域名的两条消息。宿主照契约放进队列的命令，之前的与之后的都收下、不处理、不报错。
+      五、宽度、位置、手机满屏、安全区、宿主页面不跟着滚动且关上后回到原位、跟着 visualViewport 缩短、Esc、焦点回到按钮、减少动态效果，照 README。
+      六、页面测试 frontend/tests/widgetLoader.spec.ts：从磁盘读 loader.js，用拦截的请求造出宿主页面与假的 iframe 页面，两个不同来源；共用的部分放 frontend/tests/widget.ts。
+      明确不碰：窗口里面（CHAT-TASK-171、172）、接口、现有前端的页面与测试夹具、nginx。含测试预计约 1300 行；按钮与响应头要一起才能验，所以不拆。
+    status: ready
+    depends_on:
+      - CHAT-TASK-168
+    acceptance_criteria:
+      - 开关关着时四个文件都是 404；打开时类型、缓存与 nosniff 照上文，别的文件名与往上级目录的写法都是 404；有后端测试
+      - frame 的 CSP 逐项照设计 5.3，frame-ancestors 恰好是该渠道的网站；渠道不存在、停用、数据库读不到时是 none；site_key 与语言里带的标记不会出现在页面里；有后端测试
+      - 只放嵌入代码、不点开时，除 loader.js 外没有任何请求；点开后才有 iframe，地址里有 site_key 与语言；放两次只有一个按钮；有页面测试
+      - 打开中、现在用不了、重新试、迟到的消息、伪造来源或别的窗口发来的消息，各有页面测试
+      - 宿主页面的 CSP 不许内联样式时，按钮与外框照样画得对；有页面测试
+      - 桌面宽度是右下角面板，矮窗口跟着缩；窄于 600 占满屏幕，宿主页面不滚动，关上回到原位；键盘弹起（改 visualViewport）时外框缩短；Esc 关上、焦点回到按钮；有页面测试
+      - 按钮、打开中、现在用不了的文字与 COPY.md 三种语言一致；宿主放进队列的命令不报错；有页面测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 frontend 执行并通过
+    allowed_change_paths:
+      - backend/app/widget/loader.js
+      - backend/app/widget/frame.html
+      - backend/app/widget/chat.js
+      - backend/app/widget/chat.css
+      - backend/app/routers/widget_page.py
+      - backend/app/main.py
+      - backend/tests/test_widget_page.py
+      - frontend/tests/widget.ts
+      - frontend/tests/widgetLoader.spec.ts
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-171
+    title: 网页聊天：窗口里的开场、提问、回答与找真人
+    purpose: >-
+      照 docs/design/web-chat/ 的 README.md（写明归 iframe 的部分）、COPY.md、chat.css，画板 welcome、typing、chat、keyboard、person；接口照 docs/product/DESIGN_WEB_CHAT.md（下称设计）第 13 节。只写 backend/app/widget/ 里的 frame.html、chat.js、chat.css，手写、不经构建、不用框架。
+      一、打开时读地址里的 site_key 与语言，取 config，画好顶上那一条就告诉宿主页面准备好了，不等旧对话；没有旧对话时画开场白与快捷问题；config 取不到就不说，外面自己会显示现在用不了。关闭键与 Esc 告诉宿主页面关上。
+      二、发第一句之前才新开对话；凭据存 localStorage，键名带 site_key，浏览器不让存就只放内存。有凭据时接着取回旧对话，取的途中对话区留空、发送键是灰的，取到后画在开场白后面；取不回来的各种情况由 CHAT-TASK-172 做，这一条里先都当作没有旧对话，但不清掉凭据。
+      三、每一句生成一个 UUID 当 message_id；正在回答时显示三个点，发送键是灰的，可以先打字；答复带找真人标记时在那句下面放 WhatsApp 按钮。发失败的样子由 CHAT-TASK-172 做，这一条里先把字留在输入框。
+      四、AI 的回答一律当纯文字放进页面，只认一对星号的粗体与 https 链接，链接新标签页打开、不带来源；绝不用 innerHTML 一类的写法。
+      五、输入框、快捷问题、滚动、焦点、读屏、触屏上的 Enter、输入法选字、字号与可点大小、减少动态效果，照 README。窗口填满外框，不判断桌面还是手机。脚本与样式都在自己的文件里，不写内联，CSP 不许。
+      六、页面测试新文件 frontend/tests/widgetChat.spec.ts，从磁盘读窗口文件给浏览器，带上设计 5.3 的 CSP，接口是假的；沿用 frontend/tests/widget.ts。
+      明确不碰：loader.js、后端代码、出错与结束对话的样子（CHAT-TASK-172）。含测试预计约 1300 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-170
+    acceptance_criteria:
+      - 打开后有机器人名字、开场白、快捷问题、顶上那一条、小字与隐私链接，取到 config 才说准备好了，取回旧对话再慢也不耽误；config 失败时不说；有页面测试
+      - 只打开不说话时没有新开对话，localStorage 里没有东西；发第一句才新开，之后几句用同一凭据；刷新后旧对话还在；localStorage 不能用时照样能聊；有页面测试
+      - 点快捷问题就发出那句话，之后不再显示；回答中发送键是灰的、可以打字；Enter、Shift+Enter、输入法选字、触屏四种各有页面测试
+      - 回答里的标签、脚本与 javascript 开头的链接都只是文字；粗体与 https 链接画得对，链接新标签页打开且不带来源；有页面测试
+      - 找真人的回答下面有 WhatsApp 按钮，刷新后只剩那句话、顶上那一条还在；有页面测试
+      - 三种语言的文字与 COPY.md 逐字一致；颜色与尺寸用 chat.css 设计稿的变量与取值；在设计的 CSP 下没有一条被拦；有页面测试
+      - 访客往上翻着时新回答不把他拉下来，发了话滚到最底；对话区是 log；所有可点的地方够大（文字中间的链接除外）、输入框不小于 16 像素；有页面测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 frontend 执行并通过
+    allowed_change_paths:
+      - backend/app/widget/frame.html
+      - backend/app/widget/chat.js
+      - backend/app/widget/chat.css
+      - backend/tests/test_widget_page.py
+      - frontend/tests/widget.ts
+      - frontend/tests/widgetChat.spec.ts
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-172
+    title: 网页聊天：窗口里没发出去、到上限、过期与结束对话
+    purpose: >-
+      照 docs/product/DESIGN_WEB_CHAT.md（下称设计）5.1 的出错表与表后那一段、第 13 节的错误代码，外观照 docs/design/web-chat/ 的 README.md、COPY.md，画板 failed、slow、limit、stopped、lost、fresh、end。接着写 CHAT-TASK-171 的窗口。
+      一、发一句出错：401 清掉凭据、自动开新对话并用同一个 message_id 重发一次，显示 fresh 那一行，再 401 就当没发出去，不循环；404 是 stopped；409 同一句的每 2 秒再问，最多 60 秒，之后当没发出去，另一句的直接当没发出去；429 的 minute 是 slow，day 是 limit；其余（503、断网、403、422、没写原因的 429）是 failed。新开对话时出的错，照同样的规则落在那一句上。
+      二、failed 与 slow 的重试用同一个 message_id；limit 没有重试，给 WhatsApp 按钮。访客那句话留在原处。后来又发了别的一句，前一句的重试撤掉，只写未发送。说明不画成 AI 的气泡，用 alert 读出来。
+      三、取回旧对话出错：503 与断网是 lost，凭据留着，没有开场白与快捷问题，发送键是灰的，给重试；404 是 stopped；401 清掉凭据，显示 fresh 的说明、开场白与快捷问题。
+      四、结束对话：说过话之后才有这个键；先弹确认框，焦点留在框里，Esc 先关框再关窗口。确认后立刻清掉凭据、回到 welcome，不等接口；接口失败不提示；结束之后才到的回答与出错都不理会，包括正在每 2 秒再问的那一句。
+      五、页面测试新文件 frontend/tests/widgetTrouble.spec.ts，沿用 frontend/tests/widget.ts；widgetChat.spec.ts 里因 CHAT-TASK-171 的临时做法而写的断言改准。
+      明确不碰：loader.js、后端代码、已有的样子。含测试预计约 1000 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-171
+    acceptance_criteria:
+      - 设计出错表里的每一行，加上 403、断网与没写原因的 429，各有一条页面测试，文字与 COPY.md 三种语言一致
+      - 401 只自动重发一次，用同一个 message_id、新的凭据；再 401 显示没发出去；有页面测试
+      - 409 同一句的 2 秒后再问，等到回答就照常显示，60 秒没有就给重试；有页面测试，用假时钟
+      - 重试用同一个 message_id；后来发了别的一句，前一句没有重试；到上限没有重试、有 WhatsApp 按钮；有页面测试
+      - 取回旧对话的四种结果各自的样子、凭据留不留、发送键灰不灰都对，重试成功后旧对话画出来；有页面测试
+      - 结束对话的确认框用键盘能走完，Esc 的次序对；确认后凭据没了、回到开场，迟到的回答不出现；接口失败也一样；有页面测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 frontend 执行并通过
+    allowed_change_paths:
+      - backend/app/widget/frame.html
+      - backend/app/widget/chat.js
+      - backend/app/widget/chat.css
+      - frontend/tests/widget.ts
+      - frontend/tests/widgetChat.spec.ts
+      - frontend/tests/widgetTrouble.spec.ts
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true

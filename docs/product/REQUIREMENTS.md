@@ -1,10 +1,12 @@
 # 顾客侧 AI Chatbot：需求
 
-> 版本：0.4｜2026-12-10｜状态：**0.4 为 Kelvin 2026-12-10 批准**（随 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md)）；0.3 为 Kelvin 2026-12-07 批准。0.2 为 Kelvin 2026-11-26 批准；待决定问题 Q-01～Q-27 同日全部按推荐答复（[OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) §3）。任务登记另行进行。
+> 版本：0.5｜2026-12-26｜状态：**0.5 为 Kelvin 2026-12-26 批准**（随 [DESIGN_WEB_CHAT.md](DESIGN_WEB_CHAT.md)）；0.4 为 Kelvin 2026-12-10 批准（随 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md)）；0.3 为 Kelvin 2026-12-07 批准。0.2 为 Kelvin 2026-11-26 批准；待决定问题 Q-01～Q-27 同日全部按推荐答复（[OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) §3）。任务登记另行进行。
 >
 > **0.3 改了什么**（随 [REQUIREMENTS_ASSIGNMENT.md](REQUIREMENTS_ASSIGNMENT.md) 一起批准）：给自带工作台增加对话分配，需求在那份文档里（R-9.x）。本文件随之改了第 2 节两行、R-4.4、R-4.5、R-8.1 与第 7 节对照表，其余不变。同日随 [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) 批准，R-1.3 加了一句指向（工作台首期的范围），意思不变。
 >
 > **0.4 改了什么**（随 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) 2026-12-10 批准）：第 2 节一行、④ 的说明、R-4.1、R-4.6：CRM 收件箱改为「关联 CRM」，回复只在工作台（Kelvin 2026-12-09 定），其余不变。
+>
+> **0.5 改了什么**（随 [DESIGN_WEB_CHAT.md](DESIGN_WEB_CHAT.md) 2026-12-26 批准）：U1、R-4.1、R-4.2、R-4.6：网页渠道第一版没有接手，只给「到 WhatsApp 继续」的链接（K-2）；N-4：网页对话的内容永久保存，不按保留期删（K-3）。其余不变。
 >
 > 依据：`acuven_hub/DECISIONS.md` **E-21**（Kelvin 2026-11-26，提交 `1ab94be`）及其引用的 E-01、E-04、E-05、E-17、F-03、F-04、F-08、B-02、B-05、G-02、H-01、J-03、J-04、A-01、A-15、C-14。E-21 里 Kelvin 逐条定的 ①～⑧ 是本文件的输入；E-21 里标为「建议」的接入方式（接入契约、自带工作台不做工单、计费接法、网店做第一个样板）在本文件与 [DESIGN.md](DESIGN.md)、[SUPPORT_CONTRACT_V1.md](SUPPORT_CONTRACT_V1.md) 里展开，随本组文档一起批准。
 >
@@ -47,7 +49,7 @@
 
 ## 3. 两种用法
 
-**U1 Acuven 公司客服**：Acuven 的客服 WhatsApp 号（coexistence，同事同时用手机 App）与官网等处的网页聊天窗口，回答公司、产品、价格、演示预约类问题，答不了或顾客要求时转人工。跑在生产实例上，Acuven 是一个租户。
+**U1 Acuven 公司客服**：Acuven 的客服 WhatsApp 号（coexistence，同事同时用手机 App）与官网等处的网页聊天窗口，回答公司、产品、价格、演示预约类问题，答不了或顾客要求时转人工（网页聊天窗口第一版只请顾客改用 WhatsApp，等工作台支持网页渠道再补，[DESIGN_WEB_CHAT.md](DESIGN_WEB_CHAT.md) K-2）。跑在生产实例上，Acuven 是一个租户。
 
 **U2 嵌进业务系统**：CRM、ERP、网店、Inventory（现为 Stock Core 生产实例的平台渠道能力，C-21）及以后的项目，各自把能力（查订单、查库存、建线索……）按接入契约开放出来；Chatbot 用该系统的数据与功能服务**该系统的终端顾客**（网店的买家、ERP 客户的客户……）。系统的使用方（Acuven 或买了该系统的客户）就是租户。
 
@@ -106,12 +108,12 @@
 
 | 编号 | 需求 | 验收 |
 | --- | --- | --- |
-| R-4.1 | 支持两种接手方式：手机 WhatsApp Business App（coexistence 回音）、Chatbot 自带工作台。渠道可以关联 CRM：对话推给 CRM 存只读副本、负责人以 CRM 为准，回复仍在工作台（[DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) L-1；原第三种「CRM 收件箱（J-04）」切换后删除） | 每种至少一个渠道真机或端到端验收（阶段见 DESIGN §12）；关联 CRM 按 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) 第 12 节真机验收 |
-| R-4.2 | 接手方式按客户选：按渠道选，租户给默认值（Q-03） | 同一租户的 WhatsApp 渠道与网页渠道配不同接手方式，各自生效；未单独配置的渠道取租户默认值（自动化测试） |
+| R-4.1 | 支持两种接手方式：手机 WhatsApp Business App（coexistence 回音）、Chatbot 自带工作台。渠道可以关联 CRM：对话推给 CRM 存只读副本、负责人以 CRM 为准，回复仍在工作台（[DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) L-1；原第三种「CRM 收件箱（J-04）」切换后删除）。网页渠道第一版没有接手，只给 WhatsApp 链接（[DESIGN_WEB_CHAT.md](DESIGN_WEB_CHAT.md) K-2） | 每种至少一个渠道真机或端到端验收（阶段见 DESIGN §12）；关联 CRM 按 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) 第 12 节真机验收 |
+| R-4.2 | 接手方式按客户选：按渠道选，租户给默认值（Q-03） | 同一租户的 WhatsApp 渠道与网页渠道配不同接手方式，各自生效；未单独配置的 WhatsApp 渠道取租户默认值，网页渠道第一版固定是 WhatsApp 链接、不跟默认（自动化测试） |
 | R-4.3 | coexistence 号上，同事在手机 App 发出的消息让 AI 让位。该渠道选的是别的接手方式时也一律让位（Q-27） | 真机：同事在 App 回复后，顾客下一条消息 AI 不回 |
 | R-4.4 | 接手中 AI 不回复，顾客消息照常记录并送到接手方；接手结束（超时、同事交还、指令）后 AI 恢复。开了对话分配的渠道，AI 何时回答按 R-9.9 | 自动化测试覆盖三种结束方式 |
 | R-4.5 | 自带工作台做：看对话、接手、回复、交还；渠道开了对话分配时，谁来接、谁能回按 R-9.x（[REQUIREMENTS_ASSIGNMENT.md](REQUIREMENTS_ASSIGNMENT.md)）。**不做**工单、状态流转、SLA、报表（A-15） | 审查：无工单相关数据表与界面 |
-| R-4.6 | 各种接手方式（切换前三种，切换后两种）共用一个接手状态（同一对话同一时刻只有一个状态），换方式不改状态机 | 自动化测试 |
+| R-4.6 | 各种接手方式（切换前三种，切换后两种）共用一个接手状态（同一对话同一时刻只有一个状态），换方式不改状态机。网页渠道第一版没有接手，也就没有接手状态 | 自动化测试 |
 
 ### ⑤ 顾客身份
 
@@ -154,7 +156,7 @@
 | N-1 | 密钥一律来自环境或加密存放在库里；仓库与镜像里没有任何真实凭据 | 本仓库公开 |
 | N-2 | 模型用量按「Chatbot × 模块」项目上报 `ai_billing_hub`；Demo 用量进内部租户下单独项目；上报失败不阻断回复 | E-17、F-03、F-04、F-08 |
 | N-3 | 健康检查报出线上提交 SHA；合并到主分支即按 SHA 部署 | 模板 D1–D5 |
-| N-4 | 生产实例对话记录有保留期并能按租户删除：按租户配置，默认 12 个月；停用本身不触发删除，保留期照常按期删，没到期的留到租户要求删除，提出后 30 天内人工删，不做成功能（Kelvin 2026-12-25 改，Q-16） | PDPA；公司官网隐私政策（2026-12-25 版） |
+| N-4 | 生产实例对话记录有保留期并能按租户删除：按租户配置，默认 12 个月；停用本身不触发删除，保留期照常按期删，没到期的留到租户要求删除，提出后 30 天内人工删，不做成功能（Kelvin 2026-12-25 改，Q-16）。网页聊天的对话内容例外：永久保存，不按保留期删，有人要求删除时人工删（Kelvin 2026-12-26 定，[DESIGN_WEB_CHAT.md](DESIGN_WEB_CHAT.md) K-3） | PDPA；公司官网隐私政策（2026-12-25 版） |
 | N-5 | 多租户下 WhatsApp 入站按 `phone_number_id` 找到渠道与租户；找不到的号一律不回复、只记日志 | R-2.3 |
 | N-6 | 每个 WhatsApp 渠道可配白名单（空 = 不回任何人，`*` = 所有人）与管理号码 | aichat 现有能力；J-03 白名单上线 |
 | N-7 | 能力调用超时、业务系统不可用时，机器人如实告知并可转人工，不编造结果 | 现有 demo 的 fault-drill 经验 |

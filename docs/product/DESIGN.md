@@ -122,7 +122,8 @@
 tenant ─┬─ meta_app_link ── meta_app（Meta App：app_id、app_secret、verify_token；按实例共用）
         ├─ channel ──────── whatsapp：phone_number_id、waba_id、显示号码、业务 token、coexistence、
         │     │                       reply_allowlist、admin_phones、每日限额、接手方式、核验方式
-        │     │             webchat ：site_key、允许的来源域名、身份令牌密钥（新旧两把）、接手方式
+        │     │             webchat ：site_key、允许的网站、WhatsApp 号码、隐私政策网址、全站每日限额；
+        │     │                       接手方式固定为 WhatsApp 链接；身份令牌密钥（新旧两把）等会员身份时再加
         │     └─ bot（一个渠道接一个；Demo 的 demo 号例外：bot_selection=menu）
         ├─ bot ──────────── 人设、知识（文档/结构化 JSON）、模型、语言、sequential_tools、
         │                   可用能力（引用 integration 的能力名）、本地工具（仅 Demo）
@@ -139,14 +140,14 @@ tenant ─┬─ meta_app_link ── meta_app（Meta App：app_id、app_secret�
 
 - **tenant**：`id`、`name`、`kind`（`internal` / `customer` / `demo`，只影响计费模式与 Demo 校验，R-2.2）、`status`（`active` / `suspended` / `closed`）。`demo` 租户只能存在于 Demo 实例。
 - **meta_app**：Meta App 有一个 App 级的 webhook 回调地址；实例里所有经该 App 接入的号码共用它的 `app_secret` 验签。Meta 另有按 WABA 或按号码覆盖回调地址的做法（`override_callback_uri` 一类），本设计未核实，也不依赖它：专属/自托管实例接客户自己的 App（Q-10）；阶段 0～2 每个实例只用自己的 App 级回调。用 Embedded Signup 接入的号码，业务 token 属于这个 App（Acuven 以 Tech Provider 身份持有）。
-- **channel**：WhatsApp 渠道的 `phone_number_id` 全实例唯一（入站路由键）；网页渠道的 `site_key` 是公开标识，可以写在网页上。**核验方式**：WhatsApp 渠道记下用哪个已接入系统的哪项核验能力（契约 §6.2），租户接了多个系统时由运营者指定，未指定 = 该渠道不能用需要顾客身份的能力；网页渠道的身份来自宿主系统令牌，核验方式固定为「网页令牌」。
+- **channel**：WhatsApp 渠道的 `phone_number_id` 全实例唯一（入站路由键）；网页渠道的 `site_key` 是公开标识，可以写在网页上。**核验方式**：WhatsApp 渠道记下用哪个已接入系统的哪项核验能力（契约 §6.2），租户接了多个系统时由运营者指定，未指定 = 该渠道不能用需要顾客身份的能力；网页渠道的身份来自宿主系统令牌，核验方式固定为「网页令牌」。第一版匿名、不核验，也没有接手，列与约束见 [DESIGN_WEB_CHAT.md](DESIGN_WEB_CHAT.md) 4.1。
 - **bot**：现有 `BotConfig`（`bots/registry.py`）的字段原样保留，加 `tenant_id` 与「可用能力」。
 - **integration**：每个租户接一个业务系统一条；同一个网店系统被两个租户用，就是两条，各有密钥。
 
 ### 5.2 运行时解析
 
 1. **WhatsApp 入站**：按 Meta 推送里 `entry[].changes[].value.metadata.phone_number_id` 找渠道 → 用该渠道所属 Meta App 的 secret 验签。实现上先读出原始 body 里的 `phone_number_id` 再验签，验签通过前不做任何写入；同一请求里出现不属于同一 App 的号码时整批拒绝。找不到渠道的号码：回 200（避免 Meta 重投）、不处理、记日志（N-5）。
-2. **网页入站**：按 `site_key` 找渠道 → 校验 `Origin` 在允许列表 → 校验身份令牌（契约 §6.1）。
+2. **网页入站**：按 `site_key` 找渠道 → 校验来源 → 校验身份令牌（契约 §6.1，第一版没有）。来源校验分两层：哪些网站能嵌入由 `frame-ancestors` 挡，接口只收窗口自己同源发来的请求，见 [DESIGN_WEB_CHAT.md](DESIGN_WEB_CHAT.md) 第 3 节。
 3. 渠道 → 租户 → 机器人 → 「可用能力 = 系统声明 ∩ 租户打开 ∩ 机器人配置」（R-3.3）。
 4. **发送**：用渠道自己的 `phone_number_id` 与业务 token，不再读全局 `settings.whatsapp_*`（现状 `services/whatsapp.py:79,85`、`services/whatsapp_media.py:41,45`）。
 5. 所有 Redis 键、对话表、用量记录都带渠道（从而带租户）；同一手机号在两个渠道是两个顾客记录（R-2.3）。
@@ -218,6 +219,7 @@ Demo 实例迁移时生成：一个 `demo` 租户「行业演示」（demo 号�
 | 手机 App 回音 | aichat | 只对 coexistence 号存在。同事在手机 App 发的消息以回音（`smb_message_echoes`，顾客号码在 `to`）到达，记为同事回复、进入 `human`；自己发出的消息靠 `wamid` 记录排除。回音无条件生效，即使该渠道选的是别的接手方式（Q-27，R-4.3） |
 | CRM 收件箱 | 现有 J-04 | **已切换，代码待删**：2026-12-25 起 CRM 不再是接手方式，改为渠道上的「关联 CRM」（只读副本与负责人），回复只在工作台；签名事件推送与 `/internal/crm/owner` 留下。CRM 发回复的四个接口与这条通道由 CHAT-TASK-152～154 删除，`crm_inbox` 这个取值由之后的 L-T9 去掉。见 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) |
 | 自带工作台 | 新增（阶段 2） | 见 §8.4 |
+| 网页：只给 WhatsApp 链接 | 新增（网页聊天窗口第一版） | 渠道的接手方式是 `whatsapp_link`，没有接手状态；顾客按按钮改到 WhatsApp 找真人，见 [DESIGN_WEB_CHAT.md](DESIGN_WEB_CHAT.md) K-2、D-3。等工作台支持网页渠道再换 |
 
 导演台的接管与回复（`/console/handover`、`/console/reply`）在 Demo 实例里保留，实现上改为调用同一状态机与发送路径；对开了分配的渠道，导演台只读（R-9.16）。
 
@@ -234,10 +236,10 @@ Demo 实例迁移时生成：一个 `demo` 租户「行业演示」（demo 号�
 ## 9. 对话记录
 
 - **权威记录**：MySQL。现有 `chat_messages`、`tool_calls`、`model_usage`（`services/audit.py:58-117`）加 `tenant_id`、`channel_id`、`customer_ref` 列（迁移把历史行归到 Demo 租户），这就是「同一份对话记录」（R-1.3）；工作台、导出、删除都读这里。
-- **模型上下文**：Redis，按渠道分键（`chat:user:{channel_id}:{号或 BSUID}` 一类，具体在阶段 0 的状态层任务里定），保留期沿用现在的 7 天、20 轮。阶段 0 迁移时现有 `chat:user:*` 一次性改名到 Demo 渠道下，避免进行中的 Demo 对话丢失选中的机器人。
+- **模型上下文**：Redis，按渠道分键（`chat:user:{channel_id}:{号或 BSUID}` 一类，具体在阶段 0 的状态层任务里定），保留期沿用现在的 7 天、20 轮；网页渠道是 24 小时（[DESIGN_WEB_CHAT.md](DESIGN_WEB_CHAT.md) D-7）。阶段 0 迁移时现有 `chat:user:*` 一次性改名到 Demo 渠道下，避免进行中的 Demo 对话丢失选中的机器人。
 - **跨渠道归并**（R-1.4）：`customer_link` 记「某渠道顾客在某次对话里核验为某业务系统顾客」及时间；显示时按租户把核验到同一系统顾客的对话放在一起。核验本身的有效期按对话算（契约 §6.3），归并记录不授予后续对话任何访问。
 - **Coexistence 原始数据**：照 aichat 落 JSONL（按实例、渠道、字段、日期分文件），只供排查与将来导入；不进模型上下文。
-- 保留期：按租户配置，默认 12 个月；停用本身不触发删除，保留期照常按期删；没到期的留到租户要求删除，提出后 30 天内人工删（Q-16，§11）。只在生产实例上删，`model_usage` 不删，见 [DESIGN_RETENTION.md](DESIGN_RETENTION.md)。
+- 保留期：按租户配置，默认 12 个月；停用本身不触发删除，保留期照常按期删；没到期的留到租户要求删除，提出后 30 天内人工删（Q-16，§11）。只在生产实例上删，`model_usage` 不删，见 [DESIGN_RETENTION.md](DESIGN_RETENTION.md)。网页聊天的对话内容不按保留期删，一直保存（[DESIGN_WEB_CHAT.md](DESIGN_WEB_CHAT.md) K-3）。
 
 ## 10. 计费
 
@@ -255,7 +257,7 @@ Demo 实例迁移时生成：一个 `demo` 租户「行业演示」（demo 号�
 - 本仓库公开：真实租户配置与密钥只在库里加密存放（§5.3），仓库只有 Demo 配置（R-8.3、N-1）。
 - 服务间签名、令牌、身份规则见契约 §2、§6。
 - 生产实例没有导演台，也没有「一把令牌看所有租户」的入口；运营命令需要进容器执行。
-- 生产实例的对话保留期、停用租户的删除、顾客要求删除的处理，在 `docs/data-flow-pdpa.md` 的基础上为生产实例另写一份（阶段 1a 上线前），保留期按租户配置，默认 12 个月（Q-16）；按期删除的做法与说明里要写的几句见 [DESIGN_RETENTION.md](DESIGN_RETENTION.md) 第 4、5 节。公司官网的隐私政策 2026-12-25 起写的是：企业停用后，接入时共享的聊天记录与联系人保留到它要求删除为止，提出后 30 天内删除（在那之前写的是停用本身就要在 30 天内删）；本系统把同一规则用到该租户的全部对话记录。直接联系 Acuven 的顾客要求删除的，也是 30 天内；其他企业的顾客提出的，先转给该企业（官网第 8 节）。这些删除不做成功能（Kelvin 2026-12-25 定），由人工删。官网那一行没有写保留期：落盘文件到期会先删，比官网说的早，生产实例的数据说明里要写明。
+- 生产实例的对话保留期、停用租户的删除、顾客要求删除的处理，在 `docs/data-flow-pdpa.md` 的基础上为生产实例另写一份（阶段 1a 上线前），保留期按租户配置，默认 12 个月（Q-16）；按期删除的做法与说明里要写的几句见 [DESIGN_RETENTION.md](DESIGN_RETENTION.md) 第 4、5 节；网页聊天的对话内容例外，永久保存，说明里要写明（[DESIGN_WEB_CHAT.md](DESIGN_WEB_CHAT.md) K-3、第 10 节）。公司官网的隐私政策 2026-12-25 起写的是：企业停用后，接入时共享的聊天记录与联系人保留到它要求删除为止，提出后 30 天内删除（在那之前写的是停用本身就要在 30 天内删）；本系统把同一规则用到该租户的全部对话记录。直接联系 Acuven 的顾客要求删除的，也是 30 天内；其他企业的顾客提出的，先转给该企业（官网第 8 节）。这些删除不做成功能（Kelvin 2026-12-25 定），由人工删。官网那一行没有写保留期：落盘文件到期会先删，比官网说的早，生产实例的数据说明里要写明。
 - 发给 Anthropic、OpenAI、Meta 的数据范围不变；业务系统能力返回的个人数据只进本次对话的模型上下文与对话记录。
 - 工作台同事账号、登录记录与分配记录的保留与删除见 [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) 第 3 节、第 12 节。
 
