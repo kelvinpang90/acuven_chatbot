@@ -1530,8 +1530,13 @@ def test_a_whatsapp_turn_still_goes_out_on_the_whatsapp_client():
             with patch.object(llm._client.messages, "create", return_value=_hello()) as create:
                 assert llm.get_reply(bot, _customer(), history=[]) == "Hello!"
 
+    # The hotel declares tools and gets none here, so its tail carries the
+    # withheld note exactly as get_reply has always added it.
+    expected = llm.build_system_blocks(bot, _customer())
+    assert bot.tools
+    expected[-1]["text"] += f"\n\n{llm.TOOLS_WITHHELD}"
     web_create.assert_not_called()
-    assert create.call_args.kwargs["system"] == llm.build_system_blocks(bot, _customer())
+    assert create.call_args.kwargs["system"] == expected
 
 
 def _web_client_answering(handler):
@@ -1642,7 +1647,7 @@ def _sized(role: str, character: str, count: int) -> Message:
 
 
 def test_a_history_over_the_budget_loses_its_oldest_and_starts_on_the_visitor():
-    """Counted in UTF-8 bytes: 8,209 Chinese characters are 24,627 bytes, over
+    """Counted in UTF-8 bytes: 8,203 Chinese characters are 24,609 bytes, over
     24 KB though far under it in characters. Once the oldest question goes, the
     answer to it would open the conversation, so it goes too."""
     history = [
@@ -1697,11 +1702,12 @@ def test_a_history_under_the_budget_is_sent_whole():
 
 def test_the_history_handed_in_is_left_as_it_was():
     history = [
-        _sized("user", "甲", 4000),
-        _sized("assistant", "乙", 4000),
+        _sized("user", "甲", 4100),
+        _sized("assistant", "乙", 4100),
         Message(role="user", content="现在呢"),
     ]
-    before = [Message(role=m.role, content=m.content) for m in history]
+    assert sum(len(m.content.encode("utf-8")) for m in history) > llm.MAX_WEB_HISTORY_BYTES
+    before =[Message(role=m.role, content=m.content) for m in history]
 
     _, sent = _web_request(get_bot("hotel"), history)
 
