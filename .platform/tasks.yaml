@@ -5486,7 +5486,7 @@ tasks:
       二、backend/app/tenancy/resolve.py：删掉 CRM_INBOX 常量，开头说到 CRM 收件箱渠道的地方改准。渠道的 handover 字段不动。
       三、测试照着改。conftest.py 的替身渠道改成工作台并关联 CRM，与线上的演示号一样，说明改准。test_webhook_assignment.py 里拿替身渠道当不走工作台的渠道用的三条，改成自己写明一个手机 App 的渠道。test_crm_events.py、test_crm_events_db.py、test_inbox_channel.py 里以 CRM 收件箱渠道验推送的，改用关联了 CRM 的渠道，断言不变；四种渠道各推不推的两条改成三种，只有关联的推；没写接手方式而推的那条改成没关联就不推，关联了的不管接手方式照推那条留着。只有一条不能照断言不变来换：test_crm_events_db.py 里推送之后工作台的列表与变化不多出东西的那条，关联的渠道本来就在工作台里，第一次推送会建出对话行、主管看得到；改成推送之前关联的渠道上先有这位顾客的对话行，断言推送不改变列表与变化，不用工作台不会有的组合绕过去。
       明确不碰：SELECTABLE_HANDOVERS（CHAT-TASK-159）、crm_linked 怎么打开与关掉、负责人通知、事件的内容与次序、数据库、文档。别的测试里手造的渠道对象把 crm_inbox 当作不是工作台的一种取值的，不碰库、照样通过，留着。含测试预计约 200 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-155
       - CHAT-TASK-157
