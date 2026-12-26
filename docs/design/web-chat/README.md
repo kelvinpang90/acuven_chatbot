@@ -1,6 +1,6 @@
 # 网页聊天窗口的视觉稿
 
-Kelvin 2026-12-26 确认，窗口只用白色一套。`stopped` 与 `lost` 是之后冷审时补的，待 Kelvin 确认。流程、接口与安全规则以 [DESIGN_WEB_CHAT.md](../../product/DESIGN_WEB_CHAT.md) 与登记的任务为准，本目录只管外观与文案。
+Kelvin 2026-12-26 确认，窗口只用白色一套。`stopped` 与 `lost` 是之后冷审时补的，Kelvin 同日确认。流程、接口与安全规则以 [DESIGN_WEB_CHAT.md](../../product/DESIGN_WEB_CHAT.md) 与登记的任务为准，本目录只管外观与文案。
 
 | 文件 | 内容 |
 | --- | --- |
