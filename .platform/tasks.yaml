@@ -5766,7 +5766,7 @@ tasks:
       五、记录走现有的 audit：整个过程在 resolve.serving 这个渠道与 audit.begin_for 之内，channel 是 WEBCHAT；数据库写不进时照答。不建 customer_conversation 行，不走 handover 与 conversations，不推 CRM，不发控制台事件。机器人不在或停用了，当作渠道用不了。日志里没有访客的话、凭据与来源。
       六、新开对话与取回对话也放在这里：新开先过 IP 每天新开的那一道，再开；取回返回上下文里的对话，不含开场白。
       明确不碰：接口与配置、前几条模块的规则、WhatsApp 的流程、audit.py。含测试预计约 900 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-160
       - CHAT-TASK-164
