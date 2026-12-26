@@ -3,17 +3,19 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import re
 import time
 from datetime import date, timedelta
 from typing import NamedTuple
 
 import anthropic
+import httpx
 
 from app.bots.registry import BotConfig
 from app.config import settings
 from app.console import cost, events
 from app.services import audit, usage_report
-from app.services.language import Localized
+from app.services.language import EN, MS, ZH, Localized, detect
 from app.services.user_store import UserProfile
 from app.session_store import Message
 from app.tools import local
@@ -22,6 +24,24 @@ from app.tools.registry import get_tools
 logger = logging.getLogger(__name__)
 
 _client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
+
+# The web chat's own client (DESIGN_WEB_CHAT.md A-3). A visitor's whole request
+# has to finish inside nginx's 60 seconds and the conversation's lock, and the
+# default client would wait ten minutes for a reply and then retry, sleeping as
+# long as a 429 asks. So: one attempt, five seconds to connect, forty to read,
+# and the apology on anything else. WhatsApp keeps `_client` as it was.
+WEB_CONNECT_TIMEOUT_SECONDS = 5.0
+WEB_READ_TIMEOUT_SECONDS = 40.0
+_web_client = anthropic.Anthropic(
+    api_key=settings.anthropic_api_key,
+    timeout=httpx.Timeout(WEB_READ_TIMEOUT_SECONDS, connect=WEB_CONNECT_TIMEOUT_SECONDS),
+    max_retries=0,
+)
+
+# What a web visitor's history may weigh on top of the twenty turns, in UTF-8
+# bytes (A-6). The model's own answers count too, and a visitor who coaxes it
+# into writing long can otherwise push the prompt past the price step.
+MAX_WEB_HISTORY_BYTES = 24 * 1024
 
 # Shared by the reply text and, on a turn that calls a tool, the JSON arguments
 # of that call. 512 left too little room for both: a turn that spent its whole
@@ -245,6 +265,25 @@ NO_PHONE_ON_FILE = "This customer has not given us a phone number - WhatsApp doe
 # we know nothing" -- and invites the model to claim they are already on file.
 ANONYMOUS_CUSTOMER_TEXT = """You do not know who you are speaking with: this visitor reached you without a phone number, so there is no record on file and no earlier conversation behind them. Treat it as a first-time enquiry and ask for whatever you need."""
 
+# Who the model is talking to in the web chat window (DESIGN_WEB_CHAT.md 5.2),
+# written whole rather than patched onto the block above: every version of that
+# block ends by telling the model to ask for what it is missing, and the two for
+# a customer without a number promise a colleague's call and name a tool. None
+# of that is true here. Nobody watches this window, there are no tools, and the
+# one way to a person is the WhatsApp button -- which is what the shared rules'
+# "call request_human_help" has to turn into.
+WEB_VISITOR_TEXT = """You are speaking with a visitor on this business's website, through the chat window on its pages. You do not know who they are: there is no record of them and no earlier conversation beyond the one below.
+
+Do not ask them for their name, phone number, email or address, or for any other personal details. If they give any of it anyway, do not promise that someone will contact them - nobody will, from here.
+
+Nobody else is watching this chat. Never say you will transfer them, pass them on or connect them to someone, and never say a colleague or the team will contact them or get back to them.
+
+You have no tools here at all. Wherever the instructions above tell you to call a tool to bring in a person - request_human_help or any other - do not; ask the visitor to tap the WhatsApp button in this chat window instead. Never write a tool call out as text, and do not tell them you are checking a system.
+
+Ask them to tap the WhatsApp button in this chat window too when they want to talk to a person, when they want a price or a quote that the business context data above does not give, and when they want to see, correct or delete their own personal data. Never say any of it has been done.
+
+Reply in the language the visitor writes in."""
+
 # Today, and what to do with a day a customer names the way people do (2026-09-17).
 #
 # Found on a real phone: a guest asked the hotel bot for "这个周末2天" and was
@@ -325,17 +364,7 @@ def build_system_blocks(
     the cached prefix away each time a file arrived.
     """
     tail = [
-        {
-            "type": "text",
-            "text": STABLE_SYSTEM_TEMPLATE.format(
-                persona_prompt=bot.persona_prompt,
-                never_invent=NEVER_INVENT,
-                personal_data_requests=PERSONAL_DATA_REQUESTS,
-                context_data=json.dumps(bot.context_data, ensure_ascii=False),
-                disclaimer=bot.disclaimer.en,
-            ),
-            "cache_control": {"type": "ephemeral"},
-        },
+        _stable_block(bot),
         {
             "type": "text",
             "text": (
@@ -355,6 +384,31 @@ def build_system_blocks(
     if has_document:
         tail[-1]["text"] += f"\n\n{DOCUMENT_IN_HAND}"
     return tail
+
+
+def build_web_system_blocks(bot: BotConfig) -> list[dict]:
+    """The web chat's system prompt: the same cached prefix, a visitor's tail.
+
+    The prefix is the WhatsApp one to the byte, so both channels read it from
+    the same cache entry. The tail is the visitor note and the calendar, and
+    nothing about a customer record, a phone number or tools withheld.
+    """
+    return [_stable_block(bot), {"type": "text", "text": f"{WEB_VISITOR_TEXT}\n\n{_calendar()}"}]
+
+
+def _stable_block(bot: BotConfig) -> dict:
+    """Everything that is the same for every visitor of this bot, cached."""
+    return {
+        "type": "text",
+        "text": STABLE_SYSTEM_TEMPLATE.format(
+            persona_prompt=bot.persona_prompt,
+            never_invent=NEVER_INVENT,
+            personal_data_requests=PERSONAL_DATA_REQUESTS,
+            context_data=json.dumps(bot.context_data, ensure_ascii=False),
+            disclaimer=bot.disclaimer.en,
+        ),
+        "cache_control": {"type": "ephemeral"},
+    }
 
 
 def model_for(bot: BotConfig) -> str:
@@ -477,13 +531,17 @@ def _reply_with_tools(
     return last_message
 
 
-def _record_usage(bot: BotConfig, model: str, response) -> None:
+def _record_usage(bot: BotConfig, model: str, response, console: bool = True) -> None:
     """One greppable line and one console event per API call.
 
     Per call, not per reply: a turn that runs a tool loop makes several, and the
     console's running total is only honest if every one of them is counted. The
     log line is the same as before except for that cardinality. cache_read > 0 on
     a second turn means the breakpoint is placed where we think it is.
+
+    `console=False` is the web chat's: the director's screen totals what the demo
+    on it costs, and a website visitor's turn is not part of that demo. The log,
+    the billing report and the local row are kept all the same.
     """
     usage = getattr(response, "usage", None)
     if usage is None:
@@ -498,12 +556,13 @@ def _record_usage(bot: BotConfig, model: str, response) -> None:
         tokens["cache_write"],
         tokens["cache_read"],
     )
-    events.emit(
-        type=events.USAGE,
-        model=model,
-        tokens=tokens,
-        cost_myr=cost.cost_myr(model, tokens),
-    )
+    if console:
+        events.emit(
+            type=events.USAGE,
+            model=model,
+            tokens=tokens,
+            cost_myr=cost.cost_myr(model, tokens),
+        )
     # To ai_billing_hub, before the local row and whatever becomes of it: a
     # refused turn is billed too (DESIGN_BILLING_USAGE.md 4.1). An id the
     # response lacks is the report's to drop and say so.
@@ -650,6 +709,68 @@ def get_reply(
         return FALLBACK_REPLY.pick(customer.language if customer else None)
 
     return _reply_text(bot, response, customer.language if customer else None)
+
+
+def get_web_reply(bot: BotConfig, language: str | None, history: list[Message]) -> str:
+    """The answer to a visitor in the web chat window, or the apology in their language.
+
+    No tools, whatever the bot's config declares (W-5): there is nobody to hand
+    over to, so a tool could only cost a second request. One request on
+    `_web_client`, which neither waits long nor retries (A-3). `language` is the
+    window's, and stands for the visitor only when their own words do not say.
+    """
+    model = model_for(bot)
+    messages = [{"role": m.role, "content": m.content} for m in _within_web_budget(history)]
+    said = next((m.content for m in reversed(history) if m.role == "user"), "")
+    known = detect(said) or (language if language in (ZH, EN, MS) else EN)
+
+    try:
+        response = _web_client.messages.create(
+            model=model,
+            system=build_web_system_blocks(bot),
+            messages=messages,
+            **_model_options(model),
+        )
+    except anthropic.APIError:
+        logger.exception("Claude API call failed for the web chat")
+        return FALLBACK_REPLY.pick(known)
+    _record_usage(bot, model, response, console=False)
+
+    return _single_star_bold(_reply_text(bot, response, known))
+
+
+def _within_web_budget(history: list[Message]) -> list[Message]:
+    """The history as the web chat sends it: under `MAX_WEB_HISTORY_BYTES`, oldest out first.
+
+    Whole messages are dropped, never cut, and the window then starts on the
+    visitor's words, since a conversation that opens on an answer reads to the
+    model as one it started itself. The visitor's newest message stays even when
+    it alone is over the budget: it is the question being asked. A new list; the
+    caller's is left as it was.
+    """
+    sizes = [len(m.content.encode("utf-8")) for m in history]
+    total = sum(sizes)
+    if total <= MAX_WEB_HISTORY_BYTES:
+        return list(history)
+    newest = next((i for i in reversed(range(len(history))) if history[i].role == "user"), len(history) - 1)
+    start = 0
+    while start < newest and total > MAX_WEB_HISTORY_BYTES:
+        total -= sizes[start]
+        start += 1
+    while start < newest and history[start].role != "user":
+        start += 1
+    return list(history[start:])
+
+
+# Bold as the model writes it. WhatsApp's door out turns it into WhatsApp's own
+# single pair (`whatsapp.markdown_to_whatsapp`); the web chat has no such door,
+# and the window renders a single pair only. The rest of that function's work,
+# backticks into triple ones, is nothing the window reads, so it stays there.
+_DOUBLE_STAR_BOLD = re.compile(r"\*\*(.+?)\*\*")
+
+
+def _single_star_bold(text: str) -> str:
+    return _DOUBLE_STAR_BOLD.sub(r"*\1*", text)
 
 
 def _reply_text(bot: BotConfig, response, language: str | None = None) -> str:
