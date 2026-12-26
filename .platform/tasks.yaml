@@ -5830,7 +5830,7 @@ tasks:
       三、deploy/proxy.sh 照现有写法加检查：/api/widget/ 下的路径后端收到边缘写的地址，边缘没写就不编；/widget/ 下的路径到后端而不是页面；原有几条不变。它由必需检查 integration 执行。
       四、backend/tests/test_console_routing.py 加一条：两个前缀在两份配置里都有，nginx 那段传的是收到的 X-Real-IP。现有的只看 /console 开头的路由，漏了不会变红。
       明确不碰：共享的 nginx、生产域名的转发、后端代码、别的转发规则。含测试预计约 120 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-168
     acceptance_criteria:
