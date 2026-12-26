@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from dataclasses import asdict, dataclass, field, fields
 
@@ -22,6 +23,14 @@ KEY_PREFIX = "chat:user:"
 # every write, so an active conversation never expires underneath itself.
 DEFAULT_TTL_SECONDS = 7 * 24 * 60 * 60
 
+# A web chat visitor (DESIGN_WEB_CHAT.md D-6, D-7): `web-` and the first 40
+# hexadecimal digits of the SHA-256 of their credential, filed as it is. Their
+# record lives 24 hours from the last write, in Redis or in memory, whatever
+# the store's own lifetime: past it the conversation is over and the
+# credential with it.
+WEB_VISITOR = re.compile(r"web-[0-9a-f]{40}")
+WEB_VISITOR_TTL_SECONDS = 24 * 60 * 60
+
 # Redis is one hop away on data_net, so a second is already generous. The
 # customer is watching a typing indicator while this runs: waiting out a default
 # multi-second timeout on a box that is down would be worse than having no
@@ -39,6 +48,21 @@ RETRY_AFTER_SECONDS = 30.0
 # never had more customers than this in a week. Past it the console would be
 # showing a list nobody could work through anyway.
 MAX_ENUMERATED = 500
+
+
+@dataclass
+class WebLast:
+    """A web chat conversation's last answer (DESIGN_WEB_CHAT.md section 13, rule 3).
+
+    The `message_id` the visitor's browser gave the sentence, the reply it was
+    given and whether that was the fixed answer to asking for a person. A
+    sentence sent again is answered from here, not asked of the model twice.
+    On the record so it lives and goes with it; never sent to the model.
+    """
+
+    message_id: str
+    reply: str
+    person: bool = False
 
 
 @dataclass
@@ -105,6 +129,9 @@ class UserProfile:
     # now would be inventing them for scenes nobody has written. tasks/todo.md
     # task 31 lists what each bot is expected to keep when its turn comes.
     profile: dict[str, dict] = field(default_factory=dict)
+    # A web chat visitor's last answer (CHAT-TASK-164); None on everyone else's
+    # record, and on a visitor's before their first.
+    web_last: WebLast | None = None
 
     def add_message(self, role: str, content: str) -> None:
         """Append a turn, keeping the same window the in-memory session uses."""
@@ -113,6 +140,16 @@ class UserProfile:
 
 
 _FIELD_NAMES = {f.name for f in fields(UserProfile)}
+
+
+def is_web_visitor(identifier: object) -> bool:
+    """Whether `identifier` is a web chat visitor's id, the whole string (`WEB_VISITOR`)."""
+    return isinstance(identifier, str) and WEB_VISITOR.fullmatch(identifier) is not None
+
+
+def _ttl_for(key_id: str, default: int) -> int:
+    """How long the record filed as `key_id` lives from a write: a web chat visitor's 24 hours."""
+    return WEB_VISITOR_TTL_SECONDS if is_web_visitor(key_id) else default
 
 
 def identity(identifier: str) -> str:
@@ -128,7 +165,12 @@ def identity(identifier: str) -> str:
     A BSUID is passed through whole. Reducing it to digits would throw away the
     country-code prefix that makes it unique, and there is no second spelling of
     one to reconcile: Meta issues the string, not a person typing it.
+
+    A web chat visitor's id is recognised first and passed through as it is,
+    whole or not at all: read as a number, its digits would be some stranger's.
     """
+    if is_web_visitor(identifier):
+        return identifier
     if phone.is_bsuid(identifier):
         return identifier.strip()
     digits = phone.to_e164_digits(identifier)
@@ -152,6 +194,20 @@ def _key(identifier: str) -> str:
 
 def _serialise(profile: UserProfile) -> str:
     return json.dumps(asdict(profile), ensure_ascii=False)
+
+
+def _web_last(data) -> WebLast | None:
+    """The last answer as written, or None for none or one that cannot be read.
+
+    One that cannot be read costs a sentence sent again its second answer, not
+    the visitor their conversation.
+    """
+    if not isinstance(data, dict):
+        return None
+    message_id, reply = data.get("message_id"), data.get("reply")
+    if not isinstance(message_id, str) or not isinstance(reply, str):
+        return None
+    return WebLast(message_id=message_id, reply=reply, person=data.get("person") is True)
 
 
 def _deserialise(raw: str) -> UserProfile | None:
@@ -180,7 +236,9 @@ def _deserialise(raw: str) -> UserProfile | None:
         if not key_id:
             logger.warning("discarding a user profile with nothing to file it under")
             return None
-        return UserProfile(**{**known, "key_id": key_id, "history": history})
+        return UserProfile(
+            **{**known, "key_id": key_id, "history": history, "web_last": _web_last(known.get("web_last"))}
+        )
     except (TypeError, ValueError, KeyError):
         logger.warning("discarding an unreadable user profile", exc_info=True)
         return None
@@ -236,6 +294,9 @@ class UserStore:
 
         Nothing is written until `save`, so a wrong number that says one word
         and leaves does not become a stored customer.
+
+        A web chat visitor's has neither a phone number nor a user id: their
+        id is neither, and a number on the record is told to the AI as theirs.
         """
         existing = self.get(identifier)
         if existing is not None:
@@ -243,13 +304,15 @@ class UserStore:
         now = time.time()
         key_id = identity(identifier)
         blank = UserProfile(key_id=key_id, first_seen=now, last_seen=now)
+        if is_web_visitor(key_id):
+            return blank
         if phone.is_bsuid(key_id):
             blank.user_id = key_id
         else:
             blank.phone = key_id
         return blank
 
-    def save(self, profile: UserProfile) -> bool:
+    def save(self, profile: UserProfile, *, only_if_present: bool = False) -> bool:
         """Persist the profile and push its expiry seven days out from now.
 
         Returns whether this write landed where the next read will look: Redis
@@ -259,29 +322,52 @@ class UserStore:
         that tells another system what changed does (task 42.1). Answered for
         this call, not read off `offline()` afterwards, which another thread's
         failure can flip in between.
+
+        A web chat visitor's expiry is 24 hours out instead (`_ttl_for`).
+
+        `only_if_present` writes only over a record still there (DESIGN_WEB_CHAT.md
+        section 13, rule 5): one deleted meanwhile -- a conversation ended
+        while its answer was coming -- is not written back, in Redis (one SET
+        ... XX, so no delete can fall between a check and the write) or in
+        memory. Nothing written is False too.
         """
         profile.last_seen = time.time()
         key = _key(profile.key_id)
         raw = _serialise(profile)
+        ttl = _ttl_for(profile.key_id, self._ttl)
         client = self._redis()
         if client is not None:
             try:
-                client.set(key, raw, ex=self._ttl)
+                if only_if_present:
+                    # None when the key is not there; nothing is written then.
+                    return bool(client.set(key, raw, ex=ttl, xx=True))
+                client.set(key, raw, ex=ttl)
                 return True
             except Exception:
                 self._go_offline("write failed")
-        self._memory[key] = (time.time() + self._ttl, raw)
+        if only_if_present and self._memory_read(key) is None:
+            return False
+        self._memory[key] = (time.time() + ttl, raw)
         return not self._url
 
-    def delete(self, identifier: str) -> None:
+    def delete(self, identifier: str) -> bool:
+        """Forget the record, in Redis and in memory.
+
+        Returns whether it is gone where the next read will look, as `save`
+        answers: False means Redis is configured and the delete did not reach
+        it, so the record may still be there.
+        """
         key = _key(identifier)
+        deleted = not self._url
         client = self._redis()
         if client is not None:
             try:
                 client.delete(key)
+                deleted = True
             except Exception:
                 self._go_offline("delete failed")
         self._memory.pop(key, None)
+        return deleted
 
     def everyone(self, *, limit: int = MAX_ENUMERATED) -> list[UserProfile]:
         """Every customer currently on file. Demo-scale only, and only one caller.

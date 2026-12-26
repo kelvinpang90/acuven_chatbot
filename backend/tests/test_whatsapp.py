@@ -448,6 +448,71 @@ def test_the_settings_number_and_token_are_no_longer_read_here():
     assert "whatsapp_phone_number_id" not in source
 
 
+# -- a web chat channel sends nothing to Meta (CHAT-TASK-164) ---------------------
+#
+# DESIGN_WEB_CHAT.md, "for the implementer": its Meta fields are empty, and an
+# empty number and token are never handed to Meta.
+
+
+WEB = resolve.ResolvedChannel(
+    id=31,
+    phone_number_id="",
+    status="active",
+    tenant_id=1,
+    tenant_slug="acme",
+    tenant_status="active",
+    app_id="",
+    business_token="",
+    app_secret="",
+    kind="webchat",
+    site_key="ws_0123456789abcdef01234567",
+)
+
+@pytest.mark.parametrize("send", list(SENDS.values()), ids=list(SENDS))
+def test_a_web_chat_channel_given_is_refused_and_nothing_is_sent(send):
+    with patch.object(resolve, "read_channel") as read, _ok() as mock_post:
+        with pytest.raises(whatsapp.ChannelUnavailable) as refused:
+            send(channel=WEB)
+
+    mock_post.assert_not_called()
+    read.assert_not_called()
+    assert not isinstance(refused.value, whatsapp.WhatsAppSendError)
+    assert "webchat" in str(refused.value)
+
+
+@pytest.mark.parametrize("send", list(SENDS.values()), ids=list(SENDS))
+def test_a_web_chat_turn_channel_is_refused_and_nothing_is_sent(send):
+    with resolve.serving(WEB), _ok() as mock_post:
+        with pytest.raises(whatsapp.ChannelUnavailable):
+            send()
+
+    mock_post.assert_not_called()
+
+
+def test_a_whatsapp_channel_given_in_a_web_chat_turn_is_sent_on():
+    with resolve.serving(WEB), _ok() as mock_post:
+        whatsapp.send_text_message("60123456789", "hi", channel=ACME)
+
+    assert mock_post.call_args.args[0] == f"{whatsapp.GRAPH_API_BASE}/{ACME.phone_number_id}/messages"
+
+
+@pytest.mark.parametrize("given", [True, False], ids=["given", "the turn's"])
+def test_a_typing_indicator_on_a_web_chat_channel_requests_nothing(given):
+    with resolve.serving(WEB), _ok() as mock_post:
+        assert whatsapp.send_typing_indicator("wamid.abc", **({"channel": WEB} if given else {})) is None
+
+    mock_post.assert_not_called()
+
+
+def test_sending_channel_refuses_a_web_chat_channel_given_or_the_turns():
+    with pytest.raises(whatsapp.ChannelUnavailable):
+        whatsapp.sending_channel(WEB)
+    with resolve.serving(WEB):
+        with pytest.raises(whatsapp.ChannelUnavailable):
+            whatsapp.sending_channel(None)
+    assert whatsapp.sending_channel(ACME) is ACME
+
+
 # -- a coexistence number remembers what it sent (CHAT-TASK-037) ------------------
 #
 # DESIGN.md sections 3 and 8.3: the echo of a message we sent must not be taken
