@@ -88,17 +88,22 @@ def sending_channel(channel: ResolvedChannel | None) -> ResolvedChannel:
 
     Neither is ChannelUnavailable: the caller gave no channel and is not in a
     turn on one. There is no default number to fall back on any more
-    (CHAT-TASK-029). Resolved before any request is made, so that error always
-    means nothing was sent.
+    (CHAT-TASK-029). So is a web chat channel, given or the turn's
+    (CHAT-TASK-164): it has no number or token to send with. Resolved before
+    any request is made, so that error always means nothing was sent.
     """
-    if channel is not None:
-        return channel
-    serving = resolve.turn_channel()
-    if serving is not None:
-        return serving
-    raise ChannelUnavailable(
-        "no channel to send on: the caller gave none and is not in a turn on one"
-    )
+    if channel is None:
+        channel = resolve.turn_channel()
+    if channel is None:
+        raise ChannelUnavailable(
+            "no channel to send on: the caller gave none and is not in a turn on one"
+        )
+    kind = getattr(channel, "kind", resolve.WHATSAPP)
+    if kind != resolve.WHATSAPP:
+        raise ChannelUnavailable(
+            f"no WhatsApp channel to send on: the channel {channel.id} is a {kind} channel"
+        )
+    return channel
 
 
 def _headers(channel: ResolvedChannel) -> dict[str, str]:

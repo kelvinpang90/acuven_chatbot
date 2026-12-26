@@ -10,6 +10,7 @@ unit test is the demo number's (conftest.py) unless a test serves another.
 Outside a turn there is no channel, and since CHAT-TASK-015 all three customer
 stores refuse rather than borrow the industry demo channel's.
 """
+import dataclasses
 import fnmatch
 import json
 import time
@@ -26,6 +27,7 @@ from app.services.user_store import (
     RETRY_AFTER_SECONDS,
     Message,
     UserStore,
+    WebLast,
 )
 from app.session_store import MAX_HISTORY_MESSAGES, SessionStore
 from app.tenancy import resolve
@@ -73,10 +75,14 @@ class FakeRedis:
         self._check()
         return self.values.get(key)
 
-    def set(self, key, value, ex=None):
+    def set(self, key, value, ex=None, xx=False):
+        """As Redis answers: True when written, None when `xx` found no key to write over."""
         self._check()
+        if xx and key not in self.values:
+            return None
         self.values[key] = value
         self.expiries[key] = ex
+        return True
 
     def delete(self, key):
         self._check()
@@ -563,3 +569,223 @@ def test_outside_a_turn_the_doc_store_raises():
                 call()
 
     assert doc_store._documents == {}
+
+
+# --- a web chat visitor (CHAT-TASK-164) ------------------------------------------
+#
+# DESIGN_WEB_CHAT.md D-6, D-7: filed as `web-` and 40 hexadecimal digits, with
+# no phone number, for 24 hours from the last write.
+
+VISITOR = "web-" + "0123456789abcdef" * 2 + "01234567"
+DAY = 24 * 60 * 60
+
+
+def test_a_web_visitors_id_is_their_identity_as_it_is():
+    assert us.identity(VISITOR) == VISITOR
+
+
+@pytest.mark.parametrize(
+    "near_miss",
+    [
+        VISITOR.upper(),
+        VISITOR[:-1],
+        VISITOR + "0",
+        " " + VISITOR,
+        VISITOR + "\n",
+        "web-" + "g" * 40,
+        "web_" + VISITOR[4:],
+    ],
+    ids=["upper case", "one digit short", "one digit long", "leading space", "trailing newline", "not hex", "underscore"],
+)
+def test_only_the_whole_form_is_a_web_visitors_id(near_miss):
+    assert us.is_web_visitor(VISITOR)
+    assert not us.is_web_visitor(near_miss)
+
+
+@pytest.mark.parametrize("backend", ["redis", "memory"])
+def test_a_web_visitors_record_is_filed_under_the_whole_id_with_no_phone_number(backend):
+    store = _two_stores()[backend]
+    profile = store.get_or_create(VISITOR)
+    assert (profile.key_id, profile.phone, profile.user_id) == (VISITOR, None, None)
+    store.save(profile)
+
+    fetched = store.get(VISITOR)
+    assert (fetched.key_id, fetched.phone, fetched.user_id) == (VISITOR, None, None)
+    keys = store._client.values if backend == "redis" else store._memory
+    assert list(keys) == [_key(VISITOR)]
+
+
+def test_a_web_visitors_record_lives_24_hours_in_redis_and_every_write_starts_them_again(fake):
+    # A store whose own lifetime is another: the visitor's is 24 hours anyway.
+    store = UserStore("redis://stand-in", ttl_seconds=600, client_factory=lambda url: fake)
+    profile = store.get_or_create(VISITOR)
+    store.save(profile)
+    assert fake.expiries[_key(VISITOR)] == DAY
+
+    fake.expiries[_key(VISITOR)] = 30
+    store.save(profile)
+    assert fake.expiries[_key(VISITOR)] == DAY
+
+
+def test_a_whatsapp_customers_record_still_lives_seven_days_beside_a_visitors(store, fake):
+    store.save(store.get_or_create(VISITOR))
+    store.save(store.get_or_create("+60111222333"))
+
+    assert fake.expiries[_key("60111222333")] == 7 * DAY
+    assert fake.expiries[_key(VISITOR)] == DAY
+    assert store.get("+60111222333").phone == "60111222333"
+
+
+@pytest.mark.parametrize("url", ["", "redis://gone:6379/0"], ids=["no redis", "redis down"])
+def test_a_web_visitors_record_lives_24_hours_in_memory_too(url):
+    def explode(url):
+        raise ConnectionError("no route to host")
+
+    store = UserStore(url, ttl_seconds=30 * DAY, client_factory=explode)
+    store.save(store.get_or_create(VISITOR))
+    store.save(store.get_or_create("+60111222333"))
+
+    with patch.object(us.time, "time", return_value=time.time() + DAY - 60):
+        assert store.get(VISITOR) is not None
+    with patch.object(us.time, "time", return_value=time.time() + DAY + 1):
+        assert store.get(VISITOR) is None
+        assert store.get("+60111222333") is not None
+
+
+# --- written only while it is there (DESIGN_WEB_CHAT.md section 13, rule 5) -------
+
+
+@pytest.mark.parametrize("backend", ["redis", "memory"])
+def test_only_if_present_writes_over_a_record_that_is_there(backend):
+    store = _two_stores()[backend]
+    profile = store.get_or_create(VISITOR)
+    store.save(profile)
+
+    profile.language = "ms"
+    assert store.save(profile, only_if_present=True) is True
+    assert store.get(VISITOR).language == "ms"
+
+
+@pytest.mark.parametrize("backend", ["redis", "memory"])
+def test_only_if_present_does_not_write_a_deleted_record_back(backend):
+    store = _two_stores()[backend]
+    profile = store.get_or_create(VISITOR)
+    store.save(profile)
+    store.delete(VISITOR)
+
+    profile.add_message("assistant", "the answer that came back after the end")
+    assert store.save(profile, only_if_present=True) is False
+    assert store.get(VISITOR) is None
+    assert store._memory == {}
+
+
+def test_only_if_present_writes_over_in_one_step_and_keeps_the_24_hours(store, fake):
+    profile = store.get_or_create(VISITOR)
+    store.save(profile)
+    with patch.object(fake, "set", wraps=fake.set) as written:
+        store.save(profile, only_if_present=True)
+
+    written.assert_called_once()
+    assert written.call_args.kwargs == {"ex": DAY, "xx": True}
+
+
+def test_only_if_present_while_redis_is_down_does_not_put_the_record_in_memory(store, fake):
+    profile = store.get_or_create(VISITOR)
+    store.save(profile)
+    fake.fail = True
+
+    assert store.save(profile, only_if_present=True) is False
+    assert store._memory == {}
+    fake.fail = False
+    with patch.object(us.time, "time", return_value=time.time() + RETRY_AFTER_SECONDS + 1):
+        assert store.get(VISITOR) is not None
+
+
+def test_a_plain_save_still_writes_a_record_that_is_not_there(store, fake):
+    profile = store.get_or_create(VISITOR)
+    with patch.object(fake, "set", wraps=fake.set) as written:
+        assert store.save(profile) is True
+
+    assert written.call_args.kwargs == {"ex": DAY}
+
+
+# --- what delete() answers (CHAT-TASK-164) ---------------------------------------
+
+
+def test_a_delete_that_reaches_redis_says_so(store):
+    store.save(store.get_or_create(VISITOR))
+    assert store.delete(VISITOR) is True
+    # And one of a record not there is gone too.
+    assert store.delete(VISITOR) is True
+
+
+def test_a_delete_that_does_not_reach_redis_says_so_and_still_forgets_memory(store, fake):
+    fake.fail = True
+    store.save(store.get_or_create(VISITOR))
+    assert _key(VISITOR) in store._memory
+
+    assert store.delete(VISITOR) is False
+    assert store._memory == {}
+    # Still skipped: not reached either.
+    fake.fail = False
+    assert store.delete(VISITOR) is False
+
+
+def test_without_redis_a_delete_from_memory_is_the_whole_truth():
+    memory_only = UserStore("")
+    memory_only.save(memory_only.get_or_create(VISITOR))
+    assert memory_only.delete(VISITOR) is True
+    assert memory_only.get(VISITOR) is None
+
+
+# --- the web chat's last answer, on the record (DESIGN_WEB_CHAT.md section 13, rule 3)
+
+
+def test_web_last_is_the_last_field_and_none_unless_given():
+    names = [field.name for field in dataclasses.fields(us.UserProfile)]
+
+    assert names[-1] == "web_last"
+    assert us.UserProfile(key_id=VISITOR).web_last is None
+
+
+@pytest.mark.parametrize("backend", ["redis", "memory"])
+def test_web_last_is_saved_and_read_back(backend):
+    store = _two_stores()[backend]
+    profile = store.get_or_create(VISITOR)
+    profile.web_last = WebLast(message_id="5b0c0b6e-0d0a-4d8e-9a43-2f3c7f0f6a11", reply="Please tap WhatsApp.", person=True)
+    store.save(profile)
+
+    assert store.get(VISITOR).web_last == WebLast(
+        message_id="5b0c0b6e-0d0a-4d8e-9a43-2f3c7f0f6a11", reply="Please tap WhatsApp.", person=True
+    )
+
+
+def test_a_record_written_before_web_last_existed_still_loads(store, fake):
+    fake.values[_key("60111222333")] = json.dumps(
+        {"key_id": "60111222333", "phone": "60111222333", "display_name": "Tan", "history": []}
+    )
+
+    fetched = store.get("+60111222333")
+    assert fetched.display_name == "Tan"
+    assert fetched.web_last is None
+
+
+@pytest.mark.parametrize(
+    "written",
+    [None, "an answer", {"reply": "no id"}, {"message_id": 7, "reply": "x"}, {"message_id": "m1"}],
+    ids=["null", "a string", "no message id", "a number for an id", "no reply"],
+)
+def test_a_web_last_that_cannot_be_read_costs_the_field_not_the_record(store, fake, written):
+    fake.values[_key(VISITOR)] = json.dumps({"key_id": VISITOR, "language": "en", "web_last": written})
+
+    fetched = store.get(VISITOR)
+    assert fetched.language == "en"
+    assert fetched.web_last is None
+
+
+def test_a_web_last_person_flag_is_true_only_when_written_true(store, fake):
+    fake.values[_key(VISITOR)] = json.dumps(
+        {"key_id": VISITOR, "web_last": {"message_id": "m1", "reply": "r", "person": "yes"}}
+    )
+
+    assert store.get(VISITOR).web_last == WebLast(message_id="m1", reply="r", person=False)
