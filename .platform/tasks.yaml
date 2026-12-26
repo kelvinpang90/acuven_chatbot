@@ -5383,7 +5383,7 @@ tasks:
       四、rules.VIAS 里的 crm 留着，加一句说明：以前 CRM 同事接手过的行还是这个值，只是不再写入。
       五、测试照着改。test_handover.py 里只为 release 与 crm_state 写的断言去掉；借它们验别的规则的，换成 end、park、hold 的返回值或推送出去的事件，规则要留着：写库失败时谁都不通知、每次提交的变化都通知订阅者且带的时刻与库里一致、推给 CRM 的到期时刻是最后一次动作之后一整天、读不到对话时 held 抛 ConversationUnavailable。对已经结束的对话再交还、接手时长算 0 的那一条，在 release 删掉后走不到，连同只为它写的说明一起删；_console_on_end 里没有开始时刻时算 0 的写法留着。test_handover.py 与 test_admin_commands.py 里不带 via 调 hold 的写明来源。
       明确不碰：接手方式 crm_inbox、推送范围、数据库、工作台、接手状态机的规则本身、文档。改的时候若发现允许路径之外还有代码（不算注释）引用被删的东西，停下写明，不自行扩大范围。含测试预计约 200 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-154
     acceptance_criteria:
