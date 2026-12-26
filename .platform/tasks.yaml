@@ -5610,7 +5610,7 @@ tasks:
       六、测试放新文件 backend/tests/test_tenancy_web_channels.py。另在 test_workbench_views_db.py 加一条：租户有网页渠道时，主管看到的渠道筛选与对话列表里没有它；views.py 不用改。
       七、test_tenancy_cli.py 只改 test_every_operation_of_the_services_is_exactly_one_command 这一条：它要求服务层每个写操作正好有一条命令，而这七个操作的命令在 CHAT-TASK-163。逐个列出这七个函数（名单写在这条测试里，或写成紧挨着它的常量），断言没有命令的操作恰好是它们，多一个、少一个都失败；这条里其余的断言不变，不靠改参数名或藏起函数绕过。cli.py 不改。
       明确不碰：命令行（CHAT-TASK-163）、渠道解析（CHAT-TASK-164）、数据库结构、WhatsApp 渠道的规则与拒绝的文字。含测试预计约 1000 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-161
     acceptance_criteria:
