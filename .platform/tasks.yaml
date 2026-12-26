@@ -5445,14 +5445,14 @@ tasks:
     title: CRM 衔接：数据库去掉接手方式 CRM 收件箱，还有这个值就不迁移
     purpose: >-
       照 docs/product/DESIGN_CRM_LINK.md（下称设计）第 5 节表的最后一行与第 15 节第 21、22 条，是 L-T9 的第三条。
-      前置条件（所以先登记为 blocked）：运营者在 Demo 与生产两个实例上逐个租户核对过，租户默认值与渠道自己的接手方式都没有 crm_inbox。没有核对就上线，迁移会拒绝执行、部署变红，原来的容器继续服务，不会丢数据。
+      前置条件已满足（2026-12-26）：Demo 与生产两个实例逐个租户核对过，租户默认值与渠道自己的接手方式都没有 crm_inbox。万一上线前又有了，迁移会拒绝执行、部署变红，原来的容器继续服务，不会丢数据。
       一、新迁移 0014，接在 0013 之后，写法照 0013：每一步失败只说是哪一步、异常类型与 MySQL 错误号。先查 tenant.default_handover 与 channel.handover 里有没有 crm_inbox，停用的也算；有就抛出专门的拒绝异常，一条 DDL 都没做，信息里写有哪些租户与渠道，只写它们在库里的 id，每个渠道旁边写上它所属租户的 id（运营者先用 tenant list 按 id 找到租户代号，再用 tenant show 按 id 找到渠道），并说用哪两条命令改掉。部署日志是公开的，所以不写租户代号、号码与 phone_number_id。
       二、没有就把 ck_tenant_default_handover 与 ck_channel_handover 换成只收 phone_app 与 workbench；每张表用一条 ALTER 同时去掉旧约束、加上新约束，任何时候都有约束。中途失败后重跑接着做：已经换过的表跳过，看 information_schema 里约束的内容判断；约束根本不存在的不当作换过，按这一步出错处理。
       三、降级把两条约束换回三种取值，同样可以重跑；数据不变，不会拒绝。
       四、backend/app/tenancy/models.py 的 HANDOVERS 改成 phone_app 与 workbench 两种，次序不变，开头的说明加上这一版迁移。service.py 的 SELECTABLE_HANDOVERS 不用改，结果一样，由 CHAT-TASK-159 收。
       五、测试：新文件 backend/tests/test_handover_values_migration.py，照 test_person_waiting_migration.py 的写法，按版本号升级而不是到 head。test_migrations.py 的 HEAD 改成 0014。验库里已有旧值的测试，迁移之后库里放不进去，逐条处理：test_tenancy_channels.py、test_tenancy_cli.py、test_seed_demo.py 里只为旧值写的删掉，里面同时验了别的规则的（从一种接手方式改成另一种并记进 config_change，渠道跟随租户默认值）换成 phone_app 与 workbench 留着；test_tenancy_resolve.py 里的换成 phone_app；test_workbench_crm_link_cli.py 里关掉一个没关联的渠道、显示库里的值而不是命令给的值的那条，库里存 phone_app，命令改给 workbench，两边仍要不同。test_tenancy_service.py 只改 HANDOVERS 是三种取值的那条断言。给 crm_inbox 被拒绝的测试留着。
       明确不碰：customer_conversation.via 的 crm（历史行要用）；推送范围与 resolve.CRM_INBOX（CHAT-TASK-158）；已经有的迁移；文档。上一版代码在新约束下照常运行：CHAT-TASK-152 之后没有地方再写 crm_inbox。含测试预计约 400 行。
-    status: blocked
+    status: ready
     depends_on:
       - CHAT-TASK-156
     acceptance_criteria:
@@ -5481,12 +5481,12 @@ tasks:
   - id: CHAT-TASK-158
     title: CRM 衔接：只有关联了 CRM 的渠道才推给 CRM
     purpose: >-
-      照 docs/product/DESIGN_CRM_LINK.md（下称设计）6.4 与第 15 节第 16、21 条，是 L-T9 的第四条。CHAT-TASK-157 上线之后库里不会再有 crm_inbox，所以这一条不改变线上任何渠道的行为。先登记为 blocked，与 CHAT-TASK-157 一起放开。
+      照 docs/product/DESIGN_CRM_LINK.md（下称设计）6.4 与第 15 节第 16、21 条，是 L-T9 的第四条。CHAT-TASK-157 上线之后库里不会再有 crm_inbox，所以这一条不改变线上任何渠道的行为。
       一、backend/app/services/crm_events.py：正在处理的这一轮有渠道、而渠道没有关联 CRM，就不推；接手方式不再看。没有本轮渠道的照旧推。渠道对象没写接手方式的，原来没关联也推，现在不推：从库里读出来的渠道一定有接手方式，只有测试手造的对象会没有。模块开头的说明随之改准。
       二、backend/app/tenancy/resolve.py：删掉 CRM_INBOX 常量，开头说到 CRM 收件箱渠道的地方改准。渠道的 handover 字段不动。
       三、测试照着改。conftest.py 的替身渠道改成工作台并关联 CRM，与线上的演示号一样，说明改准。test_webhook_assignment.py 里拿替身渠道当不走工作台的渠道用的三条，改成自己写明一个手机 App 的渠道。test_crm_events.py、test_crm_events_db.py、test_inbox_channel.py 里以 CRM 收件箱渠道验推送的，改用关联了 CRM 的渠道，断言不变；四种渠道各推不推的两条改成三种，只有关联的推；没写接手方式而推的那条改成没关联就不推，关联了的不管接手方式照推那条留着。只有一条不能照断言不变来换：test_crm_events_db.py 里推送之后工作台的列表与变化不多出东西的那条，关联的渠道本来就在工作台里，第一次推送会建出对话行、主管看得到；改成推送之前关联的渠道上先有这位顾客的对话行，断言推送不改变列表与变化，不用工作台不会有的组合绕过去。
       明确不碰：SELECTABLE_HANDOVERS（CHAT-TASK-159）、crm_linked 怎么打开与关掉、负责人通知、事件的内容与次序、数据库、文档。别的测试里手造的渠道对象把 crm_inbox 当作不是工作台的一种取值的，不碰库、照样通过，留着。含测试预计约 200 行。
-    status: blocked
+    status: ready
     depends_on:
       - CHAT-TASK-155
       - CHAT-TASK-157
@@ -5514,8 +5514,8 @@ tasks:
       照 docs/product/DESIGN_CRM_LINK.md（下称设计）第 15 节第 15、21 条，是 L-T9 的最后一条，只收拾代码，不改行为。CHAT-TASK-152 为了不让人再选 crm_inbox，在 backend/app/tenancy/service.py 里另设了 SELECTABLE_HANDOVERS；CHAT-TASK-157 之后 models.HANDOVERS 本来就没有它，两份清单一样了。
       一、删掉 SELECTABLE_HANDOVERS，service.py、cli.py 与 backend/app/workbench/crm_link.py 里用到它的地方改用 service 里已经导入的 HANDOVERS。拒绝的文字、命令行的选项与提示一个字不变，说明与注释改准。
       二、test_tenancy_service.py、test_tenancy_channels.py、test_workbench_crm_link.py、test_workbench_crm_link_cli.py 里用到 SELECTABLE_HANDOVERS 的改用 HANDOVERS；与已有断言重复的那一条合并。给 crm_inbox 被拒绝的测试留着。
-      明确不碰：校验的规则与次序、推送范围、数据库、文档。先登记为 blocked，与 CHAT-TASK-157 一起放开。含测试预计约 50 行。
-    status: blocked
+      明确不碰：校验的规则与次序、推送范围、数据库、文档。含测试预计约 50 行。
+    status: ready
     depends_on:
       - CHAT-TASK-157
       - CHAT-TASK-158
