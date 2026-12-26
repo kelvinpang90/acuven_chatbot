@@ -123,7 +123,7 @@ def world(mysql_url, monkeypatch) -> World:
     at_head(monkeypatch, mysql_url, "demo")
     tenancy_db.drop_runtime_engine()
     url = mysql_url
-    tenant = _insert(url, "tenant", tenant_row("first-example", default_handover="crm_inbox"))
+    tenant = _insert(url, "tenant", tenant_row("first-example", default_handover="phone_app"))
     app_id = _insert(url, "meta_app", meta_app_row())
 
     def channel(number, display, **values):

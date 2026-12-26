@@ -11,7 +11,7 @@ the app's runtime engine, with the tenants written straight in:
   `stopped` (the tenant's handover, disabled); the groups Sales, After-sales,
   Empty (no one in it) and Old (deleted); 甲 (`jia`) and 乙 (`yi`) in Sales,
   丁 (`ding`) a supervisor, and `gone`, disabled; a deleted category;
-- a CRM tenant, whose default handover is the CRM inbox: one channel that
+- a CRM tenant, whose default handover is the phone app: one channel that
   takes it, one handed over to the workbench of its own;
 - another tenant, on the workbench, standing for everything of someone else.
 
@@ -127,7 +127,7 @@ class World:
     gone: int
     category: int
     crm_tenant: int
-    crm_inbox: int
+    crm_phone: int
     crm_workbench: int
     crm_account: int
     other_tenant: int
@@ -158,8 +158,8 @@ def world(database) -> World:
         _insert(url, "agent_group_member", member_row(group, account))
     category = _insert(url, "conversation_category", category_row(tenant, sales, "Orders", deleted_at=CREATED))
 
-    crm_tenant = _insert(url, "tenant", tenant_row("crm-example", default_handover="crm_inbox"))
-    crm_inbox = _insert(url, "channel", channel_row(crm_tenant, app, "555", display_number="60111000555"))
+    crm_tenant = _insert(url, "tenant", tenant_row("crm-example", default_handover="phone_app"))
+    crm_phone = _insert(url, "channel", channel_row(crm_tenant, app, "555", display_number="60111000555"))
     crm_workbench = _insert(
         url, "channel", channel_row(crm_tenant, app, "666", display_number="60111000666", handover="workbench")
     )
@@ -172,7 +172,7 @@ def world(database) -> World:
     other_account = _insert(url, "workbench_account", account_row(other_tenant, "jia", role="supervisor"))
     return World(
         url, tenant, main, second, phone, stopped, sales, after_sales, empty_group, old_group,
-        jia, yi, ding, gone, category, crm_tenant, crm_inbox, crm_workbench, crm_account,
+        jia, yi, ding, gone, category, crm_tenant, crm_phone, crm_workbench, crm_account,
         other_tenant, other_channel, other_group, other_account,
     )
 
@@ -290,7 +290,7 @@ def test_only_the_tenants_workbench_channels_are_seen_in_all_three(world):
     stopped = _conversation(world, channel=world.stopped)
     phone = _conversation(world, channel=world.phone)
     others = _conversation(world, tenant=world.other_tenant, channel=world.other_channel)
-    crm_inbox = _conversation(world, tenant=world.crm_tenant, channel=world.crm_inbox)
+    crm_phone = _conversation(world, tenant=world.crm_tenant, channel=world.crm_phone)
     crm_workbench = _conversation(world, tenant=world.crm_tenant, channel=world.crm_workbench)
 
     assert sorted(_ids(views.conversations(jia, now=NOW))) == sorted([main, second, stopped])
@@ -298,17 +298,17 @@ def test_only_the_tenants_workbench_channels_are_seen_in_all_three(world):
         detail = views.conversation(jia, seen, now=NOW)
         assert detail is not None and detail.summary.id == seen
         assert views.templates(jia, seen, now=NOW) == ()
-    for hidden in (phone, others, crm_inbox, crm_workbench, 999_999):
+    for hidden in (phone, others, crm_phone, crm_workbench, 999_999):
         assert views.conversation(jia, hidden, now=NOW) is None
         assert views.templates(jia, hidden, now=NOW) is None
     for channel in (world.phone, world.other_channel, world.crm_workbench):
         assert views.conversations(jia, now=NOW, channel_id=channel).conversations == ()
 
-    # The CRM tenant's default is the CRM inbox: only the channel handed over of its own is seen.
+    # The CRM tenant's default is the phone app: only the channel handed over of its own is seen.
     crm = _viewer(world, world.crm_account, tenant=world.crm_tenant)
     assert _ids(views.conversations(crm, now=NOW)) == [crm_workbench]
-    assert views.conversation(crm, crm_inbox, now=NOW) is None
-    assert views.templates(crm, crm_inbox, now=NOW) is None
+    assert views.conversation(crm, crm_phone, now=NOW) is None
+    assert views.templates(crm, crm_phone, now=NOW) is None
     assert views.conversation(crm, crm_workbench, now=NOW).summary.id == crm_workbench
     assert views.conversation(crm, main, now=NOW) is None
     assert [channel.id for channel in views.conversations(crm, now=NOW).channels] == [world.crm_workbench]
@@ -327,12 +327,12 @@ def test_one_conversations_summary_is_seen_as_the_list_sees_it(world):
     stopped = _conversation(world, channel=world.stopped)
     phone = _conversation(world, channel=world.phone)
     others = _conversation(world, tenant=world.other_tenant, channel=world.other_channel)
-    crm_inbox = _conversation(world, tenant=world.crm_tenant, channel=world.crm_inbox)
+    crm_phone = _conversation(world, tenant=world.crm_tenant, channel=world.crm_phone)
 
     [listed] = views.conversations(jia, now=NOW, show=views.MINE).conversations
     assert views.one(jia, held, now=NOW) == listed
     assert views.one(jia, stopped, now=NOW).id == stopped
-    for hidden in (phone, others, crm_inbox, 999_999):
+    for hidden in (phone, others, crm_phone, 999_999):
         assert views.one(jia, hidden, now=NOW) is None
     assert views.one(_viewer(world, world.other_account, "supervisor", tenant=world.other_tenant), held, now=NOW) is None
     with pytest.raises(TypeError):

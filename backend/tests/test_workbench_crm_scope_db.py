@@ -12,7 +12,7 @@ moment they lock.
 Every test here is marked `integration` and starts from an empty database
 migrated to head as the demo instance, with the tenants written straight in:
 
-- the first tenant, its default handover the CRM inbox, with its settings
+- the first tenant, its default handover the phone app, with its settings
   row: `linked`, a WhatsApp channel handed over to the workbench and linked to
   the CRM (it does not assign, L-5); `plain`, one handed over to the workbench
   and not linked (nor assigning); the group Sales; 甲 (`jia`, bound to
@@ -145,7 +145,7 @@ def _bound(tenant: int, username: str, ref: str, **values) -> dict:
 @pytest.fixture
 def world(database) -> World:
     url = database
-    tenant = _insert(url, "tenant", tenant_row("first-example", default_handover="crm_inbox"))
+    tenant = _insert(url, "tenant", tenant_row("first-example", default_handover="phone_app"))
     app = _insert(url, "meta_app", meta_app_row())
     linked = _insert(
         url, "channel", channel_row(tenant, app, "111", display_number="60111000111", handover="workbench", crm_linked=1)
@@ -159,7 +159,7 @@ def world(database) -> World:
     bing = _insert(url, "workbench_account", account_row(tenant, "bing"))
     ding = _insert(url, "workbench_account", account_row(tenant, "ding", role="supervisor"))
 
-    other_tenant = _insert(url, "tenant", tenant_row("other-example", default_handover="crm_inbox"))
+    other_tenant = _insert(url, "tenant", tenant_row("other-example", default_handover="phone_app"))
     other_linked = _insert(url, "channel", channel_row(other_tenant, app, "333", handover="workbench", crm_linked=1))
     _insert(url, "assignment_settings", settings_row(other_tenant))
     wang = _insert(url, "workbench_account", _bound(other_tenant, "wang", JIA_REF))

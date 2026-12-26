@@ -209,7 +209,7 @@ def tenant_row(slug: str, **overrides) -> dict:
         "slug": slug,
         "name": f"Tenant {slug}",
         "kind": "customer",
-        "default_handover": "crm_inbox",
+        "default_handover": "workbench",
         "created_at": MOMENT,
         "updated_at": MOMENT,
     }

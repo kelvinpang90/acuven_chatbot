@@ -744,7 +744,7 @@ def test_the_default_moves_freely_when_no_channel_following_it_assigns(engine, m
 @pytest.mark.integration
 def test_the_default_becomes_the_workbench_only_for_whatsapp_channels_following_it(engine, migrated):
     # Every channel in the database is WhatsApp's (its CHECK): the kind is judged by `workbench_allowed`.
-    tenant = _seed_tenant(migrated, default_handover="crm_inbox")
+    tenant = _seed_tenant(migrated, default_handover="phone_app")
     _seed_channel(migrated, tenant, "3000000001")
     before = _everything(migrated)
 
@@ -753,7 +753,8 @@ def test_the_default_becomes_the_workbench_only_for_whatsapp_channels_following_
             _set_default(engine, "workbench")
         assert _everything(migrated) == before
         allowed.assert_called_once_with("whatsapp")
-        # Another default is not judged by it.
+        # Another default is not judged by it: written straight in on the workbench, it moves off it.
+        _execute(migrated, "UPDATE tenant SET default_handover = 'workbench' WHERE id = %s", (tenant,))
         assert _set_default(engine, "phone_app").changed
 
     assert _set_default(engine, "workbench").changed
@@ -1013,7 +1014,7 @@ TRANSACTIONAL = [
     pytest.param(
         _tenant_seeded,
         service.set_tenant_default_handover,
-        {"slug": "acuven", "default_handover": "workbench"},
+        {"slug": "acuven", "default_handover": "phone_app"},
         id="set_default_handover",
     ),
     pytest.param(

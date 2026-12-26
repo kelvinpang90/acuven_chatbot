@@ -1044,8 +1044,8 @@ def _assigning(url, *, own, default):
     ("own", "default", "handover"),
     [
         ("workbench", "workbench", "phone_app"),
-        ("workbench", "crm_inbox", "phone_app"),
-        ("workbench", "crm_inbox", None),
+        ("workbench", "phone_app", "phone_app"),
+        ("workbench", "phone_app", None),
         (None, "workbench", "phone_app"),
     ],
 )
@@ -1084,6 +1084,7 @@ def test_a_channel_that_does_not_assign_leaves_the_workbench_freely(engine, migr
 def test_a_channel_not_whatsapps_is_not_handed_over_to_the_workbench(engine, migrated):
     # Every channel in the database is WhatsApp's (its CHECK): the kind is judged by `workbench_allowed`.
     ids = _with_channel(migrated, handover="phone_app")
+    _execute(migrated, "UPDATE tenant SET default_handover = 'phone_app' WHERE id = %s", (ids["tenant"],))
     before = _everything(migrated)
 
     with patch.object(service, "workbench_allowed", return_value=False) as allowed:
@@ -1092,7 +1093,7 @@ def test_a_channel_not_whatsapps_is_not_handed_over_to_the_workbench(engine, mig
         assert _everything(migrated) == before
         allowed.assert_called_once_with("whatsapp")
 
-        # Another handover is not judged by it -- here its tenant's default, which tenant_row has as crm_inbox --
+        # Another handover is not judged by it -- here its tenant's default, set above to phone_app --
         # nor is a workbench it already has through its tenant's default.
         assert _run(engine, service.set_channel_handover, actor=ACTOR, phone_number_id=PNID, handover=None).changed
         _execute(migrated, "UPDATE tenant SET default_handover = 'workbench' WHERE id = %s", (ids["tenant"],))
