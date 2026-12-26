@@ -1,4 +1,4 @@
-"""The daily cleanup: what is past its retention, deleted once a day (CHAT-TASK-088, 135, 136, 137, 149).
+"""The daily cleanup: what is past its retention, deleted once a day (CHAT-TASK-088, 135, 136, 137, 149, 160).
 
 DESIGN_WORKBENCH.md 0.5 sections 3, 7.3 (每天一次的清理) and 12 (保留期清理),
 D-22 and W-16; DESIGN_RETENTION.md 1.0 sections 3 to 5 for 8 and 9 below;
@@ -48,8 +48,11 @@ On the production instance alone, by the database's own instance record
 
 8. `TOOL_CALLS`: `tool_calls` by `created_at` and the tenant's
    `retention_months`.
-9. `MESSAGES`: `chat_messages` the same way, whatever the channel's kind --
-   but not those of a conversation whose row (by `channel_id` and
+9. `MESSAGES`: `chat_messages` the same way, WhatsApp's and `web`'s, the
+   operator's own chat page -- but never the web chat's, `channel` `webchat`
+   (CHAT-TASK-160): the window on a tenant's website keeps its conversations
+   for good, not by the retention (DESIGN_WEB_CHAT.md K-3, 4.3), without a
+   tenant too. Nor those of a conversation whose row (by `channel_id` and
    `customer_ref`) has `crm_pushed` set (R-4). Production is not linked to the
    CRM and should have none; a message without a row, a channel or a
    customer goes as one not pushed. They are left out of the read, as in 7,
@@ -59,8 +62,8 @@ On the production instance alone, by the database's own instance record
    Each batch's originals (`message_media`, CHAT-TASK-149) are deleted first,
    by media_cleanup.py, then the messages, their `message_media` rows going
    with them by the foreign key. A message whose file could not be deleted is
-   kept, and left out of the day's next reads so it holds up none after it:
-   tomorrow tries it again. More than none is a failure of 9, with the count,
+   kept, and the day's next reads go on after it so it holds up none: tomorrow
+   tries it again. More than none is a failure of 9, with the count,
    and the pushed are counted all the same. A file gone and its message not
    (the transaction failed, say) is a 404 until the next day deletes the
    message, accepted; so is one marked pushed between the read and its file,
@@ -134,7 +137,10 @@ first; 11 has no index of its own: rows are added only by the operator's
 commands and the supervisors' settings, few enough to read whole once a day.
 8 and 9 read the earliest first, by `created_at` and then id, and only
 those before the latest of the tenants' cutoffs and the default's, so
-`idx_created` finds them without reading the whole table. 7 is read as 1 to
+`idx_created` finds them without reading the whole table. 9 reads each batch
+after the batch before's last row, by its `created_at` and then its id, not
+from the earliest again: the web chat's messages, kept for good, would pile
+up in front of every read; the day's first still steps over them. 7 is read as 1 to
 6 are, and each row deleted in a transaction of its own, at most `SEGMENTS` a day: the locks
 in CHAT-TASK-049's order (`operations.lock`: the tenant's settings row, the
 tenant's row shared, the conversation's exclusive; a tenant without settings
@@ -164,7 +170,7 @@ nor a customer's file name. A kind not done on this instance is not named.
 
 Never deleted here: `model_usage`, not a row and not a column, the customer's
 number included (K-2); `chat_messages` and `tool_calls` on any instance but
-production; `config_change` on any instance but production, and a row of it
+production, and the web chat's `chat_messages` on production too; `config_change` on any instance but production, and a row of it
 without a tenant on production too; accounts, groups, categories, settings,
 templates; the coexistence sync files on any instance but production
 (tasks/cleanup_coexistence.py deletes the demo's when it is run); an
@@ -178,7 +184,7 @@ from __future__ import annotations
 import calendar
 import logging
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from functools import partial
@@ -190,6 +196,7 @@ from sqlalchemy.engine import Connection, Engine
 
 from app.channels import coexistence_files
 from app.config import settings
+from app.services import audit
 from app.tenancy import db as tenancy_db
 from app.workbench import media_cleanup, operations
 
@@ -279,6 +286,13 @@ _DELETE_CONVERSATION = sa.text("DELETE FROM customer_conversation WHERE id = :id
 _PUSHED = (
     "EXISTS (SELECT 1 FROM customer_conversation c WHERE c.channel_id = chat_messages.channel_id"
     " AND c.customer_ref = chat_messages.customer_ref AND c.crm_pushed <> 0)"
+)
+# 9's: never the web chat's, kept for good (DESIGN_WEB_CHAT.md K-3); `channel` is never NULL.
+_NOT_WEBCHAT = "chat_messages.channel <> :webchat"
+# 9's next batch, after the batch before's last row by `created_at` and then id; `>=` first, for `idx_created`.
+_ONWARD = (
+    "{table}.created_at >= CAST(:after_at AS DATETIME(3))"
+    " AND ({table}.created_at > CAST(:after_at AS DATETIME(3)) OR {table}.id > :after_id)"
 )
 
 
@@ -405,6 +419,8 @@ class _Kind:
     order: str = "id"
     # 9's: each batch's originals deleted first (CHAT-TASK-149).
     files: bool = False
+    # 9's: each batch read after the batch before's last row, by `order` (CHAT-TASK-160).
+    onward: bool = False
 
 
 def _by_tenant(column: str, cutoffs: Mapping[int, datetime]) -> tuple[str, dict[str, Any]]:
@@ -472,13 +488,19 @@ def _audit_due(table: str, today: date, cutoffs: Mapping[int, datetime]) -> tupl
 
 
 def _audit_kinds(today: date, cutoffs: Mapping[int, datetime]) -> list[_Kind]:
-    """8 and 9 on `today`, earliest first; 9 without a conversation pushed to the CRM's, and with its originals."""
+    """8 and 9 on `today`, earliest first; 9 without the web chat's nor the CRM's pushed, with its originals, onward."""
     kinds = []
-    for name, table, more in ((TOOL_CALLS, "tool_calls", ""), (MESSAGES, "chat_messages", f" AND NOT {_PUSHED}")):
+    more = {TOOL_CALLS: "", MESSAGES: f" AND {_NOT_WEBCHAT} AND NOT {_PUSHED}"}
+    for name, table in ((TOOL_CALLS, "tool_calls"), (MESSAGES, "chat_messages")):
         due_rows = _audit_due(table, today, cutoffs)
         if due_rows is not None:
             where, params = due_rows
-            kinds.append(_Kind(name, table, where + more, params, order="created_at, id", files=name == MESSAGES))
+            messages = name == MESSAGES
+            if messages:
+                params["webchat"] = audit.WEBCHAT
+            kinds.append(
+                _Kind(name, table, where + more[name], params, order="created_at, id", files=messages, onward=messages)
+            )
     return kinds
 
 
@@ -509,22 +531,23 @@ def _delete_batch(connection: Connection, statement: sa.TextClause, params: dict
     return connection.execute(statement, params).rowcount
 
 
-def _read(kind: _Kind, skipped: Sequence[int] = ()) -> sa.TextClause:
-    """The plain read of a kind's next batch of ids, without those `skipped` today."""
-    if not skipped:
-        return sa.text(f"SELECT id FROM {kind.table} WHERE {kind.where} ORDER BY {kind.order} LIMIT :limit")
+def _read(kind: _Kind, onward: bool = False) -> sa.TextClause:
+    """The plain read of a kind's next batch of ids, and of 9's `created_at`; `onward`: after `:after_at`, `:after_id`."""
+    columns = f"id, {kind.table}.created_at" if kind.onward else "id"
+    if not onward:
+        return sa.text(f"SELECT {columns} FROM {kind.table} WHERE {kind.where} ORDER BY {kind.order} LIMIT :limit")
+    after = _ONWARD.format(table=kind.table)
     return sa.text(
-        f"SELECT id FROM {kind.table} WHERE ({kind.where}) AND id NOT IN :skipped ORDER BY {kind.order} LIMIT :limit"
-    ).bindparams(sa.bindparam("skipped", expanding=True))
+        f"SELECT {columns} FROM {kind.table} WHERE ({kind.where}) AND {after} ORDER BY {kind.order} LIMIT :limit"
+    )
 
 
-def _message_files(engine: Engine, ids: list[int], report: Cleanup, skipped: list[int]) -> list[int]:
-    """The originals of a batch of 9's deleted; the messages to delete, those whose original was not added to `skipped`."""
+def _message_files(engine: Engine, ids: list[int], report: Cleanup) -> list[int]:
+    """The originals of a batch of 9's deleted; the messages to delete, those whose original was."""
     deleted, kept = media_cleanup.message_files(engine, ids)
     report.message_files = (report.message_files or 0) + deleted
     if not kept:
         return ids
-    skipped.extend(sorted(kept))
     report.messages_kept += len(kept)
     return [message_id for message_id in ids if message_id not in kept]
 
@@ -534,25 +557,28 @@ def _sweep(engine: Engine, kind: _Kind, report: Cleanup, out_of_time: Callable[[
     delete = sa.text(f"DELETE FROM {kind.table} WHERE id IN :ids AND ({kind.where})").bindparams(
         sa.bindparam("ids", expanding=True)
     )
-    # 9's messages kept today for their original not deleted.
-    skipped: list[int] = []
+    # 9's: the batch before's last row, its `created_at` and its id; what it kept is behind it, read no more today.
+    last: tuple[datetime, int] | None = None
     # One read more than the batches: whether anything is left once they are spent.
     for batch in range(BATCHES + 1):
         if out_of_time():
             report.unfinished.append(kind.name)
             return
         params = {**kind.params, "limit": BATCH}
-        if skipped:
-            params["skipped"] = skipped
+        if last is not None:
+            params["after_at"], params["after_id"] = last
         with engine.connect() as connection:
-            ids = list(connection.execute(_read(kind, skipped), params).scalars())
-        if not ids:
+            rows = connection.execute(_read(kind, last is not None), params).all()
+        if not rows:
             return
         if batch == BATCHES:
             report.unfinished.append(kind.name)
             return
+        ids = [row[0] for row in rows]
+        if kind.onward:
+            last = (rows[-1][1], rows[-1][0])
         if kind.files:
-            ids = _message_files(engine, ids, report, skipped)
+            ids = _message_files(engine, ids, report)
             if not ids:
                 continue
         deleted = operations.transaction(engine, partial(_delete_batch, statement=delete, params={**kind.params, "ids": ids}))

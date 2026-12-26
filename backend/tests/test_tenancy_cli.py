@@ -106,6 +106,15 @@ def test_help_prints_the_usage(capsys, monkeypatch, argv):
     assert "usage:" in out
 
 
+def test_the_retention_help_says_the_web_chat_is_not_kept_by_it(capsys, monkeypatch):
+    # DESIGN_WEB_CHAT.md K-3 (CHAT-TASK-160).
+    code, out, err = _cli(capsys, monkeypatch, "tenant", "set-retention-months", "--help")
+
+    assert code == cli.OK
+    said = " ".join(out.split())
+    assert "The web chat's conversations" in said and "are kept for good and not by this retention" in said
+
+
 def test_a_group_without_a_command_is_a_usage_error(capsys, monkeypatch):
     code, out, err = _cli(capsys, monkeypatch, "tenant")
 

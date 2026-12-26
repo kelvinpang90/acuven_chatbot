@@ -20,14 +20,16 @@ import logging
 import os
 import shutil
 from datetime import date, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
 from app.config import settings
+from app.services import audit
 from app.tasks import cleanup_coexistence
 from app.tenancy import db as tenancy_db
 from app.tenancy import service
-from app.workbench import media_cleanup, retention
+from app.workbench import media_cleanup, operations, retention
 
 NOW = datetime(2026, 12, 19, 4, 0, 0)
 REF = "60100000088"
@@ -169,6 +171,72 @@ def test_the_messages_read_leaves_the_pushed_out_and_both_read_the_earliest_firs
     assert messages.where.endswith(f" AND NOT {retention._PUSHED}")
     for kind in (tool_calls, messages):
         assert retention._read(kind).text.endswith(f"WHERE {kind.where} ORDER BY created_at, id LIMIT :limit")
+
+
+# -- the web chat's messages, kept for good (CHAT-TASK-160, DESIGN_WEB_CHAT.md K-3) ------------------
+
+
+def test_the_messages_leave_the_web_chat_out_and_the_tool_calls_have_no_channel():
+    tool_calls, messages = retention._audit_kinds(date(2028, 2, 10), {1: datetime(2027, 2, 10)})
+    assert audit.WEBCHAT == "webchat" and audit.WEB == "web"
+    assert f" AND {retention._NOT_WEBCHAT} AND " in messages.where and messages.params["webchat"] == audit.WEBCHAT
+    assert "channel" not in tool_calls.where.replace("channel_id", "") and "webchat" not in tool_calls.params
+    # 9 alone reads on from the batch before's last row; 8 as before.
+    assert messages.onward and not tool_calls.onward
+    assert retention._read(tool_calls).text.startswith("SELECT id FROM tool_calls WHERE ")
+    onward = retention._read(messages, True).text
+    assert onward.startswith(f"SELECT id, chat_messages.created_at FROM chat_messages WHERE ({messages.where}) AND ")
+    assert onward.endswith(
+        "chat_messages.created_at >= CAST(:after_at AS DATETIME(3)) AND (chat_messages.created_at"
+        " > CAST(:after_at AS DATETIME(3)) OR chat_messages.id > :after_id) ORDER BY created_at, id LIMIT :limit"
+    )
+
+
+class Reads:
+    """An engine whose plain reads give `batches` in turn, each read's text and values kept in `asked`."""
+
+    def __init__(self, batches):
+        self.batches = list(batches)
+        self.asked = []
+
+    def connect(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, statement, params):
+        self.asked.append((statement.text, dict(params)))
+        rows = self.batches.pop(0) if self.batches else []
+        return SimpleNamespace(all=lambda: rows)
+
+
+def test_the_messages_next_batch_is_read_after_the_last_row_and_one_kept_is_counted(monkeypatch):
+    [_, messages] = retention._audit_kinds(date(2028, 2, 10), {1: datetime(2027, 2, 10)})
+    at, later = datetime(2000, 1, 1, 12, 0, 0), datetime(2000, 1, 1, 12, 0, 0, 1000)
+    # Three at the same moment, across the first two batches.
+    engine = Reads([[(11, at), (12, at)], [(13, at), (14, later)], []])
+    deleted = []
+
+    def transaction(engine, work):
+        deleted.append(work.keywords["params"]["ids"])
+        return len(deleted[-1])
+
+    monkeypatch.setattr(operations, "transaction", transaction)
+    monkeypatch.setattr(media_cleanup, "message_files", lambda engine, ids: (0, {13} & set(ids)))
+    report = retention.Cleanup()
+
+    retention._sweep(engine, messages, report, lambda: False)
+
+    assert deleted == [[11, 12], [14]] and report.deleted[retention.MESSAGES] == 3 and report.messages_kept == 1
+    [(first, first_params), (second, second_params), (third, third_params)] = engine.asked
+    assert ":after_at" not in first and "after_at" not in first_params
+    assert ":after_at" in second and (second_params["after_at"], second_params["after_id"]) == (at, 12)
+    assert ":after_at" in third and (third_params["after_at"], third_params["after_id"]) == (later, 14)
+    assert all(params["webchat"] == audit.WEBCHAT for _, params in engine.asked)
 
 
 # -- which conversation's row goes ------------------------------------------------------------
