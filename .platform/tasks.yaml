@@ -5668,7 +5668,7 @@ tasks:
       三、backend/app/services/user_store.py：identity 先认网页访客编号（web- 加 40 位小写十六进制，整串匹配），原样返回；get_or_create 给网页访客建档案时 phone 与 user_id 都留空；网页访客的档案不管写在 Redis 还是内存，有效期都是 24 小时，其余仍是 7 天；save 加一个可选项，只在档案还在时才写，Redis 上一步完成，返回值照旧表示有没有落到该落的地方；delete 加返回值，说明 Redis 上有没有删成；UserProfile 末尾加一个可空字段 web_last，存上一句的 message_id、回答与找真人标记。旧档案照样读得出。
       四、新模块 backend/app/services/webchat_visitor.py：生成 32 字节随机凭据，用网址安全的文字表示；凭据格式检查；由凭据算访客编号（web- 加 SHA-256 十六进制的前 40 位）；开新对话（存下窗口的语言、机器人与新的对话编号，没有存进 Redis 就删掉内存里那份并报读不到）；按凭据取档案，分清三种结果：有、确实没有、读不到，读不到看 user_store 的 offline；结束对话就是删档案，Redis 上没删成就报读不到，不假装结束了。凭据不进日志、异常与 repr。
       明确不碰：接口、限流、模型调用、WhatsApp 顾客的键与规则、数据库结构、导演台。含测试预计约 900 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-161
     acceptance_criteria:
