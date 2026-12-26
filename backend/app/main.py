@@ -9,6 +9,7 @@ from app.config import settings
 from app.routers.internal_crm import router as internal_crm_router
 from app.routers.whatsapp_webhook import router as whatsapp_webhook_router
 from app.routers.widget import router as widget_router
+from app.routers.widget_page import router as widget_page_router
 from app.routers.workbench import router as workbench_router
 from app.routers.workbench_actions import router as workbench_actions_router
 from app.routers.workbench_desk import router as workbench_desk_router
@@ -100,9 +101,11 @@ def create_app() -> FastAPI:
         app.include_router(workbench_desk_router)
         app.include_router(workbench_actions_router)
         app.include_router(workbench_manage_router)
-    # Both instances, only when WEB_CHAT_ENABLED is on (CHAT-TASK-168, DESIGN_WEB_CHAT.md W-6).
+    # Both instances, only when WEB_CHAT_ENABLED is on (CHAT-TASK-168, DESIGN_WEB_CHAT.md W-6),
+    # and the window's page and files with them (CHAT-TASK-170).
     if settings.web_chat_enabled:
         app.include_router(widget_router)
+        app.include_router(widget_page_router)
     if instance.mounts_demo_routes(env):
         for router in instance.DEMO_ONLY_ROUTERS:
             app.include_router(router)
