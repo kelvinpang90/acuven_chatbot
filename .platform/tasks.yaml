@@ -5544,7 +5544,7 @@ tasks:
       三、第 9 类的读法改成同一天内从上一批最后一行的 created_at 与 id 接着读，不再每批从最早一行翻起，否则永久保留的行越积越多，每批都要翻一遍。原件删不掉而留到明天的消息照旧跳过、照旧计数。其他各类的读法不变。
       四、retention.py 开头第 9 点的说明，以及 backend/app/tenancy/cli.py 里设保留期那条命令的帮助，写明网页聊天的对话不受保留期管。
       明确不碰：第 8 类与其他各类的规则、用量记录、推过 CRM 的对话怎么数、每天的时间与批数上限、数据库结构、文档。含测试预计约 300 行。
-    status: ready
+    status: done
     depends_on: []
     acceptance_criteria:
       - 生产实例上，过了保留期的 webchat 消息一行都不删，同一租户过期的 whatsapp 与 web 消息照删；tenant_id 为空的行也一样；有 integration 测试
