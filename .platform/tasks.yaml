@@ -5412,7 +5412,7 @@ tasks:
       五、test_crm_events_db.py 的 world 里，租户默认值换成 phone_app；手里那个渠道对象的接手方式仍是 crm_inbox，推送范围的断言一条不改（由 CHAT-TASK-158 改）。
       留着不动，由 CHAT-TASK-157 收：验库里已有旧值怎么读、怎么改走的测试，在 test_tenancy_channels.py、test_tenancy_cli.py、test_tenancy_resolve.py、test_seed_demo.py、test_workbench_crm_link_cli.py 这五个文件里。给 crm_inbox 被拒绝的测试一律留着。
       明确不碰：产品代码、迁移、conftest.py、文档。允许路径超过 12 个而没有再拆：全是同一种替换，每个文件只改几行，合计约 100 行，拆开没有好处。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-154
     acceptance_criteria:
