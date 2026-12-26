@@ -20,6 +20,9 @@ LANGUAGE_HINT = (
     "A customer in Malaysia speaking to a shop, mixing English, Malay and Chinese "
     "in the same sentence."
 )
+# The same thing in the field `gpt-transcribe` has for it: the languages to
+# expect, as ISO 639-1 codes. Several may be named, and none of them is imposed.
+LANGUAGES = ["en", "ms", "zh"]
 
 # What OpenAI decides the audio format from -- the filename's extension, not the
 # mime type sent alongside it. An extension it does not know is a 400 that says
@@ -82,7 +85,7 @@ class Transcriber:
         raise NotImplementedError
 
 
-class WhisperTranscriber(Transcriber):
+class OpenAITranscriber(Transcriber):
     """OpenAI's hosted transcription endpoint.
 
     Spoken to over httpx rather than through the `openai` package: this is one
@@ -105,6 +108,7 @@ class WhisperTranscriber(Transcriber):
                 data={
                     "model": settings.transcription_model,
                     "prompt": LANGUAGE_HINT,
+                    "languages[]": LANGUAGES,
                     "response_format": "json",
                 },
                 files={"file": (filename, audio, mime_type)},
@@ -126,7 +130,7 @@ class WhisperTranscriber(Transcriber):
 
 
 # The provider in use. Reassign to swap; nothing else imports the class.
-transcriber: Transcriber = WhisperTranscriber()
+transcriber: Transcriber = OpenAITranscriber()
 
 
 def transcribe(audio: bytes, mime_type: str) -> str:

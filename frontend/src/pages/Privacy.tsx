@@ -124,7 +124,7 @@ const COPY: Record<Lang, Copy> = {
             text: '理解问题、生成回复。收到：对话记录、您的资料摘要（号码、称呼等）、后台查询结果、您发来的图片和 PDF。其政策：API 数据默认不用于训练，输入输出 30 天内删除，被判定违反使用政策的内容最长保留 2 年。',
           },
           {
-            term: 'OpenAI（Whisper）',
+            term: 'OpenAI',
             text: '只有语音消息：转成文字。收到：语音音频。其政策：API 数据默认不用于训练，转录接口不保留滥用监控日志。',
           },
           {
@@ -285,7 +285,7 @@ const COPY: Record<Lang, Copy> = {
             text: 'Understands the question and writes the reply. Receives: the conversation, a summary of your record (number, name), back-office lookup results, and any photo or PDF you sent. Their policy: API data is not used for training by default; inputs and outputs are deleted within 30 days; content flagged for usage policy violations is kept for up to 2 years.',
           },
           {
-            term: 'OpenAI (Whisper)',
+            term: 'OpenAI',
             text: 'Voice messages only: speech to text. Receives: the audio. Their policy: API data is not used for training by default, and the transcription endpoint keeps no abuse-monitoring logs.',
           },
           {

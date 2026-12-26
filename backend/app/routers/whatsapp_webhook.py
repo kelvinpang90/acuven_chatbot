@@ -853,7 +853,7 @@ def _dispatch_message(message: dict, contact: dict | None) -> list[dict]:
     over_limit = not unanswered and not session_store.check_and_increment_daily_count(sender.key)
     # Heard before anything else so the CRM gets the words rather than "a voice
     # note" (Kelvin, 2026-10-12) -- and not for a customer over the cap, who was
-    # never transcribed: Whisper is paid for per minute.
+    # never transcribed: transcription is paid for per minute.
     spoken = ""
     if msg_type == "audio" and not over_limit:
         spoken = _transcribe_voice_note(message.get("audio") or {})
