@@ -86,4 +86,20 @@ expect "the other routes still get the hop's address" \
 # W-18's page has this address; opened or reloaded, it is the SPA's to answer.
 expect "/workbench/ is a page" "the page" "$(get /workbench/)"
 
+# The chat window rate-limits by the visitor's address (DESIGN_WEB_CHAT 6), so
+# its API is held to the workbench's rule.
+expect "the chat window's API gets the address the edge wrote" \
+  "backend /api/widget/v1/messages from [$VISITOR]" \
+  "$(get /api/widget/v1/messages --header "X-Real-IP: $VISITOR")"
+expect "the chat window's API gets no address when the edge wrote none" \
+  "backend /api/widget/v1/messages from []" \
+  "$(get /api/widget/v1/messages)"
+# Its pages and files are the backend's, not the SPA's: with the switch off they
+# have to be the backend's 404, not index.html.
+expect "/widget/ goes to the backend" \
+  "backend /widget/v1/loader.js from [$VISITOR]" \
+  "$(get /widget/v1/loader.js --header "X-Real-IP: $VISITOR")"
+expect "/ is a page" "the page" "$(get /)"
+expect "/console is a page" "the page" "$(get /console)"
+
 echo "proxy check passed"
