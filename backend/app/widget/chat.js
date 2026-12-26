@@ -109,10 +109,13 @@
   var pinned = true
 
   var log, input, send, chips, dots
+  // What in the window last held the focus.
+  var held = null
 
   document.documentElement.lang = lang
   document.title = copy.launch
   window.addEventListener('focus', focused)
+  document.addEventListener('focusin', function (event) { held = event.target })
   document.addEventListener('keydown', escape)
 
   call('GET', '/config', { query: { lang: lang } }).then(start, function () {
@@ -158,7 +161,7 @@
       [icon(22, ['M12 19V6M6 11l6-6 6 6'])])
     send.addEventListener('click', function () {
       submit()
-      input.focus()
+      if (!touch()) input.focus()
     })
 
     var notice = element('p', { class: 'notice' }, [copy.notice])
@@ -324,12 +327,14 @@
 
   // The window given the focus with nothing in it holding it: the input, but on
   // a touch screen the window itself, so no keyboard pops up. Coming back to
-  // something that held it, that keeps it.
+  // something that held it, that gets it back: the browser may have let go of
+  // it when the focus left the window.
   function focused(event) {
     if (event.target !== window || !input) return
     var active = document.activeElement
     if (active && active !== document.body && active !== document.documentElement) return
-    if (!touch()) input.focus()
+    if (held && held.isConnected && !held.disabled) held.focus()
+    else if (!touch()) input.focus()
   }
 
   function escape(event) {
