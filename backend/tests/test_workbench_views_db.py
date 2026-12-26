@@ -20,6 +20,7 @@ plainly examples.
 
 The integration tests run in CI's integration job (see conftest's `mysql_url`).
 """
+import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -33,6 +34,7 @@ from app.workbench import views
 from tests.test_migrations import (
     account_row,
     at_head,
+    bot_row,
     category_row,
     channel_row,
     conversation_row,
@@ -318,6 +320,40 @@ def test_only_the_tenants_workbench_channels_are_seen_in_all_three(world):
     assert _ids(views.conversations(other, now=NOW)) == [others]
     assert views.conversation(other, main, now=NOW) is None
     assert views.templates(other, main, now=NOW) is None
+
+
+def test_a_web_chat_channel_is_in_neither_the_channel_filter_nor_the_list(world):
+    """DESIGN_WEB_CHAT.md section 13, rule 2: not WhatsApp's, and handed over only to the WhatsApp link.
+
+    In the first tenant, whose default handover is the workbench, with a
+    conversation on it all the same, as a supervisor sees them.
+    """
+    bot = _insert(world.url, "bot", bot_row(world.tenant))
+    web = _insert(world.url, "channel", {
+        "tenant_id": world.tenant,
+        "kind": "webchat",
+        "site_key": "ws_" + "0" * 24,
+        "allowed_origins": json.dumps(["https://www.example.com"]),
+        "contact_number": "60111000999",
+        "privacy_url": "https://www.example.com/privacy",
+        "site_daily_limit": 1000,
+        "handover": "whatsapp_link",
+        "bot_selection": "single",
+        "bot_id": bot,
+        "created_at": CREATED,
+        "updated_at": CREATED,
+    })
+    main = _conversation(world)
+    on_web = _conversation(world, channel=web)
+    ding = _viewer(world, world.ding, "supervisor")
+
+    listed = views.conversations(ding, now=NOW)
+    assert [channel.id for channel in listed.channels] == [world.main, world.second, world.stopped]
+    assert _ids(listed) == [main]
+    for show in views.FILTERS:
+        assert on_web not in _ids(views.conversations(ding, now=NOW, show=show))
+    assert views.conversations(ding, now=NOW, channel_id=web).conversations == ()
+    assert views.conversation(ding, on_web, now=NOW) is None
 
 
 def test_one_conversations_summary_is_seen_as_the_list_sees_it(world):

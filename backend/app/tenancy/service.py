@@ -52,15 +52,23 @@ one-time code is spent, `connect_channel` writes the channel once the code is
 a token, and judges the tenant again, under its lock. Subscribing a channel
 and requesting a coexistence number's sync (CHAT-023) are only recorded here;
 the requests themselves are the commands'.
+
+A web chat channel (DESIGN_WEB_CHAT.md section 4.1, CHAT-TASK-162) is found by
+its `site_key`, not a phone_number_id, so the operations on a WhatsApp channel
+never reach one; it has operations of its own, locking in the same order. Its
+bot declares no tool but `request_human_help` (D-4): judged when the channel is
+made, when its bot is changed and when a bot one uses is imported again.
 """
 from __future__ import annotations
 
 import re
+import secrets
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 import sqlalchemy as sa
 from pydantic import ValidationError
@@ -77,6 +85,7 @@ from app.tenancy.models import (
     REPLY_SCOPES,
     TENANT_KINDS,
     TENANT_STATUSES,
+    WHATSAPP_LINK,
     Bot,
     ChatbotInstance,
     Channel,
@@ -115,8 +124,7 @@ ER_DUP_ENTRY = 1062
 
 BOT_KEY_CHARS = BOT.c.bot_key.type.length
 META_ID_CHARS = CHANNEL.c.phone_number_id.type.length
-# Every new channel made here is WhatsApp's: nothing makes a web chat channel yet.
-WHATSAPP, _WEBCHAT = CHANNEL_KINDS
+WHATSAPP, WEBCHAT = CHANNEL_KINDS
 SINGLE, MENU = BOT_SELECTIONS
 # The handover whose channels can assign their conversations (R-9.1, R-9.32).
 WORKBENCH = "workbench"
@@ -128,6 +136,16 @@ DEFAULT_DAILY_LIMIT = 100
 MAX_DAILY_LIMIT = 4294967295
 MIN_NUMBER_DIGITS = 8
 MAX_NUMBER_DIGITS = 15
+# A web chat channel's whole site, each day (K-5): in the code, not the column's default.
+DEFAULT_SITE_DAILY_LIMIT = 1000
+MAX_ORIGINS = 10
+PRIVACY_URL_CHARS = CHANNEL.c.privacy_url.type.length
+# The one tool a web chat channel's bot may declare (D-4).
+WEB_CHAT_TOOLS = ("request_human_help",)
+SITE_KEY_PREFIX = "ws_"
+SITE_KEY_HEX_DIGITS = 24
+# The one host the demo instance also takes over http, for a local test page (section 4.1).
+LOCALHOST = "localhost"
 
 # ASCII only: `[a-z0-9]` rather than `\w` or `\d`, which take other scripts' letters and digits.
 SLUG = re.compile(rf"[a-z0-9][a-z0-9-]{{0,{SLUG_CHARS - 1}}}")
@@ -140,6 +158,15 @@ NUMBER = re.compile(rf"[1-9][0-9]{{{MIN_NUMBER_DIGITS - 1},{MAX_NUMBER_DIGITS - 
 NUMBER_PUNCTUATION = str.maketrans("", "", " +-()")
 # Control, format (zero-width and the like) and lone surrogates.
 REFUSED_CATEGORIES = ("Cc", "Cf", "Cs")
+SITE_KEY = re.compile(rf"{SITE_KEY_PREFIX}[0-9a-f]{{{SITE_KEY_HEX_DIGITS}}}")
+# An origin once lowercased: a scheme, a host and an optional port, and nothing after them.
+ORIGIN = re.compile(r"(?P<scheme>[a-z]+)://(?P<host>[^/:?#@\\]*)(?::(?P<port>[0-9]*))?")
+# An ASCII domain name; a label of other scripts is written in punycode (`xn--`).
+DOMAIN_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+MAX_DOMAIN_CHARS = 253
+PORT = re.compile(r"[1-9][0-9]{0,4}")
+MAX_PORT = 65535
+DEFAULT_HTTPS_PORT = "443"
 
 
 class Refused(Exception):
@@ -147,11 +174,11 @@ class Refused(Exception):
 
 
 class NotFound(Refused):
-    """No row has the slug, app_id, bot_key or phone_number_id given."""
+    """No row has the slug, app_id, bot_key, phone_number_id or site_key given."""
 
 
 class AlreadyExists(Refused):
-    """A row already has the slug, app_id or phone_number_id given."""
+    """A row already has the slug, app_id, phone_number_id or site_key given."""
 
 
 @dataclass(frozen=True)
@@ -233,14 +260,16 @@ class ChannelView:
 
     `app_id` is the Meta App's, `bot_key` the bot's it answers with (None for a menu),
     `crm_linked` whether it is linked to the CRM (DESIGN_CRM_LINK.md section 5).
+    A web chat channel has none of the Meta fields and the last five, which a
+    WhatsApp channel has none of (DESIGN_WEB_CHAT.md section 4.1).
     """
 
     id: int
     kind: str
-    app_id: str
-    phone_number_id: str
-    waba_id: str
-    display_number: str
+    app_id: str | None
+    phone_number_id: str | None
+    waba_id: str | None
+    display_number: str | None
     has_business_token: bool
     coexistence: bool
     reply_scope: str
@@ -255,6 +284,19 @@ class ChannelView:
     created_at: datetime
     updated_at: datetime
     crm_linked: bool = False
+    site_key: str | None = None
+    allowed_origins: list[str] | None = None
+    contact_number: str | None = None
+    privacy_url: str | None = None
+    site_daily_limit: int | None = None
+
+
+@dataclass(frozen=True)
+class WebChannel:
+    """What `create_web_channel` made: the channel's id and the site_key its pages are embedded with."""
+
+    id: int
+    site_key: str
 
 
 @dataclass(frozen=True)
@@ -487,6 +529,124 @@ def check_bot_choice(bot_selection: object, bot_key: object) -> tuple[str, str |
     if bot_key is not None:
         raise Refused(f"a channel with bot selection {MENU} has no bot of its own; give no bot_key")
     return bot_selection, None
+
+
+def new_site_key() -> str:
+    """A web chat channel's public identifier: `ws_` and 24 random hexadecimal digits."""
+    return SITE_KEY_PREFIX + secrets.token_hex(SITE_KEY_HEX_DIGITS // 2)
+
+
+def check_site_key(site_key: object) -> str:
+    """A site_key as `new_site_key` makes them; any other is not found, without being quoted."""
+    if not isinstance(site_key, str) or not SITE_KEY.fullmatch(site_key):
+        raise NotFound(
+            f"no web chat channel has the site_key given: a site_key is {SITE_KEY_PREFIX} and "
+            f"{SITE_KEY_HEX_DIGITS} lowercase hexadecimal digits"
+        )
+    return site_key
+
+
+def _is_domain(host: str) -> bool:
+    """An ASCII domain name, not an IP address: an IPv4 address's last label is all digits."""
+    labels = host.split(".")
+    return (
+        len(host) <= MAX_DOMAIN_CHARS
+        and all(DOMAIN_LABEL.fullmatch(label) for label in labels)
+        and not labels[-1].isdigit()
+    )
+
+
+def check_origin(origin: object, what: str, demo: bool) -> str:
+    """An origin as stored: `https://host[:port]` lowercased and without the default port.
+
+    With `demo`, `http://localhost:port` too, kept with its port as written.
+    """
+    if not isinstance(origin, str):
+        raise Refused(f"{what} must be text")
+    if not origin.isascii():
+        raise Refused(
+            f"{what} must be ASCII: write a domain name of other scripts in punycode (xn--...); got {origin!r}"
+        )
+    found = ORIGIN.fullmatch(origin.lower())
+    if found is None or "*" in origin:
+        raise Refused(
+            f"{what} must be exactly https://host or https://host:port, with no wildcard, path, query, "
+            f"user or trailing slash; got {origin!r}"
+        )
+    scheme, host, port = found["scheme"], found["host"], found["port"]
+    if port is not None and not (PORT.fullmatch(port) and int(port) <= MAX_PORT):
+        raise Refused(f"{what} has a port that is not 1 to {MAX_PORT}, written without leading zeros; got {origin!r}")
+    if scheme == "http" and demo and host == LOCALHOST:
+        if port is None:
+            raise Refused(f"{what} is http://{LOCALHOST} without a port: write the port it is served on")
+        return f"{scheme}://{host}:{port}"
+    if scheme != "https":
+        local = f"; only the {DEMO} instance also takes http://{LOCALHOST}:port" if scheme == "http" else ""
+        raise Refused(f"{what} must be https{local}; got {origin!r}")
+    if not _is_domain(host):
+        raise Refused(f"{what} must name its host by an ASCII domain name, not an IP address; got {origin!r}")
+    if port is None or port == DEFAULT_HTTPS_PORT:
+        return f"https://{host}"
+    return f"https://{host}:{port}"
+
+
+def check_origins(origins: object, demo: bool) -> list[str]:
+    """The sites that may embed a web chat channel, each as `check_origin` stores it, in the order given.
+
+    Two that come to the same site once stored are refused, not merged.
+    """
+    if not isinstance(origins, (list, tuple)):
+        raise Refused("the allowed origins must be a list of origins")
+    if not 1 <= len(origins) <= MAX_ORIGINS:
+        raise Refused(f"the allowed origins must be 1 to {MAX_ORIGINS}; there are {len(origins)}")
+    kept: list[str] = []
+    for position, origin in enumerate(origins, 1):
+        stored = check_origin(origin, f"origin {position} of the allowed origins", demo)
+        if stored in kept:
+            raise Refused(
+                f"origin {position} of the allowed origins is origin {kept.index(stored) + 1} again: {stored!r}"
+            )
+        kept.append(stored)
+    return kept
+
+
+def check_privacy_url(url: object) -> str:
+    """The privacy policy's https address, as given."""
+    if not isinstance(url, str):
+        raise Refused("the privacy URL must be text")
+    if not 1 <= len(url) <= PRIVACY_URL_CHARS:
+        raise Refused(f"the privacy URL must be 1 to {PRIVACY_URL_CHARS} characters; it is {len(url)}")
+    if any(char.isspace() or unicodedata.category(char) in REFUSED_CATEGORIES for char in url):
+        raise Refused("the privacy URL cannot contain whitespace, control or invisible characters")
+    try:
+        parts = urlsplit(url)
+        # `port` is read here: a port that is not a number raises ValueError.
+        https = parts.scheme == "https" and bool(parts.hostname) and parts.port != 0
+    except ValueError:
+        https = False
+    if not https:
+        raise Refused(f"the privacy URL must be an https address; got {url!r}")
+    if "@" in parts.netloc:
+        raise Refused("the privacy URL cannot carry a user or password")
+    return url
+
+
+def check_site_daily_limit(limit: object) -> int:
+    whole = isinstance(limit, int) and not isinstance(limit, bool)
+    if not whole or not 1 <= limit <= MAX_DAILY_LIMIT:
+        raise Refused(
+            f"the site daily limit must be a whole number from 1 to {MAX_DAILY_LIMIT}; got {limit!r}"
+        )
+    return limit
+
+
+def web_chat_refused_tools(config: dict[str, Any]) -> list[str]:
+    """The tools a stored bot configuration declares that a web chat channel's bot may not (D-4), each once."""
+    refused: list[str] = []
+    for tool in config.get("tools") or []:
+        if tool not in WEB_CHAT_TOOLS and tool not in refused:
+            refused.append(tool)
+    return refused
 
 
 # --- writing
@@ -940,7 +1100,10 @@ def import_bot(connection: Connection, *, actor: str, slug: str, config: Any) ->
 
     Replacing leaves the bot's status as it is. A bot declaring a tool the
     instance the database is recorded as does not have is refused (CHAT-TASK-035),
-    as is any import into a database without an instance record.
+    as is any import into a database without an instance record. So is a new
+    configuration declaring a tool other than `request_human_help` for a bot a
+    web chat channel answers with, disabled or not (DESIGN_WEB_CHAT.md D-4),
+    naming the tools and the channels.
     """
     actor = check_actor(actor)
     slug = check_slug(slug)
@@ -955,6 +1118,20 @@ def import_bot(connection: Connection, *, actor: str, slug: str, config: Any) ->
     tenant = _lock_tenant(connection, slug)
     row = _lock_bot(connection, tenant, bot_key)
     if row is not None:
+        refused = web_chat_refused_tools(stored)
+        if refused:
+            sites = connection.execute(
+                sa.select(CHANNEL.c.site_key)
+                .where(CHANNEL.c.bot_id == row.id, CHANNEL.c.kind == WEBCHAT)
+                .order_by(CHANNEL.c.id)
+                .with_for_update(read=True)
+            ).scalars().all()
+            if sites:
+                raise Refused(
+                    f"the bot {bot_key!r} of the tenant {slug!r} answers on these web chat channels (site_key): "
+                    f"{', '.join(sites)}, whose bot declares no tool but {', '.join(WEB_CHAT_TOOLS)}; the new "
+                    f"configuration declares {', '.join(refused)}; nothing is imported"
+                )
         return _change(connection, actor, BOT, row, "import", {"config": stored})
     values = {"tenant_id": tenant.id, "bot_key": bot_key, "config": stored, "status": ACTIVE}
     at = sql_timestamp()
@@ -979,7 +1156,10 @@ def import_bot(connection: Connection, *, actor: str, slug: str, config: Any) ->
 
 
 def set_bot_status(connection: Connection, *, actor: str, slug: str, bot_key: str, status: str) -> Outcome:
-    """Refused to disable a bot an active channel answers with alone, naming the channel."""
+    """Refused to disable a bot an active channel answers with alone, naming the channel.
+
+    A WhatsApp channel is named by its phone_number_id, a web chat channel by its site_key.
+    """
     actor = check_actor(actor)
     slug = check_slug(slug)
     bot_key = check_bot_key(bot_key)
@@ -990,7 +1170,7 @@ def set_bot_status(connection: Connection, *, actor: str, slug: str, bot_key: st
         raise _no_bot(tenant, bot_key)
     if status == DISABLED and row.status != DISABLED:
         answering = connection.execute(
-            sa.select(CHANNEL.c.phone_number_id)
+            sa.select(CHANNEL.c.kind, CHANNEL.c.phone_number_id, CHANNEL.c.site_key)
             .where(
                 CHANNEL.c.bot_id == row.id,
                 CHANNEL.c.bot_selection == SINGLE,
@@ -998,11 +1178,18 @@ def set_bot_status(connection: Connection, *, actor: str, slug: str, bot_key: st
             )
             .order_by(CHANNEL.c.id)
             .with_for_update(read=True)
-        ).scalars().all()
-        if answering:
+        ).all()
+        numbers = [channel.phone_number_id for channel in answering if channel.kind == WHATSAPP]
+        sites = [channel.site_key for channel in answering if channel.kind == WEBCHAT]
+        listed = []
+        if numbers:
+            listed.append(f"these active channels (phone_number_id): {', '.join(numbers)}")
+        if sites:
+            listed.append(f"these active web chat channels (site_key): {', '.join(sites)}")
+        if listed:
             raise Refused(
-                f"the bot {bot_key!r} of the tenant {slug!r} is the one bot of these active channels "
-                f"(phone_number_id): {', '.join(answering)}; give each another bot or disable it first"
+                f"the bot {bot_key!r} of the tenant {slug!r} is the one bot of {'; and of '.join(listed)}; "
+                "give each another bot or disable it first"
             )
     return _change(connection, actor, BOT, row, "set_status", {"status": status})
 
@@ -1218,6 +1405,188 @@ def set_channel_status(connection: Connection, *, actor: str, phone_number_id: s
         if bot.status != ACTIVE:
             raise Refused(
                 f"the channel with the phone_number_id {phone_number_id!r} answers with the bot "
+                f"{bot.bot_key!r} of the tenant {tenant.slug!r}, which is {bot.status}: "
+                "enable the bot or give the channel another one first"
+            )
+    return _change(connection, actor, CHANNEL, row, "set_status", {"status": status})
+
+
+# --- web chat channels (DESIGN_WEB_CHAT.md section 4.1, CHAT-TASK-162)
+
+
+def _no_web_channel(site_key: str) -> NotFound:
+    return NotFound(f"no web chat channel has the site_key {site_key!r}")
+
+
+def _lock_web_channel(connection: Connection, site_key: str) -> tuple[sa.Row, sa.Row]:
+    """The web chat channel's tenant and then the channel, each under a row lock, in that order, as `_lock_channel`."""
+    found = (CHANNEL.c.site_key == site_key, CHANNEL.c.kind == WEBCHAT)
+    tenant_id = connection.execute(sa.select(CHANNEL.c.tenant_id).where(*found)).scalar()
+    if tenant_id is None:
+        raise _no_web_channel(site_key)
+    tenant = _lock_tenant_by_id(connection, tenant_id)
+    channel = connection.execute(sa.select(CHANNEL).where(*found).with_for_update()).one()
+    return tenant, channel
+
+
+def _web_chat_bot(connection: Connection, tenant: sa.Row, bot_key: str) -> sa.Row:
+    """The tenant's bot `bot_key`, read under a shared lock; refused when it declares a tool a web chat channel's may not."""
+    bot = connection.execute(
+        sa.select(BOT.c.id, BOT.c.status, BOT.c.config)
+        .where(BOT.c.tenant_id == tenant.id, BOT.c.bot_key == bot_key)
+        .with_for_update(read=True)
+    ).first()
+    if bot is None:
+        raise _no_bot(tenant, bot_key)
+    refused = web_chat_refused_tools(bot.config)
+    if refused:
+        raise Refused(
+            f"the bot {bot_key!r} of the tenant {tenant.slug!r} declares {', '.join(refused)}: a web chat "
+            f"channel's bot declares no tool but {', '.join(WEB_CHAT_TOOLS)}"
+        )
+    return bot
+
+
+def _is_demo_instance(connection: Connection) -> bool:
+    """Whether the database's own instance record says demo; the process's CHATBOT_ENV is not asked."""
+    return _recorded_instance(connection) == DEMO
+
+
+def create_web_channel(
+    connection: Connection,
+    *,
+    actor: str,
+    slug: str,
+    bot_key: str,
+    allowed_origins: list[str],
+    contact_number: str,
+    privacy_url: str,
+    site_daily_limit: int = DEFAULT_SITE_DAILY_LIMIT,
+) -> WebChannel:
+    """A new web chat channel, disabled until it is set up and enabled (D-4), with a new site_key.
+
+    It answers with the tenant's bot `bot_key` alone and hands over to no one,
+    only giving the WhatsApp link (D-3). The bot need not be active while the
+    channel is not: it has to be when the channel is enabled. The column CHECK
+    asks the rest of a web chat channel (D-2), which the defaults give.
+    """
+    actor = check_actor(actor)
+    slug = check_slug(slug)
+    bot_key = check_bot_key(bot_key)
+    contact_number = check_number(contact_number, "contact number")
+    privacy_url = check_privacy_url(privacy_url)
+    site_daily_limit = check_site_daily_limit(site_daily_limit)
+    allowed_origins = check_origins(allowed_origins, _is_demo_instance(connection))
+    tenant = _lock_tenant(connection, slug)
+    bot = _web_chat_bot(connection, tenant, bot_key)
+    site_key = new_site_key()
+    values = {
+        "tenant_id": tenant.id,
+        "kind": WEBCHAT,
+        "site_key": site_key,
+        "allowed_origins": allowed_origins,
+        "contact_number": contact_number,
+        "privacy_url": privacy_url,
+        "site_daily_limit": site_daily_limit,
+        "daily_limit": DEFAULT_DAILY_LIMIT,
+        "handover": WHATSAPP_LINK,
+        "bot_selection": SINGLE,
+        "bot_id": bot.id,
+        "status": DISABLED,
+    }
+    at = sql_timestamp()
+    channel = _insert(
+        connection,
+        CHANNEL,
+        {**values, "created_at": at, "updated_at": at},
+        "uq_channel_site_key",
+        f"a channel with the site_key {site_key!r} already exists",
+    )
+    _record(
+        connection,
+        actor=actor,
+        action=f"{CHANNEL.name}.create",
+        target_type=CHANNEL.name,
+        target_id=channel,
+        tenant_id=tenant.id,
+        changes=_created(values),
+        at=at,
+    )
+    return WebChannel(channel, site_key)
+
+
+def _change_web_channel(
+    connection: Connection, actor: str, site_key: str, operation: str, values: dict[str, Any]
+) -> Outcome:
+    _tenant, row = _lock_web_channel(connection, site_key)
+    return _change(connection, actor, CHANNEL, row, operation, values)
+
+
+def set_web_channel_origins(
+    connection: Connection, *, actor: str, site_key: str, allowed_origins: list[str]
+) -> Outcome:
+    """The sites that may embed the channel, replaced whole; another order is a change too."""
+    actor = check_actor(actor)
+    site_key = check_site_key(site_key)
+    values = {"allowed_origins": check_origins(allowed_origins, _is_demo_instance(connection))}
+    return _change_web_channel(connection, actor, site_key, "set_origins", values)
+
+
+def set_web_channel_contact_number(
+    connection: Connection, *, actor: str, site_key: str, contact_number: str
+) -> Outcome:
+    """The number "continue on WhatsApp" goes to."""
+    actor = check_actor(actor)
+    site_key = check_site_key(site_key)
+    values = {"contact_number": check_number(contact_number, "contact number")}
+    return _change_web_channel(connection, actor, site_key, "set_contact_number", values)
+
+
+def set_web_channel_privacy_url(connection: Connection, *, actor: str, site_key: str, privacy_url: str) -> Outcome:
+    actor = check_actor(actor)
+    site_key = check_site_key(site_key)
+    values = {"privacy_url": check_privacy_url(privacy_url)}
+    return _change_web_channel(connection, actor, site_key, "set_privacy_url", values)
+
+
+def set_web_channel_site_daily_limit(
+    connection: Connection, *, actor: str, site_key: str, site_daily_limit: int
+) -> Outcome:
+    """How many messages the whole site is answered each day (K-5)."""
+    actor = check_actor(actor)
+    site_key = check_site_key(site_key)
+    values = {"site_daily_limit": check_site_daily_limit(site_daily_limit)}
+    return _change_web_channel(connection, actor, site_key, "set_site_daily_limit", values)
+
+
+def set_web_channel_bot(connection: Connection, *, actor: str, site_key: str, bot_key: str) -> Outcome:
+    """Another bot of the channel's tenant, declaring no tool but `request_human_help`; an active one while the channel is."""
+    actor = check_actor(actor)
+    site_key = check_site_key(site_key)
+    bot_key = check_bot_key(bot_key)
+    tenant, row = _lock_web_channel(connection, site_key)
+    bot = _web_chat_bot(connection, tenant, bot_key)
+    if row.status == ACTIVE and bot.status != ACTIVE:
+        raise Refused(
+            f"the bot {bot_key!r} of the tenant {tenant.slug!r} is {bot.status}: the web chat channel with the "
+            f"site_key {site_key!r} is active, and a channel can only answer with an active bot"
+        )
+    return _change(connection, actor, CHANNEL, row, "set_bot", {"bot_id": bot.id})
+
+
+def set_web_channel_status(connection: Connection, *, actor: str, site_key: str, status: str) -> Outcome:
+    """Refused to enable the channel while its bot is disabled, as `set_channel_status`."""
+    actor = check_actor(actor)
+    site_key = check_site_key(site_key)
+    status = check_choice(status, ON_OFF, "channel status")
+    tenant, row = _lock_web_channel(connection, site_key)
+    if status == ACTIVE and row.status != ACTIVE:
+        bot = connection.execute(
+            sa.select(BOT.c.bot_key, BOT.c.status).where(BOT.c.id == row.bot_id).with_for_update(read=True)
+        ).one()
+        if bot.status != ACTIVE:
+            raise Refused(
+                f"the web chat channel with the site_key {site_key!r} answers with the bot "
                 f"{bot.bot_key!r} of the tenant {tenant.slug!r}, which is {bot.status}: "
                 "enable the bot or give the channel another one first"
             )
@@ -1494,7 +1863,10 @@ def list_bots(connection: Connection, slug: str) -> list[BotView]:
 
 
 def list_channels(connection: Connection, slug: str) -> list[ChannelView]:
-    """The tenant's channels, without their business tokens: only whether each has one."""
+    """The tenant's channels, without their business tokens: only whether each has one.
+
+    The Meta App is joined outer: a web chat channel has none.
+    """
     tenant = get_tenant(connection, slug)
     rows = connection.execute(
         sa.select(
@@ -1518,9 +1890,14 @@ def list_channels(connection: Connection, slug: str) -> list[ChannelView]:
             CHANNEL.c.created_at,
             CHANNEL.c.updated_at,
             CHANNEL.c.crm_linked,
+            CHANNEL.c.site_key,
+            CHANNEL.c.allowed_origins,
+            CHANNEL.c.contact_number,
+            CHANNEL.c.privacy_url,
+            CHANNEL.c.site_daily_limit,
         )
         .select_from(
-            CHANNEL.join(META_APP, CHANNEL.c.meta_app_id == META_APP.c.id).outerjoin(
+            CHANNEL.outerjoin(META_APP, CHANNEL.c.meta_app_id == META_APP.c.id).outerjoin(
                 BOT, CHANNEL.c.bot_id == BOT.c.id
             )
         )

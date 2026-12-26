@@ -122,6 +122,18 @@ def test_a_group_without_a_command_is_a_usage_error(capsys, monkeypatch):
     assert "usage:" in err
 
 
+# The web chat channel's operations (CHAT-TASK-162), whose commands are CHAT-TASK-163's.
+WITHOUT_COMMANDS = (
+    service.create_web_channel,
+    service.set_web_channel_origins,
+    service.set_web_channel_contact_number,
+    service.set_web_channel_privacy_url,
+    service.set_web_channel_site_daily_limit,
+    service.set_web_channel_bot,
+    service.set_web_channel_status,
+)
+
+
 def test_every_operation_of_the_services_is_exactly_one_command():
     operations = {
         function
@@ -134,7 +146,10 @@ def test_every_operation_of_the_services_is_exactly_one_command():
     commands = [command.operation for command in WRITES if command.operation.__module__ == service.__name__]
 
     assert len(commands) == len(set(commands))
-    assert set(commands) == operations
+    assert len(WITHOUT_COMMANDS) == len(set(WITHOUT_COMMANDS)) == 7
+    # Exactly these have no command yet: one more or one fewer fails.
+    assert operations - set(commands) == set(WITHOUT_COMMANDS)
+    assert set(commands) == operations - set(WITHOUT_COMMANDS)
     assert len({(command.group, command.name) for command in cli.COMMANDS}) == len(cli.COMMANDS)
     assert {command.group for command in cli.COMMANDS} == set(cli.GROUPS)
 

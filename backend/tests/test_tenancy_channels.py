@@ -256,9 +256,10 @@ def test_the_models_lists_are_the_ones_checked():
     assert service.BOT_SELECTIONS == ("single", "menu")
     assert service.REPLY_SCOPES == ("nobody", "listed", "everyone")
     assert service.ON_OFF == ("active", "disabled")
-    # The web chat's kind is the models' since migration 0015; every channel made here is WhatsApp's.
+    # The web chat's kind is the models' since migration 0015; its channels are test_tenancy_web_channels.py's.
     assert service.CHANNEL_KINDS == ("whatsapp", "webchat")
     assert service.WHATSAPP == "whatsapp"
+    assert service.WEBCHAT == "webchat"
 
 
 # --- refused before the database or the vault is touched
