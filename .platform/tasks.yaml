@@ -5642,7 +5642,7 @@ tasks:
       三、tenant show 列渠道时认得网页渠道：显示 site_key、允许的网站、WhatsApp 号码、隐私政策网址、全站上限、机器人、状态，不显示 Meta 的各项，也不把接手方式说成跟租户默认。WhatsApp 渠道的输出一个字不变。
       四、test_tenancy_cli.py 里 CHAT-TASK-162 留下的「还没有命令的七个操作」名单整份删掉，test_every_operation_of_the_services_is_exactly_one_command 恢复成操作与命令完全相等的断言。
       明确不碰：服务层的规则、channel 那一组命令、文档。含测试预计约 450 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-162
     acceptance_criteria:
