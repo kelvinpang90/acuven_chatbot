@@ -631,14 +631,14 @@
 - [ ] **CHAT-154 删掉只给旧接口用的模板设置与 CRM 收件箱渠道查找**（Worker）
 - **CRM 衔接 L-T9：去掉接手方式 CRM 收件箱**（CHAT-155 至 159，2026-12-26 会话登记；157 至 159 先登记为 blocked，同日核对线上后改成 ready；设计 [DESIGN_CRM_LINK.md](product/DESIGN_CRM_LINK.md) 第 5 节，登记时补的规则在它的第 15 节第 21、22 条）
   - 拆法：155 收接手代码里没人用的部分，156 只改测试数据，这两条不等线上；157 迁移，158 推送范围只看有没有关联，159 收掉多出来的一份清单。迁移排在推送范围前面：万一线上还有漏改的，是部署变红，而不是悄悄不推了。
-  - **放开 157 至 159 之前，运营者要做的**（两个实例各做一遍，容器里跑，写法见 [workbench-setup.md](workbench-setup.md) 开头）：
+  - **放开 157 至 159 之前，运营者要做的**（2026-12-26 已做完，结果见第 6 步之后；步骤留着，万一迁移拒绝时照它改；两个实例各做一遍，容器里跑，写法见 [workbench-setup.md](workbench-setup.md) 开头）：
     1. `tenant list` 看每个租户的 `default_handover`；对每个租户跑 `tenant show --slug <租户代号>`，看每个渠道的 `handover` 与 `crm_linked`。
     2. 有 `crm_inbox` 的，逐个定改成哪一种：在工作台回复的用 `workbench`，在手机上回复的用 `phone_app`。生产实例还没有工作台入口，用 `phone_app`：改成 `workbench` 的话，顾客要人工时没有人看得到，提醒同事的 WhatsApp 通知也只管手机 App 的渠道。
     3. 没关联 CRM 的渠道，从 `crm_inbox` 改走就立刻不再推给 CRM；还要推的，用 `crm-link enable` 关联（会把它改成工作台，只有 Demo 能用）。
     4. 渠道自己是 `crm_inbox`，或跟随默认值、但不该跟着变的，先改渠道：`channel set-handover --actor <你的名字> --phone-number-id <编号> --handover <workbench 或 phone_app>`。
     5. 再改租户默认值，跟随它的渠道会一起变：`tenant set-default-handover --actor <你的名字> --slug <租户代号> --default-handover <workbench 或 phone_app>`。
     6. 再看一遍，两处都没有 `crm_inbox`，结果记在这里，再由会话把三条改成 ready。
-  - **2026-12-26 核对结果（会话在两个实例上跑，Kelvin 同意）**：只有一处要改，是 Demo 的行业演示租户，默认值从 `crm_inbox` 改成 `workbench`。它的演示号自己就是 `workbench`、已关联 CRM，不跟随默认值，没有变化。Demo 的工作台验收租户与它的渠道本来就是 `workbench`；生产的 Acuven 租户默认 `phone_app`，还没有渠道。改完再看一遍，两处都没有 `crm_inbox`，157 至 159 改成 ready，照 `depends_on` 排进当前计划。
+  - **2026-12-26 核对结果（会话在两个实例上跑，Kelvin 同意）**：只有一处要改，是 Demo 的行业演示租户，默认值从 `crm_inbox` 改成 `workbench`。它的演示号自己就是 `workbench`、已关联 CRM，不跟随默认值，没有变化。Demo 的工作台验收租户与它的渠道本来就是 `workbench`；生产的 Acuven 租户默认 `phone_app`，还没有渠道。改完再看一遍，两处都没有 `crm_inbox`，157 至 159 改成 ready，照 `depends_on` 排进当前计划。改 ready 的 PR 冷审：P1 0、P2 0、P3 3；上面步骤的口气已改准，另两条（合并会触发一次部署、152 至 154 的复选框没勾）不用在这个 PR 里改。
   - 登记前在 `8014ae8` 上做了四份最小原型，没有提交，在本机 MySQL 9.6 上跑：迁移一份跑了全部后端测试，另外三份跑了全部单元测试或相关的真库测试。变红的都在允许路径内，除了 4 条不改代码也红的（3 条是 9.6 与 8.0 的差别，1 条只在 Windows 上）。CI 用的 8.0 上没有跑过。
   - 上线后会话要收的文档：DESIGN.md、crm-link-setup.md 与 SCHEMA_PHASE0.md 里还说到 `crm_inbox` 的地方，DESIGN_CRM_LINK.md 6.4 的推送范围。
   - 冷审（2026-12-26）：没有 P1，P2 2（158 有一条测试照条文换渠道必红；上面给运营者的步骤原来一律改成工作台，会悄悄停推，生产上还会没人接手），P3 7，都已改。预审指出 158 可以拆，拆出 159。
