@@ -58,7 +58,7 @@
 | `kind` | `VARCHAR(16)` 非空，`CHECK IN ('internal','customer','demo')` | 只影响计费模式与 Demo 校验（R-2.2）；`demo` 只能在 Demo 实例出现，由 009 校验 |
 | `status` | `VARCHAR(16)` 非空，默认 `active`，`CHECK IN ('active','suspended','closed')` | |
 | `default_handover` | `VARCHAR(16)` 非空，`CHECK IN ('phone_app','crm_inbox','workbench')` | 渠道没单独选时用它（Q-03） |
-| `retention_months` | `SMALLINT UNSIGNED` 非空，默认 `12` | 对话与落盘数据的保留期（Q-16），CHAT-022 按它清理 |
+| `retention_months` | `SMALLINT UNSIGNED` 非空，默认 `12` | 对话与落盘数据的保留期（Q-16），CHAT-022 按它清理。不管网页聊天的对话内容，那些永久保存（[DESIGN_WEB_CHAT.md](DESIGN_WEB_CHAT.md) K-3） |
 | `created_at`、`updated_at` | `DATETIME(3)` 非空 | |
 
 ### 3.3 `meta_app`：Meta App（按实例共用）
@@ -74,11 +74,13 @@
 
 ### 3.4 `channel`：渠道（阶段 0 只有 WhatsApp）
 
+> 迁移 0015（CHAT-TASK-161）加网页渠道：`meta_app_id`、`phone_number_id`、`waba_id`、`display_number`、`business_token_enc` 改成可空，新增五列，并按 `kind` 分开约束，见 [DESIGN_WEB_CHAT.md](DESIGN_WEB_CHAT.md) 4.1。下表是阶段 0 的样子。
+
 | 列 | 类型 | 说明 |
 | --- | --- | --- |
 | `id` | 主键 | |
 | `tenant_id` | 外键 → `tenant.id`，非空 | |
-| `kind` | `VARCHAR(16)` 非空，`CHECK (kind = 'whatsapp')` | 1b 的迁移放开为 `whatsapp`、`webchat` |
+| `kind` | `VARCHAR(16)` 非空，`CHECK (kind = 'whatsapp')` | 迁移 0015 放开为 `whatsapp`、`webchat`（CHAT-TASK-161） |
 | `meta_app_id` | 外键 → `meta_app.id`，非空 | 验签用哪个 App 的 secret |
 | `phone_number_id` | `VARCHAR(32)` 非空，**全实例唯一** | 入站路由键（§5.2、N-5） |
 | `waba_id` | `VARCHAR(32)` 非空 | |

@@ -41,7 +41,7 @@
 | --- | --- | --- |
 | R-1 | 只在生产实例上做，看**数据库自己的实例记录**（`chatbot_instance.env`），不看环境变量。读不到或不是 `production`，新加的几类都不做。原件的清理不照这条：删满 90 天的只在 Demo 上做，另两类两个实例都做（[DESIGN_FULL_RECORD.md](DESIGN_FULL_RECORD.md) 4.4） | 按租户类型判断 |
 | R-2 | 每行按**自己的 `created_at`** 判断是否到期，不看整段对话最近有没有动静。到期时刻用现有的 `tenant_cutoff`：今天往前推 `retention_months` 个日历月的零点（吉隆坡时间），早于它的算到期 | 整段对话都没动静了才删 |
-| R-3 | `chat_messages`、`tool_calls` 到期就删；`model_usage` 完全不动（K-2） | 到期抹掉用量里的号码 |
+| R-3 | `chat_messages`、`tool_calls` 到期就删；`model_usage` 完全不动（K-2）。网页聊天（`channel` 是 `webchat`）的 `chat_messages` 例外：永久保存，不删（Kelvin 2026-12-26 定，[DESIGN_WEB_CHAT.md](DESIGN_WEB_CHAT.md) K-3；CHAT-TASK-160） | 到期抹掉用量里的号码 |
 | R-4 | 推过 CRM 的对话（`crm_pushed` 为真），消息到期也不删，记 error。生产实例现在不该有这种对话，有就说明第 6 节还没做就接了 CRM | 照删，CRM 的副本从此没人管 |
 | R-5 | 接在现有每日清理的后面，共用它「每天一次、最多 30 秒、没做完的留到明天」的规矩 | 另起一个定时任务 |
 
@@ -52,7 +52,7 @@
 | 次序 | 名称 | 做什么 | 每天上限 |
 | --- | --- | --- | --- |
 | 8 | `tool_calls` | 删到期的工具调用 | 20 批，每批 500 行 |
-| 9 | `messages` | 删到期的消息，不分渠道种类；推过 CRM 的对话除外 | 同上 |
+| 9 | `messages` | 删到期的消息；网页聊天的（`webchat`）与推过 CRM 的对话除外 | 同上 |
 
 - 做法与现有第 1～6 类相同：普通读取出编号，再按编号分批处理，每批一个短事务，条件在 `DELETE` 里再写一次。一类失败不影响其余。
 - `tenant_id` 为空的行，按默认的 12 个月算。只对 `tenant_id IS NULL` 用默认值，不能写成 `CASE … ELSE`：月数大到没有到期时刻的租户，现在是什么都不删，用 `ELSE` 会把它按 12 个月删掉。

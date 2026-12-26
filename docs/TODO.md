@@ -13,7 +13,8 @@
 5. 任务编号 `CHAT-TASK-NNN`（OpenClaw `project_id` 为 `chatbot`）。阶段 0 的拆分草案在
    [docs/product/DESIGN.md](product/DESIGN.md) 第 13 节，阶段 2 工作台与对话分配的（W-01～W-23）在
    [docs/product/DESIGN_WORKBENCH.md](product/DESIGN_WORKBENCH.md) 第 14 节，CRM 衔接的（L-T1～L-T10）在
-   [docs/product/DESIGN_CRM_LINK.md](product/DESIGN_CRM_LINK.md) 第 11 节；登记一项时按当时的代码重新核对路径，写进 `.platform/tasks.yaml`，
+   [docs/product/DESIGN_CRM_LINK.md](product/DESIGN_CRM_LINK.md) 第 11 节，网页聊天窗口的在
+   [docs/product/DESIGN_WEB_CHAT.md](product/DESIGN_WEB_CHAT.md) 第 12 节；登记一项时按当时的代码重新核对路径，写进 `.platform/tasks.yaml`，
    再把下面对应的「待登记」行换成带编号的一行。
 6. 合并 Chatbot（E-21）之前的历史任务记录冻结在 [tasks/todo.md](../tasks/todo.md) 与 [tasks/todo-v1-mvp.md](../tasks/todo-v1-mvp.md)，只读不续写（Q-25）。
 
@@ -32,6 +33,19 @@
 
 <!-- openclaw:planning-v1:begin -->
 ### 当前计划
+1. `CHAT-TASK-160` 网页聊天：每日清理不删网页对话
+2. `CHAT-TASK-161` 网页聊天：渠道表放得下网页渠道
+3. `CHAT-TASK-162` 网页聊天：渠道服务能建、改、启停网页渠道
+4. `CHAT-TASK-163` 网页聊天：管理网页渠道的运营命令
+5. `CHAT-TASK-164` 网页聊天：认出网页渠道，访客档案只留 24 小时
+6. `CHAT-TASK-165` 网页聊天：限流、同一段对话一次一句、同时最多处理八句
+7. `CHAT-TASK-166` 网页聊天：AI 怎么回答网页访客，找真人时答哪一句
+8. `CHAT-TASK-167` 网页聊天：收到访客一句话之后的整个流程
+9. `CHAT-TASK-168` 网页聊天：窗口用的五个接口与总开关
+10. `CHAT-TASK-169` 网页聊天：Demo 的转发规则把窗口的请求交给后端
+11. `CHAT-TASK-170` 网页聊天：网站上的按钮与窗口外框，以及页面的响应头
+12. `CHAT-TASK-171` 网页聊天：窗口里的开场、提问、回答与找真人
+13. `CHAT-TASK-172` 网页聊天：窗口里没发出去、到上限、过期与结束对话
 
 ### 已阻塞
 - 待登记：阶段 0 真机验收：Demo 实例抽演一段行业对话与一次 CRM 接手（Kelvin）｜阻塞：原定在 CRM 衔接第 4 步之前做，第 4 步 2026-12-25 已先做完，CRM 收件箱回不了顾客了，接手那一半照原写法做不了，怎么处理等 Kelvin 定
@@ -46,7 +60,8 @@
 - 待登记：AI 用量上报第四、五步：在计费后台建 Demo 项目、录价格、打开开关，第二天对一次数（Kelvin 与会话；等第三步）
 - 待登记：语音转写换掉 2027-02-26 停用的 whisper-1，换好后再接上报（会话做；要用真的语音比过）
 - 待登记：完整聊天记录的原件最后一步：持久卷、隐私页与说明的原件部分、打开开关、真机验收（会话与 Kelvin；等 CHAT-TASK-145 到 151；隐私页先给 Kelvin 看；持久卷要在打开开关之前挂好，挂载目录只有自己能读）
-- 待登记：网页聊天窗口第一版，匿名、只答知识（设计 DESIGN_WEB_CHAT.md 已批准，视觉稿 docs/design/web-chat 已确认，待按第 12 节登记）
+- 待登记：网页聊天窗口在 Demo 上实测：建测试租户与渠道、打开开关，从本机的测试网页在 Chrome、Safari 与手机上各走一遍（会话做；等 CHAT-TASK-172 上线；设计 DESIGN_WEB_CHAT.md 第 12 节第 11 条）
+- 待登记：网页聊天窗口生产上线：模型密钥、公司资料、共享 nginx 放行、隐私政策与数据说明、官网放嵌入代码（Kelvin 与会话；等 Demo 实测；设计 DESIGN_WEB_CHAT.md 第 10 节；马来文文案先请懂的人看）
 <!-- openclaw:planning-v1:end -->
 
 ---
@@ -643,6 +658,24 @@
 - [ ] **CHAT-157 数据库去掉接手方式 CRM 收件箱，还有这个值就不迁移**（Worker；依赖 156）
 - [ ] **CHAT-158 只有关联了 CRM 的渠道才推给 CRM**（Worker；依赖 155、157）
 - [ ] **CHAT-159 能选的接手方式与全部接手方式合成一份清单**（Worker；依赖 157、158）
+- **网页聊天窗口第一版**（CHAT-160 至 172，2026-12-26 会话登记；设计 [DESIGN_WEB_CHAT.md](product/DESIGN_WEB_CHAT.md) 第 12 节，登记时补的规则与接口的样子在它的第 13 节；外观照 [docs/design/web-chat](design/web-chat/README.md)）
+  - 拆法：设计里给 Worker 的 9 条拆成 13 条。渠道的服务与命令分开；接口拆成处理流程、接口、转发三条；窗口拆成正常的样子与出错的样子两条。其余一条对一条。清理的例外不依赖别的，排第一。
+  - 开关 `WEB_CHAT_ENABLED` 默认关，全部合并后线上应当看不出变化。但有几条碰到开关管不着的线上路径，合并后各看一眼：160 每日清理，161 数据库迁移，162 停用机器人与列渠道，164 与 166 WhatsApp 的收发、档案与回复，169 Demo 的 nginx。
+  - 设计预审：160 至 168、170 至 172 都是 READY，没有设计缺陷与范围缺口；13 条「没写清楚」的提示都定下来写进了任务，之后没有重跑。169 只改转发规则，不适用。
+  - 独立冷审：报 7 条，真的 7 条（P1 1、P2 2、P3 4），都已改。P1 是访客发一个编不成 UTF-8 的字符，能让 WhatsApp 的对话记录跟着停写 30 秒，可以反复做；改成接口先拦掉。冷审跑了后端单元测试与 Chrome 里的最小原型（两个来源的 iframe、设计的 CSP）；没跑真库的测试与 Safari。
+- [ ] **CHAT-160 网页聊天：每日清理不删网页对话**（Worker）
+- [ ] **CHAT-161 网页聊天：渠道表放得下网页渠道**（Worker）
+- [ ] **CHAT-162 网页聊天：渠道服务能建、改、启停网页渠道**（Worker）
+- [ ] **CHAT-163 网页聊天：管理网页渠道的运营命令**（Worker）
+- [ ] **CHAT-164 网页聊天：认出网页渠道，访客档案只留 24 小时**（Worker）
+- [ ] **CHAT-165 网页聊天：限流、同一段对话一次一句、同时最多处理八句**（Worker）
+- [ ] **CHAT-166 网页聊天：AI 怎么回答网页访客，找真人时答哪一句**（Worker）
+- [ ] **CHAT-167 网页聊天：收到访客一句话之后的整个流程**（Worker）
+- [ ] **CHAT-168 网页聊天：窗口用的五个接口与总开关**（Worker）
+- [ ] **CHAT-169 网页聊天：Demo 的转发规则把窗口的请求交给后端**（Worker）
+- [ ] **CHAT-170 网页聊天：网站上的按钮与窗口外框，以及页面的响应头**（Worker）
+- [ ] **CHAT-171 网页聊天：窗口里的开场、提问、回答与找真人**（Worker）
+- [ ] **CHAT-172 网页聊天：窗口里没发出去、到上限、过期与结束对话**（Worker）
 - [x] **W-17 的 Demo 部分：工作台接口的来源地址转发**（会话，未编号；设计 [DESIGN_WORKBENCH.md](product/DESIGN_WORKBENCH.md) 4.4；Kelvin 2026-12-18 定先单做 Demo）
   - 设计把 W-17 排在 CHAT-025（生产部署）之后；拆成两半，Demo 先做，生产留在「后续计划」。
   - `frontend/nginx.conf` 给 `/api/workbench/` 单独一段，把边缘写的 `X-Real-IP` 原样传下去；其余路径照旧。开发服务器不用改，`/api` 已经整段转发。
