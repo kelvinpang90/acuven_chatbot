@@ -5608,6 +5608,7 @@ tasks:
       四、网页渠道的机器人除了 request_human_help 不能声明别的工具：新建与换机器人时查；重新导入一个正被任一网页渠道（停用的也算）使用的机器人时，新配置带了别的工具就拒绝，说出是哪些工具与哪些 site_key，不带的照常导入。
       五、已有的操作认得网页渠道：set_bot_status 拒绝停用时，只有 WhatsApp 渠道时文字一个字不变，有网页渠道时另列它们的 site_key，现在的写法遇到空的 phone_number_id 会崩；list_channels 对 Meta App 改成外连接，否则网页渠道悄悄不见；ChannelView 的 Meta 字段可以为空，末尾加上五个新列。其余按 phone_number_id 找渠道的操作本来就够不着网页渠道，不改。
       六、测试放新文件 backend/tests/test_tenancy_web_channels.py。另在 test_workbench_views_db.py 加一条：租户有网页渠道时，主管看到的渠道筛选与对话列表里没有它；views.py 不用改。
+      七、test_tenancy_cli.py 只改 test_every_operation_of_the_services_is_exactly_one_command 这一条：它要求服务层每个写操作正好有一条命令，而这七个操作的命令在 CHAT-TASK-163。在测试里逐个列出这七个函数，断言没有命令的操作恰好是它们，多一个、少一个都失败；这条里其余的断言不变，不靠改参数名或藏起函数绕过。cli.py 不改。
       明确不碰：命令行（CHAT-TASK-163）、渠道解析（CHAT-TASK-164）、数据库结构、WhatsApp 渠道的规则与拒绝的文字。含测试预计约 1000 行。
     status: ready
     depends_on:
@@ -5619,12 +5620,14 @@ tasks:
       - 声明了 request_human_help 以外工具的机器人，新建渠道、换机器人、重新导入三处都拒绝，信息里有工具名；没有网页渠道用它时，导入照旧；有 integration 测试
       - 停用被网页渠道使用中的机器人时拒绝并列出 site_key，两种渠道都在用时都列得出；list_channels 两种渠道都列出，WhatsApp 渠道的内容不变；有 integration 测试
       - 主管的工作台渠道筛选与对话列表里没有网页渠道；有 integration 测试
+      - test_tenancy_cli.py 只动了核对操作与命令一一对应的那一条，没有命令的操作恰好是这七个，逐个列出；其余操作仍须各有一条命令
       - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
     allowed_change_paths:
       - backend/app/tenancy/service.py
       - backend/tests/test_tenancy_web_channels.py
       - backend/tests/test_tenancy_channels.py
       - backend/tests/test_tenancy_service.py
+      - backend/tests/test_tenancy_cli.py
       - backend/tests/test_workbench_views_db.py
     allowed_commands:
       - lint.check
@@ -5637,6 +5640,7 @@ tasks:
       一、新的一组命令 web-channel：create、set-origins、set-contact-number、set-privacy-url、set-site-daily-limit、set-bot、set-status。除 create 用租户代号外，都用 --site-key 指定渠道；都要 --actor，写法与提示照现有 channel 那一组。允许的网站可以重复给同一个参数，一次给全、整份替换。
       二、create 成功后打印渠道 id、site_key，并说明渠道还是停用的、用哪条命令启用。
       三、tenant show 列渠道时认得网页渠道：显示 site_key、允许的网站、WhatsApp 号码、隐私政策网址、全站上限、机器人、状态，不显示 Meta 的各项，也不把接手方式说成跟租户默认。WhatsApp 渠道的输出一个字不变。
+      四、test_tenancy_cli.py 里 CHAT-TASK-162 留下的「还没有命令的七个操作」名单整份删掉，test_every_operation_of_the_services_is_exactly_one_command 恢复成操作与命令完全相等的断言。
       明确不碰：服务层的规则、channel 那一组命令、文档。含测试预计约 450 行。
     status: ready
     depends_on:
@@ -5646,6 +5650,7 @@ tasks:
       - create 的输出里有 site_key，与库里的一致，并说明渠道是停用的；有 integration 测试
       - 从命令行走一遍：建渠道、改网站、启用、停用，tenant show 每一步显示的都与库一致；有 integration 测试
       - tenant show 里两种渠道并列时不报错，WhatsApp 渠道的几行与之前逐字一样；有测试
+      - 核对操作与命令一一对应的测试里没有例外名单，断言两边完全相等
       - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
     allowed_change_paths:
       - backend/app/tenancy/cli.py
