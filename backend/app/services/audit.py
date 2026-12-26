@@ -21,7 +21,12 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 WHATSAPP = "whatsapp"
+# The two web channels, kept apart: `web` is the operator's own chat page, a
+# demo of the bots; `webchat` is the window embedded on a tenant's website,
+# whose visitors' conversations are kept for good, never by the retention
+# (DESIGN_WEB_CHAT.md K-3, 4.3).
 WEB = "web"
+WEBCHAT = "webchat"
 
 # How a customer's words reached us. Worth a column of its own because "they
 # spoke it" and "they tapped it off a list" are two of the things a demo is

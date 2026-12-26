@@ -312,6 +312,13 @@ def _tenant_create_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
+# DESIGN_WEB_CHAT.md K-3: the daily cleanup never deletes the web chat's messages (CHAT-TASK-160).
+RETENTION_DESCRIPTION = (
+    "The web chat's conversations, of the window on a website, are kept for good and not by this retention;"
+    " one is deleted by hand when asked (N-4)."
+)
+
+
 def _channel_create_arguments(parser: argparse.ArgumentParser) -> None:
     _slug(parser)
     _app_id(parser)
@@ -1371,6 +1378,7 @@ COMMANDS: list[Command] = [
         lambda parser: (_slug(parser), parser.add_argument("--retention-months", type=int, required=True)),
         lambda args, inputs: {"slug": args.slug, "retention_months": args.retention_months},
         lambda args: f"tenant {args.slug!r}: retention {args.retention_months} months",
+        description=RETENTION_DESCRIPTION,
     ),
     Command("tenant", "list", "list every tenant", _nothing, _list_tenants),
     Command("tenant", "show", "show a tenant with its bots and channels", _slug, _show_tenant),

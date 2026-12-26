@@ -35,8 +35,9 @@ import pytest
 import sqlalchemy as sa
 
 from app.config import settings
+from app.services import audit
 from app.tenancy import db as tenancy_db
-from app.workbench import operations, retention
+from app.workbench import media_cleanup, operations, retention
 from tests.test_migrations import (
     account_row,
     at_head,
@@ -1088,6 +1089,102 @@ def test_messages_of_web_chat_without_a_channel_a_customer_or_a_row_go_as_not_pu
     assert report.deleted[retention.MESSAGES] == len(gone)
 
 
+# The web chat's messages, kept for good (CHAT-TASK-160, DESIGN_WEB_CHAT.md K-3).
+
+
+def test_the_web_chats_messages_stay_past_their_retention_and_whatsapps_and_webs_go(production, engine):
+    world = production
+    kept = [
+        _message(world, world.first, LONG_AGO, channel=audit.WEBCHAT),
+        _message(world, world.second, SECOND_PROD_CUTOFF - MS, channel=audit.WEBCHAT),
+        _message(world, None, LONG_AGO, channel=audit.WEBCHAT, channel_id=None),
+        _message(world, world.first, PROD_CUTOFF),
+    ]
+    gone = [
+        _message(world, world.first, LONG_AGO),
+        _message(world, world.first, LONG_AGO, channel=audit.WEB, channel_id=None),
+        _message(world, world.second, SECOND_PROD_CUTOFF - MS),
+        _message(world, world.second, SECOND_PROD_CUTOFF - MS, channel=audit.WEB, channel_id=None),
+        _message(world, None, LONG_AGO, channel_id=None),
+        _message(world, None, LONG_AGO, channel=audit.WEB, channel_id=None),
+    ]
+    # The tool calls have no channel: they go by the retention as before.
+    _tool_call(world, world.first, LONG_AGO)
+    _tool_call(world, None, LONG_AGO, channel_id=None)
+    kept_call = _tool_call(world, world.first, PROD_CUTOFF)
+
+    report = retention.clean(engine, now=PROD_NOW)
+
+    assert _ids(world.url, "chat_messages") == sorted(kept)
+    assert report.deleted[retention.MESSAGES] == len(gone) and report.deleted[retention.TOOL_CALLS] == 2
+    assert _ids(world.url, "tool_calls") == [kept_call]
+    assert report.failed == {} and report.unfinished == []
+
+
+def test_the_web_chats_messages_first_do_not_hold_up_the_due_whatsapp_after_them(production, engine, monkeypatch):
+    world = production
+    monkeypatch.setattr(retention, "BATCH", 2)
+    monkeypatch.setattr(retention, "BATCHES", 2)
+    # More than a day's 4 rows, and earlier than the others: the web chat's.
+    kept = [
+        _message(world, tenant, LONG_AGO + index * MS, channel=audit.WEBCHAT)
+        for index, tenant in enumerate((world.first, world.second, None) * 3)
+    ]
+    others = [_message(world, world.first, PROD_CUTOFF - DAY) for _ in range(3)]
+
+    report = retention.clean(engine, now=PROD_NOW)
+
+    assert _ids(world.url, "chat_messages") == kept
+    assert not set(others) & set(_ids(world.url, "chat_messages"))
+    assert report.deleted[retention.MESSAGES] == 3 and report.unfinished == [] and report.failed == {}
+
+
+def test_each_batch_of_messages_is_read_after_the_last_and_one_kept_for_its_original_is_counted(
+    production, engine, monkeypatch
+):
+    world = production
+    monkeypatch.setattr(retention, "BATCH", 2)
+    # Three at the same moment, the second batch's first among them; a web chat's between, never read.
+    at = LONG_AGO
+    first, stuck = _message(world, world.first, at), _message(world, world.first, at)
+    webchat = _message(world, world.first, at, channel=audit.WEBCHAT)
+    third = _message(world, world.second, at)
+    # Written before the others, but later: read after them.
+    later = _message(world, None, at + MS, channel_id=None)
+    fourth = _message(world, world.first, at - MS)
+    asked = []
+    reads = []
+    real_read = retention._read
+
+    def message_files(engine, ids):
+        asked.append(list(ids))
+        return 0, {stuck} & set(ids)
+
+    def read(kind, onward=False):
+        reads.append((kind.name, onward))
+        return real_read(kind, onward)
+
+    monkeypatch.setattr(media_cleanup, "message_files", message_files)
+    monkeypatch.setattr(retention, "_read", read)
+
+    report = retention.clean(engine, now=PROD_NOW)
+
+    assert asked == [[fourth, first], [stuck, third], [later]]
+    # The first from the earliest, each after it from the batch before's last row; the last finds none.
+    assert [onward for name, onward in reads if name == retention.MESSAGES] == [False, True, True, True]
+    assert _ids(world.url, "chat_messages") == sorted([stuck, webchat])
+    assert report.deleted[retention.MESSAGES] == 4 and report.messages_kept == 1
+    assert report.failed == {retention.MESSAGES: "1 originals not deleted"} and report.unfinished == []
+
+    # The next day it is tried again, the first read.
+    asked.clear()
+    monkeypatch.setattr(media_cleanup, "message_files", lambda engine, ids: (asked.append(list(ids)) or (0, set())))
+    report = retention.clean(engine, now=PROD_NOW + DAY)
+
+    assert asked == [[stuck]] and _ids(world.url, "chat_messages") == [webchat]
+    assert report.deleted[retention.MESSAGES] == 1 and report.failed == {}
+
+
 def test_pushed_messages_past_a_days_rows_and_earlier_do_not_hold_up_the_others(
     production, engine, monkeypatch, caplog
 ):
@@ -1218,10 +1315,15 @@ def test_the_reads_of_the_two_go_by_idx_created(production, engine):
     kinds = retention._audit_kinds(today, retention._retention(engine, today))
 
     assert [kind.name for kind in kinds] == list(retention.AUDIT)
+    # 9's reads after the first, onward from a batch's last row (CHAT-TASK-160).
+    reads = [(kind, retention._read(kind), {}) for kind in kinds] + [
+        (kind, retention._read(kind, True), {"after_at": LONG_AGO, "after_id": 0}) for kind in kinds if kind.onward
+    ]
+    assert len(reads) == 3
     with engine.connect() as connection:
-        for kind in kinds:
+        for kind, read, after in reads:
             plan = connection.execute(
-                sa.text("EXPLAIN " + retention._read(kind).text), {**kind.params, "limit": retention.BATCH}
+                sa.text("EXPLAIN " + read.text), {**kind.params, **after, "limit": retention.BATCH}
             ).mappings().all()
             [target] = [row for row in plan if row["table"] == kind.table]
             assert target["key"] == "idx_created" and target["type"] != "ALL", (kind.name, dict(target))
