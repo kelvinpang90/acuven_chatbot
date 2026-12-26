@@ -25,8 +25,9 @@ from app.config import Settings, settings
 from app.console import events
 from app.conversations import store as conversation_store
 from app.main import app
-from app.routers.whatsapp_webhook import _asked_for_a_person, dispatch_message
+from app.routers.whatsapp_webhook import dispatch_message
 from app.services import audit, crm_events, handover, llm, notify
+from app.services.human_request import asked_for_a_person as _asked_for_a_person
 from app.tenancy import resolve
 from app.tools import human, local
 from app.services.user_store import user_store
