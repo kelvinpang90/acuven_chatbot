@@ -104,7 +104,8 @@ def _clause(url, check: str) -> str:
 
 
 def _taken(clause: str) -> tuple[str, ...]:
-    return tuple(re.findall(r"'([a-z_]+)'", clause))
+    # MySQL 8 keeps the quotes backslash-escaped, e.g. _utf8mb4\'phone_app\'.
+    return tuple(re.findall(r"'([a-z_]+)'", clause.replace("\\'", "'")))
 
 
 def _refused(url, table: str, values: dict) -> tuple[int, str]:
