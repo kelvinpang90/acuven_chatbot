@@ -511,19 +511,19 @@ def test_the_other_commands_change_what_they_say(migrated, run, tmp_path):
 
 
 @pytest.mark.integration
-def test_a_crm_inbox_already_stored_is_shown_and_moved_off_but_never_given(migrated, run, tmp_path):
-    """DESIGN_CRM_LINK.md section 15 rule 15: crm_inbox is read as it is stored, and only ever changed from."""
+def test_a_handover_is_shown_as_stored_and_moved_but_crm_inbox_never_given(migrated, run, tmp_path):
+    """DESIGN_CRM_LINK.md section 15 rule 15: crm_inbox is not given; the stored handover is read and changed."""
     _tenant(run)
     _meta_app(run)
     _bot(run, tmp_path)
     assert run(*CREATE_CHANNEL, stdin=f"{TOKEN}\n")[0] == cli.OK
-    _execute(migrated, "UPDATE tenant SET default_handover = 'crm_inbox'")
-    _execute(migrated, "UPDATE channel SET handover = 'crm_inbox'")
+    _execute(migrated, "UPDATE tenant SET default_handover = 'phone_app'")
+    _execute(migrated, "UPDATE channel SET handover = 'workbench'")
     pnid = ("--actor", ACTOR, "--phone-number-id", PNID)
 
     code, out, err = run("tenant", "show", "--slug", "acuven")
     assert (code, err) == (cli.OK, ""), err
-    assert "default_handover=crm_inbox  " in out and "handover=crm_inbox  verification=" in out
+    assert "default_handover=phone_app  " in out and "handover=workbench  verification=" in out
 
     before = _snapshot(migrated)
     code, out, err = run("channel", "set-handover", *pnid, "--handover", "crm_inbox")
@@ -538,10 +538,10 @@ def test_a_crm_inbox_already_stored_is_shown_and_moved_off_but_never_given(migra
         assert _rows(migrated, "SELECT handover FROM channel")[0]["handover"] == handover
 
     code, out, err = run("tenant", "show", "--slug", "acuven")
-    assert "handover=the tenant's default (crm_inbox)" in out
+    assert "handover=the tenant's default (phone_app)" in out
     changes = _rows(migrated, "SELECT action, changes FROM config_change WHERE action = 'channel.set_handover' ORDER BY id")
     assert [json.loads(row["changes"]) for row in changes] == [
-        {"handover": {"from": "crm_inbox", "to": "phone_app"}},
+        {"handover": {"from": "workbench", "to": "phone_app"}},
         {"handover": {"from": "phone_app", "to": None}},
     ]
 

@@ -562,10 +562,10 @@ def test_assignment_enabled_is_read_both_ways_and_a_change_seen_once_the_cache_h
 @pytest.mark.integration
 def test_crm_linked_is_read_both_ways_and_a_change_seen_once_the_cache_has_expired(seeded, clock):
     """CHAT-TASK-098: the demo seed's channel is not linked; one linked, with its handover, is read so, and back."""
-    # The seed's default is the workbench now (CHAT-TASK-152): a tenant stored with crm_inbox is still read so.
-    _execute(seeded, "UPDATE tenant SET default_handover = 'crm_inbox' WHERE slug = %s", (seed_demo.SLUG,))
+    # The seed's default is the workbench (CHAT-TASK-152): another one stored is read as it is.
+    _execute(seeded, "UPDATE tenant SET default_handover = 'phone_app' WHERE slug = %s", (seed_demo.SLUG,))
     channel = resolve.find_channel(PNID)
-    assert (channel.crm_linked, channel.handover) == (False, "crm_inbox")
+    assert (channel.crm_linked, channel.handover) == (False, "phone_app")
 
     _execute(seeded, "UPDATE channel SET handover = 'workbench', crm_linked = 1 WHERE phone_number_id = %s", (PNID,))
     assert resolve.find_channel(PNID).crm_linked is False
@@ -576,7 +576,7 @@ def test_crm_linked_is_read_both_ways_and_a_change_seen_once_the_cache_has_expir
     _execute(seeded, "UPDATE channel SET handover = NULL, crm_linked = 0 WHERE phone_number_id = %s", (PNID,))
     clock.now += resolve.CACHE_SECONDS
     channel = resolve.find_channel(PNID)
-    assert (channel.crm_linked, channel.handover) == (False, "crm_inbox")
+    assert (channel.crm_linked, channel.handover) == (False, "phone_app")
 
 
 @pytest.mark.integration

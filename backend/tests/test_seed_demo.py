@@ -295,26 +295,6 @@ def test_seeding_again_writes_nothing(engine, migrated):
 
 
 @pytest.mark.integration
-def test_a_tenant_seeded_when_the_default_was_crm_inbox_is_left_as_it_is(engine, migrated):
-    """Seeded before CHAT-TASK-152, the tenant hands over to crm_inbox by default: run again, not a thing changes."""
-    _seed(engine)
-    with engine.begin() as connection:
-        # The one tenant there.
-        connection.exec_driver_sql("UPDATE tenant SET default_handover = 'crm_inbox'")
-    before = _snapshot(migrated)
-
-    seeded = _seed(engine)
-
-    assert _snapshot(migrated) == before
-    assert _rows(migrated, "SELECT default_handover FROM tenant")[0]["default_handover"] == "crm_inbox"
-    [channel] = _rows(migrated, "SELECT handover, crm_linked FROM channel")
-    assert (channel["handover"], channel["crm_linked"]) == (None, 0)
-    assert (seeded.tenant.state, seeded.meta_app.state, seeded.channel.state) == (
-        seed_demo.KEPT, seed_demo.KEPT, seed_demo.KEPT
-    )
-
-
-@pytest.mark.integration
 def test_what_is_there_is_left_as_it_is_whatever_the_settings_now_say(engine, migrated):
     _seed(engine)
     with engine.begin() as connection:

@@ -1148,13 +1148,13 @@ def test_a_channel_is_not_handed_over_to_the_crm_inbox(engine, migrated, own):
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("handover", ["phone_app", "workbench"])
-def test_a_channel_already_on_the_crm_inbox_is_moved_off_it_and_recorded(engine, migrated, handover):
-    ids = _with_channel(migrated, handover="crm_inbox")
+@pytest.mark.parametrize(("own", "handover"), [("workbench", "phone_app"), ("phone_app", "workbench")])
+def test_a_channel_is_moved_from_one_handover_to_the_other_and_recorded(engine, migrated, own, handover):
+    ids = _with_channel(migrated, handover=own)
 
     with engine.connect() as connection:
         [shown] = service.list_channels(connection, "acuven")
-    assert shown.handover == "crm_inbox"
+    assert shown.handover == own
 
     outcome = _run(engine, service.set_channel_handover, actor=ACTOR, phone_number_id=PNID, handover=handover)
 
@@ -1167,15 +1167,15 @@ def test_a_channel_already_on_the_crm_inbox_is_moved_off_it_and_recorded(engine,
         "action": "channel.set_handover",
         "target_type": "channel",
         "target_id": ids["channel"],
-        "changes": {"handover": {"from": "crm_inbox", "to": handover}},
+        "changes": {"handover": {"from": own, "to": handover}},
     }
 
 
 @pytest.mark.integration
-def test_a_channel_still_follows_a_tenants_default_of_crm_inbox(engine, migrated):
-    # Accepted until the migration that takes the value out (L-T9): the default is the tenant's, as stored.
-    ids = _with_channel(migrated, handover="phone_app")
-    _execute(migrated, "UPDATE tenant SET default_handover = 'crm_inbox' WHERE id = %s", (ids["tenant"],))
+def test_a_channel_follows_its_tenants_default_of_the_phone_app(engine, migrated):
+    # The default is the tenant's, as stored.
+    ids = _with_channel(migrated, handover="workbench")
+    _execute(migrated, "UPDATE tenant SET default_handover = 'phone_app' WHERE id = %s", (ids["tenant"],))
 
     outcome = _run(engine, service.set_channel_handover, actor=ACTOR, phone_number_id=PNID, handover=None)
 
@@ -1183,14 +1183,14 @@ def test_a_channel_still_follows_a_tenants_default_of_crm_inbox(engine, migrated
     assert _channels(migrated)[0]["handover"] is None
     [record] = _records(migrated)
     assert (record["action"], record["changes"]) == (
-        "channel.set_handover", {"handover": {"from": "phone_app", "to": None}}
+        "channel.set_handover", {"handover": {"from": "workbench", "to": None}}
     )
 
 
 @pytest.mark.integration
-def test_a_channel_is_still_created_following_a_tenants_default_of_crm_inbox(engine, migrated):
+def test_a_channel_is_created_following_a_tenants_default_of_the_phone_app(engine, migrated):
     ids = _world(migrated)
-    _execute(migrated, "UPDATE tenant SET default_handover = 'crm_inbox' WHERE id = %s", (ids["tenant"],))
+    _execute(migrated, "UPDATE tenant SET default_handover = 'phone_app' WHERE id = %s", (ids["tenant"],))
 
     outcome = _run(engine, service.create_channel, actor=ACTOR, **CHANNEL)
 

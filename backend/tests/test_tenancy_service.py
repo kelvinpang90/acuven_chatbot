@@ -100,7 +100,7 @@ def test_a_value_outside_the_models_list_is_refused(choices, value):
 def test_the_models_lists_are_the_ones_checked():
     assert service.TENANT_KINDS == ("internal", "customer", "demo")
     assert service.TENANT_STATUSES == ("active", "suspended", "closed")
-    assert service.HANDOVERS == ("phone_app", "crm_inbox", "workbench")
+    assert service.HANDOVERS == ("phone_app", "workbench")
 
 
 def test_crm_inbox_is_not_a_handover_that_can_be_given():
