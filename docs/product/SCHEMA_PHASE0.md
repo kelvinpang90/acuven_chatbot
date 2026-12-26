@@ -91,7 +91,7 @@
 | `reply_numbers` | `JSON` 非空，默认 `(JSON_ARRAY())` | 数字字符串数组；只在 `listed` 时生效 |
 | `admin_numbers` | `JSON` 非空，默认 `(JSON_ARRAY())` | 能发管理指令的同事号码；空 = 管理指令关闭 |
 | `daily_limit` | `INT UNSIGNED` 非空，默认 `100` | 每个顾客号码每天最多处理几条（现状 `whatsapp_daily_msg_limit`） |
-| `handover` | `VARCHAR(16)` 可空，取值同 `tenant.default_handover` | 空 = 用租户默认（Q-03）。迁移 0014 同样去掉了 `crm_inbox` |
+| `handover` | `VARCHAR(16)` 可空，取值同 `tenant.default_handover` | 空 = 用租户默认（Q-03）。迁移 0014 同样去掉了 `crm_inbox`；迁移 0015 给网页渠道加了 `whatsapp_link`，只用在渠道上（CHAT-TASK-161） |
 | `verification` | `VARCHAR(64)` 可空 | 用哪个业务系统的哪项核验能力；阶段 0 没有业务系统，恒为空 = 不能用需要顾客身份的能力（§5.1） |
 | `bot_selection` | `VARCHAR(16)` 非空，默认 `single`，`CHECK IN ('single','menu')` | `menu` 只给 Demo 号：顾客从该租户的机器人里选 |
 | `bot_id` | 外键 → `bot.id`，可空 | `single` 时必填、`menu` 时为空，由 009 校验 |

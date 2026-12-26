@@ -195,7 +195,7 @@ Demo 实例迁移时生成：一个 `demo` 租户「行业演示」（demo 号�
 
 ### 8.1 一个状态机
 
-同一对话同一时刻只有一个接手状态（R-4.6），字段：`state`（`ai` / `requested` / `human`）、`via`（谁触发：顾客要求、转人工工具、手机 App 回音、CRM 回复、工作台、导演台、管理指令）、`since`、`last_human_at`、`expires_at`、`hold`。
+同一对话同一时刻只有一个接手状态（R-4.6），字段：`state`（`ai` / `requested` / `human`）、`via`（谁触发：顾客要求、转人工工具、手机 App 回音、CRM 回复（只剩历史行，不再写入）、工作台、导演台、管理指令）、`since`、`last_human_at`、`expires_at`、`hold`。
 
 - **进入**：顾客要人工（现有关键词与 `request_human_help` 工具）→ `requested`；同事任何一次回复（App 回音、工作台、导演台；CRM 收件箱 2026-12-25 起只读）→ `human`，`last_human_at` 更新。
 - **计时**：`human` 状态下空闲（距最后一次同事动作）超过 24 小时自动回到 `ai`（现状 `HANDOVER_IDLE_SECONDS`，J-04 D2；aichat 也是 24 小时滑动）。`hold`（管理指令 `#hold`）把期限设为 30 天且不被新回音缩短（aichat `HANDOVER_HOLD_TTL_SECONDS`）。`requested` 的超时沿用现有 `services/handover.py` 的规则，阶段 0 不改行为。
