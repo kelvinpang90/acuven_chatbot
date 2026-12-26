@@ -339,7 +339,7 @@ def world(migrated) -> dict:
     The first tenant hands over to the workbench, has a coexistence channel
     and a plain one, neither assigning, a settings row with no default group,
     the sales group of 甲 (`jia`), the agent 乙 (`yiyi`) in no group, and 丁
-    (`ding`), the one supervisor. One tenant hands over to the CRM inbox, and
+    (`ding`), the one supervisor. One tenant hands over to the phone app, and
     one has no account at all.
     """
     url = migrated
@@ -355,7 +355,7 @@ def world(migrated) -> dict:
     ding = _insert(url, "workbench_account", account_row(tenant, "ding", role="supervisor"))
     _insert(url, "agent_group_member", member_row(sales, jia))
 
-    crm = _insert(url, "tenant", tenant_row("crm-example", default_handover="crm_inbox"))
+    crm = _insert(url, "tenant", tenant_row("crm-example", default_handover="phone_app"))
     _insert(url, "channel", channel_row(crm, app, CRM_ID))
     _insert(url, "assignment_settings", settings_row(crm))
     _insert(url, "workbench_account", account_row(crm, "boss", role="supervisor"))
@@ -463,7 +463,7 @@ def test_a_missing_channel_actor_or_reason_changes_nothing(world, run, name):
         (_argv("enable", "999"), "no channel has the phone_number_id '999'", switch.CHANNEL_NOT_FOUND),
         (_argv("disable", "999"), "no channel has the phone_number_id '999'", switch.CHANNEL_NOT_FOUND),
         (_argv("enable", "not-a-number"), "phone_number_id", switch.INVALID_CHANNEL),
-        (_argv("enable", CRM_ID), "handed over to crm_inbox", switch.NOT_WORKBENCH),
+        (_argv("enable", CRM_ID), "handed over to phone_app", switch.NOT_WORKBENCH),
         (_argv("enable", LONELY_ID), "no enabled supervisor", switch.NO_SUPERVISOR),
         (_argv("enable", **{"--actor": " "}), "actor", switch.INVALID_ACTOR),
         (_argv("enable", **{"--reason": " "}), "reason", switch.INVALID_REASON),

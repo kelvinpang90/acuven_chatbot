@@ -4,7 +4,7 @@ DESIGN_CRM_LINK.md 0.3 section 5, L-1, L-2, L-5 and section 15 rule 8; and
 the refusals while a channel is linked, in app.tenancy.service, switch.py and
 accounts.py. Every test here is marked `integration` and starts from an empty
 database migrated to head as the demo instance, with a tenant written straight
-in: its default handover the CRM inbox, a WhatsApp channel following it and a
+in: its default handover the phone app, a WhatsApp channel following it and a
 second one, 甲 (`jia`) an agent and 丁 (`ding`) the one supervisor, and its
 settings row. A second tenant, with a channel and a supervisor of its own,
 stands for everything of another tenant. Numbers are plainly examples.
@@ -135,7 +135,7 @@ class World:
 @pytest.fixture
 def world(database) -> World:
     url = database
-    tenant = _insert(url, "tenant", tenant_row(SLUG, default_handover="crm_inbox"))
+    tenant = _insert(url, "tenant", tenant_row(SLUG, default_handover="phone_app"))
     app = _insert(url, "meta_app", meta_app_row())
     channel = _insert(url, "channel", channel_row(tenant, app, NUMBER_ID))
     second = _insert(url, "channel", channel_row(tenant, app, SECOND_ID))
@@ -143,7 +143,7 @@ def world(database) -> World:
     jia = _insert(url, "workbench_account", account_row(tenant, "jia"))
     ding = _insert(url, "workbench_account", account_row(tenant, "ding", role="supervisor"))
 
-    other_tenant = _insert(url, "tenant", tenant_row("other-example", default_handover="crm_inbox"))
+    other_tenant = _insert(url, "tenant", tenant_row("other-example", default_handover="phone_app"))
     other_channel = _insert(url, "channel", channel_row(other_tenant, app, OTHER_ID))
     _insert(url, "assignment_settings", settings_row(other_tenant))
     _insert(url, "workbench_account", account_row(other_tenant, "wang", role="supervisor"))
@@ -235,7 +235,7 @@ def test_linked_the_channel_is_handed_over_to_the_workbench_by_its_own_setting_a
     assert record["created_at"] == NOW_MS
     # The tenant's default, the other channel and the other tenant are as they were.
     [tenant] = _rows(world.url, "SELECT default_handover FROM tenant WHERE id = %s", (world.tenant,))
-    assert tenant["default_handover"] == "crm_inbox"
+    assert tenant["default_handover"] == "phone_app"
     assert (_channel(world, world.second)["crm_linked"], _channel(world, world.second)["handover"]) == (0, None)
     assert _channel(world, world.other_channel)["crm_linked"] == 0
 
@@ -504,7 +504,7 @@ def _default_handover(engine, default_handover):
 
 @pytest.mark.parametrize("handover", ["phone_app", None], ids=["phone_app", "default"])
 def test_a_linked_channels_handover_off_the_workbench_is_refused(world, engine, handover):
-    # Its tenant's default, as stored, is the CRM inbox: following it is off the workbench too.
+    # Its tenant's default, as stored, is the phone app: following it is off the workbench too.
     _link(engine)
     before = _everything(world.url)
 
@@ -538,7 +538,7 @@ def test_the_default_a_linked_channel_follows_cannot_go_off_the_workbench(world,
 def test_the_default_a_linked_channel_does_not_follow_can_change(world, engine):
     _link(engine)
 
-    assert _default_handover(engine, "phone_app").changed
+    assert _default_handover(engine, "workbench").changed
     # The channels not linked are as they always were.
     assert _handover(engine, "phone_app", SECOND_ID).changed
     assert _handover(engine, "workbench", SECOND_ID).changed

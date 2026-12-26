@@ -239,7 +239,7 @@ def test_each_channel_has_its_own_notice_and_its_own_five_minutes(world):
 
 @pytest.mark.parametrize(
     "columns",
-    [{"handover": "workbench"}, {"handover": "crm_inbox"}, {"assignment_enabled": 1}, {"status": "disabled"}],
+    [{"handover": "workbench"}, {"assignment_enabled": 1}, {"status": "disabled"}],
     ids=lambda columns: next(iter(columns)) + "-" + str(next(iter(columns.values()))),
 )
 def test_other_channels_are_left_alone(world, columns):
