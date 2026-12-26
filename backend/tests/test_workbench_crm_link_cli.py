@@ -535,15 +535,15 @@ def test_disable_with_no_channel_left_linked_says_to_empty_workbench_url_and_not
 
 @pytest.mark.integration
 def test_disable_of_a_channel_not_linked_shows_the_handover_stored_and_leaves_it(world, run):
-    # A crm_inbox stored before CHAT-TASK-152 is shown as it is: the database's value, not the command's words.
-    _execute(world.url, "UPDATE channel SET handover = 'crm_inbox' WHERE id = %s", (world.channel,))
+    # Shown as it is: the database's value, not the command's words.
+    _execute(world.url, "UPDATE channel SET handover = 'phone_app' WHERE id = %s", (world.channel,))
     before = _snapshot(world.url)
 
-    again = _done(run(*_disable(handover="phone_app")))
+    again = _done(run(*_disable(handover="workbench")))
 
     assert again == [
         f"nothing changed: channel {NUMBER_ID!r} (id {world.channel}) is not linked to the CRM; its handover, "
-        "crm_inbox, is left as it is; nothing recorded"
+        "phone_app, is left as it is; nothing recorded"
     ]
     assert _snapshot(world.url) == before
 

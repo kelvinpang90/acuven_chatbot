@@ -9,7 +9,8 @@ sections 5.4 to 5.6, 5.9, 5.11 and 5.12; 0007 the columns those sections add to
 tables already there, from sections 5.7, 5.8's bottom half and 5.10; 0008 the
 moment the customer last wrote, from section 5.8 and D-30; 0009 the day the
 daily cleanup last ran, from section 7.3 and D-22; 0010 the columns linking to
-the CRM, from DESIGN_CRM_LINK.md section 5), and
+the CRM, from DESIGN_CRM_LINK.md section 5; 0014 the handovers without
+`crm_inbox`, from that section's last row), and
 tests/test_tenancy_db.py compares them with Alembic's autogenerate so neither
 can drift from the other unnoticed. The
 migration does not import this module: a migration is frozen once it has run,
@@ -53,7 +54,7 @@ INSTANCES = ("demo", "production")
 
 TENANT_KINDS = ("internal", "customer", "demo")
 TENANT_STATUSES = ("active", "suspended", "closed")
-HANDOVERS = ("phone_app", "crm_inbox", "workbench")
+HANDOVERS = ("phone_app", "workbench")
 CHANNEL_KINDS = ("whatsapp",)
 REPLY_SCOPES = ("nobody", "listed", "everyone")
 BOT_SELECTIONS = ("single", "menu")
