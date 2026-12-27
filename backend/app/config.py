@@ -146,6 +146,19 @@ class Settings(BaseSettings):
     # On the production instance, the one tenant whose usage is reported: one
     # set of credentials is one billing project (4.3). Not read on the demo one.
     billing_tenant_slug: str = ""
+    # The model called through ai_billing_hub's standard interface instead of
+    # Anthropic directly (DESIGN_AI_INTERFACE.md 3.1, `services/ai_client.py`).
+    # The switch is text for the same reason as BILLING_REPORT_ENABLED's, and
+    # read by that module: `true` is on, empty or `false` off, anything else a
+    # mistake that reads as off and refuses to start (K-2). The address ends at
+    # /anthropic; the client id and the key are the hub project's. The tenant
+    # is read on the production instance only: the one whose channels may use
+    # the key. This repository is public: never give the key a default.
+    ai_hub_enabled: str = ""
+    ai_hub_base_url: str = ""
+    ai_hub_client_id: str = ""
+    ai_hub_api_key: str = ""
+    ai_hub_tenant_slug: str = ""
     # The key the CRM signs its one-time workbench login tokens with
     # (DESIGN_CRM_LINK.md section 6.2, `routers/workbench.py`'s
     # POST /api/workbench/session/crm), the same value as the CRM's

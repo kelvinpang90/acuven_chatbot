@@ -19,6 +19,8 @@ Two promises:
 
 Switched off, or configured wrongly, nothing is built and nothing is sent, and
 the service answers as before (B-6, B-7): `start` says why in one line of log.
+So does AI_HUB_ENABLED being anything but off: the standard interface records
+each call itself (DESIGN_AI_INTERFACE.md 3.2).
 It does not read the database; whether BILLING_TENANT_SLUG's tenant exists is
 the switch check's to say, before the deploy (4.3).
 
@@ -56,6 +58,7 @@ logger = logging.getLogger(__name__)
 SWITCH_VAR = "BILLING_REPORT_ENABLED"
 SLUG_VAR = "BILLING_TENANT_SLUG"
 OUTBOX_VAR = "ACUVEN_BILLING_OUTBOX_PATH"
+AI_HUB_VAR = "AI_HUB_ENABLED"
 
 # The instances, spelt here: app.instance imports the routers, which will import this.
 DEMO = "demo"
@@ -151,6 +154,14 @@ def start() -> None:
                 return
         except ValueError as error:
             logger.error("usage report: %s; it stays off", error)
+            return
+        # The standard interface records each call itself: both on would bill
+        # it twice (DESIGN_AI_INTERFACE.md 3.2). Written wrong counts as on here.
+        if settings.ai_hub_enabled.strip() not in ("", "false"):
+            logger.error(
+                "usage report: %s is not off, and the AI hub's interface records each call itself; it stays off",
+                AI_HUB_VAR,
+            )
             return
         env = settings.chatbot_env
         if env not in FEATURES:

@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from app import main, switch_check
-from app.services import message_media, person_notice, usage_report
+from app.services import ai_client, message_media, person_notice, usage_report
 from app.tenancy import db
 from tests.test_migrations import HEAD, VERSION_TABLE, at_head, empty, migrate, raw
 from tests.test_usage_report import API_KEY, SECRET, billing  # noqa: F401
@@ -202,6 +202,64 @@ def test_a_usage_report_set_wrongly_exits_non_zero_naming_the_variable(monkeypat
     for secret in (API_KEY, SECRET):
         assert secret not in refused
     assert list(billing.folder.iterdir()) == []
+
+
+# --- the AI hub's configuration (CHAT-TASK-175) -----------------------------------
+
+
+def test_the_ai_hub_is_checked_after_the_bots_and_before_the_usage_report():
+    calls = []
+    with _the_four_pass(calls), \
+            patch.object(ai_client, "check_configuration", lambda env: calls.append(f"ai hub {env}")), \
+            patch.object(usage_report, "check_configuration", lambda env: calls.append(f"billing {env}")):
+        assert switch_check.check("demo") == HEAD
+
+    assert calls == ["instance", "revision", "database", "bots", "ai hub demo", "billing demo"]
+
+
+# Plain words, not the shape of a real key.
+HUB_KEY = "plain-words-standing-in-for-the-ai-hub-key"
+
+
+def _hub_mistyped(monkeypatch):
+    monkeypatch.setattr(switch_check.settings, "ai_hub_enabled", "ture")
+
+
+def _hub_without_an_address(monkeypatch):
+    monkeypatch.setattr(switch_check.settings, "ai_hub_enabled", "true")
+    monkeypatch.setattr(switch_check.settings, "ai_hub_base_url", "")
+    monkeypatch.setattr(switch_check.settings, "ai_hub_api_key", HUB_KEY)
+
+
+def _hub_with_the_usage_report(monkeypatch):
+    monkeypatch.setattr(switch_check.settings, "ai_hub_enabled", "true")
+    monkeypatch.setattr(switch_check.settings, "ai_hub_base_url", "http://ai-billing-hub:8000/anthropic")
+    monkeypatch.setattr(switch_check.settings, "ai_hub_client_id", "chatbot-client-words")
+    monkeypatch.setattr(switch_check.settings, "ai_hub_api_key", HUB_KEY)
+    monkeypatch.setattr(switch_check.settings, "anthropic_api_key", "")
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    monkeypatch.setattr(switch_check.settings, "billing_report_enabled", "true")
+
+
+@pytest.mark.parametrize(
+    "wrong, named",
+    [
+        (_hub_mistyped, "AI_HUB_ENABLED"),
+        (_hub_without_an_address, "AI_HUB_BASE_URL"),
+        (_hub_with_the_usage_report, "BILLING_REPORT_ENABLED"),
+    ],
+)
+def test_an_ai_hub_set_wrongly_exits_non_zero_naming_the_variable(monkeypatch, capsys, wrong, named):
+    wrong(monkeypatch)
+    with _the_four_pass([]), \
+            patch.object(usage_report, "check_configuration", lambda env: pytest.fail("checked past the refusal")):
+        assert switch_check.run() == 1
+
+    refused = capsys.readouterr().err
+    assert refused.startswith("the switch check refused: ")
+    assert named in refused
+    assert HUB_KEY not in refused
+    assert "ai-billing-hub" not in refused
 
 
 # --- the originals' directory (CHAT-TASK-147) -------------------------------------
