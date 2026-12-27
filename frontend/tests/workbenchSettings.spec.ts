@@ -4565,6 +4565,7 @@ test.describe('the settings', () => {
 
       answer.release(settingsAnswer({ max_auto_assigned: 8 }))
       await expect(barOf(page).locator('.wb-notice-ok')).toHaveText(SET_EN.saved)
+      await expect(page.getByRole('button', { name: IN_EN.back, exact: true })).toBeEnabled()
       await page.goBack()
       await expect(settingsOf(page)).toHaveCount(0)
       await listed(page)

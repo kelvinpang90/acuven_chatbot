@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react'
 import { ApiError } from '../api'
 import { WORKBENCH_CRM_TEXT } from '../i18n/workbenchCrm'
 import { accountName, WORKBENCH_INBOX_TEXT } from '../i18n/workbenchInbox'
@@ -296,7 +296,9 @@ export default function WorkbenchHome({
   const unsaved = useRef(false)
   const [changed, setChanged] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [leaving, setLeaving] = useState<{ go: () => void } | null>(null)
+  // Each asking its own, by `asked`: the browser's back may ask again before the last one's close has come.
+  const [leaving, setLeaving] = useState<{ go: () => void; asked: number } | null>(null)
+  const asked = useRef(0)
   const setButton = useRef<HTMLButtonElement>(null)
   // Back from the settings by their own buttons: the focus goes back to where they were opened.
   const backFocus = useRef(false)
@@ -343,6 +345,10 @@ export default function WorkbenchHome({
       supervisor: session.role === 'supervisor',
       recheck,
     }
+  })
+
+  // Before the page is drawn: back does as the back button drawn says, off while saving.
+  useLayoutEffect(() => {
     wentBack.current = goneBack
   })
 
@@ -474,7 +480,7 @@ export default function WorkbenchHome({
 
   /** Go, or first ask leave_h while the settings have changes not saved. */
   function guard(go: () => void) {
-    if (inSettings && unsaved.current) setLeaving({ go })
+    if (inSettings && unsaved.current) setLeaving({ go, asked: (asked.current += 1) })
     else go()
   }
 
@@ -700,7 +706,14 @@ export default function WorkbenchHome({
           onSignOut={() => guard(() => void signOut())}
         />
       )}
-      {leaving && <LeaveAsk lang={look.lang} onStay={() => setLeaving(null)} onLeave={leaveNow} />}
+      {leaving && (
+        <LeaveAsk
+          key={leaving.asked}
+          lang={look.lang}
+          onStay={() => setLeaving((now) => (now === leaving ? null : now))}
+          onLeave={leaveNow}
+        />
+      )}
       {alerts.open && !covered && !settingsCover && <AlertsPopup alerts={alerts} lang={look.lang} t={t} wide={wide} />}
       {/* The settings over the inbox, which stays laid out under them, so that it keeps where it was scrolled. */}
       <div className="wb-main">
