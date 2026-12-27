@@ -21,11 +21,11 @@ from app.config import settings
 from app.conversations import rules, store
 from app.services import handover, person_notice, whatsapp
 from app.services.person_notice import Notice
+from app.tenancy import cli, resolve, service
 from app.tenancy import db as tenancy_db
-from app.tenancy import resolve
 from app.tenancy.resolve import ResolvedChannel
 from tests.test_audit_tenant_migration import _execute, _select
-from tests.test_migrations import at_head, channel_row, insert, meta_app_row, raw, template_row, tenant_row
+from tests.test_migrations import _snapshot, at_head, channel_row, insert, meta_app_row, raw, template_row, tenant_row
 
 pytestmark = pytest.mark.integration
 
@@ -451,3 +451,162 @@ def test_a_suspended_tenants_channel_needs_neither(world):
     _execute(world.url, "UPDATE tenant SET status = 'suspended'")
 
     person_notice.check_configuration()
+
+
+# -- setting a channel to answer everyone (CHAT-TASK-173) ------------------------------------------------------
+
+ACTOR = "kelvin"
+# As long as the command is given to reach the channel's lock.
+WAIT = 1.0
+
+
+def _scope(world, reply_scope: str, **more) -> service.Outcome:
+    with world.engine.begin() as connection:
+        return service.set_channel_reply_scope(
+            connection, actor=ACTOR, phone_number_id=NUMBER_ID, reply_scope=reply_scope, **more
+        )
+
+
+def _own_handover(world) -> None:
+    """The channel answered from the phone app by its own handover, its tenant's default the workbench."""
+    _execute(world.url, "UPDATE tenant SET default_handover = 'workbench'")
+    world.set_channel(handover="phone_app")
+
+
+LACKING = [
+    ("UPDATE channel SET admin_numbers = JSON_ARRAY()", "has no admin numbers (channel set-admin-numbers)"),
+    (
+        "UPDATE channel_template SET status = 'disabled'",
+        "has no active person_waiting template (channel-template add --purpose person_waiting)",
+    ),
+    (
+        "UPDATE channel_template SET slot_count = 1",
+        "has a person_waiting template with 1 parameters, not 2; disable it (channel-template disable) first, "
+        "then register one with 2 parameters",
+    ),
+]
+
+
+@pytest.mark.parametrize("own", [False, True], ids=["following-the-tenant", "its-own"])
+@pytest.mark.parametrize(("statement", "says"), LACKING, ids=["numbers", "template", "parameters"])
+def test_a_phone_channel_lacking_one_cannot_answer_everyone(world, own, statement, says):
+    if own:
+        _own_handover(world)
+    _execute(world.url, statement)
+    before = _snapshot(world.url)
+
+    with pytest.raises(service.Refused) as refused:
+        _scope(world, "everyone")
+
+    said = str(refused.value)
+    assert f"the channel with the phone_number_id {NUMBER_ID!r} is answered from the phone app and {says}:" in said
+    assert not any(number in said for number in TELL)
+    assert _snapshot(world.url) == before
+
+
+@pytest.mark.parametrize(("statement", "says"), LACKING, ids=["numbers", "template", "parameters"])
+def test_a_disabled_channel_lacking_one_cannot_answer_everyone_either(world, statement, says):
+    world.set_channel(status="disabled")
+    _execute(world.url, statement)
+    before = _snapshot(world.url)
+
+    with pytest.raises(service.Refused, match="answered from the phone app"):
+        _scope(world, "everyone")
+
+    assert _snapshot(world.url) == before
+
+
+def test_a_suspended_tenants_channel_lacking_one_cannot_answer_everyone_either(world):
+    _execute(world.url, "UPDATE tenant SET status = 'suspended'")
+    world.set_channel(admin_numbers="[]")
+
+    with pytest.raises(service.Refused, match="no admin numbers"):
+        _scope(world, "everyone")
+
+
+@pytest.mark.parametrize("own", [False, True], ids=["following-the-tenant", "its-own"])
+def test_with_numbers_and_the_template_it_answers_everyone_as_before(world, own):
+    if own:
+        _own_handover(world)
+
+    assert _scope(world, "everyone") == service.Outcome(world.channel.id, True)
+
+    [(scope,)] = _select(world.url, "SELECT reply_scope FROM channel")
+    assert scope == "everyone"
+    [(action, target, changes)] = _select(world.url, "SELECT action, target_id, changes FROM config_change")
+    assert (action, target) == ("channel.set_reply_scope", world.channel.id)
+    assert json.loads(changes) == {"reply_scope": {"from": "nobody", "to": "everyone"}}
+
+
+def test_a_template_disabled_while_the_command_waits_for_the_channel_is_seen(world):
+    outcome = []
+
+    def run():
+        try:
+            outcome.append(_scope(world, "everyone"))
+        except Exception as error:  # judged below
+            outcome.append(error)
+
+    with world.engine.connect() as holding:
+        transaction = holding.begin()
+        holding.exec_driver_sql(f"SELECT id FROM channel WHERE id = {world.channel.id} FOR UPDATE")
+        thread = threading.Thread(target=run)
+        thread.start()
+        thread.join(WAIT)
+        assert thread.is_alive() and not outcome
+        holding.exec_driver_sql("UPDATE channel_template SET status = 'disabled'")
+        transaction.commit()
+        thread.join(30)
+
+    assert not thread.is_alive()
+    [refused] = outcome
+    assert isinstance(refused, service.Refused) and "no active person_waiting template" in str(refused)
+    [(scope,)] = _select(world.url, "SELECT reply_scope FROM channel")
+    assert scope == "nobody"
+
+
+@pytest.mark.parametrize(
+    ("columns", "reply_scope"),
+    [
+        ({"handover": "workbench"}, "everyone"),
+        ({"assignment_enabled": 1}, "everyone"),
+        ({}, "nobody"),
+        ({}, "listed"),
+    ],
+    ids=["workbench", "assigning", "nobody", "listed"],
+)
+def test_other_changes_need_neither(world, columns, reply_scope):
+    world.set_channel(admin_numbers="[]", **columns)
+    _execute(world.url, "UPDATE channel_template SET status = 'disabled'")
+    if reply_scope == "nobody":
+        world.set_channel(reply_scope="listed")
+
+    assert _scope(world, reply_scope, reply_numbers=[FIRST]).changed
+
+
+def test_one_answering_everyone_already_has_its_list_changed_without_either(world):
+    world.set_channel(reply_scope="everyone", admin_numbers="[]")
+    _execute(world.url, "UPDATE channel_template SET status = 'disabled'")
+
+    assert _scope(world, "everyone", reply_numbers=[FIRST]).changed
+
+    [(numbers,)] = _select(world.url, "SELECT reply_numbers FROM channel")
+    assert json.loads(numbers) == [FIRST]
+
+
+def test_the_command_refuses_in_one_line_with_no_number(world, monkeypatch, capsys):
+    monkeypatch.setenv(tenancy_db.ENV_VAR, "demo")
+    monkeypatch.setenv(tenancy_db.URL_VAR, world.url)
+    _execute(world.url, "UPDATE channel_template SET status = 'disabled'")
+    before = _snapshot(world.url)
+    capsys.readouterr()
+
+    code = cli.main(
+        ["channel", "set-reply-scope", "--actor", ACTOR, "--phone-number-id", NUMBER_ID, "--reply-scope", "everyone"]
+    )
+
+    out, err = capsys.readouterr()
+    assert code == cli.FAILED and out == ""
+    assert err.count("\n") == 1 and "no active person_waiting template" in err
+    assert not any(number in err for number in (*TELL, "60123456789"))
+    assert _snapshot(world.url) == before

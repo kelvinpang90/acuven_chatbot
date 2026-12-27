@@ -56,5 +56,5 @@ Customer waiting for a reply. A customer asked to speak to a person. Phone numbe
 1. 定一个收提醒的手机号，登记进渠道的 `admin_numbers`。
 2. 在 Meta 后台提交第 1 节的文字审批（类别 Utility），通过后用 `channel-template add --purpose person_waiting` 登记。
 3. 客服号绑付款卡：Meta 对这种提醒按条收费。
-4. 以上都好了，才把渠道改成回答所有顾客：改的命令不会检查这些，漏了要到下一次部署才被启动核对拦下。
+4. 以上都好了，才把渠道改成回答所有顾客：`channel set-reply-scope` 改成 `everyone` 时，有效的接手方式是手机 App、没开分配的渠道（停用的也查）缺号码、缺启用的模板或模板参数不是两个，命令当场拒绝，说缺哪一样、用哪条命令补，什么都不写；判断与启动核对是同一份。其余几条路仍只由部署时的启动核对拦：清空号码、停用模板、改接手方式、关掉分配、改租户默认值。
 5. 隐私说明里写明会把号码末四位发给处理对话的同事。

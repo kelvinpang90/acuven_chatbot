@@ -23,7 +23,7 @@ import sqlalchemy as sa
 from app.config import settings
 from app.tenancy import cli, db, service, vault, whatsapp_onboard
 from app.tenancy.whatsapp_onboard import GraphFailed
-from tests.test_migrations import _snapshot, at_head, raw
+from tests.test_migrations import _snapshot, at_head, insert, raw, template_row
 
 KEY = base64.b64encode(bytes([5]) * 32).decode()
 CODE = "demo-code"
@@ -348,6 +348,20 @@ def _channels(url):
     return _rows(url, "SELECT * FROM channel ORDER BY id")
 
 
+def _answering_everyone(url):
+    """The channel PNID, answered from the phone app, given a number to tell and the template, then everyone."""
+    _write(url, service.set_channel_admin_numbers, actor=ACTOR, phone_number_id=PNID, admin_numbers=[NUMBER])
+    [channel] = _channels(url)
+    conn = raw(url)
+    try:
+        insert(conn, "channel_template", template_row(
+            channel["id"], "customer_waiting", "person_waiting", body="Ending in {{1}}. Waiting: {{2}}.", slot_count=2
+        ))
+    finally:
+        conn.close()
+    _write(url, service.set_channel_reply_scope, actor=ACTOR, phone_number_id=PNID, reply_scope="everyone")
+
+
 def _records(url):
     rows = _rows(url, "SELECT * FROM config_change ORDER BY id")
     for row in rows:
@@ -493,7 +507,7 @@ def test_connect_channel_never_hands_a_channel_over_to_the_crm_inbox(engine, mig
 def test_connect_channel_only_replaces_the_token_of_the_channel_there(engine, migrated):
     _world(migrated, bots=("retail", "food"))
     _channel(migrated)
-    _write(migrated, service.set_channel_reply_scope, actor=ACTOR, phone_number_id=PNID, reply_scope="everyone")
+    _answering_everyone(migrated)
     [before] = _channels(migrated)
 
     # A different bot, handover and display number: none of them is used.
@@ -655,7 +669,7 @@ def test_exchange_creates_the_channel(migrated, run, graph, stdin, transactions)
 def test_exchange_replaces_the_token_of_the_channel_there_and_nothing_else(migrated, run, graph, stdin):
     _world(migrated)
     _channel(migrated)
-    _write(migrated, service.set_channel_reply_scope, actor=ACTOR, phone_number_id=PNID, reply_scope="everyone")
+    _answering_everyone(migrated)
     _write(migrated, service.set_channel_handover, actor=ACTOR, phone_number_id=PNID, handover="workbench")
     [before] = _channels(migrated)
 

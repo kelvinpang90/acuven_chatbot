@@ -6,7 +6,8 @@ customer asked for a person, so the channel's `admin_numbers` are sent a
 template. `tell` is a pass of it, one part of each round of the background loop
 (services/handover.py): `claim` decides and claims, then `send` sends. Before a
 deploy, `check_configuration` refuses a channel that answers everyone and has
-no one to tell, or nothing to tell them with.
+no one to tell, or nothing to tell them with; `lacking` is that judgement for
+one channel, which tenancy.service also makes before a channel answers everyone.
 
 A conversation is waiting while its state is `requested` and its round has not
 expired: a colleague's reply makes it `human`, and it is told of no more. In
@@ -108,13 +109,18 @@ _TAKE_UP = sa.text(
     "UPDATE customer_conversation SET person_noticed_at = :now"
     " WHERE id = :id AND state = 'requested' AND since = :since"
 )
-# The channels a customer nobody expects can ask for a person on, and what each has to tell a colleague with.
+# The channels a customer nobody expects can ask for a person on, and the numbers each has to tell.
 _CONFIGURED = sa.text(
-    "SELECT ch.id, ch.admin_numbers, tpl.slot_count FROM channel ch JOIN tenant t ON t.id = ch.tenant_id"
-    " LEFT JOIN channel_template tpl"
-    f" ON tpl.channel_id = ch.id AND tpl.purpose = '{PURPOSE}' AND tpl.status = 'active'"
+    "SELECT ch.id, ch.admin_numbers FROM channel ch JOIN tenant t ON t.id = ch.tenant_id"
     f" WHERE {_FOR_PHONE} AND ch.reply_scope = 'everyone' ORDER BY ch.id"
 ).columns(admin_numbers=sa.JSON)
+# The parameters of a channel's active template for it; none without one.
+_SLOTS = (
+    "SELECT slot_count FROM channel_template"
+    f" WHERE channel_id = :channel_id AND purpose = '{PURPOSE}' AND status = 'active'"
+)
+_READ_SLOTS = sa.text(_SLOTS)
+_SHARE_SLOTS = sa.text(_SLOTS + " FOR SHARE")
 
 # As `whatsapp.send_raw`: the payload and the channel to send it on.
 Send = Callable[[dict, resolve.ResolvedChannel], Any]
@@ -321,14 +327,28 @@ def tell(now: datetime) -> int:
 # -- before a deploy ---------------------------------------------------------------------------
 
 
-def _missing(row: sa.Row) -> str | None:
-    """What a channel lacks to tell a colleague with, or None."""
-    if not row.admin_numbers:
-        return "no admin numbers (channel set-admin-numbers)"
-    if row.slot_count is None:
-        return f"no active {PURPOSE} template (channel-template add --purpose {PURPOSE})"
-    if row.slot_count != SLOTS:
-        return f"a {PURPOSE} template with {row.slot_count} parameters, not {SLOTS}"
+@dataclass(frozen=True)
+class Lack:
+    """What a channel lacks to tell a colleague with: `says` it, and `misshapen` when its template has to be replaced."""
+
+    says: str
+    misshapen: bool = False
+
+
+def lacking(connection: Connection, channel_id: int, admin_numbers: Any, *, lock: bool = False) -> Lack | None:
+    """What the channel with these `admin_numbers` lacks to tell a colleague with, or None.
+
+    The template is read under a shared lock with `lock`, for a caller that has
+    locked the channel's row (tenancy.service): a plain read would see its
+    transaction's snapshot, not a template another connection disabled since.
+    """
+    if not admin_numbers:
+        return Lack("no admin numbers (channel set-admin-numbers)")
+    slot_count = connection.execute(_SHARE_SLOTS if lock else _READ_SLOTS, {"channel_id": channel_id}).scalar()
+    if slot_count is None:
+        return Lack(f"no active {PURPOSE} template (channel-template add --purpose {PURPOSE})")
+    if slot_count != SLOTS:
+        return Lack(f"a {PURPOSE} template with {slot_count} parameters, not {SLOTS}", misshapen=True)
     return None
 
 
@@ -345,16 +365,19 @@ def check_configuration() -> None:
     )
     try:
         with engine.connect() as connection:
-            rows = connection.execute(_CONFIGURED).all()
+            lacks = [
+                f"channel {row.id} has {lack.says}"
+                for row in connection.execute(_CONFIGURED).all()
+                if (lack := lacking(connection, row.id, row.admin_numbers))
+            ]
     except sa.exc.SQLAlchemyError as error:
         raise tenancy_db.InstanceError(
             f"cannot read the channels from the database {tenancy_db.URL_VAR} names ({type(error).__name__})"
         ) from error
     finally:
         engine.dispose()
-    lacking = [f"channel {row.id} has {missing}" for row in rows if (missing := _missing(row))]
-    if lacking:
+    if lacks:
         raise tenancy_db.InstanceError(
             "a customer who asks for a person would wait with nobody told: "
-            f"{'; '.join(lacking)}. Set it with python -m app.tenancy.cli, or let the channel answer listed numbers only"
+            f"{'; '.join(lacks)}. Set it with python -m app.tenancy.cli, or let the channel answer listed numbers only"
         )
