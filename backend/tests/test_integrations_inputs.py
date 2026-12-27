@@ -16,8 +16,11 @@ def top(required=(), **properties):
             "additionalProperties": False}
 
 
-def element(**properties):
-    return {"type": "object", "properties": properties, "additionalProperties": False}
+def element(required=(), **properties):
+    raw = {"type": "object", "properties": properties, "additionalProperties": False}
+    if required:
+        raw["required"] = list(required)
+    return raw
 
 
 def array(items, **more):
@@ -234,7 +237,8 @@ def test_a_very_deep_schema_is_refused_without_raising():
 REFUND = parse(top(
     required=["order_no", "items"],
     order_no={"type": "string", "maxLength": 12},
-    items=array(element(order_item_id={"type": "string", "maxLength": 8},
+    items=array(element(required=["order_item_id", "quantity"],
+                        order_item_id={"type": "string", "maxLength": 8},
                         quantity={"type": "integer", "minimum": 1, "maximum": 9}),
                 maxItems=3),
     reason={"type": "string", "minLength": 2, "maxLength": 20},
