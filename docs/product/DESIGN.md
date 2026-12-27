@@ -251,7 +251,7 @@ Demo 实例迁移时生成：一个 `demo` 租户「行业演示」（demo 号�
 
 - **怎么调**：模型经 `ai_billing_hub` 的标准接口调用，格式与 Anthropic 官方接口相同；Chatbot 继续用官方 SDK，只换地址与密钥，环境里不再有 Anthropic 密钥。工具仍在 Chatbot 里执行。
 - **怎么计量**：用量由 `ai_billing_hub` 从应答里取，Chatbot 不上报，也不持有签名凭据。每次调用带 `feature`，有对话编号时带上。
-- **以 `ai_billing_hub` 的 `docs/design/AI-STANDARD-INTERFACE.md` 为准，本设计不另写一份**：Chatbot 要改的在它的第 2.8 节，等待与重试的规则在第 2.0、2.6 节（等得太短又自动重试会重复收费），错误码在第 2.3 节，语音在第 2.9 节。
+- **以 `ai_billing_hub` 的 `docs/design/AI-STANDARD-INTERFACE.md` 为准**，本仓库怎么实现见 [DESIGN_AI_INTERFACE.md](DESIGN_AI_INTERFACE.md)：Chatbot 要改的在它的第 2.8 节，等待与重试的规则在第 2.0、2.6 节（等得太短又自动重试会重复收费），错误码在第 2.3 节，语音在第 2.9 节。
 - **两种方式互斥**：走标准接口时，已经写好的用量上报必须是关的，否则同一次调用会记两遍；启动前的核对要拒绝两个都开。
 - **`ai_billing_hub` 停，AI 就停**：不自动改回直连。调用失败（按规则重试后仍不成）先回致歉话术，同一个对话连续两次失败才转人工。
 - **余额用完或被停用**：接口直接拒绝，恢复后自动可用，Chatbot 不用另外查询或同步状态（取代 F-05 对 Chatbot 的要求）。这时回固定话术（不调模型）并转人工（Q-26）。网页渠道第一版没有接手，上面两种情况的转人工都改为给「到 WhatsApp 继续」的链接（[DESIGN_WEB_CHAT.md](DESIGN_WEB_CHAT.md) K-2）。只有预付费（`PREPAID`）的客户租户会因余额停用。
