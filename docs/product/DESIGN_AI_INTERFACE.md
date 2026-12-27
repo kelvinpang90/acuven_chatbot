@@ -47,7 +47,7 @@
 
 1. 地址是 https，或者是 http 而主机名里没有点（同一台机器上 docker 网络里的服务名）；路径正好是 `/anthropic`，末尾多一个斜杠也算；没有账号、查询参数与片段。
 2. 客户端编号与密钥都有，只有可见的 ASCII 字符（没有空白；带中文或弯引号的，SDK 发请求时会直接抛错）。
-3. 没有 `ANTHROPIC_API_KEY`。
+3. 没有 `ANTHROPIC_API_KEY`；进程的环境变量里也没有 `ANTHROPIC_AUTH_TOKEN`：0.125.0 实测不会把它发出去，但环境里本来就不该有 Anthropic 的凭据。
 4. 用量上报是关的（`BILLING_REPORT_ENABLED` 为空或 `false`；写错的也不过）。两个都开，同一次调用会记两遍账，去重挡不住。
 5. 不是 Demo 时：没有 `OPENAI_API_KEY`；设了租户，而且库里有这个租户，逐字比。
 

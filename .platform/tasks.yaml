@@ -6046,7 +6046,7 @@ tasks:
       - 开关空的、写 false、前后带空格的 true 各按设计解析；写错时 Settings 建得起来、enabled 答关、check_configuration 不过；有测试
       - 关着时建出的客户端与现在的写法地址、密钥、时限、重试次数都相同，call_options 是空字典；开着时默认读 100 秒、连接 5 秒、重试 2 次，给了时限与重试就用给的；开着而其余全空时 client 不抛错、应用能导入；有测试
       - 开着时密钥在 X-Api-Key 里、没有 Authorization，请求头带客户端编号、feature 与对话编号，没有对话记录时不带对话编号；Demo 与生产的 feature 前缀各对；生产实例上别的租户、没有渠道的抛 NoKeyForTenant；有测试
-      - 设计 3.2 每一条不过的情况各有测试：地址缺、路径不对、带账号或查询参数、http 而主机名带点；编号或密钥缺、带空白或非 ASCII 字符；有 Anthropic 密钥；用量上报没关或写错；不是 Demo 时有 OpenAI 密钥、没设租户、库里没有。http 而主机名不带点、Demo 有 OpenAI 密钥的能过；关着时其余设置怎么写都过
+      - 设计 3.2 每一条不过的情况各有测试：地址缺、路径不对、带账号或查询参数、http 而主机名带点；编号或密钥缺、带空白或非 ASCII 字符；有 Anthropic 密钥，或环境变量里有 ANTHROPIC_AUTH_TOKEN；用量上报没关或写错；不是 Demo 时有 OpenAI 密钥、没设租户、库里没有。http 而主机名不带点、Demo 有 OpenAI 密钥的能过；关着时其余设置怎么写都过
       - 查租户另有 integration 测试，只差大小写的与末尾多一个空格的都不过；所有错误说明与日志里没有密钥与地址的值
       - 核对不过时程序拒绝启动、一个后台都没起；切换前核对非零退出并写明变量；核对的先后次序有测试；这个开关不是关的时候用量上报不启动，有测试
       - 改动只落在 allowed_change_paths；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，现有的一条不少
