@@ -6166,3 +6166,148 @@ tasks:
       - lint.check
     creates_branch: true
     creates_pull_request: true
+  - id: CHAT-TASK-179
+    title: 对接业务系统第一步：数据库放得下接入、密钥、能力与每一次写入
+    purpose: >-
+      照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）第 4 节与 15.1，只做数据库与模型。表、列、类型、CHECK、唯一与索引全部照 15.1，一个不多一个不少（外键自动建的索引不算）。两个可空的 JSON 列照 15.1 写成 none_as_null，否则空值过不了 CHECK。
+      一、新迁移 0016，接在 0015 之后，写法照 0015：每一步失败只说是哪一步、异常类型与 MySQL 错误号；部署日志是公开的，不写租户信息、地址、密钥与 SQL。每张表单独一步，已经有了就跳过；channel 的两列与一条 CHECK 用一条 ALTER 做完，看列在不在决定做不做，重跑安全。约束与索引的名字照现有的写法，CHECK 名以 ck_ 加表名开头。
+      二、降级照 15.1：integration 还有行，或哪个渠道还有身份密钥，就拒绝，一条 DDL 都不做，信息里只写在库里的 id；没有就恢复成 0015 的样子。
+      三、backend/app/tenancy/models.py：四个模型与 channel 的两列，取值清单写成常量，给后面的任务用；开头的说明加上这一版。新的加密列以 _enc 结尾，会自动进换主密钥与检查凭据，那两处的代码不改。
+      四、测试：新文件 backend/tests/test_business_systems_migration.py，照 test_webchat_channel_migration.py 的写法按版本号升级。test_migrations.py 的 HEAD 改成 0016、加上新表；test_tenancy_db.py 要求每条 CHECK 都有测试，单列取值的加进它的清单，跨列的单独测，也可以放进新文件再在那里登记；test_tenancy_vault.py、test_tenancy_service.py 里逐个列出加密列的断言，与 test_tenancy_channels.py、test_tenancy_web_channels.py 里逐列比对渠道的断言，加上新列。
+      测试里的假密文与假编号用普通单词拼成，不像真的密钥。
+      明确不碰：读写这些表的服务与命令、渠道解析、开关、已有的迁移、每日清理。上一版代码在新表上照常运行。含测试预计约 900 行。
+    status: ready
+    depends_on: []
+    acceptance_criteria:
+      - 从 0015 升级后，已有渠道的每一列值不变，两个新列为空；别的表、列、索引与数据不变；四张新表的列、可空、默认值、唯一与索引和设计 15.1 一致；有 integration 测试
+      - 15.1 的每一条 CHECK 都有放得进去与被拒的例子，被拒的是那一条而不是别的：含清单与时间要同时有（经模型写 None 存成真的空，不是 JSON 的 null）、作废的密钥没有密文、打开的能力记着打开时的级别、没送出的没有送出时刻、WhatsApp 渠道不能有身份密钥、没有当前的就不能有上一把
+      - 同一租户同一种类第二个接入、同一接入同一能力名第二行、同一方向同一版本第二把密钥、重复的 invocation_id 与公开编号，都被唯一键拒绝；只有大小写不同的公开编号与 invocation_id 算两个；有 integration 测试
+      - 迁移失败后重跑、已经做完再跑，结果与一次跑完一样；失败的信息只有步骤、异常类型与错误号；有 integration 测试
+      - 有接入或有渠道身份密钥时降级被拒，结构、数据与版本号不变，信息里只有 id；没有时降级后与 0015 一样，再升级又与 0016 一样；有 integration 测试
+      - 模型与迁移后的库比较没有差别；换主密钥与检查凭据包括三个新的加密列，没有密文的行跳过；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置与已有的迁移；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/migrations/versions/0016_business_systems.py
+      - backend/app/tenancy/models.py
+      - backend/tests/test_business_systems_migration.py
+      - backend/tests/test_migrations.py
+      - backend/tests/test_tenancy_db.py
+      - backend/tests/test_tenancy_vault.py
+      - backend/tests/test_tenancy_service.py
+      - backend/tests/test_tenancy_channels.py
+      - backend/tests/test_tenancy_web_channels.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-180
+    title: 对接业务系统第二步：两个方向的请求签名与防重放
+    purpose: >-
+      照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）15.2，做一个签与验都有的小模块。没有别的代码调用它。
+      一、新包 backend/app/integrations/，__init__.py 只写一句说明。模块 signing.py：算规范串与签名的函数；给出五个请求头的函数，时间戳与请求编号由调用方传入；验一个请求的函数，收方法、路径与查询串、五个头的值、原始请求体、现在的时刻、按版本给的密钥，给回通过、拒绝或 Redis 用不了三种之一。拒绝不说原因，也不抛异常，任何类型不对、编码不了的输入都只算拒绝。
+      二、防重放照 15.2：最后一步才记请求编号，键里只有编号的摘要，660 秒；Redis 没配置、连不上、答不了都是用不了，不退回进程内存。Redis 的连接照现有模块：一秒连接、一秒应答，可以换成替身。
+      三、规则与标准例子全部在 15.2，不要去读别的仓库。例子里的密钥是普通单词，测试照抄；别的假密钥也用单词拼成。
+      密钥、签名、请求体与请求编号不进日志、异常信息与 repr；Redis 用不了时记一条 error，只写异常类型。
+      明确不碰：HTTP 客户端、回调接口、数据库、配置项、依赖、文档。含测试预计约 400 行。
+    status: ready
+    depends_on: []
+    acceptance_criteria:
+      - 设计 15.2 的三个标准例子，算出来的规范串与签名逐字相同，签出来的请求自己验得过；有测试
+      - 改动方法、路径、查询串的值、时间戳、请求编号、请求体、版本中任何一样，都被拒；查询串只换了段的先后照样通过；有测试
+      - 时间差正好 300 秒收、301 秒拒，早晚两边都测；时间戳与版本带正负号、小数、补零、空白的都拒；签名大写或长度不对拒；请求编号为空、超过 64 个字符、含空格或中文的拒；有测试
+      - 两把密钥按版本各认各的，版本对不上的拒；没有密钥的拒；有测试
+      - 同一请求第二次被拒；换一个公开编号或换一个实例，同样的请求编号不算重复；签名不对的不碰 Redis；键的保留时间是 660 秒，键里看不到原来的编号；有测试
+      - Redis 没配置、连接失败、超时都答用不了，不答通过；日志与 repr 里没有密钥、签名、请求体与请求编号；有测试
+      - 改动只落在 allowed_change_paths；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 执行并通过
+    allowed_change_paths:
+      - backend/app/integrations/__init__.py
+      - backend/app/integrations/signing.py
+      - backend/tests/test_integrations_signing.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-181
+    title: 对接业务系统第三步：能力清单与模型输入的校验规则
+    purpose: >-
+      照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）3.2 的 I-1、I-3、3.3 与 15.3，以及 docs/product/SUPPORT_CONTRACT_V1.md 第 3 节、4.3 的保留字段，做成纯规则：不读库、不联网、不看时钟。没有别的代码调用它。
+      一、backend/app/integrations/manifest.py：读清单，给回不可变的数据类（系统的种类、名称、版本，是否签发网页令牌，各项能力），或一个错误代码加出错的位置；生效的级别；变松了没有。能力的数据类带着输入格式、是不是核验用的。
+      二、backend/app/integrations/inputs.py：清单里的输入格式合不合契约的子集；拿一份输入照格式验，给回问题清单。读清单时用前一个。
+      三、哪些情况整份不收、没写或写错的字段怎么办、错误代码、输入格式能用哪些关键词、问题清单怎么写，照 15.3 一条一条做，不自己加规则；规则走不通就停下说明。不加依赖，不用现成的 JSON Schema 程序包。
+      对方写的文字，包括能力名与说明，不进错误与日志；验输入的问题里不写值。嵌套极深的 JSON、很大的数字都只能得到拒绝，不能抛异常。
+      明确不碰：签名、HTTP 客户端、数据库、把能力做成给模型的工具、依赖、文档。含测试预计约 900 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-180
+    acceptance_criteria:
+      - 契约第 3 节的例子清单收得下，每个字段读得对；多了不认识的字段照收；有测试
+      - 设计 15.3 列的整份不收的情况，每一种各有一个只错这一处的例子，错误代码与位置对，错误里没有清单的内容；有测试
+      - 恰好 256 KB、50 项、1,000 字的收，多一点就不收；中文说明按字数算、清单大小按字节算；有测试
+      - 输入格式：契约允许的每种类型、数组里一层对象收得下；再深一层、用 $ref、多一个关键词、对象没写不许多余字段、字符串既没有长度也没有枚举、数组没有个数上限，都不收；保留字段名在每一层、不分大小写都被拒；有测试
+      - 验输入：缺必填、多字段、类型不对、太长、太多、超出大小、不在枚举里、布尔当整数、5.0 当整数，各有例子；最多给 5 条，写得出位置、写不出值；合格的给回空清单；有测试
+      - 生效的级别：只有 write_low 且支持确认的收紧后变成 write_confirm，其余收紧了也不变；变松的认得出：需后台确认变低、低风险写变只读、不再要身份、收紧过的能力不再支持确认；变严、改说明、收紧过而仍支持确认的不算；有测试
+      - 改动只落在 allowed_change_paths；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 执行并通过
+    allowed_change_paths:
+      - backend/app/integrations/manifest.py
+      - backend/app/integrations/inputs.py
+      - backend/tests/test_integrations_manifest.py
+      - backend/tests/test_integrations_inputs.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-182
+    title: 对接业务系统第四步：拉清单、预览与调用的客户端
+    purpose: >-
+      照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）第 6 节 T-5 至 T-7、7.2 的 C-1、第 10 节与 15.4，以及 docs/product/SUPPORT_CONTRACT_V1.md 第 4 节，做 backend/app/integrations/client.py：拉清单、预览、调用三个函数。没有别的代码调用它，也不读数据库：地址与密钥由调用方给。
+      一、用 CHAT-TASK-180 签名、CHAT-TASK-181 读清单。请求体、重试、不跟随跳转、不读代理设置、不复用连接、不要压缩，照 15.4。可以传入一个造 httpx transport 的函数，每次尝试造一个新的，测试用它给替身。
+      二、时间照 15.4 由自己守：请求在小线程池里做，调用的一边只等到点，到点从外面关掉这次尝试的客户端。httpx 的读等待只管两次收到数据之间，收头时也不交回控制权，只靠它的话，对方慢慢给就会超过。每次尝试的时限与线程数写成模块里的常量，调用方另给这一句话剩下的秒数。
+      三、结果是 15.4 的五种之一，带契约里的字段；合规与不合规的答复怎么分照 15.4 的表。写入分得清「确定没送出」与「说不清」最要紧：分错了，顾客会以为没办成而再申请一次。
+      四、顾客标识、输入、返回的内容、地址与密钥不进日志、异常信息与 repr。日志只写能力名、公开编号、invocation_id、结果与用时。httpx 自己在 INFO 记的完整网址也要滤掉，照 15.4 只滤这个线程池的线程，不改全进程的日志级别。
+      明确不碰：什么时候调用、状态怎么改、一句话的次数与总预算、地址收不收（接入时查）、数据库、依赖、文档。含测试预计约 900 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-180
+      - CHAT-TASK-181
+    acceptance_criteria:
+      - 三个函数发出的方法、路径、请求头与正文照契约，签名用 CHAT-TASK-180 验得过，验的就是发出去的字节；预览没有 invocation_id，调用带生效的级别与预览凭证（有的话）；匿名的 customer 是空；有测试
+      - 15.4 表里每一种情况各有测试，得到的是对应的那一种；连不上与连接超时是没有送出，读超时、断开、5xx、跳转、太大、不合规的答复是说不清
+      - 只读的调用遇到 5xx、读超时或连接超时只再试一次，请求编号不同、invocation_id 相同；第一次用满自己的时限后仍会再试，调用方给的剩不到 3 秒才不试；写入、预览与拉清单在任何情况下都只发一次；有测试
+      - 用本机一个真的小服务器测：头一个字节一个字节慢慢给、正文慢慢给、一直不答、超过大小一直给，都在这次尝试的时限加半秒内给回说不清，线程随后自己结束；测试把时限改短；线程池占满时到点的算没有送出，之后也不会再发出；已经开始做、到点时还没连上的算说不清；每个用例不超过几秒
+      - 需后台确认的却答 ok、低风险的却答 pending_confirmation、没有 pending_id，都是说不清；15.4 其余字段不合格的表，每一行各有测试；不认识但格式合规的错误代码照收
+      - 环境里设了代理也不走代理；跳转不跟；应答压缩了算说不清；有测试
+      - 日志（抓到 INFO，含 httpx 的）、异常与 repr 里找不到密钥、地址、顾客标识、输入与返回的内容；别的线程用 httpx 时照常记；有测试
+      - 改动只落在 allowed_change_paths；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 执行并通过
+    allowed_change_paths:
+      - backend/app/integrations/client.py
+      - backend/tests/test_integrations_client.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-183
+    title: 导演台的历史、顾客列表与演示小结不再含网页聊天窗口的对话
+    purpose: >-
+      照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）第 2 节 K-3 与 15.5。会员以后会在网页窗口里问自己的订单，导演台是演示时开给一屋子人看的，那些对话不能出现在上面。
+      只改 backend/app/routers/console.py 的四处：历史列表、顾客列表、按编号看单段对话、演示小结挑最近一段。网页窗口的渠道名用 app.services.audit 里现有的常量，当常量写进 SQL、不加参数，现有测试里核对参数的断言不变。没有给顾客编号与给了编号，演示小结都要排除。
+      单段对话：是网页窗口的就答 404，答复与没有这段对话时逐字相同，不再查工具调用与用量。
+      运营者自己的网页聊天照旧显示。说明里写到「每一段」的地方跟着改准。
+      明确不碰：对话怎么记、已有的数据、实时画面、工作台、页面与外观、数据库结构、文档。含测试预计约 150 行。
+    status: ready
+    depends_on: []
+    acceptance_criteria:
+      - 历史列表与顾客列表的 SQL 在分组与分页之前就排除网页窗口的对话，带号码、带机器人筛选时也一样；有测试
+      - 按编号打开一段网页窗口的对话，状态码与正文和编号不存在时完全相同，没有再查工具调用与用量；有测试
+      - 演示小结不带编号时跳过较新的网页窗口对话，挑到别的渠道最近的一段；只有网页窗口的对话时答的与没有记录时一样；有测试
+      - 用真库测一次：同时有 WhatsApp、运营者网页聊天与网页窗口三种对话，前两种都在，第三种四处都看不到，分页的条数对；标 integration
+      - 现有测试的断言一条不改、全部通过
+      - 改动只落在 allowed_change_paths；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
+    allowed_change_paths:
+      - backend/app/routers/console.py
+      - backend/tests/test_console_history.py
+      - backend/tests/test_console_history_db.py
+      - backend/tests/test_demo_summary.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
