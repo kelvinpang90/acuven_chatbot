@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from app.console import summary
 from app.main import app
-from app.services import notify
+from app.services import audit, notify
 from app.services.audit import audit_store
 from app.services.user_store import user_store
 
@@ -390,6 +390,61 @@ def test_a_demo_nobody_recorded_is_refused_rather_than_faked(_audit, _console_to
             response = _post()
 
     assert response.status_code == 404
+    sent.assert_not_called()
+
+
+def _log(on_file: list[dict], then: list[list[dict]]):
+    """An audit log holding `on_file`, newest first, as `ORDER BY id DESC` reads it.
+
+    The pick of a conversation leaves out the website's window only if its SQL
+    says so; `then` answers the queries after it, `tally`'s.
+    """
+    answers = list(then)
+
+    def query(sql, params=()):
+        if not sql.startswith("SELECT key_id, conversation_id FROM chat_messages"):
+            return answers.pop(0)
+        kept = [
+            row for row in on_file
+            if row["channel"] != audit.WEBCHAT or f"channel <> '{audit.WEBCHAT}'" not in sql
+        ]
+        kept = [row for row in kept if not params or row["key_id"] == params[0]]
+        return [{"key_id": row["key_id"], "conversation_id": row["conversation_id"]} for row in kept[:1]]
+
+    return patch.object(audit_store, "query", side_effect=query)
+
+
+WEBCHAT_ROW = {"key_id": PHONE, "conversation_id": "the-website-window", "channel": audit.WEBCHAT}
+WHATSAPP_ROW = {"key_id": PHONE, "conversation_id": CONVERSATION, "channel": audit.WHATSAPP}
+
+
+@pytest.mark.parametrize("body", [None, {"key_id": PHONE}])
+def test_a_newer_conversation_in_the_websites_window_is_passed_over(_audit, _console_token, body):
+    """DESIGN_INTEGRATION.md 15.5: somebody who has just written on the website
+    is not the customer in the room, named or not."""
+    _profile()
+
+    with _log([WEBCHAT_ROW, WHATSAPP_ROW], _answers(_messages(), [])):
+        with patch.object(notify, "send_now") as sent:
+            response = _post(body)
+
+    assert response.status_code == 200
+    assert response.json()["conversation_id"] == CONVERSATION
+    sent.assert_called_once()
+
+
+@pytest.mark.parametrize("body", [None, {"key_id": PHONE}])
+def test_only_the_websites_window_on_file_is_answered_as_nothing_on_file(_audit, _console_token, body):
+    _profile()
+
+    with _log([WEBCHAT_ROW], []):
+        with patch.object(notify, "send_now") as sent:
+            hidden = _post(body)
+    with _log([], []):
+        nothing = _post(body)
+
+    assert hidden.status_code == nothing.status_code == 404
+    assert hidden.content == nothing.content
     sent.assert_not_called()
 
 
