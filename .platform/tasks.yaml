@@ -5950,3 +5950,75 @@ tasks:
       - lint.check
     creates_branch: true
     creates_pull_request: true
+  - id: CHAT-TASK-173
+    title: 手机 App 接手的号码：没登记收提醒的人时，不让改成回答所有顾客
+    purpose: >-
+      照 docs/product/DESIGN_WAITING_NOTICE.md（下称设计）。同事用手机 App 回复的渠道，改成回答所有顾客之前，要先登记收提醒的号码与 person_waiting 模板，否则顾客要找真人时没有人知道。现在改的命令不查这两样，漏了要到下一次部署才被 app.switch_check 拦下。这一条让命令当场拒绝。
+      一、backend/app/tenancy/service.py 的 set_channel_reply_scope：要把 reply_scope 从别的值改成 everyone 时，这个渠道有效的接手方式（自己的，没有就跟租户默认）是 phone_app、没有开分配、而缺号码或模板，就抛 Refused，什么都不写。渠道或租户停用时也一样查，不然停着的时候改好、再启用就漏过去了。渠道行照现在的做法先锁再看。本来就是 everyone 的、改成 nobody 或 listed 的、工作台接手的、开了分配的，都不查。
+      二、缺什么的判断只留一份：用 backend/app/services/person_notice.py 里启动核对现在用的那个（_missing 与它读的模板），改成按一个渠道也能用的公开函数，两边共用；启动核对查哪些渠道、报什么文字都不变。登记时核对过，person_notice 的导入不会绕回 service。拒绝的话照现有写法带 phone_number_id，说缺哪一样、用哪条命令补；不带任何号码与模板的内容。
+      三、设计第 5 节第 4 条「改的命令不会检查这些」改成现在的做法，写明其余几条路仍只由部署时的核对拦：清空号码、停用模板、改接手方式、关掉分配、改租户默认值。
+      四、测试：新的用例加在 backend/tests/test_person_notice_db.py，那里已有登记号码与模板的造法。原型上变红的现有测试只有 backend/tests/test_tenancy_onboarding.py 里直接把手机 App 接手的渠道改成 everyone 的两条（test_connect_channel_only_replaces_the_token_of_the_channel_there 与 test_exchange_replaces_the_token_of_the_channel_there_and_nothing_else）：改成先登记号码与模板，或换成 listed，它们要验的「别的都没变」不许放松。
+      明确不碰：别的命令与服务函数、app.switch_check、提醒什么时候发与发给谁、数据库结构、接口、页面。含测试预计约 200 行。
+    status: ready
+    depends_on: []
+    acceptance_criteria:
+      - 手机 App 接手（自己写明的与跟随租户默认的各一例）、没开分配的渠道，没有号码、没有启用的模板、模板参数不是两个，这三种改成 everyone 都被拒绝，说出缺的是哪一样与补的命令，渠道与 config_change 都没有变；有测试
+      - 号码与模板都登记好之后同一条命令成功，记录与之前一样；渠道停用时缺东西也拒绝；有测试
+      - 工作台接手的、开了分配的、改成 nobody 或 listed 的、本来就是 everyone 只换名单的，都不要求这两样；有测试
+      - 从命令行跑被拒绝时照现有的做法非零退出、只印一句原因，不带任何号码；有测试
+      - 启动核对的行为与文字不变，test_person_notice_db.py 与 test_switch_check.py 现有的用例不改就通过
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/tenancy/service.py
+      - backend/app/tenancy/cli.py
+      - backend/app/services/person_notice.py
+      - backend/tests/test_person_notice_db.py
+      - backend/tests/test_tenancy_channels.py
+      - backend/tests/test_tenancy_cli.py
+      - backend/tests/test_tenancy_onboarding.py
+      - docs/product/DESIGN_WAITING_NOTICE.md
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-174
+    title: 工作台：手机上按系统的返回键，回到对话列表
+    purpose: >-
+      不到 1000 像素宽时，打开一段对话会盖过列表。现在按手机或浏览器的返回键，直接离开了工作台，要按页面左上角的返回才回到列表。改成返回键也先回到列表，再按一次才离开。外观、文案都不变。
+      一、只在 frontend/src/components/WorkbenchHome.tsx 做。窄屏上有东西盖住列表时（打开的对话、主管的设置、settings-not-lead），浏览历史里多一条自己的记录，地址不变，最多一条；宽屏从不加。收到 popstate 时照页面自己的返回做同样的事：对话用 backToList，设置用 leaveSettings，settings-not-lead 用 leaveNotLead，写了一半的字、焦点、滚动位置都与按页面上的返回一样。
+      二、不是按返回键离开的（按页面上的返回、窗口变宽），自己把那条记录撤掉，不留一次按了没反应的返回；窗口变宽时对话照样开着。刷新之后对话不会自己打开，留下的那条也撤掉。退出登录、改密码、登录过期而离开这一页时，同样不留。
+      三、撤记录是异步的：还没撤完就又打开另一段，新打开的不许被关掉，之后按返回键照常回到列表。
+      四、设置里有没保存的改动时按返回键，照页面上的返回先弹 leave_h，留在设置里时下一次返回键仍然有效；正在保存时按了不动，与页面上的返回那时是灰的一致。
+      五、从 CRM 带着令牌进来、直接打开的那一段不加记录：按返回键照旧回到来的地方。在这一页的地址里再贴一个令牌（以 crm= 开头的片段）也会触发 popstate，不能当成返回；令牌照旧从地址里拿掉，历史里没有它。
+      六、浏览器回退时会自己恢复滚动位置，盖掉 CHAT-TASK-142 滚回原处的做法，要在这一页开着时把 history.scrollRestoration 设成 manual，离开时还原。原型上没有设之前，142 的 4 条矮窗口测试会变红。
+      对话框、账号菜单与提醒的弹窗不单独接返回键：盖在对话上的对话框，按返回键随对话一起关掉，有意接受。文件开头讲窄屏与返回的说明一起改准。
+      带浏览器验收，只跑已有的步骤，确认没有弄坏；不加新步骤，不改验收脚本。明确不碰：样式、文案、画板、后端、别的组件、依赖与锁文件、.platform/。含测试预计约 350 行。
+    status: ready
+    depends_on: []
+    acceptance_criteria:
+      - 375 像素宽时打开一段对话，浏览器的返回回到列表，焦点在那一行，还在工作台；接着打开另一段再返回也一样；再按一次离开工作台；写了一半的字再打开时还在；有页面测试，在改之前的代码上变红
+      - 按页面上的返回、打开着对话把窗口变宽、刷新之后，再按一次浏览器的返回就离开，没有一次是没反应的；变宽时对话还开着；宽屏打开对话不多出历史记录；有页面测试
+      - 同一刻按页面上的返回又点开另一段：另一段开着，浏览器的返回再把它关掉；有页面测试
+      - 主管的设置在窄屏上：没有改动时返回键回到对话列表；有没保存的改动时先弹 leave_h，选留下后再按仍然会弹；正在保存时不动；有页面测试
+      - 从 CRM 进来直接打开的对话，返回键照旧离开；页面开着时再贴一个令牌照旧处理，历史里没有令牌；有页面测试
+      - 667 乘 300 的窗口里整页滚过一段，打开对话再用浏览器的返回，滚动位置与打开前相同；现有的矮窗口测试照样通过
+      - 改动只落在 allowed_change_paths；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；构建与全部页面测试由 PR 的必需 CI 检查 frontend 执行并通过，现有的一条不少、断言不放松
+    allowed_change_paths:
+      - frontend/src/components/WorkbenchHome.tsx
+      - frontend/tests/workbenchInbox.spec.ts
+      - frontend/tests/workbenchSettings.spec.ts
+      - frontend/tests/workbenchCrm.spec.ts
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+    acceptance:
+      kind: browser
+      command: acceptance.browser
+      writes: false
+      steps:
+        - login
+        - open_conversations
+        - open_conversation
+        - check_follows
+      timeout_seconds: 300
