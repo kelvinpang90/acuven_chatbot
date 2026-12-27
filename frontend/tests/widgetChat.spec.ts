@@ -1,290 +1,52 @@
-import { readFileSync } from 'node:fs'
-import type { Frame, Locator, Page, Request } from '@playwright/test'
+import type { Locator } from '@playwright/test'
 import {
+  API,
   CHAT,
-  FRAME,
+  CONFIG,
+  DESKTOP,
+  LANGS,
+  PHONE,
   SITE_KEY,
+  STORED,
+  UUID,
+  WORDS,
+  active,
+  ask,
+  box,
   chatFrame,
-  embed,
+  design,
+  drawn,
+  echo,
   expect,
   focused,
+  fromBottom,
   heard,
+  heardFromWindow,
+  iframe,
+  opened,
+  parts,
   refused,
+  refusedIn,
+  reopened,
+  setUp,
+  stored,
+  style,
   test,
+  touchScreen,
   visit,
-  widgetFile,
-  type Served,
-  type Sites,
 } from './widget'
 
 // The window in the iframe (CHAT-TASK-171): backend/app/widget/frame.html,
 // chat.js and chat.css read from disk and served with the frame's CSP of
 // DESIGN_WEB_CHAT.md 5.3, inside the real loader on a made-up website; the
-// endpoints of section 13 made up below. The words are COPY.md's and the
-// colours chat.css's, both read from docs/design/web-chat/.
-
-const API = `${CHAT}/api/widget/v1`
-const POLICY =
-  "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; " +
-  'frame-ancestors https://shop.example.com'
-const STORED = `acuven-chat:${SITE_KEY}`
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
-const DESKTOP = { width: 1440, height: 900 }
-const PHONE = { width: 390, height: 844 }
-// Something on the website to put the focus on.
-const OUTSIDE = '<input aria-label="Somewhere else">'
-
-type Lang = 'en' | 'zh' | 'ms'
-const LANGS: Lang[] = ['en', 'zh', 'ms']
-
-function design(name: string): string {
-  return readFileSync(new URL(`../../docs/design/web-chat/${name}`, import.meta.url), 'utf8')
-}
-
-// COPY.md's table: each key's words in each language.
-function copyTable(): Record<Lang, Record<string, string>> {
-  const words: Record<Lang, Record<string, string>> = { en: {}, zh: {}, ms: {} }
-  for (const line of design('COPY.md').split('\n')) {
-    const cells = line.split('|').map((cell) => cell.trim())
-    const key = /^`([a-z0-9]+)`$/.exec(cells[1] ?? '')
-    if (!key || cells.length < 6) continue
-    words.en[key[1]] = cells[3]
-    words.zh[key[1]] = cells[4]
-    words.ms[key[1]] = cells[5]
-  }
-  return words
-}
-
-const WORDS = copyTable()
+// endpoints of section 13 made up in ./widget. The words are COPY.md's and
+// the colours chat.css's, both read from docs/design/web-chat/. What does not
+// go through, and ending, are widgetTrouble.spec.ts's (CHAT-TASK-172).
 
 // chat.css's variables, as the design has them.
 function designVariables(): [string, string][] {
   const root = /:root\s*\{([^}]*)\}/.exec(design('chat.css'))![1]
   return [...root.matchAll(/(--wc-[a-z-]+):\s*([^;]+);/g)].map((found) => [found[1], found[2].trim()])
-}
-
-const CONFIG = {
-  name: 'Acuven Technology',
-  greeting: 'I’m Acuven’s AI assistant. I can answer questions about what we do.\n\nHow can I help you today?',
-  quick_questions: [
-    'What kind of systems do you build?',
-    'Can you connect to the software we already use?',
-    'Do you offer staff training?',
-  ],
-  whatsapp_url: 'https://wa.me/60123456789',
-  privacy_url: 'https://www.example.com/privacy',
-}
-
-const echo = (text: string) => `You said: ${text}`
-
-// --- the made-up Chatbot
-
-interface Line {
-  role: 'user' | 'assistant'
-  content: string
-}
-
-interface Sentence {
-  message_id: string
-  text: string
-  credential: string | null
-}
-
-/** A reply, or the status a sentence fails with. */
-type Reply = { reply: string; person?: boolean } | number
-
-type Held = 'config' | 'recall' | 'reply'
-
-function json(value: unknown, status = 200): Served {
-  return { body: JSON.stringify(value), type: 'application/json', status }
-}
-
-function bearer(request: Request): string | null {
-  const value = request.headers()['authorization'] ?? ''
-  return value.startsWith('Bearer ') ? value.slice('Bearer '.length) : null
-}
-
-class Chatbot {
-  /** What /config answers; a number is the status it fails with, null no answer at all. */
-  config: Record<string, unknown> | number | null = CONFIG
-  /** The languages /config was asked in. */
-  readonly langs: string[] = []
-  /** The bodies of POST /conversations. */
-  readonly opened: unknown[] = []
-  readonly said: Sentence[] = []
-  /** The credentials GET /messages was given. */
-  readonly recalls: (string | null)[] = []
-  /** The conversations by credential, as the server keeps them. */
-  readonly kept = new Map<string, Line[]>()
-  reply: (text: string) => Reply = (text) => ({ reply: echo(text) })
-  private readonly gates: Partial<Record<Held, Promise<void>>> = {}
-
-  constructor(sites: Sites) {
-    sites.serve(FRAME, {
-      body: widgetFile('frame.html').replaceAll('{{COMMIT}}', 'c0ffee'),
-      headers: { 'Content-Security-Policy': POLICY },
-    })
-    sites.serve(`${CHAT}/widget/v1/chat.js`, { body: widgetFile('chat.js'), type: 'text/javascript; charset=utf-8' })
-    sites.serve(`${CHAT}/widget/v1/chat.css`, { body: widgetFile('chat.css'), type: 'text/css; charset=utf-8' })
-    sites.serve(`${API}/config`, (request) => this.configured(request))
-    sites.serve(`${API}/conversations`, (request) => this.open(request))
-    sites.serve(`${API}/messages`, (request) => (request.method() === 'GET' ? this.recall(request) : this.answer(request)))
-  }
-
-  /** Hold every answer of `what` until the function given back is called. */
-  hold(what: Held): () => void {
-    let open = () => {}
-    this.gates[what] = new Promise<void>((resolve) => {
-      open = () => resolve()
-    })
-    return () => {
-      delete this.gates[what]
-      open()
-    }
-  }
-
-  private async configured(request: Request): Promise<Served | null> {
-    this.langs.push(new URL(request.url()).searchParams.get('lang') ?? '')
-    await this.gates.config
-    if (this.config === null) return null
-    if (typeof this.config === 'number') return json({ detail: 'unavailable' }, this.config)
-    return json(this.config)
-  }
-
-  private async open(request: Request): Promise<Served> {
-    this.opened.push(request.postDataJSON())
-    const credential = `credential-${this.opened.length}`
-    this.kept.set(credential, [])
-    return json({ credential }, 201)
-  }
-
-  private async recall(request: Request): Promise<Served> {
-    const credential = bearer(request)
-    this.recalls.push(credential)
-    await this.gates.recall
-    const context = credential === null ? undefined : this.kept.get(credential)
-    if (context === undefined) return json({ detail: 'conversation_ended' }, 401)
-    return json({ messages: context })
-  }
-
-  private async answer(request: Request): Promise<Served> {
-    const body = request.postDataJSON() as { message_id: string; text: string }
-    const credential = bearer(request)
-    this.said.push({ message_id: body.message_id, text: body.text, credential })
-    await this.gates.reply
-    const context = credential === null ? undefined : this.kept.get(credential)
-    if (context === undefined) return json({ detail: 'conversation_ended' }, 401)
-    const reply = this.reply(body.text)
-    if (typeof reply === 'number') return json({ detail: 'unavailable' }, reply)
-    context.push({ role: 'user', content: body.text }, { role: 'assistant', content: reply.reply })
-    return json({ reply: reply.reply, person: reply.person ?? false })
-  }
-}
-
-function setUp(sites: Sites, attributes: Record<string, string> = {}): Chatbot {
-  sites.host(`${OUTSIDE}${embed(attributes)}`)
-  return new Chatbot(sites)
-}
-
-// --- the page
-
-function iframe(page: Page): Locator {
-  return page.locator('acuven-chat').locator('iframe')
-}
-
-/** Open the website, press the button, and wait for the window to be ready. */
-async function opened(page: Page, name = WORDS.en.launch): Promise<Frame> {
-  await visit(page, name)
-  await page.getByRole('button', { name }).click()
-  const frame = await chatFrame(page)
-  await expect(iframe(page)).toBeVisible()
-  return frame
-}
-
-/** Reload the website and open the window again. */
-async function reopened(page: Page, name = WORDS.en.launch): Promise<Frame> {
-  await page.reload()
-  await expect(page.getByRole('button', { name })).toBeVisible()
-  await page.getByRole('button', { name }).click()
-  const frame = await chatFrame(page)
-  await expect(iframe(page)).toBeVisible()
-  return frame
-}
-
-function parts(frame: Frame, words = WORDS.en) {
-  return {
-    log: frame.getByRole('log'),
-    input: frame.getByRole('textbox', { name: words.type }),
-    send: frame.getByRole('button', { name: words.send, exact: true }),
-    close: frame.getByRole('button', { name: words.close }),
-    chips: frame.locator('.chip'),
-    bubbles: frame.locator('.log .msg:not(.dots)'),
-    dots: frame.getByRole('img', { name: words.typing }),
-    person: frame.getByRole('link', { name: words.person }),
-    go: frame.getByRole('link', { name: words.go }),
-    privacy: frame.getByRole('link', { name: words.privacy }),
-  }
-}
-
-type Parts = ReturnType<typeof parts>
-
-/** Type `text` and press Enter. */
-async function ask(chat: Parts, text: string): Promise<void> {
-  await chat.input.fill(text)
-  await chat.input.press('Enter')
-}
-
-/** How many messages the website heard from the window. */
-async function heardFromWindow(page: Page): Promise<number> {
-  return page.evaluate((from) => (window as unknown as { __heard: string[] }).__heard.filter((o) => o === from).length, CHAT)
-}
-
-async function refusedIn(frame: Frame): Promise<string[]> {
-  return frame.evaluate(() => (window as unknown as { __refused: string[] }).__refused)
-}
-
-async function active(frame: Frame): Promise<string> {
-  return frame.evaluate(() => {
-    const element = document.activeElement
-    return element ? `${element.tagName.toLowerCase()}${element.className ? `.${element.className}` : ''}` : ''
-  })
-}
-
-async function stored(frame: Frame): Promise<Record<string, string>> {
-  return frame.evaluate(() => Object.fromEntries(Object.entries(localStorage)))
-}
-
-async function style(locator: Locator, ...names: string[]): Promise<string[]> {
-  return locator.evaluate((element, wanted) => {
-    const computed = getComputedStyle(element)
-    return wanted.map((name) => computed.getPropertyValue(name))
-  }, names)
-}
-
-async function box(locator: Locator) {
-  const found = await locator.boundingBox()
-  expect(found).not.toBeNull()
-  return found!
-}
-
-/** How far the log is from its bottom, in pixels. */
-async function fromBottom(log: Locator): Promise<number> {
-  return log.evaluate((element) => element.scrollHeight - element.scrollTop - element.clientHeight)
-}
-
-/** Let the frame draw twice, so a scroll is heard. */
-async function drawn(frame: Frame): Promise<void> {
-  await frame.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
-}
-
-/** A touch screen, as the window asks: `(pointer: coarse)`. */
-async function touchScreen(page: Page): Promise<void> {
-  await page.addInitScript((chat) => {
-    if (location.origin !== chat) return
-    const real = window.matchMedia.bind(window)
-    window.matchMedia = (query: string) =>
-      query.includes('pointer: coarse') ? ({ matches: true, media: query } as MediaQueryList) : real(query)
-  }, CHAT)
 }
 
 // --- opening
@@ -365,7 +127,7 @@ test('an earlier conversation read back slowly does not hold up ready; meanwhile
   await expect(chat.send).toBeEnabled()
 })
 
-test('an earlier conversation that cannot be read back is for now as if there were none, and its credential is kept', async ({ page, sites }) => {
+test('an earlier conversation that has ended starts afresh: its credential is gone, and the note, the greeting and the quick questions show', async ({ page, sites }) => {
   const bot = setUp(sites)
   const first = parts(await opened(page))
   await ask(first, 'Hello')
@@ -375,8 +137,9 @@ test('an earlier conversation that cannot be read back is for now as if there we
   const frame = await reopened(page)
   const chat = parts(frame)
   await expect(chat.chips).toHaveCount(3)
+  await expect(frame.locator('.log .note')).toHaveText(WORDS.en.fresh)
   await expect(chat.bubbles).toHaveText([CONFIG.greeting])
-  expect(await stored(frame)).toEqual({ [STORED]: 'credential-1' })
+  expect(await stored(frame)).toEqual({})
 })
 
 // --- the conversation and its credential
@@ -555,14 +318,16 @@ test.describe('on a touch screen', () => {
   })
 })
 
-test('a sentence that did not go through stays where it is, and Send comes back', async ({ page, sites }) => {
+test('a sentence that did not go through stays where it is, says so, and Send comes back', async ({ page, sites }) => {
   const bot = setUp(sites)
   bot.reply = () => 503
-  const chat = parts(await opened(page))
+  const frame = await opened(page)
+  const chat = parts(frame)
   await ask(chat, 'Hello?')
   await expect.poll(() => bot.said).toHaveLength(1)
   await expect(chat.dots).toHaveCount(0)
   await expect(chat.bubbles).toHaveText([CONFIG.greeting, 'Hello?'])
+  await expect(frame.getByRole('alert')).toHaveText(`${WORDS.en.failed}${WORDS.en.retry}`)
   await chat.input.fill('Again')
   await expect(chat.send).toBeEnabled()
 })
