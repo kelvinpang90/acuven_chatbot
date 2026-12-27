@@ -564,6 +564,19 @@ function wouldAsk(page: Page): Promise<boolean> {
   })
 }
 
+/** Whether the browser is on the entry of the history the page adds while something covers the list (CHAT-TASK-174). */
+function onOwnEntry(page: Page): Promise<boolean | 'moving'> {
+  return page
+    .evaluate(() => JSON.stringify(window.history.state ?? null).includes('workbenchCovered'))
+    .catch(() => 'moving' as const)
+}
+
+/** The browser's back, once more: out of the workbench, to the blank page the test started on. */
+async function leaves(page: Page) {
+  await page.goBack()
+  await expect(page).toHaveURL('about:blank')
+}
+
 // -- the words ----------------------------------------------------------------
 
 test('the settings words are COPY-SETTINGS.md, key for key and letter for letter', () => {
@@ -4486,6 +4499,103 @@ test.describe('the settings', () => {
       await expect(barOf(page).locator('.wb-notice-ok')).toHaveText(SET_EN.saved)
       await expect(page.getByRole('button', { name: IN_EN.back, exact: true })).toBeEnabled()
       await fitsAcross(page)
+    })
+
+    // -- the browser's back (CHAT-TASK-174) ------------------------------------------
+
+    async function intoSettings(page: Page, backend: FakeBackend) {
+      await opened(page, backend)
+      await accountButton(page).click()
+      await menuOf(page).getByRole('button', { name: SET_EN.set, exact: true }).click()
+      await expect(box(page, 'r_max')).toHaveValue('5')
+      await expect.poll(() => onOwnEntry(page)).toBe(true)
+    }
+
+    test('the browser’s back from the settings goes to the chats, the focus on the account button; once more it leaves', async ({
+      page,
+      backend,
+    }) => {
+      await intoSettings(page, backend)
+      await page.goBack()
+      await expect(settingsOf(page)).toHaveCount(0)
+      await listed(page)
+      await expect(accountButton(page)).toBeFocused()
+      await leaves(page)
+    })
+
+    test('the browser’s back with changes not saved asks leave_h, and again after keep editing; leave goes', async ({
+      page,
+      backend,
+    }) => {
+      await intoSettings(page, backend)
+      await box(page, 'r_max').fill('8')
+      for (let round = 0; round < 2; round += 1) {
+        await page.goBack()
+        await expect(leaveAsk(page)).toBeVisible()
+        await leaveAsk(page).getByRole('button', { name: SET_EN.stay, exact: true }).click()
+        await expect(leaveAsk(page)).toHaveCount(0)
+        await expect(box(page, 'r_max')).toHaveValue('8')
+        await expect(barWords(page)).toHaveText(SET_EN.unsaved)
+        await expect.poll(() => onOwnEntry(page)).toBe(true)
+      }
+      await page.goBack()
+      await leaveAsk(page).getByRole('button', { name: SET_EN.leave, exact: true }).click()
+      await expect(settingsOf(page)).toHaveCount(0)
+      await listed(page)
+      await expect.poll(() => onOwnEntry(page)).toBe(false)
+      expect(saves(backend)).toHaveLength(0)
+      await leaves(page)
+    })
+
+    test('the browser’s back while saving does nothing, as the back button is off; saved, it goes back', async ({
+      page,
+      backend,
+    }) => {
+      await intoSettings(page, backend)
+      await box(page, 'r_max').fill('8')
+      const answer = held()
+      saving.now = () => answer.reply
+      await saveButton(page).click()
+      await expect(page.getByRole('button', { name: IN_EN.back, exact: true })).toBeDisabled()
+      await page.goBack()
+      await settle()
+      await expect(settingsOf(page)).toBeVisible()
+      await expect(leaveAsk(page)).toHaveCount(0)
+      await expect.poll(() => onOwnEntry(page)).toBe(true)
+
+      answer.release(settingsAnswer({ max_auto_assigned: 8 }))
+      await expect(barOf(page).locator('.wb-notice-ok')).toHaveText(SET_EN.saved)
+      await expect(page.getByRole('button', { name: IN_EN.back, exact: true })).toBeEnabled()
+      await page.goBack()
+      await expect(settingsOf(page)).toHaveCount(0)
+      await listed(page)
+      expect(saves(backend)).toHaveLength(1)
+    })
+
+    test('opened wide over a chat, then narrowed: back goes to the chat, back again to the list, once more it leaves', async ({
+      page,
+      backend,
+    }) => {
+      await page.setViewportSize({ width: 1280, height: 800 })
+      await opened(page, backend)
+      await rowOf(page, 101).click()
+      await expect(page.locator('.wb-chat-heads h1')).toHaveText('+60100000101')
+      await setButton(page).click()
+      await expect(box(page, 'r_max')).toHaveValue('5')
+      expect(await onOwnEntry(page)).toBe(false)
+
+      await page.setViewportSize({ width: 375, height: 812 })
+      await expect.poll(() => onOwnEntry(page)).toBe(true)
+      await page.goBack()
+      await expect(settingsOf(page)).toHaveCount(0)
+      await expect(page.locator('.wb-chat-heads h1')).toHaveText('+60100000101')
+      await expect.poll(() => onOwnEntry(page)).toBe(true)
+
+      await page.goBack()
+      await expect(page.locator('.wb-conversation')).toHaveCount(0)
+      await listed(page)
+      await expect(rowOf(page, 101)).toBeFocused()
+      await leaves(page)
     })
 
     for (const zh of [false, true]) {

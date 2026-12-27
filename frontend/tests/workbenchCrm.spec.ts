@@ -264,6 +264,13 @@ function fetchedFrom(page: Page): Promise<string[]> {
   return page.evaluate(() => (window as unknown as { fetchedFrom: string[] }).fetchedFrom)
 }
 
+/** Whether the browser is on the entry of the history the page adds while something covers the list (CHAT-TASK-174). */
+function onOwnEntry(page: Page): Promise<boolean | 'moving'> {
+  return page
+    .evaluate(() => JSON.stringify(window.history.state ?? null).includes('workbenchCovered'))
+    .catch(() => 'moving' as const)
+}
+
 async function inChinese(page: Page) {
   await page.addInitScript(() => window.localStorage.setItem('workbench_lang', 'zh'))
 }
@@ -810,6 +817,72 @@ test.describe('on a 375-pixel phone', () => {
     await expect(chat(page)).toHaveCount(0)
     // Its row is not in the list: the focus on the filter picked.
     await expect(page.locator('.wb-tabs [aria-pressed="true"]')).toBeFocused()
+  })
+
+  // -- the browser's back (CHAT-TASK-174) ------------------------------------------
+
+  test('the chat the CRM opened adds no entry to the history: the browser’s back goes where the person came from', async ({
+    page,
+    backend,
+  }) => {
+    arriving(backend)
+    await page.goto(`/workbench#crm=${TOKEN}`)
+    await expect(heading(page)).toHaveText('+60100000999')
+    await settle()
+    expect(await onOwnEntry(page)).toBe(false)
+    await page.goBack()
+    await expect(page).toHaveURL('about:blank')
+  })
+
+  test('a token pasted with a chat open is taken as before, and no entry of the history keeps it', async ({
+    page,
+    backend,
+  }) => {
+    await page.clock.setFixedTime(new Date(NOW))
+    arriving(backend, { reading: AS_CRM })
+    backend.csrfToken = CRM_CSRF
+    backend.on('GET', chatPath(101), () => opened(WORKBENCH_ROWS[0]))
+    await page.goto('/workbench')
+    await listed(page)
+    await rowOf(page, '+60100000101').click()
+    await expect(heading(page)).toHaveText('+60100000101')
+    await expect.poll(() => onOwnEntry(page)).toBe(true)
+
+    await page.evaluate((token) => {
+      window.location.hash = `crm=${token}`
+    }, TOKEN)
+    await expect(heading(page)).toHaveText('+60100000999')
+    await expect(page).toHaveURL(/\/workbench$/)
+    expect(crmCalls(backend).map((call) => call.body)).toEqual([{ token: TOKEN }])
+
+    // Back to the list, then out; the token nowhere on the way.
+    await page.goBack()
+    await expect(chat(page)).toHaveCount(0)
+    expect(page.url()).not.toContain('crm=')
+    await expect.poll(() => onOwnEntry(page)).toBe(false)
+    await listed(page)
+    expect(page.url()).not.toContain('crm=')
+    await page.goBack()
+    await expect(page).toHaveURL('about:blank')
+  })
+
+  test('another fragment navigated to with a chat open is not back: the chat stays open', async ({ page, backend }) => {
+    await page.clock.setFixedTime(new Date(NOW))
+    backend.on('GET', SESSION, () => SIGNED_IN)
+    backend.on('GET', chatPath(101), () => opened(WORKBENCH_ROWS[0]))
+    await page.goto('/workbench')
+    await listed(page)
+    await rowOf(page, '+60100000101').click()
+    await expect(heading(page)).toHaveText('+60100000101')
+    await expect.poll(() => onOwnEntry(page)).toBe(true)
+
+    await page.evaluate(() => {
+      window.location.hash = 'somewhere'
+    })
+    await expect(page).toHaveURL(/\/workbench#somewhere$/)
+    await settle()
+    await expect(heading(page)).toHaveText('+60100000101')
+    expect(crmCalls(backend)).toEqual([])
   })
 
   test('an account from the CRM: the account menu has no Change password; a password account’s has', async ({
