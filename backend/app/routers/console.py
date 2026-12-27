@@ -52,6 +52,14 @@ KEEPALIVE_SECONDS = 15.0
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
 
+# The window on a tenant's website is left out of everything this console reads
+# back (DESIGN_INTEGRATION.md K-3, 15.5): members ask it about their own orders,
+# and this screen is put up in front of a room. The operator's own chat page,
+# `web`, is not that window and stays. Written into the SQL rather than passed
+# as a parameter: it is our own constant, not anybody's input. In the SQL, not
+# skipped once read, or a page would come back short and the offsets drift.
+NOT_WEBCHAT = f"channel <> '{audit.WEBCHAT}'"
+
 
 def require_console_token(
     request: Request,
@@ -309,7 +317,7 @@ def list_conversations(
     limit: int = DEFAULT_LIMIT,
     offset: int = 0,
 ) -> HistoryPage:
-    """Every demo that has been run, most recent first.
+    """Every demo that has been run, most recent first, but none from the website's window (`NOT_WEBCHAT`).
 
     `key` is a phone number in any of the ways one gets written -- it goes
     through the same normalisation the profiles are filed under, so the number a
@@ -318,7 +326,7 @@ def list_conversations(
     limit = max(1, min(limit, MAX_LIMIT))
     offset = max(0, offset)
 
-    where, params = [], []
+    where, params = [f"m.{NOT_WEBCHAT}"], []
     if key:
         try:
             where.append("m.key_id = %s")
@@ -329,7 +337,7 @@ def list_conversations(
     if bot_id:
         where.append("m.bot_id = %s")
         params.append(bot_id)
-    clause = f" WHERE {' AND '.join(where)}" if where else ""
+    clause = f" WHERE {' AND '.join(where)}"
 
     rows = audit_store.query(
         "SELECT m.conversation_id, MAX(m.key_id) AS key_id, MAX(m.channel) AS channel,"
@@ -409,19 +417,21 @@ def list_customers(
 ) -> CustomerPage:
     """Everybody who has run a demo, one row each, most recently active first.
 
+    Counted off their conversations outside the website's window (`NOT_WEBCHAT`):
+    somebody who has only talked to it is not listed.
     `key` narrows it to one number, normalised the way /history normalises it.
     """
     limit = max(1, min(limit, MAX_LIMIT))
     offset = max(0, offset)
 
-    where, params = [], []
+    where, params = [f"m.{NOT_WEBCHAT}"], []
     if key:
         try:
             where.append("m.key_id = %s")
             params.append(identity(key))
         except ValueError:
             return CustomerPage(customers=[], limit=limit, offset=offset)
-    clause = f" WHERE {' AND '.join(where)}" if where else ""
+    clause = f" WHERE {' AND '.join(where)}"
 
     rows = audit_store.query(
         "SELECT m.key_id, COUNT(DISTINCT m.conversation_id) AS conversations,"
@@ -494,13 +504,17 @@ def _listed(concatenated) -> list[str]:
     dependencies=[Depends(require_console_token)],
 )
 def read_conversation(conversation_id: str) -> ConversationDetail:
-    """One conversation in full: what was said, and what was called in between."""
+    """One conversation in full: what was said, and what was called in between.
+
+    One from the website's window (`NOT_WEBCHAT`) is answered as one that does
+    not exist, word for word, and nothing more about it is read.
+    """
     messages = audit_store.query(
         "SELECT id, key_id, channel, bot_id, role, content, source, created_at"
         " FROM chat_messages WHERE conversation_id = %s ORDER BY id",
         (conversation_id,),
     )
-    if not messages:
+    if not messages or any(row["channel"] == audit.WEBCHAT for row in messages):
         raise HTTPException(status_code=404, detail="No such conversation")
 
     calls = audit_store.query(
@@ -619,12 +633,14 @@ def _conversation_to_close(key: str | None) -> tuple[str, str]:
 
     Named explicitly where the operator names them, and otherwise the most recent
     conversation on file -- which is the one that just happened, because the demo
-    that just happened is the one being closed.
+    that just happened is the one being closed. Either way none from the
+    website's window (`NOT_WEBCHAT`): somebody who has just written in it is not
+    the customer standing in the room.
     """
-    where, params = "", ()
+    where, params = f"WHERE {NOT_WEBCHAT}", ()
     if key:
         try:
-            where, params = "WHERE key_id = %s", (identity(key),)
+            where, params = f"WHERE {NOT_WEBCHAT} AND key_id = %s", (identity(key),)
         except ValueError:
             raise HTTPException(status_code=400, detail="Not a phone number") from None
 
