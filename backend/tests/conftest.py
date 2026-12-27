@@ -428,6 +428,18 @@ def _no_usage_reported():
 
 
 @pytest.fixture(autouse=True)
+def _no_ai_hub():
+    """The model is never called through ai_billing_hub's interface in any test, whatever the machine's .env says (CHAT-TASK-175).
+
+    On, every client the tests build would point at the interface with this
+    machine's key, and every app they start would run its check. A test about
+    it being on turns it on itself, after this has run.
+    """
+    with patch.object(settings, "ai_hub_enabled", ""):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _no_originals_kept():
     """The originals are neither registered nor fetched in any test, whatever the machine's .env says (CHAT-TASK-147).
 

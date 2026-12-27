@@ -366,6 +366,35 @@ def test_switched_on_but_configured_wrongly_starts_nothing_and_says_which(monkey
     assert errors(caplog, named)
 
 
+# -- the AI hub switched on (CHAT-TASK-175) -----------------------------------------
+
+
+@pytest.mark.parametrize("hub", ["true", "  true ", "ture", "TRUE", "1"])
+def test_the_ai_hub_not_off_starts_nothing_and_says_why(monkeypatch, on, billing, caplog, hub):
+    monkeypatch.setattr(settings, "ai_hub_enabled", hub)
+    before = set(threading.enumerate())
+
+    usage_report.start()
+    record("msg_hub")
+    usage_report.stop()
+
+    assert set(threading.enumerate()) <= before
+    assert on.clients == [] and usage_report._run is None
+    assert list(billing.folder.iterdir()) == []
+    assert len(errors(caplog, "AI_HUB_ENABLED is not off")) == 1
+
+
+@pytest.mark.parametrize("hub", ["", "false", "  false "])
+def test_the_ai_hub_off_leaves_the_report_to_start(monkeypatch, on, billing, hub):
+    monkeypatch.setattr(settings, "ai_hub_enabled", hub)
+
+    started(on)
+    record("msg_direct")
+    usage_report.stop()
+
+    assert [flat(json.loads(row["raw"]))["request_id"] for row in rows(billing.outbox)] == ["msg_direct"]
+
+
 # -- switched on -----------------------------------------------------------------
 
 

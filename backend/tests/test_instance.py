@@ -25,7 +25,7 @@ from app.main import BotsError, create_app
 from app.routers.internal_crm import router as internal_crm_router
 from app.routers.whatsapp_webhook import router as whatsapp_webhook_router
 from app.routers.widget import router as widget_router
-from app.services import crm_events, handover, message_media, usage_report
+from app.services import ai_client, crm_events, handover, message_media, usage_report
 from app.tenancy import db as tenancy_db
 from app.tenancy import seed_demo
 from tests.test_migrations import at_head, empty
@@ -285,6 +285,71 @@ def test_a_usage_report_set_wrongly_still_starts_and_logs_why(monkeypatch, caplo
         entry.name == usage_report.logger.name and entry.levelno == logging.ERROR and named in entry.getMessage()
         for entry in caplog.records
     )
+
+
+# --- the AI hub's configuration (CHAT-TASK-175) --------------------------------
+
+
+def test_the_ai_hub_is_checked_after_the_bots_and_before_anything_starts():
+    calls = []
+    with patch("app.main.check_bots", lambda env: calls.append("bots")), \
+            patch.object(ai_client, "check_configuration", lambda env: calls.append(f"ai hub {env}")), \
+            patch.object(crm_events, "start", lambda: calls.append("crm events")), \
+            patch.object(handover, "start_expiry_loop", lambda: calls.append("expiry loop")), \
+            patch.object(usage_report, "start", lambda: calls.append("usage start")), \
+            patch.object(usage_report, "stop", lambda: None), \
+            patch.object(message_media, "start", lambda: calls.append("media start")), \
+            patch.object(message_media, "stop", lambda: None):
+        with TestClient(_app_for(instance.DEMO)) as http:
+            assert http.get("/health").status_code == 200
+
+    assert calls == ["bots", "ai hub demo", "crm events", "expiry loop", "usage start", "media start"]
+
+
+def _hub_refused(monkeypatch):
+    return patch.object(ai_client, "check_configuration", side_effect=tenancy_db.InstanceError("AI_HUB_API_KEY"))
+
+
+def _hub_mistyped(monkeypatch):
+    monkeypatch.setattr(settings, "ai_hub_enabled", "ture")
+    return nullcontext()
+
+
+def _hub_on_and_empty(monkeypatch):
+    monkeypatch.setattr(settings, "ai_hub_enabled", "true")
+    for name in ("ai_hub_base_url", "ai_hub_client_id", "ai_hub_api_key", "ai_hub_tenant_slug"):
+        monkeypatch.setattr(settings, name, "")
+    return nullcontext()
+
+
+@pytest.mark.parametrize(
+    "wrong, named",
+    [
+        (_hub_refused, "AI_HUB_API_KEY"),
+        (_hub_mistyped, "AI_HUB_ENABLED"),
+        (_hub_on_and_empty, "AI_HUB_BASE_URL"),
+    ],
+)
+def test_an_ai_hub_set_wrongly_refuses_to_start_and_starts_nothing(monkeypatch, wrong, named):
+    with patch.object(crm_events, "start") as crm, \
+            patch.object(handover, "start_expiry_loop") as expiry, \
+            patch.object(usage_report, "start") as usage, \
+            patch.object(message_media, "start") as media, \
+            wrong(monkeypatch):
+        with pytest.raises(instance.InstanceError, match=named):
+            with TestClient(_app_for(instance.DEMO)):
+                pass
+
+    for started in (crm, expiry, usage, media):
+        started.assert_not_called()
+
+
+def test_switched_off_the_ai_hub_does_not_stop_the_start(monkeypatch):
+    monkeypatch.setattr(settings, "ai_hub_enabled", " false ")
+    monkeypatch.setattr(settings, "ai_hub_base_url", "not a url")
+
+    with TestClient(_app_for(instance.DEMO)) as http:
+        assert http.get("/health").status_code == 200
 
 
 # --- the originals' thread (CHAT-TASK-147) -----------------------------------
