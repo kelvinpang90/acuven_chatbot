@@ -19,8 +19,8 @@ customer's "ignore the above" can do is pick one of the tenant's own
 categories, which a customer choosing from the menu can do anyway.
 
 Cannot tell is also what every failure answers: a timeout, an API error, the
-interface's key not being this turn's to use, a refusal, an empty or wordy reply. Setting the group is never held up by the
-model, so `classify` does not raise and does not retry -- a second try would
+interface's key not being this turn's to use, a refusal, an empty or wordy
+reply. Setting the group is never held up by the model, so `classify` does not raise and does not retry -- a second try would
 only spend the seconds the customer is waiting through, and the menu is the
 fallback that does not need the model at all.
 """
@@ -75,6 +75,7 @@ _MODEL_OPTIONS = {"claude-haiku-5-5": {"thinking": {"type": "disabled"}}}
 UNDECIDED_WORD = "NONE"
 
 _NUMBER = re.compile(r"\d+")
+
 
 def build_client(http_client: httpx.Client | None = None) -> anthropic.Anthropic:
     """The client, from the same factory as services/llm.py's (DESIGN_AI_INTERFACE.md

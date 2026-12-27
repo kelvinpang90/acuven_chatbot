@@ -399,14 +399,17 @@ def test_a_read_timeout_is_sent_once_by_the_web_chat_and_the_category(monkeypatc
 
 @pytest.mark.parametrize("with_tools", [False, True], ids=["plain", "tools"])
 def test_production_off_its_tenants_channel_sends_nothing(monkeypatch, on, with_tools):
+    # Resolved before the instance becomes production, and before serving: in
+    # production, or under another tenant's channel, the registry has no hotel.
+    bot = get_bot("hotel")
+    assert bot is not None
+
     monkeypatch.setattr(settings, "chatbot_env", "production")
     calls: list = []
     monkeypatch.setattr(llm, "get_tools", lambda bot: [counted_tool(calls)] if with_tools else [])
     interface = Interface(answer("hello"), answer("hello"), answer("12"))
     wire(monkeypatch, interface)
 
-    # Resolved before serving: under another tenant's channel the registry has no hotel.
-    bot = get_bot("hotel")
     with resolve.serving(a_channel("someone-else")):
         reply = llm.get_reply(bot, customer(), [Message(role="user", content="Hi")])
         web = llm.get_web_reply(bot, "en", [Message(role="user", content="Hi")])
