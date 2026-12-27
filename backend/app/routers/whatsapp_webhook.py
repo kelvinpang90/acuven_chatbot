@@ -20,6 +20,7 @@ from app.config import settings
 from app.console import events
 from app.conversations import store as conversation_store
 from app.services import (
+    ai_failure,
     audit,
     crm_events,
     doc_store,
@@ -1100,7 +1101,7 @@ def _tell(sender: Sender, profile, answer: intake.Answer) -> list[dict]:
     as the line the CRM's inbox shows for it -- as the demo list is. Nothing
     to say is nothing filed.
     """
-    spoken = _spoken(sender, answer, profile.language)
+    spoken = _spoken(sender, answer, profile)
     if spoken is None:
         return []
     payload, said = spoken
@@ -1114,10 +1115,15 @@ def _tell(sender: Sender, profile, answer: intake.Answer) -> list[dict]:
     return [payload]
 
 
-def _spoken(sender: Sender, answer: intake.Answer, language: str | None) -> tuple[dict, str] | None:
-    """What `answer` says, as the message to send and the line it is filed as; None for nothing to say."""
+def _spoken(sender: Sender, answer: intake.Answer, profile) -> tuple[dict, str] | None:
+    """What `answer` says to `profile`'s customer, as the message to send and the line it is filed as; None for nothing to say.
+
+    With the AI down in this conversation (`ai_failure.down`), every line but
+    the category menu is `ai_failure.HANDED_LINE` (DESIGN_AI_INTERFACE.md 4.3).
+    """
     if answer.say is None:
         return None
+    language = profile.language
     if answer.say == intake.SAY_MENU:
         try:
             payload = customer_texts.menu_message(sender.key, answer.menu, language)
@@ -1125,7 +1131,7 @@ def _spoken(sender: Sender, answer: intake.Answer, language: str | None) -> tupl
             logger.error("conversation %s: a category menu with no row in it was not sent", answer.conversation_id)
             return None
         return payload, crm_events.outbound_body(payload)
-    said = intake.LINES[answer.say].pick(language)
+    said = (ai_failure.HANDED_LINE if ai_failure.down(profile) else intake.LINES[answer.say]).pick(language)
     return whatsapp.build_text_message(sender.key, said), said
 
 
@@ -2051,7 +2057,7 @@ def _told_instead(sender: Sender, filing: _Filing, turn: human.Turn, grouped: bo
     if grouped:
         # Told where they went a moment ago: the bot says nothing more.
         return [], True
-    spoken = _spoken(sender, told, filing.profile.language)
+    spoken = _spoken(sender, told, filing.profile)
     if spoken is None:
         return [], True
     payload, said = spoken

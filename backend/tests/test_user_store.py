@@ -789,3 +789,33 @@ def test_a_web_last_person_flag_is_true_only_when_written_true(store, fake):
     )
 
     assert store.get(VISITOR).web_last == WebLast(message_id="m1", reply="r", person=False)
+
+
+# --- the conversation the model last failed in (DESIGN_AI_INTERFACE.md 4.3, CHAT-TASK-177)
+
+
+def test_ai_failed_in_is_none_unless_given_and_before_web_last():
+    names = [field.name for field in dataclasses.fields(us.UserProfile)]
+
+    assert names[-2:] == ["ai_failed_in", "web_last"]
+    assert us.UserProfile(key_id="60111222333").ai_failed_in is None
+
+
+@pytest.mark.parametrize("backend", ["redis", "memory"])
+def test_ai_failed_in_is_saved_and_read_back(backend):
+    store = _two_stores()[backend]
+    profile = store.get_or_create("60111222333")
+    profile.ai_failed_in = "conversation-177"
+    store.save(profile)
+
+    assert store.get("60111222333").ai_failed_in == "conversation-177"
+
+
+def test_a_record_written_before_ai_failed_in_existed_still_loads(store, fake):
+    fake.values[_key("60111222333")] = json.dumps(
+        {"key_id": "60111222333", "phone": "60111222333", "conversation_id": "c-1", "history": []}
+    )
+
+    fetched = store.get("+60111222333")
+    assert fetched.conversation_id == "c-1"
+    assert fetched.ai_failed_in is None

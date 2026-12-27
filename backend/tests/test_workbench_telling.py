@@ -17,7 +17,7 @@ import pytest
 
 from app.config import settings
 from app.conversations import store
-from app.services import audit, whatsapp
+from app.services import ai_failure, audit, whatsapp
 from app.services.user_store import user_store
 from app.session_store import session_store
 from app.tenancy import db, resolve, seed_demo
@@ -201,6 +201,49 @@ def test_a_customer_with_no_record_is_sent_the_line_and_nothing_is_filed(channel
     assert messaged.call_count == 1
     assert _record(channel) is None
     assert recorded == []
+
+
+# -- the AI down in this conversation (DESIGN_AI_INTERFACE.md 4.3, CHAT-TASK-177) ---------------
+
+
+def _marked(channel: resolve.ResolvedChannel, failed_in: str) -> None:
+    with resolve.serving(channel):
+        profile = user_store.get(CUSTOMER)
+        profile.conversation_id = "conversation-177"
+        profile.ai_failed_in = failed_in
+        user_store.save(profile)
+
+
+@pytest.mark.parametrize("line", [telling.ASSIGNED, telling.QUEUED])
+@pytest.mark.parametrize("language", ["zh", "en", "ms"])
+def test_with_the_ai_down_in_this_conversation_the_handed_line_goes_instead(
+    channel, meta, messaged, recorded, line, language
+):
+    _on_file(channel, language)
+    _marked(channel, "conversation-177")
+
+    with patch.object(settings, "ai_hub_enabled", "true"):
+        assert telling.tell(CHANNEL_ID, CUSTOMER, line) is True
+
+    text = getattr(ai_failure.HANDED_LINE, language)
+    assert meta.call_args.kwargs["json"]["text"]["body"] == text
+    assert [message.content for message in _record(channel).history] == [text]
+
+
+@pytest.mark.parametrize(
+    ("switch", "failed_in"), [("true", "an earlier conversation"), ("true", None), ("", "conversation-177")],
+    ids=["another conversation", "no mark", "switched off"],
+)
+def test_without_the_mark_on_this_conversation_the_line_is_as_ever(
+    channel, meta, messaged, recorded, switch, failed_in
+):
+    _on_file(channel, "en")
+    _marked(channel, failed_in)
+
+    with patch.object(settings, "ai_hub_enabled", switch):
+        telling.tell(CHANNEL_ID, CUSTOMER, telling.QUEUED)
+
+    assert meta.call_args.kwargs["json"]["text"]["body"] == customer_texts.QUEUED.en
 
 
 # -- nothing raised, nothing filed that did not go out ------------------------------------------

@@ -14,7 +14,7 @@ import httpx
 from app.bots.registry import BotConfig
 from app.config import settings
 from app.console import cost, events
-from app.services import ai_client, audit, usage_report
+from app.services import ai_client, ai_failure, audit, usage_report
 from app.services.language import EN, MS, ZH, Localized, detect
 from app.services.user_store import UserProfile
 from app.session_store import Message
@@ -719,10 +719,16 @@ def get_reply(
         else:
             response = _reply_without_tools(model, system, messages)
             _record_usage(bot, model, response)
-    except ai_client.FAILURES:
+    except ai_client.FAILURES as error:
         logger.exception("Claude API call failed")
-        return FALLBACK_REPLY.pick(customer.language if customer else None)
+        # Stopped, or failed twice in a row, or after the model asked for a
+        # person itself: handed over and said so (DESIGN_AI_INTERFACE.md 4.3).
+        handed = ai_failure.line(customer, error)
+        return (handed or FALLBACK_REPLY).pick(customer.language if customer else None)
 
+    # The interface answered, whatever it said: a refusal, a cut-off and no
+    # message at all clear the mark too (4.2).
+    ai_failure.answered(customer)
     if response is None:
         logger.error("Tool runner finished without producing a message")
         return FALLBACK_REPLY.pick(customer.language if customer else None)

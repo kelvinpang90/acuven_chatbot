@@ -262,6 +262,18 @@ def test_get_reply_returns_fallback_on_api_error():
         assert llm.get_reply(with_tools, _customer(), history=[]) == llm.FALLBACK_REPLY.pick(None)
 
 
+@pytest.mark.parametrize("switch", ["", "true"], ids=["off", "on"])
+def test_a_stopped_ai_with_nobody_on_file_is_the_apology(switch):
+    """DESIGN_AI_INTERFACE.md 4.3: with no record there is nobody to hand over, so nothing is said to be."""
+    body = {"type": "error", "error": {"type": "permission_error", "code": "AI_SERVICE_BLOCKED", "message": "no"}}
+    request = httpx.Request("POST", "http://ai-hub/anthropic/v1/messages")
+    error = anthropic.APIStatusError("no", response=httpx.Response(403, json=body, request=request), body=body)
+
+    with patch.object(llm.settings, "ai_hub_enabled", switch), patch.object(llm, "get_tools", return_value=[]):
+        with patch.object(llm._client.messages, "create", side_effect=error):
+            assert llm.get_reply(get_bot("hotel"), None, history=[]) == llm.FALLBACK_REPLY.pick(None)
+
+
 def test_bot_without_tools_takes_the_plain_single_turn_path():
     """No tools still means the plain endpoint, never the beta one."""
     bot = get_bot("retail")
