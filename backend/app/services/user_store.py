@@ -129,6 +129,10 @@ class UserProfile:
     # now would be inventing them for scenes nobody has written. tasks/todo.md
     # task 31 lists what each bot is expected to keep when its turn comes.
     profile: dict[str, dict] = field(default_factory=dict)
+    # The conversation whose last call of the model failed, or None
+    # (DESIGN_AI_INTERFACE.md 4.3, CHAT-TASK-177): a second failure in the same
+    # one hands it over. See `ai_failure`.
+    ai_failed_in: str | None = None
     # A web chat visitor's last answer (CHAT-TASK-164); None on everyone else's
     # record, and on a visitor's before their first.
     web_last: WebLast | None = None

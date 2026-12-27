@@ -161,6 +161,16 @@ def request_human_help(reason: str) -> str:
     """
     customer = local.customer()
     reason = str(reason or "").strip()
+    return hand_over(customer, reason)
+
+
+def hand_over(customer, reason: str) -> str:
+    """Hand `customer`'s conversation to a person, as the tool does; what the model would be told.
+
+    The tool's, and `ai_failure`'s when the AI cannot go on (DESIGN_AI_INTERFACE.md
+    4.3): one way to a person on a channel that assigns or not, the colleagues'
+    reminders with it. `HANDED_OVER` when it was handed over.
+    """
     turn = _turn.get()
     if turn is not None:
         # Only the first call of a turn counts; a second is told what the first was.
