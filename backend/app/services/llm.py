@@ -5,6 +5,7 @@ import json
 import logging
 import re
 import time
+from collections.abc import Callable
 from datetime import date, timedelta
 from typing import NamedTuple
 
@@ -736,13 +737,21 @@ def get_reply(
     return _reply_text(bot, response, customer.language if customer else None)
 
 
-def get_web_reply(bot: BotConfig, language: str | None, history: list[Message]) -> str:
+def get_web_reply(
+    bot: BotConfig,
+    language: str | None,
+    history: list[Message],
+    on_failure: Callable[[BaseException], object] | None = None,
+) -> str:
     """The answer to a visitor in the web chat window, or the apology in their language.
 
     No tools, whatever the bot's config declares (W-5): there is nobody to hand
     over to, so a tool could only cost a second request. One request on
     `_web_client`, which neither waits long nor retries (A-3). `language` is the
     window's, and stands for the visitor only when their own words do not say.
+    `on_failure` is called once with the error of a call that failed, and not
+    for one the interface answered, a refusal or no text included
+    (DESIGN_AI_INTERFACE.md 4.4); the apology is returned all the same.
     """
     model = model_for(bot)
     messages = [{"role": m.role, "content": m.content} for m in _within_web_budget(history)]
@@ -757,8 +766,10 @@ def get_web_reply(bot: BotConfig, language: str | None, history: list[Message]) 
             **_model_options(model),
             **ai_client.call_options("reply"),
         )
-    except ai_client.FAILURES:
+    except ai_client.FAILURES as error:
         logger.exception("Claude API call failed for the web chat")
+        if on_failure is not None:
+            on_failure(error)
         return FALLBACK_REPLY.pick(known)
     _record_usage(bot, model, response, console=False)
 

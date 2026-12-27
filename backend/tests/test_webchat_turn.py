@@ -15,15 +15,18 @@ from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import anthropic
+import httpx
 import pytest
 import sqlalchemy as sa
 from anthropic.types.beta import BetaMessage, BetaTextBlock, BetaUsage
 
 from app.bots import registry as bots_registry
+from app.config import settings
 from app.console import events
 from app.conversations import store as conversation_store
 from app.routers.chat import GREETING_SUFFIX
-from app.services import audit, crm_events, handover, human_request, llm, whatsapp
+from app.services import ai_failure, audit, crm_events, handover, human_request, llm, whatsapp
 from app.services import user_store as us
 from app.services import webchat_limits as wl
 from app.services import webchat_turn as turn
@@ -31,6 +34,7 @@ from app.services import webchat_visitor as visitor
 from app.services.audit import AuditStore
 from app.services.user_store import UserStore
 from app.tenancy import resolve
+from app.tools import human
 from tests.test_audit import URL, FakeConnection
 from tests.test_user_store import FakeRedis
 
@@ -471,6 +475,164 @@ def test_asking_for_a_person_is_the_fixed_answer_with_its_mark_and_no_model(worl
     profile = _profile(credential)
     assert profile.web_last == us.WebLast(message_id="m-1", reply=reply, person=True)
     assert [m.content for m in profile.history] == [said, reply]
+
+
+# --- the model stopped or failing twice in a row (DESIGN_AI_INTERFACE.md 4.4, CHAT-TASK-178)
+
+
+def _error(code: str = "AI_PROVIDER_UNAVAILABLE", status: int = 502) -> anthropic.APIStatusError:
+    """The interface's error, its body as appendix B has it."""
+    body = {"type": "error", "error": {"type": "api_error", "code": code, "message": "no"}, "request_id": "req-1"}
+    request = httpx.Request("POST", "http://ai-hub/anthropic/v1/messages")
+    return anthropic.APIStatusError("no", response=httpx.Response(status, json=body, request=request), body=body)
+
+
+BLOCKED = _error("AI_SERVICE_BLOCKED", 403)
+FAILED = _error()
+ASKED = {"zh": "今晚有房间吗？", "en": "Do you have a room tonight?", "ms": "Ada bilik kosong untuk malam ini?"}
+
+
+@pytest.fixture
+def on():
+    with patch.object(settings, "ai_hub_enabled", "true"):
+        yield
+
+
+def _failing(world, *outcomes):
+    """The model, one outcome a call in turn: an error is raised, anything else answered."""
+    left = list(outcomes)
+
+    def create(**kwargs):
+        outcome = left.pop(0)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    world.model.side_effect = create
+
+
+@pytest.mark.parametrize("lang", ["zh", "en", "ms"])
+def test_stopped_is_the_whatsapp_answer_with_its_mark_at_once(world, on, lang):
+    credential = _open("en")
+    _failing(world, BLOCKED)
+
+    sent = _send(credential, ASKED[lang])
+
+    assert sent == turn.Sent(turn.OK, getattr(human_request.WEB_CHAT_REPLY, lang), True)
+    profile = _profile(credential)
+    assert profile.ai_failed_in == profile.conversation_id
+    assert profile.web_last == us.WebLast(message_id="m-1", reply=sent.reply, person=True)
+
+
+@pytest.mark.parametrize("lang", ["zh", "en", "ms"])
+def test_a_failure_is_the_apology_and_the_next_in_a_row_the_whatsapp_answer(world, on, lang):
+    credential = _open("en")
+    _failing(world, FAILED, FAILED)
+
+    first = _send(credential, ASKED[lang], "m-1")
+    assert first == turn.Sent(turn.OK, getattr(llm.FALLBACK_REPLY, lang), False)
+    profile = _profile(credential)
+    assert profile.ai_failed_in == profile.conversation_id
+
+    second = _send(credential, ASKED[lang], "m-2")
+    assert second == turn.Sent(turn.OK, getattr(human_request.WEB_CHAT_REPLY, lang), True)
+
+
+def test_an_answer_in_between_starts_the_count_again(world, on):
+    credential = _open("en")
+    _failing(world, FAILED, _message(), FAILED, FAILED)
+
+    assert _send(credential, ASKED["en"], "m-1") == turn.Sent(turn.OK, llm.FALLBACK_REPLY.en, False)
+    assert _send(credential, ASKED["en"], "m-2") == turn.Sent(turn.OK, REPLY, False)
+    assert _profile(credential).ai_failed_in is None
+    assert _send(credential, ASKED["en"], "m-3") == turn.Sent(turn.OK, llm.FALLBACK_REPLY.en, False)
+    assert _send(credential, ASKED["en"], "m-4") == turn.Sent(turn.OK, human_request.WEB_CHAT_REPLY.en, True)
+
+
+@pytest.mark.parametrize("error", [FAILED, BLOCKED], ids=["failed", "stopped"])
+def test_off_the_same_failures_three_times_are_the_apology_and_no_mark(world, error):
+    credential = _open("en")
+    _failing(world, error, error, error)
+
+    for message_id in ("m-1", "m-2", "m-3"):
+        assert _send(credential, ASKED["en"], message_id) == turn.Sent(turn.OK, llm.FALLBACK_REPLY.en, False)
+        assert _profile(credential).ai_failed_in is None
+    assert world.model.call_count == 3
+
+
+@pytest.mark.parametrize("failures", [1, 2], ids=["first", "second"])
+def test_a_failed_sentence_sent_again_is_the_same_answer_and_counted_nowhere(world, on, failures):
+    credential = _open("en")
+    _failing(world, *[FAILED] * failures)
+    for n in range(1, failures + 1):
+        first = _send(credential, ASKED["en"], f"m-{n}")
+    statements, counts = list(world.conn.statements), copy.deepcopy(world.limits._counts)
+    record = dict(world.fake.values)
+
+    again = _send(credential, ASKED["en"], f"m-{failures}")
+
+    assert again == first
+    assert first.person is (failures == 2)
+    assert world.model.call_count == failures
+    assert world.conn.statements == statements
+    assert world.limits._counts == counts
+    assert world.fake.values == record
+
+
+def test_a_failed_sentence_sent_again_does_not_count_as_a_second_failure(world, on):
+    credential = _open("en")
+    _failing(world, FAILED, FAILED)
+    _send(credential, ASKED["en"], "m-1")
+    _send(credential, ASKED["en"], "m-1")
+
+    assert _send(credential, ASKED["en"], "m-2") == turn.Sent(turn.OK, human_request.WEB_CHAT_REPLY.en, True)
+    assert world.model.call_count == 2
+
+
+@pytest.mark.parametrize("stop_reason", ["refusal", "end_turn"], ids=["refused", "no_text"])
+def test_a_refusal_or_no_text_is_not_a_failure_and_clears_the_mark(world, on, stop_reason):
+    credential = _open("en")
+    unusable = _message().model_copy(update={"stop_reason": stop_reason, "content": []})
+    _failing(world, FAILED, unusable, FAILED)
+
+    _send(credential, ASKED["en"], "m-1")
+    assert _send(credential, ASKED["en"], "m-2") == turn.Sent(turn.OK, llm.FALLBACK_REPLY.en, False)
+    assert _profile(credential).ai_failed_in is None
+    assert _send(credential, ASKED["en"], "m-3") == turn.Sent(turn.OK, llm.FALLBACK_REPLY.en, False)
+
+
+def test_a_visitor_asking_for_a_person_after_a_failure_leaves_the_mark_as_it_was(world, on):
+    credential = _open("en")
+    _failing(world, FAILED, FAILED)
+    _send(credential, ASKED["en"], "m-1")
+    marked = _profile(credential).ai_failed_in
+    assert marked is not None
+
+    asked = _send(credential, "Can I talk to a human please?", "m-2")
+
+    assert asked == turn.Sent(turn.OK, human_request.WEB_CHAT_REPLY.en, True)
+    assert world.model.call_count == 1
+    assert _profile(credential).ai_failed_in == marked
+    assert _send(credential, ASKED["en"], "m-3") == turn.Sent(turn.OK, human_request.WEB_CHAT_REPLY.en, True)
+
+
+def test_the_whatsapp_answer_is_the_one_filed_kept_and_given_and_nothing_handed_over(world, on, untouched):
+    credential = _open("en")
+    _failing(world, FAILED, BLOCKED)
+    refuse = {"side_effect": AssertionError("the web chat called it")}
+
+    with patch.object(ai_failure, "line", **refuse) as line, patch.object(human, "hand_over", **refuse) as hand_over:
+        _send(credential, ASKED["en"], "m-1")
+        sent = _send(credential, ASKED["en"], "m-2")
+
+    reply = human_request.WEB_CHAT_REPLY.en
+    assert sent == turn.Sent(turn.OK, reply, True)
+    assert _lines(world.conn)[-1] == ("assistant", reply)
+    profile = _profile(credential)
+    assert (profile.history[-1].role, profile.history[-1].content) == ("assistant", reply)
+    assert profile.web_last == us.WebLast(message_id="m-2", reply=reply, person=True)
+    for mock in [*untouched, line, hand_over]:
+        mock.assert_not_called()
 
 
 # --- answered whatever happens to the record and the log

@@ -27,7 +27,10 @@ window shows it from `GET /config` above whatever is read back. It is made in
 the record's language before the visitor's words move that language on, so
 the line filed is the line the window showed. A visitor asking for a person
 gets the fixed answer and its mark, and the model is not asked; anyone else
-gets the web reply. The answer is filed, and the record written back with the
+gets the web reply. A call that failed, with the interface switched on, marks
+the record (`ai_failure.needs_a_person`); stopped, or the second in a row, it
+is the same fixed answer and mark instead of the apology. One answered clears
+the mark (DESIGN_AI_INTERFACE.md 4.4). The answer is filed, and the record written back with the
 context and the last answer only if it is still there (rule 5): a conversation
 ended meanwhile, or a Redis gone, costs the record, not the visitor the answer.
 
@@ -47,7 +50,7 @@ import sqlalchemy as sa
 from app.bots import registry as bots_registry
 from app.bots.registry import BotConfig
 from app.routers.chat import GREETING_SUFFIX
-from app.services import audit, human_request, language, llm, webchat_visitor
+from app.services import ai_failure, audit, human_request, language, llm, webchat_visitor
 from app.services.language import EN, MS, ZH
 from app.services.user_store import UserProfile, WebLast, user_store
 from app.services.webchat_limits import DAY, OK, ConversationBusy, NoSlot, webchat_limits
@@ -185,7 +188,14 @@ def _answer(bot: BotConfig, profile: UserProfile, message_id: str, text: str) ->
         if person:
             reply = human_request.WEB_CHAT_REPLY.pick(profile.language)
         else:
-            reply = llm.get_web_reply(bot, profile.language, profile.history)
+            failed: list[BaseException] = []
+            reply = llm.get_web_reply(bot, profile.language, profile.history, on_failure=failed.append)
+            if not failed:
+                ai_failure.answered(profile)
+            elif ai_failure.needs_a_person(profile, failed[0]):
+                # No handover here (4.4): the WhatsApp button, as when asked for.
+                reply = human_request.WEB_CHAT_REPLY.pick(profile.language)
+                person = True
         profile.add_message("assistant", reply)
         audit.record_message("assistant", reply)
         profile.web_last = WebLast(message_id=message_id, reply=reply, person=person)
