@@ -126,13 +126,20 @@ wait_until_serving() {
 
 backend_id() { docker inspect -f '{{.Id}}' "$BACKEND"; }
 
-# record_waits <event id>: the serving backend has its usage report on, and this
-# record is in its outbox, not yet delivered. Read beside the app, which holds the
-# outbox: the client's own command line would be refused it.
+# record_waits <event id>: the serving backend has its usage report on and has
+# opened the outbox itself, and this record is in it, not yet delivered. The app
+# opens it on a thread of its own, so its log is given a few seconds. The record is
+# read beside the app: the client's own command line would be refused the outbox.
 record_waits() {
   local logs found
-  logs="$(docker logs "$BACKEND" 2>&1)"
+  for _ in $(seq 1 15); do
+    logs="$(docker logs "$BACKEND" 2>&1)"
+    if grep -q "outbox store opened" <<<"$logs"; then break; fi
+    sleep 1
+  done
   grep -q "usage report on" <<<"$logs" || fail "the backend did not start its usage report"
+  grep -q "outbox store opened" <<<"$logs" || fail "the backend did not open its outbox"
+  if grep -q "running degraded" <<<"$logs"; then fail "the backend could not use its outbox"; fi
   found="$(docker exec "$BACKEND" python -c "
 import sqlite3, sys
 outbox = sqlite3.connect('file:/data/billing/outbox.db?mode=ro', uri=True)
