@@ -13,7 +13,10 @@ go to it (D-24). CHAT-TASK-094 added a third: a channel linked to the CRM
 stays with the workbench too (DESIGN_CRM_LINK.md section 5); linking and
 unlinking are app.workbench.crm_link's. A tenant or channel can be given any
 of the models' `HANDOVERS` (section 15 rules 15 and 21): since migration 0014
-crm_inbox is not one of them, and no row holds it.
+crm_inbox is not one of them, and no row holds it. CHAT-TASK-173 added one on
+a reply scope: a channel answered from the phone app answers everyone only
+once a colleague can be told that a customer waits (DESIGN_WAITING_NOTICE.md
+section 5), judged as the check before a deploy judges it.
 
 A bot's or a channel's write locks its tenant's row first and only then its own
 row, so two operations on one tenant's bots and channels run one after the
@@ -128,9 +131,12 @@ WHATSAPP, WEBCHAT = CHANNEL_KINDS
 SINGLE, MENU = BOT_SELECTIONS
 # The handover whose channels can assign their conversations (R-9.1, R-9.32).
 WORKBENCH = "workbench"
+# The handover whose colleagues are told on WhatsApp that a customer waits (DESIGN_WAITING_NOTICE.md).
+PHONE_APP = "phone_app"
 DISABLED = "disabled"
 # A new channel answers nobody until someone sets who (R-6.2).
 NOBODY = "nobody"
+EVERYONE = "everyone"
 DEFAULT_DAILY_LIMIT = 100
 # What INT UNSIGNED holds; no tighter limit is set here.
 MAX_DAILY_LIMIT = 4294967295
@@ -1304,6 +1310,34 @@ def set_channel_business_token(
     return Outcome(row.id, True)
 
 
+def _refuse_nobody_told(connection: Connection, tenant: sa.Row, row: sa.Row) -> None:
+    """Refused when the channel, answered from the phone app and not assigning, has no one to tell that a
+    customer waits for a person, or nothing to tell them with (DESIGN_WAITING_NOTICE.md section 5).
+
+    The check before a deploy's own judgement (services.person_notice), its
+    template read under a shared lock. A channel or tenant not active is
+    judged too: it would answer everyone once enabled again.
+    """
+    # Imported here: at the top it would pull the sending modules into the operator commands.
+    from app.services import person_notice
+
+    if effective_handover(row.handover, tenant.default_handover) != PHONE_APP or row.assignment_enabled:
+        return
+    lack = person_notice.lacking(connection, row.id, row.admin_numbers, lock=True)
+    if lack is None:
+        return
+    replace = (
+        f"; disable it (channel-template disable) first, then register one with {person_notice.SLOTS} parameters"
+        if lack.misshapen
+        else ""
+    )
+    raise Refused(
+        f"the channel with the phone_number_id {row.phone_number_id!r} is answered from the phone app and has "
+        f"{lack.says}{replace}: a customer who asks for a person would wait with nobody told, so it cannot "
+        f"answer {EVERYONE} yet"
+    )
+
+
 def set_channel_reply_scope(
     connection: Connection,
     *,
@@ -1316,13 +1350,19 @@ def set_channel_reply_scope(
 
     `listed` with an empty list is allowed, and answers nobody. The list is kept
     whatever the scope becomes, so going back to `listed` finds it again.
+    Becoming `everyone` is refused on a channel answered from the phone app and
+    not assigning while it lacks a number to tell or the template to tell it
+    with; one already answering everyone is not judged again.
     """
     actor = check_actor(actor)
     phone_number_id = check_meta_id(phone_number_id, "phone_number_id")
     values: dict[str, Any] = {"reply_scope": check_choice(reply_scope, REPLY_SCOPES, "reply scope")}
     if reply_numbers is not None:
         values["reply_numbers"] = check_numbers(reply_numbers, "reply numbers")
-    return _change_channel(connection, actor, phone_number_id, "set_reply_scope", values)
+    tenant, row = _lock_channel(connection, phone_number_id)
+    if values["reply_scope"] == EVERYONE and row.reply_scope != EVERYONE:
+        _refuse_nobody_told(connection, tenant, row)
+    return _change(connection, actor, CHANNEL, row, "set_reply_scope", values)
 
 
 def set_channel_admin_numbers(
