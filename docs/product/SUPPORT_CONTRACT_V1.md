@@ -1,6 +1,6 @@
 # 客服接入契约 v1
 
-> 版本：0.3（契约 `1.0`）｜2026-12-10｜状态：**0.3 为 Kelvin 2026-12-10 批准**（只改 §10 末段，随 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md)）；0.2 为 Kelvin 2026-11-26 批准，相关待决定问题同日全部按推荐答复。
+> 版本：0.4（契约 `1.1`）｜2026-12-27｜状态：**0.4 为 Kelvin 2026-12-27 批准**（随 [DESIGN_INTEGRATION.md](DESIGN_INTEGRATION.md) 第 10 节：新增预览接口、写入一律先由顾客按确认、补上限；没有系统实现过 `1.0`，所以 Chatbot 只认 `1.1` 起的 `1.x`）；0.3 为 Kelvin 2026-12-10 批准（只改 §10 末段，随 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md)）；0.2 为 Kelvin 2026-11-26 批准，相关待决定问题同日全部按推荐答复。
 >
 > 这是业务系统（网店、CRM、ERP、Stock Core 及以后的项目）把能力开放给顾客侧 AI Chatbot 的约定。E-21 建议「客服侧不为单个系统写专门代码」，本契约就是那条唯一的接法。需求见 [REQUIREMENTS.md](REQUIREMENTS.md) R-3、R-5，设计见 [DESIGN.md](DESIGN.md) §7，待决定问题与答复见 [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md)。
 >
@@ -39,7 +39,7 @@
 
 ```json
 {
-  "contract_version": "1.0",
+  "contract_version": "1.1",
   "system": { "kind": "shop", "name": "Acuven Shop Demo", "version": "<提交 SHA 或版本号>" },
   "identity": {
     "webchat_token": true,
@@ -106,17 +106,31 @@
 
 | 字段 | 规则 |
 | --- | --- |
-| `contract_version` | 本契约版本，`1.x`；Chatbot 不认识主版本时拒绝整份清单 |
-| `capabilities[].name` | `^[a-z][a-z0-9_]{2,47}$`，以系统前缀开头（`shop_`、`crm_`…），一个系统内唯一；名字一旦用过不改含义（改含义就换名） |
+| `contract_version` | 本契约版本，`1.x`，从 `1.1` 起；Chatbot 不认识主版本时拒绝整份清单 |
+| `system.kind` | 系统的种类，`^[a-z][a-z0-9]{1,15}$`，不含下划线，例如 `shop`；要与接入时登记的种类相同 |
+| `capabilities[].name` | `^[a-z][a-z0-9_]{2,47}$`，以 `system.kind` 加下划线开头（`shop_`、`crm_`…），一个系统内唯一；名字一旦用过不改含义（改含义就换名） |
 | `title` | 可选，多语言，给工作台与配置界面显示 |
 | `description` | 给模型看的说明，英文，写清楚何时用、返回什么；不写「先问顾客」之类的流程要求——流程由 `risk` 决定（§5） |
 | `risk` | `read`（只读）/ `write_low`（低风险写入）/ `write_confirm`（需人确认）。系统按 E-05 自己定级：退款、改价、调库存、取消已付款订单一类必须是 `write_confirm` |
 | `requires_customer` | `true` 时只有对话带有效顾客身份才会被调用（§6） |
 | `confirmable` | 可选，仅 `write_low` 有意义：`true` 表示这项能力也支持 §5.3 的「提出—确认」模式，租户才能把它收紧成 `write_confirm` |
-| `input_schema` | JSON Schema 子集：顶层 `object`、`additionalProperties: false`；属性类型限 `string`（须有 `maxLength`）、`integer`、`number`、`boolean`、`enum`、`array`（须有 `maxItems`）。`array` 的元素可以是上述标量，或**一层**对象（对象的属性只能是标量，同样 `additionalProperties: false`），用来表达「商品 + 数量」这类成组输入；不允许更深的嵌套、不允许 `$ref`；任何层级都不能出现 §4.3 的保留字段名 |
+| `input_schema` | JSON Schema 子集：顶层 `object`、`additionalProperties: false`；属性类型限 `string`（须有 `maxLength`）、`integer`、`number`、`boolean`、`enum`、`array`（须有 `maxItems`）。`array` 的元素可以是上述标量，或**一层**对象（对象的属性只能是标量，同样 `additionalProperties: false`），用来表达「商品 + 数量」这类成组输入；不允许更深的嵌套、不允许 `$ref`；任何层级都不能出现 §4.3 的保留字段名。能用的关键词只有：`type`、`properties`、`required`、`additionalProperties`、`items`、`enum`、`minLength`、`maxLength`、`minimum`、`maximum`、`minItems`、`maxItems`、`title`、`description`；有 `enum` 的 `string` 可以不写 `maxLength` |
 | `identity.verify` | 该系统提供的渠道核验能力名（§6.2），这些能力的 `risk` 必须是 `read`，且 `requires_customer: false` |
 
+**上限**（超出的整份清单不收）：清单 256 KB；能力 50 项；`description` 1,000 字。
+
+清单里有任何一处不合规则，整份不收，Chatbot 继续用上一份好的。
+
 ## 4. 调用
+
+### 4.0 预览（只用于写入）
+
+`POST {base_url}/acuven-support/v1/preview/{capability_name}`（签名，Chatbot → 业务系统）。`write_low` 与 `write_confirm` 的能力**都必须实现**。
+
+- 请求与 §4.1 相同，只是没有 `invocation_id` 与 `preview_token`。**不得改变任何东西**。
+- 可以办，HTTP `200`：`{"status": "ready", "summary": "…", "preview_token": "…"}`。`summary` 用 `conversation.locale` 的语言写清楚改什么、多少钱，500 字内，原样显示在顾客的确认卡上；`preview_token` 可选，512 字内，业务系统自己定，调用时原样带回。
+- 不能办，HTTP `200`：`status` 为 `error`，同 §4.2。例如过了退款期；已经有同一项申请在处理的，答 `CONFLICT`。
+- 单独一个地址，不是在调用里加「只预览」的字段：双方都必须忽略不认识的字段，漏做的系统会把预览当成真的执行。
 
 ### 4.1 请求
 
@@ -124,19 +138,23 @@
 
 ```json
 {
-  "contract_version": "1.0",
+  "contract_version": "1.1",
   "invocation_id": "0193b1f2-....",
   "tenant_ref": "acuven-shop-demo",
   "source": { "service": "acuven-chatbot", "instance": "demo" },
   "conversation": { "id": "c_...", "channel": "webchat", "locale": "zh" },
   "customer": { "subject": "member:1024", "verified_via": "webchat_token", "verified_at": "2026-11-26T08:00:00Z" },
+  "risk": "read",
   "input": { "order_no": "AS-20261126-0007" }
 }
 ```
 
+- `risk`：这一次生效的级别，即租户收紧之后的。业务系统照它执行：清单里是 `write_low`、这里是 `write_confirm`，就走 §5.3 的「提出—确认」。
+- `preview_token`：预览给过的才有，原样带回。业务系统凭它认出内容在预览之后变了没有，变了就答 `CONFLICT`，不执行。
+
 - `invocation_id`：UUIDv7，Chatbot 生成，是幂等键。
 - `source`：调用来源（E-04「写操作带来源」）：`service` 固定为 `acuven-chatbot`，`instance` 为 `demo` 或 `production`。业务系统应把它与 `invocation_id`、`conversation.id` 一起写进自己的审计记录。
-- `customer`：没有有效身份时为 `null`。`subject` 是业务系统自己的顾客标识（由令牌或核验得来，§6），Chatbot 原样回传，不解释。
+- `customer`：没有有效身份时为 `null`。`subject` 是业务系统自己的顾客标识（由令牌或核验得来，§6），Chatbot 原样回传，不解释；1～128 个可见的 ASCII 字符，不含空格。
 - `input`：模型给出的参数，已按 `input_schema` 校验。
 
 ### 4.2 响应
@@ -145,11 +163,11 @@
 
 | `status` | 含义 | 其它字段 |
 | --- | --- | --- |
-| `ok` | 完成 | `data`（给模型看的结果，JSON，≤ 16 KB）、可选 `display`（给顾客看的简短文字） |
-| `pending_confirmation` | 已提出，等有权人员确认（只对 `write_confirm`） | `pending_id`、`summary`（具体变更的人话描述，会原样给顾客看）|
+| `ok` | 完成 | `data`（给模型看的结果，JSON，≤ 16 KB）、可选 `display`（给顾客看的简短文字，1,000 字内） |
+| `pending_confirmation` | 已提出，等有权人员确认（只对 `write_confirm`） | `pending_id`、`summary`（具体变更的人话描述，会原样给顾客看，500 字内）|
 | `verified` | 核验成功（只对凭据核验能力） | `subject`、可选 `display_name` |
 | `link_issued` | 已生成登录链接（只对登录链接核验能力） | `url`（一次性）、`expires_at`；结果经 §7.2 回调 |
-| `error` | 业务上不成 | `error.code`、`error.message`（可给顾客看）、`error.retryable` |
+| `error` | 业务上不成 | `error.code`、`error.message`（可给顾客看，500 字内）、`error.retryable` |
 
 `error.code` 取值：`INVALID_INPUT`、`NOT_FOUND`、`NOT_ALLOWED`（例如订单不属于这个顾客）、`CUSTOMER_REQUIRED`、`VERIFY_FAILED`、`CONFLICT`、`UNAVAILABLE`。
 
@@ -172,8 +190,8 @@ HTTP 层：`401` 签名失败；`404` 能力不存在；`5xx` 或超时 = 系统
 | 级别 | Chatbot 做什么 |
 | --- | --- |
 | `read` | 模型提出后直接调用 |
-| `write_low` | 调用前要顾客在对话里明确同意本次具体操作。由代码强制：发出确认选项，顾客确认后才调用（Q-19） |
-| `write_confirm` | 只能「提出」：调用后业务系统返回 `pending_confirmation`，Chatbot 把 `summary` 告诉顾客「已提交，等工作人员确认」；结果经 §7.1 回调回来再告知顾客 |
+| `write_low` | 先向业务系统要预览（§4.0），出一张确认卡，顾客**按「确认」**后才调用。由代码强制，打字说「好的」不算（Q-19） |
+| `write_confirm` | 同样先出确认卡、顾客按了才调用；而且只能「提出」：调用后业务系统返回 `pending_confirmation`，Chatbot 把 `summary` 告诉顾客「已提交，等工作人员确认」；结果经 §7.1 回调回来再告知顾客 |
 
 ### 5.3 需人确认：谁确认、在哪确认
 
@@ -184,7 +202,7 @@ HTTP 层：`401` 签名失败；`404` 能力不存在；`5xx` 或超时 = 系统
 
 流程：
 
-1. 模型提出 `write_confirm` 能力 → Chatbot 调用（带 `invocation_id`）。
+1. 模型提出 `write_confirm` 能力 → Chatbot 要预览、出确认卡 → 顾客按「确认」→ Chatbot 调用（带 `invocation_id`）。
 2. 业务系统建一条待确认单（展示具体变更：哪张单、哪些商品、多少钱），返回 `pending_confirmation` 与 `pending_id`。
 3. 有权人员在业务系统后台批准或拒绝；业务系统执行或不执行，写自己的审计。
 4. 业务系统回调 Chatbot（§7.1），Chatbot 通知顾客。WhatsApp 24 小时窗口已过时，按模板白名单发通知；没有可用模板就记在对话里，等顾客下次来时告知，并在工作台显示。
@@ -197,7 +215,8 @@ HTTP 层：`401` 签名失败；`404` 能力不存在；`5xx` 或超时 = 系统
 - 宿主系统**后端**签发 JWT（建议 HS256，密钥 = 该网页渠道的身份令牌密钥，按渠道分发、支持新旧两把并存）。前端不持有密钥。
 - 必需声明：`iss` = 网页渠道的 `site_key`；`aud` = `acuven-chatbot`；`sub` = 宿主系统里的顾客标识（即 §4.1 的 `customer.subject`）；`iat`；`exp` ≤ `iat` + 600 秒；`jti`。可选：`name`、`locale`。
 - Chatbot 校验签名、`iss`/`aud`、过期、`jti` 不重复使用，然后把顾客身份绑到这次聊天会话；令牌快过期前聊天窗口向宿主系统再要一个。
-- 顾客在宿主系统登出：宿主前端调用聊天窗口的 `logout()`，聊天会话的身份立即清除（之后匿名）。
+- 身份在开对话时定下，之后不变：登录之前的匿名对话不会变成会员的，登录后另开一段。
+- 顾客在宿主系统登出：宿主前端调用 `AcuvenChat.q.push(["logout"])`，窗口立即结束这段对话。**一定要调用**：不调用的话，一直开着的窗口最多 10 分钟内仍显示前一个人的对话。
 - 没有令牌 = 匿名访客：只能用 `requires_customer: false` 的能力（R-5.2）。
 
 ### 6.2 渠道（WhatsApp）：业务系统提供的核验能力
@@ -229,7 +248,10 @@ HTTP 层：`401` 签名失败；`404` 能力不存在；`5xx` 或超时 = 系统
   "outcome": "approved", "message": "Refund of RM 59.00 approved." }
 ```
 
-`outcome`：`approved` / `rejected` / `expired`；`message` 可给顾客看。
+- 找不到这个 `invocation_id`，或它不属于签名的这个接入：`404`。
+- 同一个结果再来一次：`200`。已经有结果、又来一个不同的：保留先到的，答 `200`。
+
+`outcome`：`approved` / `rejected` / `expired`；`message` 可给顾客看，500 字内。
 
 ### 7.2 核验完成（登录链接形态）
 
@@ -248,17 +270,22 @@ Chatbot 检查 `invocation_id` 属于一次未过期、未用过的登录链接�
         data-site-key="ws_xxx"></script>
 <script>
   window.AcuvenChat = window.AcuvenChat || { q: [] };
-  // 宿主系统后端签发 §6.1 的令牌；未登录时返回 null，聊天窗口以匿名方式运行
+  // 宿主系统后端签发 §6.1 的令牌。会被多次调用，每次都要给新签的。
+  // 没人登录（这里约定后端答 204）才返回 null；出错要抛出，不能当成没登录，否则会员的对话会被丢掉
   AcuvenChat.q.push(["identityProvider", async () => {
     const r = await fetch("/api/support/chat-token", { credentials: "include" });
-    return r.ok ? await r.text() : null;
+    if (r.status === 204) return null;
+    if (!r.ok) throw new Error("chat token unavailable");
+    return await r.text();
   }]);
+  // 顾客登出时：AcuvenChat.q.push(["logout"]);
 </script>
 ```
 
 - 聊天窗口在 Chatbot 域名下的 iframe 里运行，宿主页面拿不到对话内容与 Chatbot 的会话凭据；宿主页面只经 `postMessage` 传令牌与 `logout`。
 - 只有渠道「允许的来源域名」能嵌入窗口，由 `frame-ancestors` 挡。窗口发的请求来自它自己的 iframe，`Origin` 是 Chatbot 的域名，看不出嵌在哪里；所以接口另外只收窗口同源发来的请求，不给跨域许可。见 [DESIGN_WEB_CHAT.md](DESIGN_WEB_CHAT.md) 第 3 节。
-- 第一版只有匿名访客：`identityProvider` 等命令收下但不处理，网站可以先照上面写好（2026-12-26 补充说明，网站要做的事不变）。
+- 现在上线的版本只有匿名访客：`identityProvider` 等命令收下但不处理，网站可以先照上面写好。会员身份照 [DESIGN_INTEGRATION.md](DESIGN_INTEGRATION.md) 第 5 节在做。
+- 每一页都要放：会员走到没放取令牌函数的页面打开窗口，会被当成没登录。
 - 匿名访客按来源 IP 与浏览器会话限流；超过限额提示稍后再试。
 - 宿主系统需要做的：签发令牌的后端接口；页面里加上面两段；在 CSP 里允许 Chatbot 域名的 `script-src` 与 `frame-src`。
 
@@ -285,6 +312,7 @@ Stock Core（含原 Inventory 的平台渠道能力）的接法等它深度融�
 
 - [ ] 实现 `GET /acuven-support/v1/manifest`，能力定级符合 E-05
 - [ ] 实现 `POST /acuven-support/v1/invoke/{name}`，写入能力按 `invocation_id` 幂等
+- [ ] 实现 `POST /acuven-support/v1/preview/{name}`：每个写入能力都要有，不改变任何东西
 - [ ] 验 Chatbot 的签名、对 Chatbot 的回调签名，两把密钥都支持新旧并存
 - [ ] `write_confirm` 能力：后台有待确认单的列表与批准/拒绝，确认后回调
 - [ ] 网页聊天：签发令牌的后端接口、嵌入脚本、CSP

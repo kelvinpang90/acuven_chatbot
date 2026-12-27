@@ -16,7 +16,7 @@ Customer's WhatsApp ──► Meta (official WhatsApp API) ──► Our server 
                                                           └── Workbench (where colleagues reply in person; sent on through our server and Meta)
 ```
 
-The web chat does not go through Meta and does not accept voice messages. An anonymous chat window for websites is being built; on this demo system it will be used for testing only and is not open to the public. Workbench replies, conversation assignment and sorting only apply once a channel has been switched to the workbench and assignment turned on; copies go to the CRM only from a channel linked to the CRM (the demo number is linked).
+The web chat does not go through Meta and does not accept voice messages. An anonymous chat window for websites is being built; on this demo system it will be used for testing only and is not open to the public. Letting a signed-in member look up their own orders and submit requests in that window is also being built and is **not switched on**: once it is, the member ID the website gives and the order details the business system returns will pass through this system, and the order details will be sent to Anthropic to write the answer; the raw details are not stored separately, but whatever the AI writes in its answer stays in the conversation record. This page will be updated before it is switched on. Workbench replies, conversation assignment and sorting only apply once a channel has been switched to the workbench and assignment turned on; copies go to the CRM only from a channel linked to the CRM (the demo number is linked).
 
 ## What is stored, where, and for how long
 
