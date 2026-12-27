@@ -32,6 +32,10 @@
 #    with nothing done, and none of the Demo's routes -- while the Demo's container is
 #    left alone.
 #
+# Along the way, the Demo runs with its usage report on (DESIGN_BILLING_USAGE.md 4.4)
+# and a billing address that does not exist: one record waiting to be sent before
+# step 2's containers is still waiting in the one step 4 replaces them with.
+#
 # Not shown here: a migration that fails halfway through its statements (both
 # images carry the same migrations, so step 3's failure is the instance check
 # refusing before any of them runs); a migration filing old rows under the
@@ -86,7 +90,9 @@ cleanup() {
   docker ps -aq --filter label=com.docker.compose.project="$DEMO_PROJECT" | xargs -r docker rm -f >/dev/null 2>&1 || true
   docker ps -aq --filter label=com.docker.compose.project="$PRODUCTION_PROJECT" | xargs -r docker rm -f >/dev/null 2>&1 || true
   docker network rm "${NETWORKS[@]}" "${DEMO_PROJECT}_default" "${PRODUCTION_PROJECT}_default" >/dev/null 2>&1 || true
-  docker volume rm "${PRODUCTION_PROJECT}_coexistence_data" >/dev/null 2>&1 || true
+  for project in "$DEMO_PROJECT" "$PRODUCTION_PROJECT"; do
+    docker volume rm "${project}_coexistence_data" "${project}_billing_data" >/dev/null 2>&1 || true
+  done
   rm -rf "$STAGE"
   exit "$status"
 }
@@ -120,6 +126,21 @@ wait_until_serving() {
 
 backend_id() { docker inspect -f '{{.Id}}' "$BACKEND"; }
 
+# record_waits <event id>: the serving backend has its usage report on, and this
+# record is in its outbox, not yet delivered. Read beside the app, which holds the
+# outbox: the client's own command line would be refused it.
+record_waits() {
+  local logs found
+  logs="$(docker logs "$BACKEND" 2>&1)"
+  grep -q "usage report on" <<<"$logs" || fail "the backend did not start its usage report"
+  found="$(docker exec "$BACKEND" python -c "
+import sqlite3, sys
+outbox = sqlite3.connect('file:/data/billing/outbox.db?mode=ro', uri=True)
+print(outbox.execute(\"SELECT COUNT(*) FROM usage_outbox WHERE event_id = ? AND status IN ('PENDING', 'SENDING')\", sys.argv[1:]).fetchone()[0])
+" "$1" 2>&1)" || fail "the outbox could not be read: $(tail -3 <<<"$found")"
+  [ "$found" = "1" ] || fail "the usage record is not waiting in the backend's outbox (found: $found)"
+}
+
 step "the Docker this runs on"
 docker version --format 'engine {{.Server.Version}}'
 docker compose version
@@ -142,6 +163,11 @@ printf '%s\n' "CHATBOT_ENV=demo" "MYSQL_URL=mysql://chatbot:rehearsal@$MYSQL:330
   "CHATBOT_SECRETS_KEY=$(head -c 32 /dev/urandom | base64)" \
   "WHATSAPP_APP_SECRET=rehearsal-secret" "WHATSAPP_VERIFY_TOKEN=rehearsal-verify" \
   "WHATSAPP_ACCESS_TOKEN=rehearsal-token" "WHATSAPP_PHONE_NUMBER_ID=100000000000001" >"$STAGE/backend/.env"
+# The usage report, on, as the Demo will have it; .invalid is a name that never resolves.
+printf '%s\n' "BILLING_REPORT_ENABLED=true" "ACUVEN_BILLING_BASE_URL=http://billing.invalid" \
+  "ACUVEN_BILLING_API_KEY=rehearsal-key" "ACUVEN_BILLING_KEY_VERSION=1" "ACUVEN_BILLING_API_SECRET=rehearsal-secret" \
+  "ACUVEN_BILLING_TENANT_ID=rehearsal-tenant" "ACUVEN_BILLING_PROJECT_ID=rehearsal-project" \
+  "ACUVEN_BILLING_OUTBOX_PATH=/data/billing/outbox.db" >>"$STAGE/backend/.env"
 # Over TCP: the image's first start runs a temporary server that only listens
 # on its socket, and answering there does not mean the real one is up.
 for _ in $(seq 1 60); do
@@ -194,9 +220,18 @@ bots="$(ls "$REPO"/backend/app/bots/data/*.json | wc -l)"
 [ "$(sql "SELECT COUNT(*) FROM bot b JOIN tenant t ON t.id = b.tenant_id WHERE t.slug = 'industry-demo' AND b.status = 'active'")" -eq "$bots" ] \
   || fail "the industry demo tenant does not have the $bots bots of backend/app/bots/data"
 bash deploy/check.sh
+# One record written by a container that is gone before the app starts.
+record="$(compose run --rm -T --no-deps backend python -c "
+from acuven_billing_client import BillingClient, BillingClientConfig
+client = BillingClient(BillingClientConfig.from_env())
+print(client.record_llm_usage(provider='anthropic', model='rehearsal', usage_type='LLM_TOKEN', input_tokens=1, output_tokens=1, cache_creation_input_tokens=0, cache_read_input_tokens=0, request_id='rehearsal'))
+client.close(3)
+" | tail -1)"
+[ -n "$record" ] || fail "no usage record was written"
 compose up -d
 wait_until_serving old
-echo "serving commit old"
+record_waits "$record"
+echo "serving commit old, with a usage record waiting to be sent"
 
 step "3. the next deploy's migrations are refused: nothing is switched"
 serving="$(backend_id)"
@@ -222,7 +257,8 @@ bash deploy/check.sh
 compose up -d
 wait_until_serving new
 [ "$(backend_id)" != "$serving" ] || fail "the backend container was not replaced by the switch"
-echo "serving commit new"
+record_waits "$record"
+echo "serving commit new, the usage record still waiting"
 
 step "5. the migrations pass, but the app would refuse to start: nothing is switched"
 serving="$(backend_id)"
@@ -317,6 +353,9 @@ except urllib.error.HTTPError as error:
 " "$@"
 }
 message='{"entry":[{"changes":[{"field":"messages","value":{"metadata":{"phone_number_id":"100000000000001"},"messages":[{"from":"60100000000","id":"wamid.rehearsal","type":"text","text":{"body":"hello"}}]}}]}]}'
+mounts="$(docker inspect -f '{{range .Mounts}}{{println .Name .Destination}}{{end}}' "$PRODUCTION")"
+grep -qx "${PRODUCTION_PROJECT}_billing_data /data/billing" <<<"$mounts" ||
+  fail "the production instance has no volume of its own at /data/billing"
 [ "$(status /webhook/whatsapp "$message")" = "200" ] || fail "a message for a number with no channel was not taken as nothing to do"
 [ "$(status /webhook/whatsapp)" = "403" ] || fail "the webhook's subscription check did not refuse a call with no token"
 # By its name on proxy_net alone, as the shared nginx reaches it.

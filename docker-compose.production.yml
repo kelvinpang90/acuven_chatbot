@@ -21,9 +21,11 @@ services:
       # its keys all begin `aichat:` and this app's `chat:`.
       - REDIS_URL=redis://infra_redis:6379/17
       - TZ=Asia/Kuala_Lumpur
-    # Meta sends a coexistence number's sync once; see docker-compose.prod.yml.
+    # Meta sends a coexistence number's sync once, and AI usage not yet reported has
+    # to outlive a deploy; see docker-compose.prod.yml. This instance's own volumes.
     volumes:
       - coexistence_data:/data/coexistence
+      - billing_data:/data/billing
     # proxy_net is where the shared nginx finds this container by name (phase 1a);
     # that nginx decides which paths the public reaches: the webhook and /health.
     # Still no port, and no frontend: the one built today is the Demo's (section 4).
@@ -40,3 +42,4 @@ networks:
 
 volumes:
   coexistence_data:
+  billing_data:

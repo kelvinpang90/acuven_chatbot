@@ -48,8 +48,14 @@ services:
     # A coexistence number's sync is written here (CHAT-TASK-023), and Meta
     # sends it once: on the container's own disk it would go with the next
     # deploy. The path is COEXISTENCE_DIR's default in backend/app/config.py.
+    #
+    # AI usage waiting to be sent to ai_billing_hub (DESIGN_BILLING_USAGE.md 4.4)
+    # is one file here, for the same reason: what a deploy finds unsent, the new
+    # container sends. One process holds it at a time. Empty until
+    # BILLING_REPORT_ENABLED is on; ACUVEN_BILLING_OUTBOX_PATH names the file.
     volumes:
       - coexistence_data:/data/coexistence
+      - billing_data:/data/billing
     networks:
       - default
       - proxy_net
@@ -73,3 +79,4 @@ networks:
 
 volumes:
   coexistence_data:
+  billing_data:

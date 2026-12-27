@@ -1,6 +1,6 @@
 # AI Customer Service: Data Flow and Personal Data Notice (PDPA)
 
-> Applies to: Acuven WhatsApp AI customer service demo (chatbot.acuventech.com) · Updated: 2026-12-25 · [中文](data-flow-pdpa.md)
+> Applies to: Acuven WhatsApp AI customer service demo (chatbot.acuventech.com) · Updated: 2026-12-27 · [中文](data-flow-pdpa.md)
 
 ## In one sentence
 
@@ -37,6 +37,7 @@ The web chat does not go through Meta and does not accept voice messages. An ano
 | A supervisor's reminder number, registered with their own consent | Our server (MySQL) | Cleared when they opt out. If the supervisor messages the channel from that number, it appears in the conversation list like any customer's |
 | Sign-in records: time, outcome, and hashes of the source address and username (not the originals) | Our server (MySQL) | **Deleted automatically after 90 days** |
 | Sign-in sessions: only a hash of the token and its start and end times. The link used to open the workbench from the CRM is valid for one minute and works once | Our server (MySQL, Redis) | **Deleted automatically 30 days** after expiry or sign-out |
+| AI usage records (only once usage reporting is turned on, which it is not at present): for each call to the AI, the time, the model, its purpose, the usage figures, the call's ID and the conversation's random ID. **No** customer number, name or message content; the conversation ID can, however, be matched to the full conversation log above to find which customer it was | Acuven's own billing system (ai_billing_hub, on the same server); held in a file on our server until sent | Kept long-term in the billing system and not deleted with the conversation; in the file on our server, deleted automatically about **7 days** after delivery, and kept for as long as it is not delivered |
 | The CRM's copy of conversations: every message (from the customer, the AI, the admin console and the workbench), handover status and delivery status, along with the customer's number, WhatsApp user ID and display name; a workbench reply carries which colleague sent it (their linked CRM user ID, never their workbench username) | CRM | **Not deleted automatically at present** |
 
 ## What third-party providers receive
