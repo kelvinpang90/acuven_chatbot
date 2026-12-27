@@ -7,6 +7,8 @@
 > 同组文档：[REQUIREMENTS.md](REQUIREMENTS.md)、[DESIGN.md](DESIGN.md)、[SUPPORT_CONTRACT_V1.md](SUPPORT_CONTRACT_V1.md)。
 >
 > 2026-12-07（Kelvin 同日批准）：Kelvin 关于自带工作台对话分配的 18 条答复不在本文件，记在 [REQUIREMENTS_ASSIGNMENT.md](REQUIREMENTS_ASSIGNMENT.md) 第 2 节，那份文档补的规则在它的第 8 节。Q-03（接手方式按渠道选一种）不变。
+>
+> 2026-12-27：Kelvin 定所有 Acuven 产品（含装在客户机器上的）都经 `ai_billing_hub` 的标准接口调用 AI，**Q-11 的答复因此改了**，见第 3 节；Q-23、Q-26 不变。
 
 ---
 
@@ -256,7 +258,7 @@ coexistence 号上同事随时可以在手机 App 里直接回顾客。假设某
 | Q-08 | ① | 服务间签名沿用 `ai_billing_hub` 的格式 |
 | Q-09 | ① | Demo 零售机器人的「手机号即身份」在 Demo 里保留，阶段 3 切契约时改 |
 | Q-10 | ① | 专属、自托管实例的 WhatsApp 号接客户自己的 Meta App |
-| Q-11 | ① | 自托管不上报用量，按授权收费、客户自带模型密钥 |
+| Q-11 | 已改 | 原为 ①（自托管不上报用量，按授权收费、客户自带模型密钥）。Kelvin 2026-12-27 改：自托管也经 `ai_billing_hub` 调用模型，每套安装单独建一个预付费项目，客户不自带模型密钥；另外还收不收授权费没有定（[DESIGN.md](DESIGN.md) 第 10 节） |
 | Q-12 | ① | 生产与 Demo 用同一工作流、同一 SHA，Demo 通过后接着部署生产 |
 | Q-13 | ① | 现有 Demo 实例的 VPS 目录、容器、库、Redis db16 都不改；GHCR 镜像名随仓库名变 |
 | Q-14 | ① | 生产实例 `aicustomer.acuventech.com` + Redis db17 + 新库 `acuven_chatbot`；阶段 0 无公网入口，1a 切域名 |
