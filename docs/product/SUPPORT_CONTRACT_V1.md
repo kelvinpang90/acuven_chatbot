@@ -47,6 +47,21 @@
   },
   "capabilities": [
     {
+      "name": "shop_verify_by_order",
+      "description": "Verify a customer by order number and the phone number used to place it.",
+      "risk": "read",
+      "requires_customer": false,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "order_no": { "type": "string", "maxLength": 32 },
+          "phone": { "type": "string", "maxLength": 20 }
+        },
+        "required": ["order_no", "phone"],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "shop_search_products",
       "title": { "en": "Search products", "zh": "搜索商品" },
       "description": "Search the catalogue by keyword. Returns up to 5 products with price and availability.",
@@ -109,17 +124,17 @@
 | `contract_version` | 本契约版本，`1.x`，从 `1.1` 起；Chatbot 不认识主版本时拒绝整份清单 |
 | `system.kind` | 系统的种类，`^[a-z][a-z0-9]{1,15}$`，不含下划线，例如 `shop`；要与接入时登记的种类相同 |
 | `capabilities[].name` | `^[a-z][a-z0-9_]{2,47}$`，以 `system.kind` 加下划线开头（`shop_`、`crm_`…），一个系统内唯一；名字一旦用过不改含义（改含义就换名） |
-| `title` | 可选，多语言，给工作台与配置界面显示 |
+| `title` | 可选，多语言（`en`、`zh`、`ms`，各 100 字内），给工作台与配置界面显示；写错了只当没写，不影响整份清单 |
 | `description` | 给模型看的说明，英文，写清楚何时用、返回什么；不写「先问顾客」之类的流程要求——流程由 `risk` 决定（§5） |
 | `risk` | `read`（只读）/ `write_low`（低风险写入）/ `write_confirm`（需人确认）。系统按 E-05 自己定级：退款、改价、调库存、取消已付款订单一类必须是 `write_confirm` |
 | `requires_customer` | `true` 时只有对话带有效顾客身份才会被调用（§6） |
 | `confirmable` | 可选，仅 `write_low` 有意义：`true` 表示这项能力也支持 §5.3 的「提出—确认」模式，租户才能把它收紧成 `write_confirm` |
-| `input_schema` | JSON Schema 子集：顶层 `object`、`additionalProperties: false`；属性类型限 `string`（须有 `maxLength`）、`integer`、`number`、`boolean`、`enum`、`array`（须有 `maxItems`）。`array` 的元素可以是上述标量，或**一层**对象（对象的属性只能是标量，同样 `additionalProperties: false`），用来表达「商品 + 数量」这类成组输入；不允许更深的嵌套、不允许 `$ref`；任何层级都不能出现 §4.3 的保留字段名。能用的关键词只有：`type`、`properties`、`required`、`additionalProperties`、`items`、`enum`、`minLength`、`maxLength`、`minimum`、`maximum`、`minItems`、`maxItems`、`title`、`description`；有 `enum` 的 `string` 可以不写 `maxLength` |
+| `input_schema` | JSON Schema 子集：顶层 `object`、`additionalProperties: false`；属性类型限 `string`（须有 `maxLength`）、`integer`、`number`、`boolean`、`enum`、`array`（须有 `maxItems`）。`array` 的元素可以是上述标量，或**一层**对象（对象的属性只能是标量，同样 `additionalProperties: false`），用来表达「商品 + 数量」这类成组输入；不允许更深的嵌套、不允许 `$ref`；任何层级都不能出现 §4.3 的保留字段名。能用的关键词只有：`type`、`properties`、`required`、`additionalProperties`、`items`、`enum`、`minLength`、`maxLength`、`minimum`、`maximum`、`minItems`、`maxItems`、`title`、`description`；有 `enum` 的 `string` 可以不写 `maxLength`。属性名是 1～64 个字母、数字或下划线，不以数字开头；`enum` 是 1～50 个字符串或 1～50 个整数，不混用；关键词只能用在合适的类型上 |
 | `identity.verify` | 该系统提供的渠道核验能力名（§6.2），这些能力的 `risk` 必须是 `read`，且 `requires_customer: false` |
 
 **上限**（超出的整份清单不收）：清单 256 KB；能力 50 项；`description` 1,000 字。
 
-清单里有任何一处不合规则，整份不收，Chatbot 继续用上一份好的。
+除了 `title`，清单里有任何一处不合规则，整份不收，Chatbot 继续用上一份好的。
 
 ## 4. 调用
 
@@ -169,7 +184,9 @@
 | `link_issued` | 已生成登录链接（只对登录链接核验能力） | `url`（一次性）、`expires_at`；结果经 §7.2 回调 |
 | `error` | 业务上不成 | `error.code`、`error.message`（可给顾客看，500 字内）、`error.retryable` |
 
-`error.code` 取值：`INVALID_INPUT`、`NOT_FOUND`、`NOT_ALLOWED`（例如订单不属于这个顾客）、`CUSTOMER_REQUIRED`、`VERIFY_FAILED`、`CONFLICT`、`UNAVAILABLE`。
+`error.code` 取值：`INVALID_INPUT`、`NOT_FOUND`、`NOT_ALLOWED`（例如订单不属于这个顾客）、`CUSTOMER_REQUIRED`、`VERIFY_FAILED`、`CONFLICT`、`UNAVAILABLE`。以后增加的代码也只用 1～32 个大写字母或下划线。
+
+格式的限制（§4.0 与本节都一样）：整个应答不超过 20 KB，不压缩，不跳转；`pending_id` 1～128 字。超出的，写入会被当成「不知道办成没有」。
 
 HTTP 层：`401` 签名失败；`404` 能力不存在；`5xx` 或超时 = 系统不可用。Chatbot 对 `5xx`/超时只在 `risk=read` 时重试一次；写入不自动重试，需要重试时用**同一个** `invocation_id`。
 
@@ -212,7 +229,7 @@ HTTP 层：`401` 签名失败；`404` 能力不存在；`5xx` 或超时 = 系统
 
 ### 6.1 网页聊天窗口：宿主系统签发的短时效令牌
 
-- 宿主系统**后端**签发 JWT（建议 HS256，密钥 = 该网页渠道的身份令牌密钥，按渠道分发、支持新旧两把并存）。前端不持有密钥。
+- 宿主系统**后端**签发 JWT（必须用 HS256，密钥 = 该网页渠道的身份令牌密钥，按渠道分发、支持新旧两把并存）。前端不持有密钥。
 - 必需声明：`iss` = 网页渠道的 `site_key`；`aud` = `acuven-chatbot`；`sub` = 宿主系统里的顾客标识（即 §4.1 的 `customer.subject`）；`iat`；`exp` ≤ `iat` + 600 秒；`jti`。可选：`name`、`locale`。
 - Chatbot 校验签名、`iss`/`aud`、过期、`jti` 不重复使用，然后把顾客身份绑到这次聊天会话；令牌快过期前聊天窗口向宿主系统再要一个。
 - 身份在开对话时定下，之后不变：登录之前的匿名对话不会变成会员的，登录后另开一段。
@@ -248,6 +265,7 @@ HTTP 层：`401` 签名失败；`404` 能力不存在；`5xx` 或超时 = 系统
   "outcome": "approved", "message": "Refund of RM 59.00 approved." }
 ```
 
+- 请求体不超过 8 KB；`callback_id` 1～64 个可见的 ASCII 字符。
 - 找不到这个 `invocation_id`，或它不属于签名的这个接入：`404`。
 - 同一个结果再来一次：`200`。已经有结果、又来一个不同的：保留先到的，答 `200`。
 
