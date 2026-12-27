@@ -6147,7 +6147,7 @@ tasks:
       同一句话重发时照旧从档案里给回上次的回答与标记，不再调模型、不再计数。
       不要调 ai_failure.line 与 human.hand_over：网页聊天不碰接手、CRM、WhatsApp 发送，现有测试守着这一条。
       明确不碰：ai_failure.py、窗口的页面与文案、限流、接口的状态码、文档。登记时做过原型，产品代码约 12 行；含测试预计约 180 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-177
     acceptance_criteria:
