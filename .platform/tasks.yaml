@@ -5928,7 +5928,7 @@ tasks:
       四、结束对话：说过话之后才有这个键，lost 时也有，因为之前说过话；先弹确认框，焦点留在框里（切走再回来也是），Esc 先关框再关窗口。确认后立刻清掉凭据、回到 welcome，焦点放进输入框（触屏设备上放在窗口本身），不等接口；接口失败不提示；结束之后才到的回答与出错都不理会，包括正在每 2 秒再问的那一句。
       五、页面测试新文件 frontend/tests/widgetTrouble.spec.ts，沿用 frontend/tests/widget.ts；widgetChat.spec.ts 里因 CHAT-TASK-171 的临时做法而写的断言改准。
       明确不碰：loader.js、后端代码、已有的样子。含测试预计约 1000 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-171
     acceptance_criteria:
