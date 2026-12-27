@@ -9,7 +9,8 @@ handover tool's own way (`human.hand_over`), and the customer is told
 `HANDED_LINE` (`line`). Off (`ai_client.enabled`), nothing is marked, nothing
 handed over and nothing said differently.
 
-A record with no conversation id is not counted. Nothing logged here names
+A record with no conversation id is not counted, nor handed over even when
+stopped. Nothing logged here names
 the customer or quotes them.
 """
 from __future__ import annotations
@@ -54,15 +55,17 @@ def down(profile: UserProfile | None) -> bool:
 
 
 def needs_a_person(profile: UserProfile | None, error: BaseException) -> bool:
-    """Mark this failure; whether it is one to hand over for: stopped, or the second in a row. False when off."""
-    if not ai_client.enabled():
+    """Mark this failure; whether it is one to hand over for: stopped, or the second in a row.
+
+    False when off, and with no record or no conversation on it: that is not a
+    WhatsApp conversation (the webhook gives every one an id before the model
+    is asked), and there is none to hand over.
+    """
+    if not ai_client.enabled() or profile is None or not profile.conversation_id:
         return False
-    stopped = ai_client.blocked(error)
-    if profile is None or not profile.conversation_id:
-        return stopped
     again = down(profile)
     profile.ai_failed_in = profile.conversation_id
-    return stopped or again
+    return ai_client.blocked(error) or again
 
 
 def line(profile: UserProfile | None, error: BaseException) -> Localized | None:

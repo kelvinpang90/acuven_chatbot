@@ -129,12 +129,15 @@ def test_another_conversation_is_counted_afresh(on):
     assert ai_failure.needs_a_person(profile, FAILED) is False
 
 
+@pytest.mark.parametrize("error", [FAILED, BLOCKED], ids=["failed", "stopped"])
 @pytest.mark.parametrize("profile", [None, UserProfile(key_id=PHONE)], ids=["no record", "no conversation"])
-def test_no_record_or_no_conversation_is_not_counted(on, profile):
-    assert ai_failure.needs_a_person(profile, FAILED) is False
-    assert ai_failure.needs_a_person(profile, FAILED) is False
+def test_no_record_or_no_conversation_is_not_counted(on, profile, error):
+    assert ai_failure.needs_a_person(profile, error) is False
+    assert ai_failure.needs_a_person(profile, error) is False
     assert profile is None or profile.ai_failed_in is None
     assert ai_failure.down(profile) is False
+    with patch.object(human, "hand_over", side_effect=AssertionError("handed over")):
+        assert ai_failure.line(profile, error) is None
 
 
 def test_answered_clears_the_mark():
@@ -170,6 +173,16 @@ def test_whatever_the_interface_answered_clears_the_mark(on, answered):
     with _model(answered):
         llm.get_reply(get_bot("retail"), customer, [])
 
+    assert customer.ai_failed_in is None
+
+
+def test_stopped_with_no_conversation_on_the_record_is_the_apology(on):
+    customer = UserProfile(key_id=PHONE, phone=PHONE)
+
+    with _model(BLOCKED), patch.object(handover, "begin", side_effect=AssertionError("handed over")):
+        reply = llm.get_reply(get_bot("retail"), customer, [])
+
+    assert reply == llm.FALLBACK_REPLY.pick(None)
     assert customer.ai_failed_in is None
 
 
