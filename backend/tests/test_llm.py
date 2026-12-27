@@ -1607,6 +1607,38 @@ def test_a_web_api_error_gets_the_apology_in_the_visitors_language():
         assert llm.get_web_reply(get_bot("hotel"), "ms", history) == llm.FALLBACK_REPLY.ms
 
 
+def test_a_web_call_that_fails_is_told_to_on_failure_once_and_still_gets_the_apology():
+    """DESIGN_AI_INTERFACE.md 4.4: the caller decides what the failure becomes."""
+    error = anthropic.APIConnectionError(request=httpx.Request("POST", "https://api.anthropic.com"))
+    history = [Message(role="user", content="今晚有房间吗？")]
+    told = []
+
+    with patch.object(llm._web_client.messages, "create", side_effect=error):
+        reply = llm.get_web_reply(get_bot("hotel"), "en", history, on_failure=told.append)
+
+    assert reply == llm.FALLBACK_REPLY.zh
+    assert told == [error]
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        _hello(),
+        _assistant_message([], "refusal"),
+        _assistant_message([BetaTextBlock(type="text", text="Our deluxe room is RM 3")], "max_tokens"),
+        _assistant_message([], "end_turn"),
+    ],
+    ids=["answered", "refused", "cut_off", "no_content"],
+)
+def test_a_web_call_the_interface_answered_is_not_told_to_on_failure(response):
+    told = []
+
+    with patch.object(llm._web_client.messages, "create", return_value=response):
+        llm.get_web_reply(get_bot("hotel"), "en", [Message(role="user", content="Hi")], on_failure=told.append)
+
+    assert told == []
+
+
 def test_the_windows_language_answers_for_a_visitor_whose_words_do_not_say():
     """"ok" is no language at all; the window's is the best there is."""
     history = [Message(role="user", content="ok")]
