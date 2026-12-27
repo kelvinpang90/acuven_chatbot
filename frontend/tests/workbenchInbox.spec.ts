@@ -5694,15 +5694,19 @@ test.describe('the browser’s back on a 375-pixel phone', () => {
     await expect(heading(page)).toHaveText('+60100000101')
     await expect.poll(() => onOwnEntry(page)).toBe(true)
 
-    // In one go: the entry is still on its way off when the other opens.
-    const back = await backButton(page).elementHandle()
-    const other = await rowOf(page, '+60100000103').elementHandle()
-    await page.evaluate(
-      (both) => {
-        for (const each of both) (each as HTMLElement).click()
-      },
-      [back!, other!],
-    )
+    // The other opened as the entry is taken off, its popstate still to come.
+    await page.evaluate((number) => {
+      const back = window.history.back.bind(window.history)
+      window.history.back = () => {
+        window.history.back = back
+        back()
+        const row = Array.from(document.querySelectorAll('.wb-list li')).find((each) => each.textContent?.includes(number))
+        row!.querySelector('button')!.click()
+        ;(window as unknown as { raced?: boolean }).raced = true
+      }
+    }, '+60100000103')
+    await backButton(page).click()
+    await expect.poll(() => page.evaluate(() => (window as unknown as { raced?: boolean }).raced === true)).toBe(true)
     await expect(heading(page)).toHaveText('+60100000103')
     await settle()
     await expect(heading(page)).toHaveText('+60100000103')

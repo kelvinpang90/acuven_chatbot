@@ -173,6 +173,7 @@ let entry: 'none' | 'added' | 'removing' = 'none'
 // Where it was added: a popstate at another address is a fragment navigated to, not back.
 let markedAt = ''
 // The page up, told of each popstate; `ours` when it is the one of an entry taken off.
+// One page at a time: a second one up would take the first's place here.
 let popped: ((ours: boolean) => void) | null = null
 let listening = false
 
@@ -305,7 +306,7 @@ export default function WorkbenchHome({
   // Narrow, something over the list: the history has the page's entry.
   const marked = !wide && ((opened !== null && !direct) || inSettings || notLead)
   // The browser's back, as the page's own back of what is on top: given each render.
-  const wentBack = useRef(() => {})
+  const wentBack = useRef(() => false)
   // One more for each popstate the page heeds, so that the entry is looked at again.
   const [, setPops] = useState(0)
   const words = WORKBENCH_INBOX_TEXT[look.lang]
@@ -361,7 +362,9 @@ export default function WorkbenchHome({
         if (entry === 'added') {
           if (on || window.location.href !== markedAt) return
           entry = 'none'
-          wentBack.current()
+          // Still covered -- leave_h asked, the settings saving, a chat under them:
+          // the entry again at once, before what is asked is drawn.
+          if (wentBack.current()) mark()
         } else if (on) {
           // Come to one left behind, forward or back: closed as from it, and the page's again.
           wentBack.current()
@@ -571,16 +574,25 @@ export default function WorkbenchHome({
   }
 
   // The browser's back, narrow: what the page's back of the top one does, leave_h
-  // included; nothing while the settings save, their back being off then.
-  function goneBack() {
-    if (wide) return
+  // included; nothing while the settings save, their back being off then. Whether
+  // something still covers the list after it, the changes not saved read as they are now.
+  function goneBack(): boolean {
+    if (wide) return false
+    const chatCovers = opened !== null && !direct
     if (inSettings) {
-      if (!saving) guard(leaveSettings)
-    } else if (notLead) {
-      leaveNotLead()
-    } else if (opened !== null) {
-      backToList()
+      if (saving || unsaved.current) {
+        if (!saving) guard(leaveSettings)
+        return true
+      }
+      leaveSettings()
+      return chatCovers || notLead
     }
+    if (notLead) {
+      leaveNotLead()
+      return chatCovers
+    }
+    if (opened !== null) backToList()
+    return false
   }
 
   async function signOut() {
