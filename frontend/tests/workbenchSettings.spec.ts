@@ -4309,6 +4309,8 @@ test.describe('the settings', () => {
       backend.on('PATCH', topicPath(12), () => UNREACHABLE)
       await opened(page, backend)
       await openTopics(page)
+      // Read before the answer changes, or the page may start from the changed one.
+      await expect(topicCards(page)).toHaveCount(4)
       const before = categoryReads(backend)
       // As read now: Weddings and events moved, Bills and refunds not, Airport pick-up as it was.
       categories.now = categoriesOf([topics[0], { ...topics[1], position: 1 }, { ...topics[2], position: 1 }, topics[3]])
@@ -4342,6 +4344,8 @@ test.describe('the settings', () => {
         backend.on('PATCH', topicPath(12), () => ({ status: 409, body: { detail: 'conflict' } }))
         await opened(page, backend)
         await openTopics(page)
+        // Read before the answer changes, or the page may start from the changed one.
+        await expect(topicCards(page)).toHaveCount(4)
         set()
         await arrowOf(page, 'Room bookings', 'down').click()
         if (what === 'the part not read') {
