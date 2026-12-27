@@ -405,9 +405,11 @@ def test_production_off_its_tenants_channel_sends_nothing(monkeypatch, on, with_
     interface = Interface(answer("hello"), answer("hello"), answer("12"))
     wire(monkeypatch, interface)
 
+    # Resolved before serving: under another tenant's channel the registry has no hotel.
+    bot = get_bot("hotel")
     with resolve.serving(a_channel("someone-else")):
-        reply = llm.get_reply(get_bot("hotel"), customer(), [Message(role="user", content="Hi")])
-        web = llm.get_web_reply(get_bot("hotel"), "en", [Message(role="user", content="Hi")])
+        reply = llm.get_reply(bot, customer(), [Message(role="user", content="Hi")])
+        web = llm.get_web_reply(bot, "en", [Message(role="user", content="Hi")])
         category = classify.classify(CATEGORIES, ["my parcel never arrived"])
 
     assert reply == llm.FALLBACK_REPLY.pick(None)
