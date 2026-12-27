@@ -306,7 +306,7 @@ export default function WorkbenchHome({
   // Narrow, something over the list: the history has the page's entry.
   const marked = !wide && ((opened !== null && !direct) || inSettings || notLead)
   // The browser's back, as the page's own back of what is on top: given each render.
-  const wentBack = useRef(() => false)
+  const wentBack = useRef<() => boolean>(() => false)
   // One more for each popstate the page heeds, so that the entry is looked at again.
   const [, setPops] = useState(0)
   const words = WORKBENCH_INBOX_TEXT[look.lang]
