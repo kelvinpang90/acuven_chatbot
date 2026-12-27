@@ -6176,7 +6176,7 @@ tasks:
       四、测试：新文件 backend/tests/test_business_systems_migration.py，照 test_webchat_channel_migration.py 的写法按版本号升级。test_migrations.py 的 HEAD 改成 0016、加上新表；test_tenancy_db.py 要求每条 CHECK 都有测试，单列取值的加进它的清单，跨列的单独测，也可以放进新文件再在那里登记；test_tenancy_vault.py、test_tenancy_service.py 里逐个列出加密列的断言，与 test_tenancy_channels.py、test_tenancy_web_channels.py 里逐列比对渠道的断言，加上新列。
       测试里的假密文与假编号用普通单词拼成，不像真的密钥。
       明确不碰：读写这些表的服务与命令、渠道解析、开关、已有的迁移、每日清理。上一版代码在新表上照常运行。含测试预计约 900 行。
-    status: ready
+    status: done
     depends_on: []
     acceptance_criteria:
       - 从 0015 升级后，已有渠道的每一列值不变，两个新列为空；别的表、列、索引与数据不变；四张新表的列、可空、默认值、唯一与索引和设计 15.1 一致；有 integration 测试
