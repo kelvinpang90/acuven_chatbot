@@ -38,7 +38,8 @@ import { expect, test, type FakeBackend, type Reply } from './fixtures'
 // The list and the chat following the changes (CHAT-TASK-108), held to the
 // board inbox-lost, the time moved by Playwright's clock. Replying to the
 // customer (CHAT-TASK-109), what came of a reply (CHAT-TASK-110), handing back
-// to the AI (CHAT-TASK-111) and sending a template (CHAT-TASK-112), at the end.
+// to the AI (CHAT-TASK-111) and sending a template (CHAT-TASK-112), at the end;
+// last, the browser's back on a phone (CHAT-TASK-174).
 
 const SESSION = '/api/workbench/session'
 const PASSWORD = '/api/workbench/password'
@@ -1613,6 +1614,26 @@ test.describe('a conversation', () => {
           expect(await pageScroll(page)).toBe(there)
         })
       }
+
+      // The browser restores no scroll position of its own over it (CHAT-TASK-174).
+      test('back from a chat with the browser’s back, the page is scrolled where it was and the focus on the row', async ({
+        page,
+        backend,
+      }) => {
+        backend.on('GET', chatPath(101), () => opened(WORKBENCH_ROWS[0], WORKBENCH_MESSAGES))
+        await page.goto('/workbench')
+        await listed(page)
+        const there = await openScrolled(page, '+60100000101')
+        await expect(chat(page).locator('.wb-msg')).toHaveCount(WORKBENCH_MESSAGES.length)
+        expect(await pageScroll(page)).toBe(0)
+
+        await page.goBack()
+        await expect(chat(page)).toHaveCount(0)
+        await expect(rowOf(page, '+60100000101')).toBeFocused()
+        await settle()
+        expect(await pageScroll(page)).toBe(there)
+        await expect(page).toHaveURL(/\/workbench$/)
+      })
 
       test('back from a chat once the window is 667 high, the page is at the top and the focus on the row', async ({
         page,
@@ -5553,5 +5574,161 @@ test.describe('sending a template', () => {
       expect(templateCalls(backend)).toHaveLength(0)
       expect(templateCalls(backend, 103)).toHaveLength(0)
     })
+  })
+})
+
+// -- the browser's back (CHAT-TASK-174) ---------------------------------------------
+
+/** Whether the browser is on the entry of the history the page adds while something covers the list. */
+function onOwnEntry(page: Page): Promise<boolean | 'moving'> {
+  return page
+    .evaluate(() => JSON.stringify(window.history.state ?? null).includes('workbenchCovered'))
+    .catch(() => 'moving' as const)
+}
+
+function historyLength(page: Page): Promise<number> {
+  return page.evaluate(() => window.history.length)
+}
+
+/** The browser's back, once more: out of the workbench, to the blank page the test started on. */
+async function leaves(page: Page) {
+  await page.goBack()
+  await expect(page).toHaveURL('about:blank')
+}
+
+test.describe('the browser’s back on a 375-pixel phone', () => {
+  test.use({ timezoneId: 'Asia/Kuala_Lumpur', viewport: { width: 375, height: 812 } })
+
+  test.beforeEach(({ backend }) => {
+    backend.on('GET', SESSION, () => SIGNED_IN)
+    backend.on('GET', chatPath(101), () => opened(WORKBENCH_ROWS[0], WORKBENCH_MESSAGES))
+    backend.on('GET', chatPath(103), () => opened(WORKBENCH_ROWS[2], WORKBENCH_MESSAGES))
+  })
+
+  test('back from a chat goes to the list, the focus on its row, the words kept; once more it leaves', async ({
+    page,
+  }) => {
+    await page.clock.setFixedTime(new Date(NOW))
+    await page.goto('/workbench')
+    await listed(page)
+    const length = await historyLength(page)
+    await rowOf(page, '+60100000101').click()
+    await expect(heading(page)).toHaveText('+60100000101')
+    await replyBox(page).fill('Half a thought')
+
+    await page.goBack()
+    await expect(chat(page)).toHaveCount(0)
+    await expect(rowOf(page, '+60100000101')).toBeFocused()
+    await expect(page).toHaveURL(/\/workbench$/)
+
+    await rowOf(page, '+60100000103').click()
+    await expect(heading(page)).toHaveText('+60100000103')
+    await page.goBack()
+    await expect(chat(page)).toHaveCount(0)
+    await expect(rowOf(page, '+60100000103')).toBeFocused()
+
+    await rowOf(page, '+60100000101').click()
+    await expect(replyBox(page)).toHaveValue('Half a thought')
+    await page.goBack()
+    await expect(chat(page)).toHaveCount(0)
+    await expect(rowOf(page, '+60100000101')).toBeFocused()
+    // One entry of its own at most, at the same address.
+    expect(await historyLength(page)).toBe(length + 1)
+    await expect(page).toHaveURL(/\/workbench$/)
+    await leaves(page)
+  })
+
+  for (const how of ['the page’s back', 'the window widened', 'a refresh', 'back, then forward'] as const) {
+    test(`after ${how}, the entry is gone: one back leaves`, async ({ page }) => {
+      await page.goto('/workbench')
+      await listed(page)
+      await rowOf(page, '+60100000101').click()
+      await expect(heading(page)).toHaveText('+60100000101')
+      await expect.poll(() => onOwnEntry(page)).toBe(true)
+
+      if (how === 'the page’s back') {
+        await backButton(page).click()
+        await expect(rowOf(page, '+60100000101')).toBeFocused()
+      } else if (how === 'the window widened') {
+        await page.setViewportSize({ width: 1280, height: 812 })
+      } else if (how === 'a refresh') {
+        await page.reload()
+      } else {
+        await page.goBack()
+        await expect(chat(page)).toHaveCount(0)
+        await page.goForward()
+      }
+      await expect.poll(() => onOwnEntry(page)).toBe(false)
+      await listed(page)
+      if (how === 'the window widened') {
+        // Still open, beside the list.
+        await expect(heading(page)).toHaveText('+60100000101')
+      } else {
+        await expect(chat(page)).toHaveCount(0)
+      }
+      await leaves(page)
+    })
+  }
+
+  test('from 1000 pixels a chat opened adds no entry to the history', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 812 })
+    await page.goto('/workbench')
+    await listed(page)
+    const length = await historyLength(page)
+    await rowOf(page, '+60100000101').click()
+    await expect(heading(page)).toHaveText('+60100000101')
+    await rowOf(page, '+60100000103').click()
+    await expect(heading(page)).toHaveText('+60100000103')
+    await settle()
+    expect(await historyLength(page)).toBe(length)
+    expect(await onOwnEntry(page)).toBe(false)
+    await leaves(page)
+  })
+
+  test('the page’s back and another chat opened at once: it stays open, and the browser’s back closes it', async ({
+    page,
+  }) => {
+    await page.goto('/workbench')
+    await listed(page)
+    await rowOf(page, '+60100000101').click()
+    await expect(heading(page)).toHaveText('+60100000101')
+    await expect.poll(() => onOwnEntry(page)).toBe(true)
+
+    // In one go: the entry is still on its way off when the other opens.
+    const back = await backButton(page).elementHandle()
+    const other = await rowOf(page, '+60100000103').elementHandle()
+    await page.evaluate(
+      (both) => {
+        for (const each of both) (each as HTMLElement).click()
+      },
+      [back!, other!],
+    )
+    await expect(heading(page)).toHaveText('+60100000103')
+    await settle()
+    await expect(heading(page)).toHaveText('+60100000103')
+    await expect.poll(() => onOwnEntry(page)).toBe(true)
+
+    await page.goBack()
+    await expect(chat(page)).toHaveCount(0)
+    await expect(rowOf(page, '+60100000103')).toBeFocused()
+    await leaves(page)
+  })
+
+  test('the changes answered 401 with a chat open: at the sign-in, one back leaves', async ({ page, backend }) => {
+    await page.clock.install({ time: new Date(Date.parse(NOW) - 60_000) })
+    await page.clock.pauseAt(new Date(NOW))
+    const answer = answering(backend)
+    await page.goto('/workbench')
+    await listed(page)
+    await rowOf(page, '+60100000101').click()
+    await expect(heading(page)).toHaveText('+60100000101')
+    await expect.poll(() => onOwnEntry(page)).toBe(true)
+
+    answer.now = SIGNED_OUT
+    await nextAsk(page, backend)
+    await expect(page.getByRole('heading', { name: EN.in_h, exact: true })).toBeVisible()
+    await expect.poll(() => onOwnEntry(page)).toBe(false)
+    await expect(page.getByRole('heading', { name: EN.in_h, exact: true })).toBeVisible()
+    await leaves(page)
   })
 })

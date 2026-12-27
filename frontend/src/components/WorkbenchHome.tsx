@@ -26,8 +26,9 @@ import WorkbenchSettings, { LeaveAsk, NotLead, type SettingsHooks } from './Work
 // left and, on the right, the conversation open (CHAT-TASK-107) or, with none,
 // a word to pick one over the grid and the company's mark (inbox-none);
 // narrower, the list alone, and a conversation opened covers it, header and
-// all, with a button back. The list stays drawn under it, hidden, so that going
-// back finds it scrolled where it was; the focus goes to the row that was open
+// all, with a button back, as the browser's back is since CHAT-TASK-174. The
+// list stays drawn under it, hidden, so that going back finds it scrolled
+// where it was; the focus goes to the row that was open
 // or, when that row has left the list, to the filter picked. Opening another
 // conversation drops the one before, answers still to come included. Wide, or
 // from 360 pixels high, the whole page is the window's height; only the list
@@ -130,6 +131,23 @@ import WorkbenchSettings, { LeaveAsk, NotLead, type SettingsHooks } from './Work
 //
 // Since CHAT-TASK-151 the chat is told when the settings or settings-not-lead
 // cover it (`covered`), and stops what it plays (WorkbenchPlayer.tsx).
+//
+// Since CHAT-TASK-174 the browser's back, narrow, is the page's own back. While
+// a conversation, the settings or settings-not-lead cover the list, the history
+// has one entry of the page's, at the same address, known by its state; wide,
+// never. Back from it closes the one on top as its back button would, leave_h,
+// the focus and where things were scrolled included, and nothing while the
+// settings save; whatever still covers the list then adds it again at once, the
+// settings over a chat included. Nothing covering any more for another reason --
+// the page's back, the window widened, the chat staying open -- or the page left,
+// to the sign-in or started over, it is taken off with history.back(), once: one
+// on its way off is not taken off again, and a chat opened meanwhile stays open,
+// the entry added again for it once the first is gone. One left by a refresh, or
+// come to again by forward, is taken off too when nothing covers. A fragment
+// navigated to is not back. The conversation the CRM opened adds none, so back
+// goes where the person came from. The dialogs, the account menu and the alerts
+// have no entry: a dialog over a chat closes with it. While the page is up the
+// browser restores no scroll position, so that going back does (CHAT-TASK-142).
 
 /** What `recheck` found: the same person, the new token in use; the page started over or moved on; not known. */
 export type SessionCheck = 'same' | 'moved' | 'unsure'
@@ -144,6 +162,51 @@ function followWidth(onChange: () => void): () => void {
 
 function isWide(): boolean {
   return window.matchMedia(WIDE).matches
+}
+
+// The entry of the history the page adds while something covers the list,
+// narrow (CHAT-TASK-174): known by its state, and at most one, whichever page
+// is up, so that a page started over does not take it off a second time.
+const MARK = 'workbenchCovered'
+// None; added, the page's; taken off with history.back(), its popstate still to come.
+let entry: 'none' | 'added' | 'removing' = 'none'
+// Where it was added: a popstate at another address is a fragment navigated to, not back.
+let markedAt = ''
+// The page up, told of each popstate; `ours` when it is the one of an entry taken off.
+let popped: ((ours: boolean) => void) | null = null
+let listening = false
+
+function onMark(): boolean {
+  const state: unknown = window.history.state
+  return typeof state === 'object' && state !== null && (state as Record<string, unknown>)[MARK] === true
+}
+
+// For the page's life, not the component's: the popstate of an entry taken off may come after it has gone.
+function followHistory() {
+  if (listening) return
+  listening = true
+  window.addEventListener('popstate', () => {
+    const ours = entry === 'removing'
+    if (ours) entry = 'none'
+    popped?.(ours)
+  })
+}
+
+function mark() {
+  window.history.pushState({ [MARK]: true }, '')
+  entry = 'added'
+  markedAt = window.location.href
+}
+
+// Taken off when it is the entry the page is on; one a fragment was navigated to over is let go.
+function unmark() {
+  if (entry !== 'added') return
+  if (onMark()) {
+    entry = 'removing'
+    window.history.back()
+  } else {
+    entry = 'none'
+  }
 }
 
 export default function WorkbenchHome({
@@ -185,6 +248,8 @@ export default function WorkbenchHome({
   const account = useRef<HTMLButtonElement>(null)
   const refocus = useRef(false)
   const [opened, setOpened] = useState<number | null>(start)
+  // The conversation the CRM opened, until another is opened or the list gone back to: no entry of the history for it.
+  const [direct, setDirect] = useState(start !== null)
   const [missed, setMissed] = useState(notOpened)
   // Bound to a CRM user: no password to change.
   const fromCrm = session.crm_user_ref !== null
@@ -237,6 +302,12 @@ export default function WorkbenchHome({
   const covered = !wide && opened !== null
   // Narrow, the settings cover the whole page, its header included.
   const settingsCover = inSettings && !wide
+  // Narrow, something over the list: the history has the page's entry.
+  const marked = !wide && ((opened !== null && !direct) || inSettings || notLead)
+  // The browser's back, as the page's own back of what is on top: given each render.
+  const wentBack = useRef(() => {})
+  // One more for each popstate the page heeds, so that the entry is looked at again.
+  const [, setPops] = useState(0)
   const words = WORKBENCH_INBOX_TEXT[look.lang]
   const setWords = WORKBENCH_SETTINGS_TEXT[look.lang]
   const crmWords = WORKBENCH_CRM_TEXT[look.lang]
@@ -271,11 +342,56 @@ export default function WorkbenchHome({
       supervisor: session.role === 'supervisor',
       recheck,
     }
+    wentBack.current = goneBack
   })
 
   useEffect(() => {
     token.current = session.csrf_token
   }, [session.csrf_token])
+
+  // The browser's back, narrow, as the comment at the top says. While the page
+  // is up the browser restores no scroll position: going back does (CHAT-TASK-142).
+  useEffect(() => {
+    followHistory()
+    const restoring = window.history.scrollRestoration
+    window.history.scrollRestoration = 'manual'
+    popped = (ours) => {
+      if (!ours) {
+        const on = onMark()
+        if (entry === 'added') {
+          if (on || window.location.href !== markedAt) return
+          entry = 'none'
+          wentBack.current()
+        } else if (on) {
+          // Come to one left behind, forward or back: closed as from it, and the page's again.
+          wentBack.current()
+          entry = 'added'
+          markedAt = window.location.href
+        } else {
+          return
+        }
+      }
+      setPops((count) => count + 1)
+    }
+    // Left by a refresh: the page's again, and taken off below when nothing covers the list.
+    if (entry === 'none' && onMark()) {
+      entry = 'added'
+      markedAt = window.location.href
+    }
+    return () => {
+      popped = null
+      window.history.scrollRestoration = restoring
+      unmark()
+    }
+  }, [])
+
+  // Added while something covers the list, taken off once nothing does; added
+  // again once one being taken off is gone. Each render, not on `marked` alone:
+  // back from the settings over a chat, the entry is gone and the chat still covers.
+  useEffect(() => {
+    if (marked && entry === 'none') mark()
+    else if (!marked) unmark()
+  })
 
   // The session read again and the person checked, as the comment at the top says.
   async function recheck(given: number | null): Promise<SessionCheck> {
@@ -438,6 +554,7 @@ export default function WorkbenchHome({
     setSettings(false)
     setNotLead(false)
     setMissed(false)
+    setDirect(false)
     if (opened === null) listScroll.current = window.scrollY
     if (opened !== null && opened !== id) desk.leave(opened)
     desk.reopen(id)
@@ -450,6 +567,20 @@ export default function WorkbenchHome({
     if (opened !== null) desk.leave(opened)
     closed.current = opened
     setOpened(null)
+    setDirect(false)
+  }
+
+  // The browser's back, narrow: what the page's back of the top one does, leave_h
+  // included; nothing while the settings save, their back being off then.
+  function goneBack() {
+    if (wide) return
+    if (inSettings) {
+      if (!saving) guard(leaveSettings)
+    } else if (notLead) {
+      leaveNotLead()
+    } else if (opened !== null) {
+      backToList()
+    }
   }
 
   async function signOut() {
