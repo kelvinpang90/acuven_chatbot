@@ -18,9 +18,9 @@ answer is a number from the list handed in or "cannot tell", so the most a
 customer's "ignore the above" can do is pick one of the tenant's own
 categories, which a customer choosing from the menu can do anyway.
 
-Cannot tell is also what every failure answers: a timeout, an API error, a
-refusal, an empty or wordy reply. Setting the group is never held up by the
-model, so `classify` does not raise and does not retry -- a second try would
+Cannot tell is also what every failure answers: a timeout, an API error, the
+interface's key not being this turn's to use, a refusal, an empty or wordy
+reply. Setting the group is never held up by the model, so `classify` does not raise and does not retry -- a second try would
 only spend the seconds the customer is waiting through, and the menu is the
 fallback that does not need the model at all.
 """
@@ -34,10 +34,11 @@ from collections.abc import Sequence
 from typing import NamedTuple
 
 import anthropic
+import httpx
 
 from app.config import settings
 from app.console import cost, events
-from app.services import audit, usage_report
+from app.services import ai_client, audit, usage_report
 
 logger = logging.getLogger(__name__)
 
@@ -75,12 +76,16 @@ UNDECIDED_WORD = "NONE"
 
 _NUMBER = re.compile(r"\d+")
 
-# The same way services/llm.py builds its client, with the timeout and the
-# retries this call wants. The SDK retries twice by default; here that would
-# triple the customer's wait for an answer that has a fallback.
-_client = anthropic.Anthropic(
-    api_key=settings.anthropic_api_key, timeout=TIMEOUT_SECONDS, max_retries=0
-)
+
+def build_client(http_client: httpx.Client | None = None) -> anthropic.Anthropic:
+    """The client, from the same factory as services/llm.py's (DESIGN_AI_INTERFACE.md
+    4.1), with the timeout and the retries this call wants, switched on or off.
+    The SDK retries twice by default; here that would triple the customer's wait
+    for an answer that has a fallback. `http_client` is for tests."""
+    return ai_client.client(timeout=TIMEOUT_SECONDS, max_retries=0, http_client=http_client)
+
+
+_client = build_client()
 
 SYSTEM_PROMPT = f"""You sort customer conversations for a business's support team. A customer has asked to speak to a person, and the conversation has to go to the team that handles that kind of request.
 
@@ -130,6 +135,7 @@ def classify(
             messages=[{"role": "user", "content": _request(categories, recent, reason)}],
             timeout=TIMEOUT_SECONDS,
             **_MODEL_OPTIONS.get(chosen_model, {}),
+            **ai_client.call_options("classify"),
         )
     except anthropic.APIStatusError as exc:
         logger.warning(

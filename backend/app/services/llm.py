@@ -14,7 +14,7 @@ import httpx
 from app.bots.registry import BotConfig
 from app.config import settings
 from app.console import cost, events
-from app.services import audit, usage_report
+from app.services import ai_client, audit, usage_report
 from app.services.language import EN, MS, ZH, Localized, detect
 from app.services.user_store import UserProfile
 from app.session_store import Message
@@ -23,20 +23,36 @@ from app.tools.registry import get_tools
 
 logger = logging.getLogger(__name__)
 
-_client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
+
+def build_client(http_client: httpx.Client | None = None) -> anthropic.Anthropic:
+    """WhatsApp's and the operator's client, from the factory and given nothing
+    (DESIGN_AI_INTERFACE.md 4.1): off, the SDK's own timeout and retries, as
+    always; on, the factory's 100 seconds to read and the SDK's retries, which
+    are not to be shortened apart. `http_client` is for tests."""
+    return ai_client.client(http_client=http_client)
+
+
+_client = build_client()
 
 # The web chat's own client (DESIGN_WEB_CHAT.md A-3). A visitor's whole request
 # has to finish inside nginx's 60 seconds and the conversation's lock, and the
 # default client would wait ten minutes for a reply and then retry, sleeping as
 # long as a 429 asks. So: one attempt, five seconds to connect, forty to read,
-# and the apology on anything else. WhatsApp keeps `_client` as it was.
+# and the apology on anything else, switched on or off. WhatsApp keeps `_client`.
 WEB_CONNECT_TIMEOUT_SECONDS = 5.0
 WEB_READ_TIMEOUT_SECONDS = 40.0
-_web_client = anthropic.Anthropic(
-    api_key=settings.anthropic_api_key,
-    timeout=httpx.Timeout(WEB_READ_TIMEOUT_SECONDS, connect=WEB_CONNECT_TIMEOUT_SECONDS),
-    max_retries=0,
-)
+
+
+def build_web_client(http_client: httpx.Client | None = None) -> anthropic.Anthropic:
+    """The web chat's client, from the factory. `http_client` is for tests."""
+    return ai_client.client(
+        timeout=httpx.Timeout(WEB_READ_TIMEOUT_SECONDS, connect=WEB_CONNECT_TIMEOUT_SECONDS),
+        max_retries=0,
+        http_client=http_client,
+    )
+
+
+_web_client = build_web_client()
 
 # What a web visitor's history may weigh on top of the twenty turns, in UTF-8
 # bytes (A-6). The model's own answers count too, and a visitor who coaxes it
@@ -142,7 +158,7 @@ def document_media_type(mime_type: str) -> str | None:
 
     Deliberately the one type. A base64 document block accepts no other, and a
     customer who sends a .docx is better told to export it than met with a 400
-    from Anthropic after waiting out the download.
+    from the model's API after waiting out the download.
     """
     base = _base_media_type(mime_type)
     return base if base == DOCUMENT_MEDIA_TYPE else None
@@ -427,6 +443,7 @@ def _reply_without_tools(model: str, system: list[dict], messages: list[dict]):
         system=system,
         messages=messages,
         **_model_options(model),
+        **ai_client.call_options("reply"),
     )
 
 
@@ -488,6 +505,7 @@ def _reply_with_tools(
         # the CRM lead that depends on it in one breath -- and the lead lands even
         # when the booking is refused. See `BotConfig.sequential_tools`.
         options["tool_choice"] = {"type": "auto", "disable_parallel_tool_use": True}
+    # The runner sends the interface's headers on every request of its loop.
     runner = _client.beta.messages.tool_runner(
         model=model,
         system=system,
@@ -495,6 +513,7 @@ def _reply_with_tools(
         tools=tools,
         max_iterations=MAX_TOOL_ITERATIONS,
         **options,
+        **ai_client.call_options("reply"),
     )
 
     last_message = None
@@ -700,7 +719,7 @@ def get_reply(
         else:
             response = _reply_without_tools(model, system, messages)
             _record_usage(bot, model, response)
-    except anthropic.APIError:
+    except ai_client.FAILURES:
         logger.exception("Claude API call failed")
         return FALLBACK_REPLY.pick(customer.language if customer else None)
 
@@ -730,8 +749,9 @@ def get_web_reply(bot: BotConfig, language: str | None, history: list[Message]) 
             system=build_web_system_blocks(bot),
             messages=messages,
             **_model_options(model),
+            **ai_client.call_options("reply"),
         )
-    except anthropic.APIError:
+    except ai_client.FAILURES:
         logger.exception("Claude API call failed for the web chat")
         return FALLBACK_REPLY.pick(known)
     _record_usage(bot, model, response, console=False)
