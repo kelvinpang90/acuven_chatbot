@@ -105,6 +105,8 @@ R-4 只是提醒，不能代替这一节。漏做了，多数情况会不删并�
 - 标记的是按号码找到的行，消息存在 BSUID 名下，或反过来。这是读代码推出来的，没有证实会发生。
 - 只看过菜单的人在 `chat_messages` 里没有消息，不会触发报错。（DESIGN_FULL_RECORD 第一步上线后，新来的有了；之前的仍没有。）
 
+另外，在生产实例打开「对接业务系统」之前，每日清理要加一类：`business_action`（替顾客办的每一次写入）照 `tool_calls` 的保留期删，见 [DESIGN_INTEGRATION.md](DESIGN_INTEGRATION.md) 第 12 节末。
+
 ## 7. 对已批准文档的改动
 
 已随登记 CHAT-TASK-134、135 的 PR 改好：
