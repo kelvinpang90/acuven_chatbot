@@ -5960,7 +5960,7 @@ tasks:
       有意接受：demo seed 新建渠道后会直接改成 everyone，行业演示租户的默认接手方式若已被改成手机 App、而演示渠道还没有，会被这条规则拒绝、整次回滚；把租户默认改回工作台再跑就行，不为它开例外，不改 seed_demo.py。
       四、测试：新的用例加在 backend/tests/test_person_notice_db.py，那里已有登记号码与模板的造法。原型上变红的现有测试只有 backend/tests/test_tenancy_onboarding.py 里直接把手机 App 接手的渠道改成 everyone 的两条（test_connect_channel_only_replaces_the_token_of_the_channel_there 与 test_exchange_replaces_the_token_of_the_channel_there_and_nothing_else）：改成先登记号码与模板，或换成 listed，它们要验的「别的都没变」不许放松。
       明确不碰：别的命令与服务函数、app.switch_check、提醒什么时候发与发给谁、数据库结构、接口、页面。含测试预计约 200 行。
-    status: ready
+    status: done
     depends_on: []
     acceptance_criteria:
       - 手机 App 接手（自己写明的与跟随租户默认的各一例）、没开分配的渠道，没有号码、没有启用的模板、模板参数不是两个，这三种改成 everyone 都被拒绝，说出缺的是哪一样与补的命令，渠道与 config_change 都没有变；有测试
