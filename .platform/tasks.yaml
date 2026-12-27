@@ -6311,3 +6311,264 @@ tasks:
       - lint.check
     creates_branch: true
     creates_pull_request: true
+  - id: CHAT-TASK-184
+    title: 对接业务系统第五步：接入、两个方向的密钥与清单入库
+    purpose: >-
+      照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）第 3.2 节 I-1、I-4 至 I-7 与 15.7，做 backend/app/integrations/service.py：建接入、改接入、启用或停用、生成密钥、切换密钥、作废密钥六个写操作，几个读的函数，以及把拉到的清单存进库。表是 CHAT-TASK-179 建好的，客户端是 CHAT-TASK-182 的。没有别的代码调用它，运营命令是 CHAT-TASK-187。
+      一、写操作照 backend/app/tenancy/service.py 的规矩：在调用者的事务里跑、自己不提交，先锁租户再锁接入，拒绝用那里的 Refused、NotFound、AlreadyExists，没有变化就不记。地址用那里的 check_origin 查。config_change 自己写，照 backend/app/workbench/templates.py 的先例，不改租户服务那个文件。
+      二、密钥的状态怎么走照 15.7 的表，明文只在生成的结果里，结果的 repr 不显示。加密用现有的 vault。
+      三、契约客户端的 Answer 加一项清单原文，只在拉清单成功时有，repr 不显示；库里存的就是它。
+      四、拉清单是一个收 Engine 的函数，分三步，发请求时不占事务。
+      明确不碰：能力开关与变松就停（CHAT-TASK-185）、运营命令、总开关、定时拉、页面、数据库结构、依赖、文档。含测试预计约 1200 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-179
+      - CHAT-TASK-182
+    acceptance_criteria:
+      - 建接入后是停用的，公开编号的格式对；同一租户同一种类第二个被拒；种类、地址、对方标识不合 15.7 的各被拒，错误信息不带密钥；改地址或对方标识在启用时、或有 15.7 列的三种未完的写入时被拒，成功后清单与检查结果清空；有测试
+      - 启用的每个条件各有一条测试，缺哪个拒绝信息就说哪个；停用随时可以
+      - 15.7 密钥表的每一格各有测试，含版本号只增不重用、作废后密文清空、每个方向同时最多一把当前的；config_change 与日志里找不到明文与密文
+      - 清单存进真库再读出来与原文逐字节相同，含很大的整数、中文与转义；存的内容读不出来时当作没有清单
+      - 拉清单时发请求的那一刻没有开着的事务；五种失败各写对错误代码而旧清单不动；同一个错第二次不再记 error，换了错或恢复才再记；发请求期间地址或对方标识变了，结果丢掉；有测试
+      - 对方签名用的密钥，当前与上一把都给得出，已作废的、别的接入的、接入停用的都给不出；有测试
+      - 契约客户端原有的测试断言一条不改、全部通过
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/integrations/service.py
+      - backend/app/integrations/client.py
+      - backend/tests/test_integrations_service.py
+      - backend/tests/test_integrations_service_db.py
+      - backend/tests/test_integrations_client.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-185
+    title: 对接业务系统第六步：能力开关、变松就停与此刻能用哪些能力
+    purpose: >-
+      照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）第 3.2 节 I-2、I-3、I-8 与 15.8，做 backend/app/integrations/capabilities.py：打开、关掉、改收紧三个写操作，存清单时的变松就停，以及问一个机器人此刻能用哪些能力的两个读函数。没有别的代码调用它。
+      一、生效的级别与变松没有，用 CHAT-TASK-181 的 effective_risk 与 loosened，不另写一份。写操作的规矩与 CHAT-TASK-184 相同。
+      二、变松就停接在 CHAT-TASK-184 存清单的同一个事务里，锁也是那一把。
+      三、读函数每次都读数据库，不经机器人与渠道的 5 秒缓存。机器人能用的能力直接从库里存的配置 JSON 读 capabilities 一项，没有就是空的；给配置模型加这一项是 CHAT-TASK-186 的事。
+      四、顾客标识只给签发网页令牌的那个接入，照 15.8。
+      明确不碰：机器人配置模型、渠道、运营命令、一句话的流程、数据库结构、依赖、文档。含测试预计约 1000 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-184
+    acceptance_criteria:
+      - 新出现的能力是关的；打开要带对的看过码，清单里这一项的说明、级别、身份要求或输入格式变了之后旧码被拒；15.8 列的每种拒绝各有一条测试
+      - 打开、再打开、收紧、放回、关掉，记下的级别与身份要求照 15.8；没有变化的不记 config_change；有测试
+      - 存进一份让某项变松的清单，这一项在同一个事务里停用、记 error 与一行操作者是 system 的 config_change，别的能力照常；收紧过的能力对方去掉了可收紧，也算变松；变严与只改说明的不停；从清单里消失又变松地回来的，回来时停；有测试
+      - 此刻能用的能力，15.8 的每个条件单独不成立时都少掉那一项，各有测试；次序照机器人配置
+      - 在另一条连接里关能力、收紧、停用接入、停用机器人并提交后，下一次读就看得到，不等 5 秒；用真库测
+      - 两个启用着的接入都说会签发网页令牌时，两边要会员身份的能力都不给，不要身份的照给；只有一个时，只有它收顾客标识；有测试
+      - 只问一项的函数给得出发请求用的地址与密钥，结果的 repr 不显示它们；日志不含说明原文；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/integrations/capabilities.py
+      - backend/app/integrations/service.py
+      - backend/tests/test_integrations_capabilities.py
+      - backend/tests/test_integrations_capabilities_db.py
+      - backend/tests/test_integrations_service.py
+      - backend/tests/test_integrations_service_db.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-186
+    title: 对接业务系统第七步：机器人写明能用的能力，网页渠道的身份令牌密钥
+    purpose: >-
+      照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）第 3.2 节 I-7、I-9 与 15.9，做两件事。
+      一、机器人配置模型加 capabilities 一项，格式照 15.9。带能力的机器人只能给网页渠道用，两头都挡：导入机器人时，与选渠道的机器人时。后一头写在 backend/app/tenancy/service.py 的 _chosen_bot 里，建渠道、接入号码、改渠道的机器人与接入前的核对四处一起管到。拒绝信息写明是哪个机器人、哪些渠道。
+      二、新模块 backend/app/integrations/channel_identity.py：生成、作废渠道的身份令牌密钥，与现读一个渠道的密钥。写操作的规矩与 CHAT-TASK-184 相同，明文只在生成的结果里。列渠道时多一项认不认会员。
+      明确不碰：令牌怎么核对（CHAT-TASK-189）、运营命令、窗口、WhatsApp 的流程、行业机器人的配置文件、数据库结构、依赖、文档。含测试预计约 800 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-185
+    acceptance_criteria:
+      - 没有这一项的旧配置照样读得出，当空的；超过 20 个、重复、格式不对的导入被拒；带能力的配置存进去再读出来，CHAT-TASK-185 的读函数认得；有测试
+      - 机器人已是某个 WhatsApp 渠道的机器人（停用的渠道也算），或租户有菜单渠道，导入带能力的配置被拒、什么都不写；只给网页渠道用的照收；有测试
+      - 建渠道、接入号码、改渠道的机器人、接入前的核对，选中带能力的机器人被拒；选菜单而租户里有带能力的机器人（停用的也算）被拒；没有能力的机器人与现在完全一样；有测试
+      - 网页渠道的机器人声明本地工具照旧被拒，带能力的照收
+      - 身份令牌密钥：15.9 的每一种情况各有测试，只收网页渠道；作废当前的之后上一把变回当前，两把都没了就不认会员；数据库的 CHECK 始终过得去
+      - 结果的 repr、config_change、日志与列渠道里找不到明文与密文；换主密钥与检查凭据两个现有操作管得到这两列，有测试
+      - 现有测试的断言除了列渠道多出的一项，一条不改、全部通过
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/bots/registry.py
+      - backend/app/tenancy/service.py
+      - backend/app/integrations/channel_identity.py
+      - backend/tests/test_registry.py
+      - backend/tests/test_tenancy_channels.py
+      - backend/tests/test_tenancy_web_channels.py
+      - backend/tests/test_tenancy_onboarding.py
+      - backend/tests/test_integrations_channel_identity.py
+      - backend/tests/test_integrations_channel_identity_db.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-187
+    title: 对接业务系统第八步：接入、能力与身份密钥的运营命令
+    purpose: >-
+      照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）第 3.1 节与 15.10，在 backend/app/tenancy/cli.py 加 integration 与 capability 两组命令，web-channel 组加两条。每条命令只是 CHAT-TASK-184 至 186 一个操作的外壳，规则都在那里，这里不再判断一遍。
+      一、显示密钥的命令，标准输出不是终端就拒绝，这一步在连数据库之前；事务提交之后才显示。现有的框架是提交之后才打印，照着用。
+      二、立刻拉清单的命令自己开短事务，照现有的 channel check 的先例。
+      三、对方写的字打印之前照 15.10 转写。
+      四、打开能力的命令不带看过码时只打印、不打开。
+      明确不碰：服务层的规则、别的命令、总开关、文档。含测试预计约 1000 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-186
+    acceptance_criteria:
+      - 15.10 表里的命令都在，帮助与参数写得清楚；三个新模块带操作者的写操作与命令一一对应，有测试核对；现有的对应测试不放松
+      - 生成密钥的两条命令，标准输出不是终端时拒绝，没有连数据库、没有生成；是终端时提交之后显示一次，写明公开编号与版本；提交失败时输出里没有密钥；有测试
+      - 拉清单成功时写出能力几项、多了少了哪些、停了哪些；失败时写错误代码、退出码非零；有测试
+      - 打开能力不带看过码时打印说明原文与看过码、什么都不改、退出码非零；带对的打开，带错的被拒；有测试
+      - 说明里放了终端控制字符、换行与不可见字符，打印出来的是转写过的，有测试
+      - 任何一条命令的输出、错误与帮助里，除了生成时那一次，都没有密钥；意外的错误只写类型；有测试
+      - 用真库从建接入走到启用、打开能力、停用一遍，业务系统用替身；标 integration
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/tenancy/cli.py
+      - backend/tests/test_tenancy_cli.py
+      - backend/tests/test_integrations_cli.py
+      - backend/tests/test_integrations_cli_db.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-188
+    title: 对接业务系统第九步：总开关、每小时拉清单与部署前检查
+    purpose: >-
+      照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）第 3.2 节 I-4、I-10 与 15.11，加设置 business_systems_enabled（默认关），做 backend/app/integrations/refresh.py：查设置对不对，与每 5 分钟看一次、到点就拉清单的后台线程。
+      一、查设置分两份：启动与部署前都查的，和只有部署前查的（每把密钥都解得开）。接进 backend/app/main.py 与 backend/app/switch_check.py，照现有几项的写法与次序；拒绝用那里认得的错误。
+      二、后台线程的开始与停止照 backend/app/services/message_media.py 的写法。拉清单用 CHAT-TASK-184 的函数，它自己写结果与日志。
+      三、main.py 里数着启动核对有几项的注释跟着改准。
+      明确不碰：回调接口与窗口（开关打开了这两处也还没有）、拉清单与存清单的规则、示例配置文件、部署脚本、文档。含测试预计约 600 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-184
+    acceptance_criteria:
+      - 开关默认关；关着时不起线程、不查别的设置、不读新表，启动与部署前检查和现在一样；有测试
+      - 开着而网页聊天没开、主密钥没有或不合格式、没有 Redis 地址，三种各自让启动与部署前检查都拒绝，信息说明缺什么、不带值；有测试
+      - 有一把密钥解不开时，部署前检查拒绝并说明是哪张表哪一行，启动照常；已作废的不查；有测试
+      - 只拉该拉的：租户 active、接入启用、从没检查过或满一小时；停用的、刚检查过的不拉；一个抛错，后面的照拉；有测试
+      - 停止时线程在 5 秒内结束或不再等，别的后台任务照样停得了；重复开始不会有两个线程；有测试
+      - 现有测试的断言一条不改、全部通过
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/config.py
+      - backend/app/main.py
+      - backend/app/switch_check.py
+      - backend/app/integrations/refresh.py
+      - backend/tests/test_integrations_refresh.py
+      - backend/tests/test_integrations_refresh_db.py
+      - backend/tests/test_switch_check.py
+      - backend/tests/test_instance.py
+      - backend/tests/conftest.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-189
+    title: 对接业务系统第十步：核对会员令牌，对话属于谁与有效到何时
+    purpose: >-
+      照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）第 5 节与 15.12，做 backend/app/services/webchat_identity.py：核对网站签发的会员令牌、开一段会员的对话、续期、问一段对话现在是谁。没有接口调用它；接口是以后的任务。
+      一、把 backend/app/workbench/crm_login.py 里核对 HS256 的部分抽到 backend/app/services/hs256.py，两边共用。工作台从 CRM 登录的行为不变。
+      二、访客档案加一项 web_member，写下这段对话属于哪个会员。开对话时写一次，之后不改。这一项读出来格式不对，整份档案当作没有，不能当成匿名的。
+      三、令牌用过没有与有效到何时都只认 Redis，不退回进程内存。密钥用 CHAT-TASK-186 的函数现读。
+      最要紧的是一段对话从头到尾只属于一个人：分错了，后一个人会看到前一个人的订单。
+      明确不碰：接口与状态码、网页聊天一句话的流程、窗口、CRM 登录的规则与登录记录、数据库、依赖、文档。含测试预计约 1100 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-186
+    acceptance_criteria:
+      - 令牌的每一条规则（5.1 第 3 点与 15.12）各有不过的测试，答复都一样；新旧两把密钥签的都过，别的渠道的密钥签的、渠道没有密钥的不过
+      - 同一个 jti 第二次不过；Redis 坏了或没设时答现在说不清，不退回内存；时间到了之后键自己没；有测试
+      - 开会员的对话后档案里有会员标识，匿名的是空；有效期没写进去时没有留下档案；旧代码写的档案照样读得出，是匿名的；会员那一项格式不对的档案当作没有；有测试
+      - 续期：同一个人的过，有效期换新；另一个人的、匿名对话拿来会员令牌的，答不是这个人，而且同一个令牌之后还能用来开新的对话；空的令牌对匿名对话通过、对会员对话答不是这个人；有测试
+      - 问现在是谁的四种答复各有测试；有效期的键没了是到期，Redis 读不了是说不清，两者都不会当成有效或匿名
+      - 工作台从 CRM 登录的测试除了点名被抽走的内部函数的两条改掉模块名，断言一条不改、全部通过
+      - 令牌、jti、会员标识与密钥不进日志、异常信息与 repr，有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/services/hs256.py
+      - backend/app/services/webchat_identity.py
+      - backend/app/services/webchat_visitor.py
+      - backend/app/services/user_store.py
+      - backend/app/workbench/crm_login.py
+      - backend/tests/test_hs256.py
+      - backend/tests/test_webchat_identity.py
+      - backend/tests/test_webchat_visitor.py
+      - backend/tests/test_user_store.py
+      - backend/tests/test_workbench_crm_login.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-190
+    title: 对接业务系统第十一步：确认卡从出卡到有结果的状态规则
+    purpose: >-
+      照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）第 7、8 节与 15.6、15.13，做 backend/app/integrations/actions.py：business_action 一行从出卡到有结果的全部规则。只有数据库，不发请求、不碰 Redis、不碰对话；发请求与存对话是 CHAT-TASK-191。
+      一、出卡、按确认、收到答复、取消、回调改状态、到期、给窗口的清单、回报看到了、给模型的最近 5 次，每个一个函数，在调用者的事务里跑、自己不提交，时刻由调用者给。
+      二、出卡与按确认先锁接入那一行，两个标签页同时按也一个一个来。改状态都带上原来的状态当条件。
+      三、分得清没办成与不知道最要紧，照 15.13 的两张表：再查一次时，只有对方对这张单给了明确答复才改。
+      四、CHAT-TASK-188 的后台线程每次顺便把到期没按的卡清掉。
+      明确不碰：接口、窗口、契约客户端、固定的话、数据库结构、依赖、文档。含测试预计约 1300 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-185
+      - CHAT-TASK-188
+    acceptance_criteria:
+      - 出卡：同一段对话里旧的没按的卡作废；同一个人同一能力有正在提交或 23 小时内不确定的，不出卡并说明是哪一种；级别、地址或对方标识与预览时不同就不出卡；有测试
+      - 15.13 按确认的表，每一行各有测试，含正好 10 分钟、30 秒与 23 小时的边界；不是这个人的、会员在另一段对话里按没按过的卡，都当没有这张卡
+      - 15.13 收到答复的表，每一格各有测试；回调先到、答复后到时状态与结果不被盖掉
+      - 用真库的两条连接同时按同一张卡，只有一条得到要发；同一个会员两张同能力的卡同时按，只有一张要发
+      - 回调改状态照设计第 8 节与 15.13：别的接入的、找不到的、从没送出过的答没有；重复的不变；不同的保留先到的并记 error；有测试
+      - 有了最终结果、取消或过期后，输入与预览凭证是空的；后台线程会清掉没人再看的卡；有测试
+      - 给窗口的清单照 15.6 逐条有测试，含会员换了对话、匿名、30 分钟与 30 天；回报看到了只有第一次算；给模型的最近 5 次不含结果文字、单号与会员标识
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/integrations/actions.py
+      - backend/app/integrations/refresh.py
+      - backend/tests/test_integrations_actions.py
+      - backend/tests/test_integrations_actions_db.py
+      - backend/tests/test_integrations_refresh.py
+      - backend/tests/test_integrations_refresh_db.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-191
+    title: 对接业务系统第十二步：出卡、确认、再查一次与取消的流程
+    purpose: >-
+      照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）第 7.1 节与 15.6、15.14，做 backend/app/services/webchat_actions.py：把契约客户端、CHAT-TASK-190 的规则、会员身份、对话锁、名额、限流与访客档案串成出卡、确认、取消、回报看到了四个流程。没有接口调用它。
+      一、确认的次序照 15.14：状态改成正在提交并提交到数据库之后，才发请求；发请求时不占数据库事务。提交之后不管哪一步坏了，都不能答成没有送出。
+      二、再查一次与第一次确认是同一个流程，只是不计当天的额度，每分钟的照计；限流模块为此加一个只计每分钟的函数，与现有的共用那个计数。
+      三、固定的话放在 backend/app/services/webchat_action_text.py，三种语言照 docs/design/web-chat/COPY.md 的确认卡与会员身份一节逐字抄；哪种状态存哪几句照 15.14 的表。
+      明确不碰：接口与状态码、问模型的循环、给模型的说明、一句话的流程、窗口、状态规则本身、依赖、文档。含测试预计约 1300 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-189
+      - CHAT-TASK-190
+    acceptance_criteria:
+      - 出卡的四种结果各有测试；预览说不行时给回对方的代码与说明、没有写库；有未完的申请时不要预览
+      - 确认时业务系统收到请求的那一刻，另一条数据库连接已经看得到正在提交，而且没有开着的事务；用真库测
+      - 确认之前的每一种没过（身份到期、不是这个人、锁着、名额满、太快、当天满、数据库用不了）都没有发请求、卡没有变，答复分得开；有测试
+      - 请求发出之后，改状态的事务失败、存档案失败、存对话失败，三种都答现在的状态，不报错；有测试
+      - 连按两次只发一次；再查一次用同一个编号、原来的级别、输入与预览凭证，当天额度满了也能查，每分钟的满了不能；有测试
+      - 15.14 固定的话那张表的每一行，三种语言各核对一次；状态没变就不重复存；上下文是空的时候只写对话记录；有测试
+      - 取消与回报看到了照 15.14，锁着时都答在忙；日志、异常与 repr 里没有输入、说明、结果文字与会员标识；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/services/webchat_actions.py
+      - backend/app/services/webchat_action_text.py
+      - backend/app/services/webchat_limits.py
+      - backend/tests/test_webchat_actions.py
+      - backend/tests/test_webchat_actions_db.py
+      - backend/tests/test_webchat_limits.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
