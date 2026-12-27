@@ -11,14 +11,16 @@ moment the customer last wrote, from section 5.8 and D-30; 0009 the day the
 daily cleanup last ran, from section 7.3 and D-22; 0010 the columns linking to
 the CRM, from DESIGN_CRM_LINK.md section 5; 0014 the handovers without
 `crm_inbox`, from that section's last row; 0015 the web chat channel, from
-DESIGN_WEB_CHAT.md section 4.1 and section 13, rule 1), and
+DESIGN_WEB_CHAT.md section 4.1 and section 13, rule 1; 0016 the business
+systems' integrations, keys, capabilities and writes, and the channel's
+identity keys, from DESIGN_INTEGRATION.md sections 4 and 15.1), and
 tests/test_tenancy_db.py compares them with Alembic's autogenerate so neither
 can drift from the other unnoticed. The
 migration does not import this module: a migration is frozen once it has run,
 and these classes will keep changing with later ones.
 
 Every constraint is named, and every CHECK carries its table's name: MySQL keeps
-CHECK names in one namespace per database, and four of these tables have a
+CHECK names in one namespace per database, and many of these tables have a
 `status` column.
 
 The three audit tables are not here. Migrations 0001 and 0003 build them (and
@@ -112,6 +114,36 @@ OUTBOUND_STATUSES = ("pending", "sent", "failed", "unknown")
 TEMPLATE_PURPOSES = ("agent_reply", "queue_reminder", "timeout_reminder", "person_waiting")
 # The purposes a channel has at most one active template for.
 REMINDER_PURPOSES = ("queue_reminder", "timeout_reminder", "person_waiting")
+# A web chat channel's identity token keys (DESIGN_INTEGRATION.md section 4),
+# the current and the previous one; both empty: it knows no members.
+IDENTITY_KEY_COLUMNS = ("identity_key_enc", "identity_key_previous_enc")
+# An integration starts disabled (section 3.1).
+INTEGRATION_STATUSES = ON_OFF
+# `outbound`: we sign with it; `inbound`: the business system does (I-7).
+KEY_DIRECTIONS = ("outbound", "inbound")
+KEY_STATUSES = ("next", "current", "previous", "revoked")
+# A revoked key keeps its row and loses its ciphertext.
+REVOKED = "revoked"
+# From the lowest to the highest (section 15.3).
+RISKS = ("read", "write_low", "write_confirm")
+# What a write may be: a read is never a `business_action`.
+WRITE_RISKS = ("write_low", "write_confirm")
+# Section 7.2's, in its order.
+ACTION_STATUSES = (
+    "draft",
+    "sending",
+    "unknown",
+    "pending",
+    "done",
+    "failed",
+    "approved",
+    "rejected",
+    "lapsed",
+    "cancelled",
+    "expired",
+)
+# Never sent: these have no `sent_at`, and every other one has.
+UNSENT_ACTION_STATUSES = ("draft", "cancelled", "expired")
 
 ID = mysql.BIGINT(unsigned=True)
 # Written in the container's local time, as the audit tables are (services/clock.py).
@@ -121,6 +153,11 @@ SECRET = VARBINARY(2048)
 # A CRM user's reference (DESIGN_CRM_LINK.md section 5): the same person only
 # byte for byte, where the tables' own collation ignores case.
 CRM_REF = String(64, collation="utf8mb4_bin")
+# "Case-sensitive" in DESIGN_INTEGRATION.md section 15.1.
+CASE_SENSITIVE = "utf8mb4_bin"
+# A JSON column that may be empty: None is stored as SQL's NULL, not JSON's
+# null, which neither an IS NULL in a CHECK nor a reader would take for empty.
+NULLABLE_JSON = JSON(none_as_null=True)
 # MySQL 8 takes an expression default only in parentheses.
 EMPTY_JSON_ARRAY = text("(JSON_ARRAY())")
 
@@ -237,6 +274,13 @@ class Channel(Base):
             " AND coexistence = 0 AND assignment_enabled = 0 AND crm_linked = 0)",
             name="ck_channel_webchat_fields",
         ),
+        # Only a web chat channel knows members, and a previous key only beside
+        # a current one (DESIGN_INTEGRATION.md section 15.1).
+        CheckConstraint(
+            f"(kind = 'webchat' OR ({all_are('IS NULL', IDENTITY_KEY_COLUMNS)}))"
+            " AND (identity_key_previous_enc IS NULL OR identity_key_enc IS NOT NULL)",
+            name="ck_channel_identity_keys",
+        ),
         TABLE_OPTIONS,
     )
 
@@ -284,6 +328,12 @@ class Channel(Base):
     contact_number: Mapped[str | None] = mapped_column(String(20))
     privacy_url: Mapped[str | None] = mapped_column(String(512))
     site_daily_limit: Mapped[int | None] = mapped_column(mysql.INTEGER(unsigned=True))
+    # The keys a web chat channel's identity tokens are signed with
+    # (DESIGN_INTEGRATION.md section 4), added by migration 0016. Empty: the
+    # channel knows no members. The previous one is still taken while the site
+    # moves to the current one (I-7).
+    identity_key_enc: Mapped[bytes | None] = mapped_column(SECRET)
+    identity_key_previous_enc: Mapped[bytes | None] = mapped_column(SECRET)
 
 
 class Bot(Base):
@@ -881,3 +931,157 @@ class ChannelTemplate(Base):
             persisted=False,
         ),
     )
+
+
+class Integration(Base):
+    """A business system a tenant is connected to (DESIGN_INTEGRATION.md section 4, 15.1).
+
+    One of each kind in a tenant (I-1). Disabled until an operator enables it.
+    """
+
+    __tablename__ = "integration"
+    __table_args__ = (
+        # The key id in the signature's headers (section 15.2), unique across the instance.
+        UniqueConstraint("public_id", name="uq_integration_public_id"),
+        UniqueConstraint("tenant_id", "kind", name="uq_integration_tenant_id_kind"),
+        CheckConstraint(one_of("status", INTEGRATION_STATUSES), name="ck_integration_status"),
+        # The last good manifest and when it came: both, or neither.
+        CheckConstraint("(manifest IS NULL) = (manifest_at IS NULL)", name="ck_integration_manifest"),
+        TABLE_OPTIONS,
+    )
+
+    id: Mapped[int] = mapped_column(ID, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ID, _fk("tenant", __tablename__, "tenant_id"))
+    # `ig_` and random characters.
+    public_id: Mapped[str] = mapped_column(String(32, collation=CASE_SENSITIVE))
+    kind: Mapped[str] = mapped_column(String(16))
+    name: Mapped[str] = mapped_column(String(128))
+    base_url: Mapped[str] = mapped_column(String(512))
+    # What the business system calls this tenant.
+    tenant_ref: Mapped[str] = mapped_column(String(64, collation=CASE_SENSITIVE))
+    status: Mapped[str] = mapped_column(String(16), server_default="disabled")
+    manifest: Mapped[dict[str, Any] | None] = mapped_column(NULLABLE_JSON)
+    manifest_at: Mapped[datetime | None] = mapped_column(MOMENT)
+    # The last check and its error code (I-4).
+    checked_at: Mapped[datetime | None] = mapped_column(MOMENT)
+    check_error: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(MOMENT)
+    updated_at: Mapped[datetime] = mapped_column(MOMENT)
+
+
+class IntegrationKey(Base):
+    """One of an integration's signing keys, one direction and version (I-6, I-7).
+
+    A revoked key keeps its row and loses its ciphertext.
+    """
+
+    __tablename__ = "integration_key"
+    __table_args__ = (
+        UniqueConstraint(
+            "integration_id",
+            "direction",
+            "key_version",
+            name="uq_integration_key_integration_id_direction_key_version",
+        ),
+        CheckConstraint(one_of("direction", KEY_DIRECTIONS), name="ck_integration_key_direction"),
+        CheckConstraint(one_of("status", KEY_STATUSES), name="ck_integration_key_status"),
+        CheckConstraint(
+            f"(status = '{REVOKED}') = (secret_enc IS NULL)", name="ck_integration_key_secret_enc"
+        ),
+        TABLE_OPTIONS,
+    )
+
+    id: Mapped[int] = mapped_column(ID, primary_key=True)
+    integration_id: Mapped[int] = mapped_column(ID, _fk("integration", __tablename__, "integration_id"))
+    direction: Mapped[str] = mapped_column(String(16))
+    key_version: Mapped[int] = mapped_column(mysql.INTEGER(unsigned=True))
+    secret_enc: Mapped[bytes | None] = mapped_column(SECRET)
+    status: Mapped[str] = mapped_column(String(16))
+    created_at: Mapped[datetime] = mapped_column(MOMENT)
+    updated_at: Mapped[datetime] = mapped_column(MOMENT)
+
+
+class IntegrationCapability(Base):
+    """A capability of an integration, and whether the tenant has opened it (I-2, I-3)."""
+
+    __tablename__ = "integration_capability"
+    __table_args__ = (
+        UniqueConstraint("integration_id", "name", name="uq_integration_capability_integration_id_name"),
+        CheckConstraint(one_of("opened_risk", RISKS), name="ck_integration_capability_opened_risk"),
+        # One that is on remembers what it was opened as, and is not suspended.
+        CheckConstraint(
+            "enabled = 0 OR (opened_risk IS NOT NULL AND opened_requires_customer IS NOT NULL"
+            " AND suspended_at IS NULL)",
+            name="ck_integration_capability_enabled",
+        ),
+        TABLE_OPTIONS,
+    )
+
+    id: Mapped[int] = mapped_column(ID, primary_key=True)
+    integration_id: Mapped[int] = mapped_column(ID, _fk("integration", __tablename__, "integration_id"))
+    name: Mapped[str] = mapped_column(String(48))
+    enabled: Mapped[bool] = mapped_column(Boolean, server_default="0")
+    tightened: Mapped[bool] = mapped_column(Boolean, server_default="0")
+    # The risk in effect when it was opened, kept up as it is tightened or let go.
+    opened_risk: Mapped[str | None] = mapped_column(String(16))
+    opened_requires_customer: Mapped[bool | None] = mapped_column(Boolean)
+    # When it was stopped for growing looser (I-3); cleared as it is opened again.
+    suspended_at: Mapped[datetime | None] = mapped_column(MOMENT)
+    created_at: Mapped[datetime] = mapped_column(MOMENT)
+    updated_at: Mapped[datetime] = mapped_column(MOMENT)
+
+
+class BusinessAction(Base):
+    """One write to a business system (DESIGN_INTEGRATION.md section 7), from its card on.
+
+    `input` and `preview_token` are only kept to send it, and are emptied once
+    it has a final result or has expired.
+    """
+
+    __tablename__ = "business_action"
+    __table_args__ = (
+        # Also the card's id in the window's interface.
+        UniqueConstraint("invocation_id", name="uq_business_action_invocation_id"),
+        Index("idx_business_action_conversation_id_id", "conversation_id", "id"),
+        Index("idx_business_action_channel_id_subject_id", "channel_id", "subject", "id"),
+        Index("idx_business_action_tenant_id_created_at", "tenant_id", "created_at"),
+        CheckConstraint(one_of("risk", WRITE_RISKS), name="ck_business_action_risk"),
+        CheckConstraint(one_of("status", ACTION_STATUSES), name="ck_business_action_status"),
+        CheckConstraint(
+            f"({one_of('status', UNSENT_ACTION_STATUSES)}) = (sent_at IS NULL)",
+            name="ck_business_action_sent_at",
+        ),
+        TABLE_OPTIONS,
+    )
+
+    id: Mapped[int] = mapped_column(ID, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ID, _fk("tenant", __tablename__, "tenant_id"))
+    integration_id: Mapped[int] = mapped_column(ID, _fk("integration", __tablename__, "integration_id"))
+    channel_id: Mapped[int] = mapped_column(ID, _fk("channel", __tablename__, "channel_id"))
+    # As the audit tables' columns of the same names.
+    conversation_id: Mapped[str] = mapped_column(CHAR(36))
+    customer_ref: Mapped[str] = mapped_column(String(64))
+    # The customer as the business system knows them; empty for an anonymous visitor.
+    subject: Mapped[str | None] = mapped_column(String(128, collation=CASE_SENSITIVE))
+    capability: Mapped[str] = mapped_column(String(48))
+    # The risk in effect when the card was made.
+    risk: Mapped[str] = mapped_column(String(16))
+    invocation_id: Mapped[str] = mapped_column(String(36, collation=CASE_SENSITIVE))
+    status: Mapped[str] = mapped_column(String(16))
+    input: Mapped[dict[str, Any] | None] = mapped_column(NULLABLE_JSON)
+    preview_token: Mapped[str | None] = mapped_column(String(512, collation=CASE_SENSITIVE))
+    # What the customer saw on the card, as the business system wrote it.
+    summary: Mapped[str] = mapped_column(String(500))
+    # The business system's own number for it.
+    pending_id: Mapped[str | None] = mapped_column(String(128, collation=CASE_SENSITIVE))
+    result_text: Mapped[str | None] = mapped_column(String(1000))
+    error_code: Mapped[str | None] = mapped_column(String(32))
+    callback_id: Mapped[str | None] = mapped_column(String(64, collation=CASE_SENSITIVE))
+    created_at: Mapped[datetime] = mapped_column(MOMENT)
+    updated_at: Mapped[datetime] = mapped_column(MOMENT)
+    # When the card expires.
+    expires_at: Mapped[datetime] = mapped_column(MOMENT)
+    # First sent, given a final result, and reported seen by the window.
+    sent_at: Mapped[datetime | None] = mapped_column(MOMENT)
+    finished_at: Mapped[datetime | None] = mapped_column(MOMENT)
+    seen_at: Mapped[datetime | None] = mapped_column(MOMENT)

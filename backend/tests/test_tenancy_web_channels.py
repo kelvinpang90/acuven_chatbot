@@ -440,6 +440,9 @@ def test_a_web_channel_is_created_disabled_with_a_new_site_key_and_recorded(engi
         "contact_number": DIGITS,
         "privacy_url": PRIVACY,
         "site_daily_limit": 1000,
+        # Migration 0016's: a new web chat channel knows no members.
+        "identity_key_enc": None,
+        "identity_key_previous_enc": None,
     }
     assert row["created_at"] == row["updated_at"]
     [record] = _records(migrated)

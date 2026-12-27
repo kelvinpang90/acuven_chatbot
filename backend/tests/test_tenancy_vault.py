@@ -25,7 +25,9 @@ from fastapi.testclient import TestClient
 from app.config import Settings, settings
 from app.main import create_app
 from app.tenancy import db, vault
-from tests.test_migrations import at_head, channel_row, insert, meta_app_row, raw, tenant_row
+from tests.test_business_systems_migration import integration_row, key_row
+from tests.test_migrations import at_head, bot_row, channel_row, insert, meta_app_row, raw, tenant_row
+from tests.test_webchat_channel_migration import webchat_row
 
 BACKEND = Path(__file__).resolve().parents[1]
 
@@ -42,6 +44,10 @@ WHERE = {"table": "meta_app", "column": "app_secret_enc"}
 # it reads, which is the caller's engine configuration, not this module's.
 VAULT_LOGGER = vault.logger.name
 ENC_COLUMNS = ("meta_app.app_secret_enc", "meta_app.verify_token_enc", "channel.business_token_enc")
+# Migration 0016's, which may be empty: a WhatsApp channel has no identity key,
+# and `_seed` makes no integration.
+EMPTY_ENC_COLUMNS = ("channel.identity_key_enc", "channel.identity_key_previous_enc", "integration_key.secret_enc")
+NONE_TO_MOVE = {name: vault.Tally() for name in EMPTY_ENC_COLUMNS}
 
 
 @contextmanager
@@ -415,6 +421,10 @@ def test_rotation_covers_every_enc_column_of_the_models():
         "meta_app.app_secret_enc",
         "meta_app.verify_token_enc",
         "channel.business_token_enc",
+        # Migration 0016's.
+        "channel.identity_key_enc",
+        "channel.identity_key_previous_enc",
+        "integration_key.secret_enc",
     ]
 
 
@@ -519,7 +529,7 @@ def test_rows_on_the_previous_key_move_to_the_current_one(migrated, caplog):
     with keys(NEW, OLD):
         report = _reencrypt(migrated)
 
-    assert report == {name: vault.Tally(reencrypted=1, current=0) for name in ENC_COLUMNS}
+    assert report == {**{name: vault.Tally(reencrypted=1, current=0) for name in ENC_COLUMNS}, **NONE_TO_MOVE}
     after = _stored(migrated)
     # Opened by the current key alone, to the same credentials.
     assert _opened_with(after, NEW) == [
@@ -544,7 +554,7 @@ def test_reencrypting_again_changes_nothing(migrated):
     with keys(NEW, OLD):
         report = _reencrypt(migrated)
 
-    assert report == {name: vault.Tally(reencrypted=0, current=1) for name in ENC_COLUMNS}
+    assert report == {**{name: vault.Tally(reencrypted=0, current=1) for name in ENC_COLUMNS}, **NONE_TO_MOVE}
     assert _stored(migrated) == once
 
 
@@ -560,6 +570,7 @@ def test_rows_already_on_the_current_key_are_left_alone(migrated):
         "meta_app.app_secret_enc": vault.Tally(reencrypted=1, current=1),
         "meta_app.verify_token_enc": vault.Tally(reencrypted=1, current=1),
         "channel.business_token_enc": vault.Tally(reencrypted=0, current=1),
+        **NONE_TO_MOVE,
     }
     after = _stored(migrated)
     assert after["meta_app"][1] == before["meta_app"][1]
@@ -580,7 +591,7 @@ def test_with_only_the_current_key_every_row_is_counted_current(migrated):
     with keys(NEW):
         report = _reencrypt(migrated)
 
-    assert report == {name: vault.Tally(reencrypted=0, current=1) for name in ENC_COLUMNS}
+    assert report == {**{name: vault.Tally(reencrypted=0, current=1) for name in ENC_COLUMNS}, **NONE_TO_MOVE}
     assert _stored(migrated) == before
 
 
@@ -614,3 +625,87 @@ def test_rotation_without_the_current_key_touches_nothing(migrated):
             _reencrypt(migrated)
 
     assert _stored(migrated) == before
+
+
+def _seed_business_keys(url) -> None:
+    """Web chat channels with no identity key, a current one, and both; a shop's key in use and one revoked."""
+
+    def sealed(plaintext, key, table, column):
+        return _sealed(plaintext, key, table=table, column=column)
+
+    conn = raw(url)
+    try:
+        tenant = insert(conn, "tenant", tenant_row("acuven"))
+        bot = insert(conn, "bot", bot_row(tenant))
+        insert(conn, "channel", webchat_row(tenant, bot, "ws_no-keys"))
+        insert(
+            conn,
+            "channel",
+            webchat_row(tenant, bot, "ws_old-key", identity_key_enc=sealed("demo-identity-old", OLD, "channel", "identity_key_enc")),
+        )
+        insert(
+            conn,
+            "channel",
+            webchat_row(
+                tenant,
+                bot,
+                "ws_two-keys",
+                identity_key_enc=sealed("demo-identity-new", NEW, "channel", "identity_key_enc"),
+                identity_key_previous_enc=sealed("demo-identity-before", OLD, "channel", "identity_key_previous_enc"),
+            ),
+        )
+        shop = insert(conn, "integration", integration_row(tenant))
+        insert(conn, "integration_key", key_row(shop, 1, status="revoked", secret_enc=None))
+        insert(
+            conn,
+            "integration_key",
+            key_row(shop, 2, secret_enc=sealed("demo-signing", OLD, "integration_key", "secret_enc")),
+        )
+    finally:
+        conn.close()
+
+
+def _business_keys(url) -> list[tuple]:
+    conn = raw(url)
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT identity_key_enc, identity_key_previous_enc, updated_at FROM channel ORDER BY id")
+            found = list(cursor.fetchall())
+            cursor.execute("SELECT secret_enc, updated_at FROM integration_key ORDER BY id")
+            return found + list(cursor.fetchall())
+    finally:
+        conn.close()
+
+
+@pytest.mark.integration
+def test_the_identity_keys_and_the_integration_keys_move_and_empty_ones_are_skipped(migrated):
+    _seed_business_keys(migrated)
+
+    with keys(NEW, OLD):
+        report = _reencrypt(migrated)
+
+    assert report == {
+        "meta_app.app_secret_enc": vault.Tally(),
+        "meta_app.verify_token_enc": vault.Tally(),
+        "channel.business_token_enc": vault.Tally(),
+        "channel.identity_key_enc": vault.Tally(reencrypted=1, current=1),
+        "channel.identity_key_previous_enc": vault.Tally(reencrypted=1, current=0),
+        "integration_key.secret_enc": vault.Tally(reencrypted=1, current=0),
+    }
+    [none, old, both, revoked, signing] = _business_keys(migrated)
+    # Nothing to move stays empty; the rest, opened by the current key alone, to the same keys.
+    assert none[:2] == (None, None) and revoked[0] is None
+    with keys(NEW):
+        opened = [
+            vault.decrypt(old[0], table="channel", column="identity_key_enc"),
+            vault.decrypt(both[0], table="channel", column="identity_key_enc"),
+            vault.decrypt(both[1], table="channel", column="identity_key_previous_enc"),
+            vault.decrypt(signing[0], table="integration_key", column="secret_enc"),
+        ]
+    assert [_pair(found) for found in opened] == [
+        ("demo-identity-old", vault.CURRENT),
+        ("demo-identity-new", vault.CURRENT),
+        ("demo-identity-before", vault.CURRENT),
+        ("demo-signing", vault.CURRENT),
+    ]
+    assert {row[-1] for row in (none, old, both, revoked, signing)} == {MOMENT}

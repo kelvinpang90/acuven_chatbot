@@ -45,6 +45,13 @@ from tests.test_migrations import (
     tenant_row,
 )
 from tests.test_assignment_columns_migration import ASSIGNMENT_CHECKS
+from tests.test_business_systems_migration import (
+    BUSINESS_CHECKS,
+    action_row,
+    capability_row,
+    integration_row,
+    key_row,
+)
 from tests.test_crm_link_migration import CRM_USER_CHECK
 from tests.test_webchat_channel_migration import OTHER_SITE_KEY, webchat_row
 
@@ -79,6 +86,14 @@ REFUSED = [
     ("agent_outbound", "status", "queued"),
     ("channel_template", "purpose", "marketing"),
     ("channel_template", "status", "pending"),
+    # DESIGN_INTEGRATION.md section 15.1's.
+    ("integration", "status", "paused"),
+    ("integration_key", "direction", "both"),
+    ("integration_key", "status", "expired"),
+    ("integration_capability", "opened_risk", "admin"),
+    # A read is never a write.
+    ("business_action", "risk", "read"),
+    ("business_action", "status", "queued"),
 ]
 # What keeps a second active reminder of a channel out: no CHECK, so autogenerate
 # does not see what it holds.
@@ -197,6 +212,9 @@ def test_every_check_is_exercised_below():
     exercised |= set(ASSIGNMENT_CHECKS)
     # The bound account's password and staff, across columns: test_crm_link_migration's.
     exercised.add(CRM_USER_CHECK)
+    # The business systems' and the channel's identity keys, across columns:
+    # test_business_systems_migration's.
+    exercised |= set(BUSINESS_CHECKS)
     assert set(_checks()) == exercised
 
 
@@ -285,6 +303,8 @@ def test_a_value_outside_a_check_is_refused(migrated, table, column, value):
         conversation = insert(conn, "customer_conversation", conversation_row(tenant, channel, "60100000009"))
         # A second tenant for a second settings row, whose key the tenant is.
         beta = insert(conn, "tenant", tenant_row("beta"))
+        # The other tenant's shop, for the key, capability and write.
+        shop = insert(conn, "integration", integration_row(beta, "ig_setup_shop"))
         rows = {
             "tenant": tenant_row("other"),
             "channel": channel_row(tenant, app, "111"),
@@ -297,6 +317,11 @@ def test_a_value_outside_a_check_is_refused(migrated, table, column, value):
             "assignment_event": event_row(tenant, conversation),
             "agent_outbound": outbound_row(tenant, conversation, account),
             "channel_template": template_row(channel),
+            "integration": integration_row(tenant, "ig_first_shop"),
+            "integration_key": key_row(shop),
+            "integration_capability": capability_row(shop),
+            # Sent, so a status refused is clear of ck_business_action_sent_at.
+            "business_action": action_row(tenant, shop, channel, status="sending", sent_at=MOMENT),
         }
         # What keeps a second row clear of the first one's unique key.
         second = {
@@ -311,6 +336,10 @@ def test_a_value_outside_a_check_is_refused(migrated, table, column, value):
             "assignment_event": {},
             "agent_outbound": {"idempotency_key": "k-2"},
             "channel_template": {"name": "agent_second"},
+            "integration": {"public_id": "ig_second_shop", "kind": "crm"},
+            "integration_key": {"key_version": 2},
+            "integration_capability": {"name": "shop_second"},
+            "business_action": {"invocation_id": "invocation-second"},
         }
         # The row with a value the CHECK allows goes in, so the refusal below
         # is the CHECK's and nothing else's.
