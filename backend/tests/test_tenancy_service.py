@@ -22,7 +22,9 @@ import sqlalchemy as sa
 
 from app.config import settings
 from app.tenancy import db, models, service, vault
-from tests.test_migrations import MOMENT, at_head, channel_row, insert, meta_app_row, raw, tenant_row
+from tests.test_business_systems_migration import integration_row, key_row
+from tests.test_migrations import MOMENT, at_head, bot_row, channel_row, insert, meta_app_row, raw, tenant_row
+from tests.test_webchat_channel_migration import webchat_row
 
 BACKEND = Path(__file__).resolve().parents[1]
 
@@ -34,6 +36,8 @@ SECRET = "demo-app-secret"
 VERIFY = "demo-verify"
 ACTOR = "kelvin"
 STORED_MOMENT = datetime.fromisoformat(MOMENT)
+# Migration 0016's encrypted columns, which may be empty.
+BUSINESS_ENC_COLUMNS = ("channel.identity_key_enc", "channel.identity_key_previous_enc", "integration_key.secret_enc")
 
 
 @contextmanager
@@ -968,6 +972,8 @@ def test_re_encrypting_is_recorded_once_against_the_instance(engine, migrated):
             "meta_app.app_secret_enc": vault.Tally(reencrypted=1, current=1),
             "meta_app.verify_token_enc": vault.Tally(reencrypted=1, current=1),
             "channel.business_token_enc": vault.Tally(reencrypted=0, current=0),
+            # Migration 0016's: no row has one.
+            **{name: vault.Tally() for name in BUSINESS_ENC_COLUMNS},
         },
         True,
     )
@@ -1096,10 +1102,51 @@ def test_credentials_are_counted_by_the_key_that_opens_them(engine, migrated):
     for column in ("meta_app.app_secret_enc", "meta_app.verify_token_enc"):
         assert both[column] == service.KeyCount(current=1, previous=1, unreadable=1)
         assert current_only[column] == service.KeyCount(current=1, previous=0, unreadable=2)
-    assert both["channel.business_token_enc"] == service.KeyCount()
+    for column in ("channel.business_token_enc", *BUSINESS_ENC_COLUMNS):
+        assert both[column] == service.KeyCount(), column
     shown = repr(both) + repr(current_only)
     assert SECRET not in shown and VERIFY not in shown
     assert _everything(migrated) == before
+
+
+def _seed_business_keys(url) -> None:
+    """A web chat channel with no identity key and one with both; a shop's key in use and one revoked."""
+    conn = raw(url)
+    try:
+        tenant = insert(conn, "tenant", tenant_row("acuven"))
+        bot = insert(conn, "bot", bot_row(tenant))
+        insert(conn, "channel", webchat_row(tenant, bot, "ws_no-keys"))
+        insert(
+            conn,
+            "channel",
+            webchat_row(
+                tenant,
+                bot,
+                "ws_two-keys",
+                identity_key_enc=_sealed("demo-identity-new", NEW, "identity_key_enc", "channel"),
+                identity_key_previous_enc=_sealed("demo-identity-old", OLD, "identity_key_previous_enc", "channel"),
+            ),
+        )
+        shop = insert(conn, "integration", integration_row(tenant))
+        insert(conn, "integration_key", key_row(shop, 1, status="revoked", secret_enc=None))
+        insert(conn, "integration_key", key_row(shop, 2, secret_enc=_sealed("demo-signing", OTHER, "secret_enc", "integration_key")))
+    finally:
+        conn.close()
+
+
+@pytest.mark.integration
+def test_the_business_keys_are_counted_and_empty_ones_skipped(engine, migrated):
+    _seed_business_keys(migrated)
+
+    with keys(NEW, OLD), engine.begin() as connection:
+        found = service.check_credentials(connection)
+
+    assert {name: found[name] for name in BUSINESS_ENC_COLUMNS} == {
+        "channel.identity_key_enc": service.KeyCount(current=1),
+        "channel.identity_key_previous_enc": service.KeyCount(previous=1),
+        # The revoked key has no ciphertext, so it is not counted at all.
+        "integration_key.secret_enc": service.KeyCount(unreadable=1),
+    }
 
 
 @pytest.mark.integration

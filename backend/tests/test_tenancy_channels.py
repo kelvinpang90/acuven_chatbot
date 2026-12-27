@@ -744,6 +744,8 @@ def test_a_channel_is_created_active_answering_nobody_and_recorded(engine, migra
         "crm_linked": 0,
         # Migration 0015's web chat columns: a WhatsApp channel leaves them empty.
         **{column: None for column in models.WEBCHAT_COLUMNS},
+        # Migration 0016's identity keys: a WhatsApp channel has none.
+        **{column: None for column in models.IDENTITY_KEY_COLUMNS},
     }
     assert row["created_at"] == row["updated_at"]
     # The raw bytes carry no plaintext; the vault opens them, for this table and column, to the original.
@@ -792,8 +794,12 @@ def test_every_column_but_verification_is_written_not_left_to_its_default(engine
     [statement] = [s for s in sent if s.lstrip().upper().startswith("INSERT INTO CHANNEL")]
     for column in service.CHANNEL.c:
         # Migration 0015's web chat columns have no default and stay empty: only a web
-        # chat channel has them, and CHAT-TASK-162 writes them.
-        if column.name not in ("id", "verification", "assignment_enabled", "crm_linked", *models.WEBCHAT_COLUMNS):
+        # chat channel has them, and CHAT-TASK-162 writes them. So do migration 0016's
+        # identity keys, which a WhatsApp channel never has.
+        if column.name not in (
+            "id", "verification", "assignment_enabled", "crm_linked", *models.WEBCHAT_COLUMNS,
+            *models.IDENTITY_KEY_COLUMNS,
+        ):
             assert f"{column.name}" in statement, column.name
     assert "verification" not in statement
     # Left to migration 0007's default: a new channel does not assign.
