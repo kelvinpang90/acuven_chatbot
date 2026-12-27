@@ -6110,7 +6110,7 @@ tasks:
       五、分配的渠道：whatsapp_webhook.py 的 _spoken 改收顾客档案，down 成立时，类别菜单以外的几句都换成 HANDED_LINE；workbench/telling.py 后台补发的两句同样换。菜单照发。
       转不成人工时（没有接手的渠道、库连不上）回 FALLBACK_REPLY，不能说已经转了。日志不写顾客号码与内容。交给同事看的理由写清是 AI 被停用还是连续失败。
       明确不碰：网页聊天窗口（CHAT-TASK-178）、分配的规则与何时算排队、现有话术本身、判断类别、数据库结构、页面、文档。登记时做过原型，产品代码约 105 行；含测试预计约 600 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-176
     acceptance_criteria:
