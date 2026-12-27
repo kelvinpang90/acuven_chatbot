@@ -6030,7 +6030,7 @@ tasks:
       一、config.py 加五个设置，都是文字、默认空：ai_hub_enabled、ai_hub_base_url、ai_hub_client_id、ai_hub_api_key、ai_hub_tenant_slug。开关不能写成布尔，在新模块里解析。
       二、新模块 backend/app/services/ai_client.py：
       enabled() 只答开没开，写错时答关，不抛错。
-      client(timeout, max_retries, http_client)，三个都可以不给，返回官方 SDK 的客户端。关着时与现在的写法一样：只给 Anthropic 密钥，没给的时限与重试不传，用 SDK 默认。开着时指向标准接口、带客户端编号的请求头，没给时限就用读 100 秒、连接 5 秒，没给重试就用 SDK 默认。llm.py 在导入时就建客户端，所以开着而地址、密钥是空的时，这个函数也不能抛错，配置对不对由核对管。http_client 只给测试用。
+      client(timeout, max_retries, http_client)，三个都可以不给，返回官方 SDK 的客户端。关着时与现在的写法一样：只给 Anthropic 密钥，没给的时限与重试不传，用 SDK 默认。开着时指向标准接口，密钥用 SDK 的 api_key 参数传、不用 auth_token，带客户端编号的请求头，没给时限就用读 100 秒、连接 5 秒，没给重试就用 SDK 默认。llm.py 在导入时就建客户端，所以开着而地址、密钥是空的时，这个函数也不能抛错，配置对不对由核对管。http_client 只给测试用。
       call_options(kind)，kind 是 reply 或 classify，返回要并进 SDK 调用的参数：关着时是空字典；开着时是 extra_headers，内容照设计 4.1，对话编号取 audit.current() 的，没有就不带。生产实例上 resolve.turn_channel() 没有、或它的 tenant_slug 不等于设定的租户，抛本模块的 NoKeyForTenant。
       FAILURES 是调用方要接住的异常：anthropic.APIError 与 NoKeyForTenant。blocked(error) 只看错误正文里 error.code 是不是 AI_SERVICE_BLOCKED，正文缺了或形状不对时答否、不抛错。
       check_configuration(env)：照设计 3.2，不对时抛 app.tenancy.db 的 InstanceError，只写变量名与原因，不写值。租户在不在，照 usage_report.py 的 _check_tenant 另写一份：那个模块以后要删，不要引用它。
@@ -6045,8 +6045,8 @@ tasks:
     acceptance_criteria:
       - 开关空的、写 false、前后带空格的 true 各按设计解析；写错时 Settings 建得起来、enabled 答关、check_configuration 不过；有测试
       - 关着时建出的客户端与现在的写法地址、密钥、时限、重试次数都相同，call_options 是空字典；开着时默认读 100 秒、连接 5 秒、重试 2 次，给了时限与重试就用给的；开着而其余全空时 client 不抛错、应用能导入；有测试
-      - 开着时请求头带客户端编号、feature 与对话编号，没有对话记录时不带对话编号；Demo 与生产的 feature 前缀各对；生产实例上别的租户、没有渠道的抛 NoKeyForTenant；有测试
-      - 设计 3.2 每一条不过的情况各有测试：地址缺、路径不对、带账号或查询参数、http 而主机名带点；编号或密钥缺、带空白；有 Anthropic 密钥；用量上报没关或写错；不是 Demo 时有 OpenAI 密钥、没设租户、库里没有。http 而主机名不带点、Demo 有 OpenAI 密钥的能过；关着时其余设置怎么写都过
+      - 开着时密钥在 X-Api-Key 里、没有 Authorization，请求头带客户端编号、feature 与对话编号，没有对话记录时不带对话编号；Demo 与生产的 feature 前缀各对；生产实例上别的租户、没有渠道的抛 NoKeyForTenant；有测试
+      - 设计 3.2 每一条不过的情况各有测试：地址缺、路径不对、带账号或查询参数、http 而主机名带点；编号或密钥缺、带空白或非 ASCII 字符；有 Anthropic 密钥；用量上报没关或写错；不是 Demo 时有 OpenAI 密钥、没设租户、库里没有。http 而主机名不带点、Demo 有 OpenAI 密钥的能过；关着时其余设置怎么写都过
       - 查租户另有 integration 测试，只差大小写的与末尾多一个空格的都不过；所有错误说明与日志里没有密钥与地址的值
       - 核对不过时程序拒绝启动、一个后台都没起；切换前核对非零退出并写明变量；核对的先后次序有测试；这个开关不是关的时候用量上报不启动，有测试
       - 改动只落在 allowed_change_paths；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，现有的一条不少
@@ -6072,6 +6072,7 @@ tasks:
       照已批准的 docs/product/DESIGN_AI_INTERFACE.md（下称设计）4.1，把 CHAT-TASK-175 的 backend/app/services/ai_client.py 用到三处调用上。开关默认关，关着时发出的请求与现在完全一样。
       一、backend/app/services/llm.py：_client 改由 ai_client.client() 建，什么都不给；_web_client 照旧读 40 秒、连接 5 秒、不重试，改由工厂建。不带工具、带工具（tool_runner）与网页三处调用都并进 call_options("reply") 的结果；工具循环里的每一次请求都要带着这些头。
       二、backend/app/workbench/classify.py：客户端改由工厂建，照旧 10 秒、不重试；调用时并进 call_options("classify")。它抛错时与别的失败一样，答「判断不了」。
+      两个文件各把建客户端写成小函数，时限与重试次数写在函数里，可以传 http_client；导入时调它，打开开关的测试也调它。测试自己抄一遍时限与重试的话，产品代码里写错了也照样通过，而那正是防重复收费的地方。
       三、get_reply 与 get_web_reply 接住的异常从 anthropic.APIError 改成 ai_client.FAILURES，照旧回 FALLBACK_REPLY。call_options 要在 try 里面调。停用与连续失败在这一步还不区分。
       四、新测试 backend/tests/test_ai_client_sdk.py：用真的官方 SDK，网络用 httpx 的替身接在工厂的 http_client 上，替身照设计附录 A 逐个检查请求，不合的让测试失败；附录 A 就是接口接受什么的全部依据，不要去读别的仓库。
       说明里写到直接找 Anthropic 要答案的几句，跟着改准。
@@ -6085,7 +6086,7 @@ tasks:
       - 开着时，每个行业机器人各跑一次两轮的工具循环，带图片与 PDF，第一轮应答含 thinking、带引用的文字与 tool_use：两轮请求都合附录 A，都带客户端编号、feature 与对话编号，工具只执行一次
       - 开着时网页聊天与判断类别的请求也合附录 A，feature 分别以 reply 与 classify 结尾
       - 附录 B 的每一种错误各有测试：回复客户端发出的次数与表里一致，get_reply 回 FALLBACK_REPLY；网页与判断类别的客户端对表里每一种都只发一次；测试不真等重试的间隔
-      - 读超时时，网页与判断类别只发一次；有测试
+      - 读超时时，网页与判断类别只发一次；用的是 llm.py 与 classify.py 自己建客户端的函数，把那里的重试次数改成别的，测试会变红
       - 生产实例上不是设定租户的渠道，回复回 FALLBACK_REPLY、判断类别答判断不了，一个请求都没有发出；有测试
       - 改动只落在 allowed_change_paths；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 执行并通过
     allowed_change_paths:
@@ -6103,12 +6104,12 @@ tasks:
     purpose: >-
       照已批准的 docs/product/DESIGN_AI_INTERFACE.md（下称设计）4.2、4.3，处理 WhatsApp 上的失败。标准接口的开关关着时，一切与现在一样：不记号、不转人工、话术不变。
       一、记号：user_store.py 的 UserProfile 加一个字段 ai_failed_in，文字或 None，默认 None，存「上一次调用失败时是哪段对话」。放在 web_last 之前：有测试要求 web_last 是最后一个字段。旧档案没有这一项照样读得出来。webhook 的合并保存按字段比较，不用另改。
-      二、新模块 backend/app/services/ai_failure.py：HANDED_LINE 是设计 4.3 的三种语言，逐字照抄；answered(档案) 清掉记号；down(档案) 答记号是不是这段对话的；needs_a_person(档案, 错误) 记下这次失败，答要不要转人工：停用的，或者记下之前 down 就成立的；line(档案, 错误) 按需要转人工，转成了返回 HANDED_LINE，否则返回 None。开关关着时后三个分别答否、否、None，什么都不写。没有档案、档案没有对话编号的不计数。要用 handover 与 app.tools.human 时在函数里导入，顶层导入会循环。
+      二、新模块 backend/app/services/ai_failure.py：HANDED_LINE 是设计 4.3 的三种语言，逐字照抄；answered(档案) 清掉记号；down(档案) 答记号是不是这段对话的；needs_a_person(档案, 错误) 记下这次失败，答要不要转人工：停用的，或者记下之前 down 就成立的；line(档案, 错误) 按需要转人工，转成了返回 HANDED_LINE，否则返回 None。开关关着时后三个分别答否、否、None，什么都不写。没有档案、档案没有对话编号的不计数。不分配的渠道，line 在转人工之前先重读档案：已经有人接手（handover.active），或者机器人、对话编号已经变了的，不转、返回 None，让现有的复查把这一轮丢掉；档案上还没有对话编号的算同一段，这一轮模型自己叫过人工的不受此限。不先看的话，handover.begin 遇到进行中的接手也返回真，机器人会插在同事说话中间。要用 handover 与 app.tools.human 时在函数里导入，顶层导入会循环。
       三、tools/human.py：把 request_human_help 里除了取顾客、整理理由以外的部分挪成 hand_over(customer, reason)，工具改为调它，行为与给模型看的说明逐字不变。ai_failure 也调它，这样分配与不分配的渠道、同事的提醒都走同一套。
-      四、llm.py 的 get_reply：接住失败时，ai_failure.line 有话就回它，没有就照旧回 FALLBACK_REPLY；接口正常应答的，包括拒答、写到上限、没有文字，都调 answered。这一轮模型已经叫过人工、之后调用才失败的（handover.begun_this_turn），第一次失败也回 HANDED_LINE，不再说稍后再试。运营者的网页聊天用同一个函数，跟着变。
+      四、llm.py 的 get_reply：接住失败时，ai_failure.line 有话就回它，没有就照旧回 FALLBACK_REPLY；接口正常应答的，包括拒答、写到上限、没有文字、工具循环结束时没有应答可用（response 是 None），都调 answered。这一轮模型已经叫过人工、之后调用才失败的（handover.begun_this_turn），第一次失败也回 HANDED_LINE，不再说稍后再试。运营者的网页聊天用同一个函数，跟着变。
       五、分配的渠道：whatsapp_webhook.py 的 _spoken 改收顾客档案，down 成立时，类别菜单以外的几句都换成 HANDED_LINE；workbench/telling.py 后台补发的两句同样换。菜单照发。
       转不成人工时（没有接手的渠道、库连不上）回 FALLBACK_REPLY，不能说已经转了。日志不写顾客号码与内容。交给同事看的理由写清是 AI 被停用还是连续失败。
-      明确不碰：网页聊天窗口（CHAT-TASK-178）、分配的规则与何时算排队、现有话术本身、判断类别、数据库结构、页面、文档。登记时做过原型，产品代码约 90 行；含测试预计约 550 行。
+      明确不碰：网页聊天窗口（CHAT-TASK-178）、分配的规则与何时算排队、现有话术本身、判断类别、数据库结构、页面、文档。登记时做过原型，产品代码约 105 行；含测试预计约 600 行。
     status: ready
     depends_on:
       - CHAT-TASK-176
@@ -6117,7 +6118,7 @@ tasks:
       - 关着时同样的失败连来三次，回的都是 FALLBACK_REPLY，不转人工、档案里没有记号；有测试
       - 开着、分配的渠道：停用时走 intake 的两步，只发一句 HANDED_LINE，不出现「可以继续问我」；判断不出类别时照发菜单，选完之后说的是 HANDED_LINE；排队中又失败再说一遍，恢复后正常回答并清掉记号；有测试
       - 模型叫过人工之后调用失败，不分配的渠道回 HANDED_LINE、只开一轮接手；转不成人工时回 FALLBACK_REPLY；有测试
-      - 模型想的时候同事接手了、或顾客发了 menu，照现有规则不发，另一条消息同时写进档案的内容不丢；有测试
+      - 不分配与分配的渠道，模型想的时候同事接手了、或顾客发了 menu，之后调用被停用或连续失败：什么都不发、不新开接手，menu 之后的对话仍归机器人，另一条消息同时写进档案的内容不丢；有测试
       - 后台补发的已转给同事、在排队两句，记号在时换成 HANDED_LINE，不在时照旧；旧档案读得出来；有测试
       - request_human_help 的现有测试断言一条不改、全部通过，给模型看的工具说明逐字不变
       - 改动只落在 allowed_change_paths；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过
