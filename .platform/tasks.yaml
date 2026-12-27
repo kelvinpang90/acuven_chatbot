@@ -5895,7 +5895,7 @@ tasks:
       五、输入框、快捷问题、滚动、焦点、读屏、触屏上的 Enter、输入法选字、字号与可点大小、减少动态效果，照 README。窗口填满外框，不判断桌面还是手机。脚本与样式都在自己的文件里，不写内联，CSP 不许。
       六、页面测试新文件 frontend/tests/widgetChat.spec.ts，从磁盘读窗口文件给浏览器，带上设计 5.3 的 CSP，接口是假的；沿用 frontend/tests/widget.ts。
       明确不碰：loader.js、后端代码、出错与结束对话的样子（CHAT-TASK-172）。含测试预计约 1300 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-170
     acceptance_criteria:
