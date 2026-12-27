@@ -268,7 +268,7 @@ coexistence 号上同事随时可以在手机 App 里直接回顾客。假设某
 | Q-18 | ① | 删网关入口 `/internal/whatsapp/inbound`；企业微信保留、仅 Demo |
 | Q-19 | ① | `write_low` 新能力由代码强制顾客确认；Demo 旧工具不变 |
 | Q-20 | — | 已撤回（F-02） |
-| Q-21 | ① | 照 Stock Core：master 受保护，独立审查 + CI 绿后实现会话合并。**子问题「碰钱或个人数据的 PR 是否仍由 Kelvin 合并」当时没给推荐，仍未定** |
+| Q-21 | ① | 照 Stock Core：master 受保护，独立审查 + CI 绿后实现会话合并。子问题「碰钱或个人数据的 PR 是否仍由 Kelvin 合并」Kelvin 2026-12-27 定：改变收费或扣款、改变个人数据保存或查看范围的，合并前仍问他；完整清单见 `CLAUDE.md`「角色与流程」 |
 | Q-22 | ① | 生产实例用 aichat 的 `Acuven Customer Service` App |
 | Q-23 | ① | 计费模块按业务场景划分，一租户可多项目；Demo 实例整体一个项目 |
 | Q-24 | ② | 「嵌进 Inventory / Stock Core」只指 Stock Core 按契约开放能力，不新增平台聊天渠道 |
