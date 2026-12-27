@@ -6040,7 +6040,7 @@ tasks:
       六、tests/conftest.py 加一个对所有测试生效的设置，让这个开关一律关着，不管本机环境文件写了什么。
       测试里的假密钥用普通单词拼成，不以 sk 加连字符开头，否则推送前的密钥扫描会让整个 run 失败。
       明确不碰：三处调用（CHAT-TASK-176）、失败时说什么（CHAT-TASK-177、178）、部署配置、环境变量示例、文档。登记时做过原型；含测试预计约 550 行。
-    status: ready
+    status: done
     depends_on: []
     acceptance_criteria:
       - 开关空的、写 false、前后带空格的 true 各按设计解析；写错时 Settings 建得起来、enabled 答关、check_configuration 不过；有测试
