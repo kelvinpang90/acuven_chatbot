@@ -4,8 +4,9 @@ Kelvin 2026-12-26 确认，窗口只用白色一套。`stopped` 与 `lost` 是�
 
 | 文件 | 内容 |
 | --- | --- |
-| `boards/*.html` | 73 张画板，断网也能用浏览器打开。桌面按 1440×900 看，手机按 390×844 看 |
+| `boards/*.html` | 183 张画板，断网也能用浏览器打开。桌面按 1440×900 看，手机按 390×844 看 |
 | `chat.css` | 颜色与尺寸，前端照抄变量名与取值 |
+| `action.css` | 确认卡与会员身份的画板另加的样式，接在 `chat.css` 后面；单独放，因为页面测试核对窗口的样式有没有 `chat.css` 的每个变量，而窗口还没做这些 |
 | [COPY.md](COPY.md) | 文案：英文、中文、马来文 |
 
 ## 画板
@@ -48,3 +49,91 @@ Kelvin 2026-12-26 确认，窗口只用白色一套。`stopped` 与 `lost` 是�
 - **动的东西**：三个点与转圈，系统设了减少动态效果时都停。
 - **隐私政策**：网址由接口给，新标签页打开。
 - **字体**：系统自带字体，不向别的网站要任何东西。图标是内联 SVG。
+
+## 确认卡与会员身份
+
+Kelvin 2026-12-27 确认。流程、状态与安全规则以 [DESIGN_INTEGRATION.md](../../product/DESIGN_INTEGRATION.md) 第 5、7、8、9 节为准。文案在 [COPY.md](COPY.md) 的同名一节；画板的宽度与语言和上面一样。
+
+| 画板 | 画的是什么 | 顶上一行 |
+| --- | --- | --- |
+| `action-check` | 等顾客按（`draft`） | `check` |
+| `action-long` | 同上，内容很长 | `check` |
+| `action-notsent` | 按了但没送出去，卡还在 | `check` |
+| `action-sending` | 正在提交（`sending`） | `sending` |
+| `action-pending` | 已提交，等后台（`pending`） | `pending` |
+| `action-done` | 办好了，不用后台确认的（`done`） | `done` |
+| `action-refused` | 没办成（`failed`） | `refused` |
+| `action-changed` | 按之前内容变了（`CONFLICT`），或这一项变严了 | `changed` |
+| `action-shut` | 按的时候这一项已经停用 | `shut` |
+| `action-approved`、`action-rejected`、`action-lapsed` | 后台批准、拒绝、对方说申请过期 | `approved`、`rejected`、`lapsed` |
+| `action-news` | 下次打开窗口，告诉他结果 | 照结果 |
+| `action-unsure` | 不确定（`unknown`） | `unsure` |
+| `action-first` | 还不确定，顾客又申请一次 | `unsure` |
+| `action-late` | 过了 23 小时还不确定 | `unsure` |
+| `action-offline` | 按了之后断网，连 `GET /actions` 也问不到 | `offline` |
+| `action-expired`、`action-cancelled` | 十分钟没按；取消，或被新卡取代 | `expired`、`cancelled` |
+| `member-verify`、`member-noid` | 正在核对是谁、核对不了：内容遮住 | |
+| `member-signed` | 聊到一半登录了，另开一段 | |
+
+### 照着做时的规则
+
+- **样式**：`action.css` 的变量与取值并进窗口自己的 `chat.css`，页面测试也要一并核对这个文件。
+- **一张卡从头用到尾**：顾客按了之后，卡留在原处，只换顶上一行、下面的说明与按钮，不另外冒一个气泡。顶上一行有图标也有字，不只靠颜色分。
+- **卡的三段**：顶上一行与灰色小字是我们写的；中间是业务系统的 `summary`；横线下面是它给的 `message` 或 `display`，没有就不画横线。业务系统的字都当纯文字放，换行照留，全文显示，不收起、不截断。提交后它可能再给一份 `summary`：中间那份是顾客按「确认」时看到的，不换；新的放在横线下面，一样的就不重复画。
+- **只有后端说没有送出，才能写「没有提交」**。窗口自己不下这个结论；不知道就写不知道。
+
+### 哪种状态画哪张
+
+后端给状态，`cancelled` 与 `failed` 另带代码（设计第 15.6 节）。
+
+| 状态 | 代码 | 画板 |
+| --- | --- | --- |
+| `draft` | | `action-check` |
+| `sending` | | `action-sending`；刷新后仍是它，每 3 秒问一次 `GET /actions`，30 秒后后端会改说 `unknown` |
+| `pending` | | `action-pending`；会员用 `pending2`，没有登录的用 `pending3` |
+| `done`、`approved`、`rejected`、`lapsed`、`expired` | | 同名的画板 |
+| `failed` | `CONFLICT` | `action-changed` |
+| `failed` | 其余 | `action-refused`；对方没说原因就只有 `refused2` |
+| `cancelled` | `RISK_CHANGED` | `action-changed` |
+| `cancelled` | `CLOSED` | `action-shut` |
+| `cancelled` | 没有 | `action-cancelled` |
+| `unknown` | 没有 | `action-unsure`；后端说不能再查了（满 23 小时）是 `action-late` |
+| `unknown` | `CLOSED`（再查时这一项已停用） | `action-late` |
+
+### 按了没有正常答复
+
+三个按钮分开，**「再查一次」与「重试」永远不写「没有提交」**：
+
+| 答复 | 「确认」 | 「再查一次」 | 「取消」 |
+| --- | --- | --- | --- |
+| 断网、没有应答；没有带代码的 5xx（例如部署时代理答的 502、504） | 先问 `GET /actions`，照状态画；也问不到就是 `action-offline` | 卡回到 `unsure`，说明换成 `still` | 先问 `GET /actions`；也问不到就写 `notcancelled` |
+| 503 带 `busy` 或 `unavailable`；409 `answering_another` | `action-notsent` | 同上 | `notcancelled` |
+| 429 一分钟内太多 | 卡不变，下面写 `slowcard` | 同上 | `notcancelled` |
+| 429 当天上限 | 卡不变，下面放 `limit` 那一块 | 不会有 | 不会有 |
+| 403 `identity_expired` | 卡不变、按钮灰着，换到令牌后自动再送同一下；换不到就遮住（`member-noid`） | 同左 | 同左 |
+| 401（对话已结束） | 照现有的 `fresh` 另开一段；会员的再问一次 `GET /actions`，还没有结果的接着画 | 同左 | 同左 |
+| 404 `no_such_action` | 问 `GET /actions` 重画；里面没有这张就是 `action-late` | 同左 | 同左 |
+| 404 其余 | 渠道停用，照现有的 `stopped` | 同左 | 同左 |
+
+- 卡下面的红字，下一次按任何按钮就拿掉。
+- `action-offline` 的「重试」只问 `GET /actions`，不再送一次；还问不到就留在原样，里面没有这张就是 `action-late`。
+- 平时问 `GET /actions` 失败，不提示，下一次再问。
+
+### 其余
+
+- **出了卡**：滚到看得见卡的顶端，整张放得下就连按钮一起看得见。访客正往上翻着，照现有的规则不拉下来。
+- **按钮什么时候是灰的**：正在回答、或有一张卡正在提交、取消、再查时，所有卡的按钮与发送键都是灰的；灰的样子和发送键一样。平时等按的时候，顾客照样可以打字问别的。
+- **按了之后**：「确认」换成 `sending`，「再查一次」换成 `checking`，都转圈、拿掉按钮；「取消」只把按钮变灰。
+- **焦点**：出卡时不抢焦点。焦点所在的按钮不见了，就移到那张卡上（`tabindex="-1"`）；焦点本来在别处就不动。顶上一行是 `role="status"`，读屏会读新的状态。
+- **10 分钟**：照后端给的剩余秒数算，不看电脑的钟。到点先把按钮变灰、问 `GET /actions`，后端说过期才换成 `expired`；问不到就灰着，每 15 秒再问。不做倒数。
+- **又出了新卡**：旧的那张先把按钮变灰，照 `GET /actions` 的状态画，不自己写「已取消」：别的标签页可能已经按了。
+- **上一次还没有结论，又来申请**：后端答 `first`（不确定）或 `wait`（还在提交），把原来那张卡移到最下面，不画第二张。
+- **刷新或再打开**：对话里照旧只有文字；`GET /actions` 给的卡画在对话最后。画出来、而且窗口开着，才报 `/seen`；报过的下次只剩对话里那句话。答复里标明「告诉过了」的，只用来更新已经画着的卡（别的标签页先看到了），不另外画。
+- **`news`**：打开时有「没告诉过的后台结果」才写，几件就几张卡，先后照时间，这时不放快捷问题。结果到的时候那张卡已经在页面上，就只换卡，不写 `news`。
+
+### 会员身份
+
+- **遮住**：把对话与输入框一起藏掉（`hidden`），不是盖一层：盖住的读屏还读得到。顶上找真人那一条一直在。窗口每次打开、身份到期而还没换到令牌，都遮住；超过 0.3 秒才画转圈，免得闪一下。认不认会员由 `GET /config` 说，不认的渠道不会出现这几张。
+- **`member-noid`** 用在已经有对话时（会员的或匿名的都算，P-5）：取令牌出错或超时，或 `POST /identity` 答 5xx、没有应答、403 `identity_refused`。还没有对话的，当作没有登录，照常显示开场白，不画它。
+- **核对过了**：同一个人，对话与打到一半的字都还在，焦点照「打开后」的规则放。遮住时焦点放在窗口本身。
+- **换了人**（登出、换另一个人、网站说没人登录）：**打到一半的字也清掉**，直接回到 `welcome`，不写任何说明，不让后来的人知道前一个人聊过。只有自己从游客变成会员才写 `signed`。
