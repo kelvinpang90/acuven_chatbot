@@ -75,7 +75,7 @@ PATH_PREFIX = "/acuven-support/v1"
 ATTEMPT_SECONDS = 8.0
 CONNECT_SECONDS = 3.0
 POOL_THREADS = 8
-# Less than this left of the sentence, nothing is sent; less than that, a read is not tried again.
+# Less than this left of the sentence, nothing is sent; less than that, a read is not tried again (15.4).
 FIRST_ATTEMPT_MIN_SECONDS = 1.0
 RETRY_MIN_SECONDS = 3.0
 
@@ -415,6 +415,12 @@ def _exchange(client: httpx.Client, attempt: _Attempt) -> _Raw:
         length = response.headers.get("content-length", "")
         if _DIGITS.fullmatch(length) and int(length) > attempt.limit:
             return _Raw(UNSURE, too_large=True)
+        if response.is_stream_consumed:
+            # A transport may hand back an answer it has already read whole.
+            body = response.content
+            if len(body) > attempt.limit:
+                return _Raw(UNSURE, too_large=True)
+            return _Raw(ANSWERED, code=200, body=body)
         body = bytearray()
         # Raw: nothing is decoded, so a compressed answer cannot grow past the count.
         for piece in response.iter_raw():

@@ -427,6 +427,49 @@ def test_a_redirect_is_not_followed():
     assert len(recorder.requests) == 1
 
 
+def streamed(answer):
+    """The same answer, its body given in pieces rather than read already."""
+    def make(request):
+        whole = answer(request)
+        return httpx.Response(whole.status_code, headers=whole.headers,
+                              content=iter([whole.content[:7], whole.content[7:]]))
+    return make
+
+
+@pytest.mark.parametrize("call", list(CALLS))
+def test_an_answer_read_already_is_taken_as_one_given_in_pieces(call):
+    send, success = CALLS[call]
+    whole, _ = send(success)
+    pieces, _ = send(streamed(success))
+
+    assert whole.outcome == pieces.outcome == client.ANSWERED
+    assert replace(whole, manifest=None) == replace(pieces, manifest=None)
+    assert (whole.manifest is None) == (pieces.manifest is None)
+
+
+def test_an_answer_read_already_and_too_large_is_unsure_without_a_length():
+    def without_length(request):
+        response = httpx.Response(200, content=b" " * (300 * 1024))
+        del response.headers["Content-Length"]
+        return response
+
+    answer, _ = manifest(without_length)
+    assert answer.outcome == client.UNSURE
+    assert answer.manifest_error.code == "too_large"
+    assert invoke(without_length)[0].outcome == client.UNSURE
+
+
+@pytest.mark.parametrize("raw", [b"<html>busy</html>", b'{"status":"ok","display":"\xff"}', b"[]",
+                                 b'{"status":"ok","data":NaN}'], ids=["not json", "not utf-8", "an array", "nan"])
+def test_a_body_out_of_the_contract_is_refused_on_reading_it(raw):
+    # Unsure because the body was read and refused, not because it could not be read.
+    assert client._json_object(raw) is None
+    for answer in (reply(raw=raw), streamed(reply(raw=raw))):
+        refused, _ = manifest(answer)
+        assert refused.outcome == client.UNSURE
+        assert refused.manifest_error is not None
+
+
 # -- trying again ------------------------------------------------------------------
 
 
