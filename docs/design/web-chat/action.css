@@ -24,6 +24,7 @@
 .press { display: flex; gap: 8px; padding: 0 14px 14px; }
 .press button { flex: 1; min-height: 44px; padding: 0 12px; border: 1px solid var(--wc-field-line); border-radius: 22px; background: none; font-weight: 650; }
 .press .yes { border-color: var(--wc-me); background: var(--wc-me); color: var(--wc-on-me); }
+.press button:disabled { border-color: var(--wc-off); background: var(--wc-off); color: var(--wc-off-text); cursor: default; }
 .act .wa { margin: 0 14px 14px; }
 .act + .trouble { margin-top: -4px; }
 .middle .chip { margin-top: 12px; }
