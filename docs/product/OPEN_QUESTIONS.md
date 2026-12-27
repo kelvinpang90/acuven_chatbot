@@ -258,7 +258,7 @@ coexistence 号上同事随时可以在手机 App 里直接回顾客。假设某
 | Q-08 | ① | 服务间签名沿用 `ai_billing_hub` 的格式 |
 | Q-09 | ① | Demo 零售机器人的「手机号即身份」在 Demo 里保留，阶段 3 切契约时改 |
 | Q-10 | ① | 专属、自托管实例的 WhatsApp 号接客户自己的 Meta App |
-| Q-11 | 已改 | 原为 ①（自托管不上报用量，按授权收费、客户自带模型密钥）。Kelvin 2026-12-27 改：自托管也经 `ai_billing_hub` 调用模型，每套安装单独建一个预付费项目，客户不自带模型密钥；另外还收不收授权费没有定（[DESIGN.md](DESIGN.md) 第 10 节） |
+| Q-11 | 已改 | 原为 ①（自托管不上报用量，按授权收费、客户自带模型密钥）。Kelvin 2026-12-27 改：自托管也经 `ai_billing_hub` 调用模型，客户不自带模型密钥；另外还收不收授权费没有定（[DESIGN.md](DESIGN.md) 第 10 节） |
 | Q-12 | ① | 生产与 Demo 用同一工作流、同一 SHA，Demo 通过后接着部署生产 |
 | Q-13 | ① | 现有 Demo 实例的 VPS 目录、容器、库、Redis db16 都不改；GHCR 镜像名随仓库名变 |
 | Q-14 | ① | 生产实例 `aicustomer.acuventech.com` + Redis db17 + 新库 `acuven_chatbot`；阶段 0 无公网入口，1a 切域名 |

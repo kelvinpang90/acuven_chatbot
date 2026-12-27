@@ -16,7 +16,7 @@
 >
 > **2026-12-27 再改准现状**（CHAT-TASK-152～159 上线后）：§2、§4 表里的 CRM 一行、§5.5、§8.1、§8.2、§8.3 里「待删」「由某任务删」的说法改成已经删掉的样子。不改任何决定，也不改版本与批准。
 >
-> **0.5 改了什么**（2026-12-27）：Kelvin 定所有 Acuven 产品都经 `ai_billing_hub` 的标准接口调用 AI，Chatbot 第一个接。依据是 `ai_billing_hub` 的 `docs/design/AI-STANDARD-INTERFACE.md`（设计 v7，已批准）与它的 ADR-0023。改了 §1 的图、§2 表里的计费一行、§5.3、§6 的自托管一行、§10、§12 的阶段 2、3 两行与 §14 的一行。**还没有实现**：现在仍由 Chatbot 直接调用模型。
+> **0.5 改了什么**（2026-12-27）：Kelvin 定所有 Acuven 产品都经 `ai_billing_hub` 的标准接口调用 AI，Chatbot 第一个接。依据是 `ai_billing_hub` 的 `docs/design/AI-STANDARD-INTERFACE.md`（设计 v7，2026-12-27 经它的设计闸门由独立审查批准；方向与它第 10 节的 4 项是 Kelvin 定的）与它的 ADR-0023。改了 §1 的图、§2 与 §4 表里的计费一行、§5.1 图里的 `billing_link`、§5.3、§6 的自托管一行、§10、§11 的一条、§12 的阶段 2、3 两行与 §14 的一行。**还没有实现**：现在仍由 Chatbot 直接调用模型。
 
 ---
 
@@ -105,7 +105,7 @@
 | CRM 收件箱（J-04） | `crm_events.py`、`internal_crm.py`（原来还有 `crm_send.py`、`crm_templates.py`） | 两个实例都有，Demo 里接 `acuven_crm_demo`。2026-12-25 切换后不再是接手通道：`crm_send.py`、`crm_templates.py` 已由 CHAT-TASK-153 删除，`crm_events.py` 留作「关联 CRM」的推送，`internal_crm.py` 只留负责人通知；阶段 3 前「关联 CRM」只在 Demo 实例（[DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) L-2） |
 | 企业微信渠道、已停用网关入口 `/internal/whatsapp/inbound` | `routers/wecom_webhook.py`、`routers/internal_whatsapp.py` | 网关入口删除；企业微信代码保留、仅 Demo（Q-18） |
 | Coexistence、回音接管、管理指令、白名单、落盘 | 从 aichat 搬入 | 两个实例都有，按渠道配置 |
-| 网页聊天窗口、接入契约、工作台、计费上报 | 新增 | 两个实例都有 |
+| 网页聊天窗口、接入契约、工作台、经 `ai_billing_hub` 调用模型（§10） | 新增 | 两个实例都有 |
 
 **两个实例的部署**（Q-13、Q-14）：
 
@@ -134,7 +134,7 @@ tenant ─┬─ meta_app_link ── meta_app（Meta App：app_id、app_secret�
         ├─ integration ──── 业务系统：kind、base_url、两个方向的签名密钥（新旧各一把）、
         │                   缓存的能力清单（含版本）、租户对每项能力的开关与收紧
         ├─ handover_config  默认接手方式（渠道未单独配置时用它，Q-03）、工作台账号（阶段 2）
-        ├─ billing_link ─── billing 租户 id、每个模块的项目 id 与项目凭据（§10）
+        ├─ billing_link ─── billing 租户 id、每个模块的项目 id 与项目 AI 密钥（§10）
         └─ audit_log ────── 配置变更记录（谁、何时、改了什么；R-3.5）
 ```
 
@@ -177,7 +177,7 @@ Demo 实例迁移时生成：一个 `demo` 租户「行业演示」（demo 号�
 | --- | --- | --- |
 | 多租户 SaaS | 生产实例，多个租户；Acuven 是其中一个 | 默认形态，阶段 1a 起 |
 | Acuven 托管专属 | 同一镜像另起一个实例（独立库、Redis、域名），里面一个租户 | 只是多一份部署配置；WhatsApp 号接客户自己的 Meta App（Q-10） |
-| 客户自托管 | 客户在自己机器上跑同一镜像与同一版本 | 同上；模型也经 `ai_billing_hub` 调用，每套安装单独建一个预付费项目，客户不自带模型密钥（Kelvin 2026-12-27 改，原为 Q-11 ①）；C-14：客户机器不接成 SaaS 租户 |
+| 客户自托管 | 客户在自己机器上跑同一镜像与同一版本 | 同上；模型也经 `ai_billing_hub` 调用，客户不自带模型密钥（Kelvin 2026-12-27 改，原为 Q-11 ①）；每套安装用预付费租户、单独建项目；C-14：客户机器不接成 SaaS 租户 |
 
 约束：经 Acuven 的 App 接入的号码，默认 webhook 都到这个 App 的回调地址，也就是 Acuven 的多租户生产实例（§5.1）。所以专属与自托管实例接**客户自己的 Meta App**，直连、不经多租户实例转发（Q-10，与 J-01 停用网关后各自直连的方向一致）；客户自己完成 Meta 的 App 与验证手续，Acuven 人员协助（G-02）。
 
@@ -251,14 +251,15 @@ Demo 实例迁移时生成：一个 `demo` 租户「行业演示」（demo 号�
 
 - **怎么调**：模型经 `ai_billing_hub` 的标准接口调用，格式与 Anthropic 官方接口相同；Chatbot 继续用官方 SDK，只换地址与密钥，环境里不再有 Anthropic 密钥。工具仍在 Chatbot 里执行。
 - **怎么计量**：用量由 `ai_billing_hub` 从应答里取，Chatbot 不上报，也不持有签名凭据。每次调用带 `feature`，有对话编号时带上。
-- **以 `ai_billing_hub` 的 `docs/design/AI-STANDARD-INTERFACE.md` 为准，本设计不另写一份**：Chatbot 要改的在它的第 2.8 节，等待与重试的规则在第 2.0 节，错误码在第 2.3 节。
+- **以 `ai_billing_hub` 的 `docs/design/AI-STANDARD-INTERFACE.md` 为准，本设计不另写一份**：Chatbot 要改的在它的第 2.8 节，等待与重试的规则在第 2.0、2.6 节（等得太短又自动重试会重复收费），错误码在第 2.3 节，语音在第 2.9 节。
 - **两种方式互斥**：走标准接口时，已经写好的用量上报必须是关的，否则同一次调用会记两遍；启动前的核对要拒绝两个都开。
-- **`ai_billing_hub` 停，AI 就停**：不自动改回直连。它没有应答时先回致歉话术，同一个对话连续两次失败才转人工。
-- **余额用完或被停用**：接口直接拒绝，恢复后自动可用，Chatbot 不用另外查询或同步状态（取代 F-05 对 Chatbot 的要求）。这时回固定话术（不调模型）并转人工（Q-26）。只有预付费（`PREPAID`）的客户租户会因余额停用。
+- **`ai_billing_hub` 停，AI 就停**：不自动改回直连。调用失败（按规则重试后仍不成）先回致歉话术，同一个对话连续两次失败才转人工。
+- **余额用完或被停用**：接口直接拒绝，恢复后自动可用，Chatbot 不用另外查询或同步状态（取代 F-05 对 Chatbot 的要求）。这时回固定话术（不调模型）并转人工（Q-26）。网页渠道第一版没有接手，上面两种情况的转人工都改为给「到 WhatsApp 继续」的链接（[DESIGN_WEB_CHAT.md](DESIGN_WEB_CHAT.md) K-2）。只有预付费（`PREPAID`）的客户租户会因余额停用。
 - **项目划分**（F-08，`ai_billing_hub` 规格 §141「one project corresponds to one module of one product line」）：产品线 = Chatbot，模块 = 该租户用 Chatbot 服务的那个业务场景。公司客服（不嵌系统）、网店、CRM、ERP、Stock Core 各一个模块；一个租户用了几个就建几个项目、发几把密钥（Q-23）。找不到某个租户的密钥就不调模型，不许用别的租户的。
 - **Acuven 自己**：内部租户，`INTERNAL_METERED_ONLY`（只计量不扣费，F-02）下的「Chatbot × 公司客服」项目。内部租户的密钥没有余额上限，不许放到客户机器上。
 - **Demo 实例**：内部租户下单独一个「Chatbot × Demo」项目（F-04），网店样板不另拆，用 `feature` 区分（Q-23）。先在 Demo 打开并验收。
-- **语音转写**：以后也经 `ai_billing_hub`，另有设计。在那之前 Demo 照旧直连 OpenAI、不计量；现在用的 `whisper-1` 2027-02-26 停用，那之前要换掉。
+- **语音转写**：以后也经 `ai_billing_hub`，另有设计。在那之前 Demo 照旧直连 OpenAI、不计量；不是 Demo 的实例走标准接口后不许有 OpenAI 密钥，所以生产实例要是在转写接口上线之前就切过去，顾客发来的语音听不懂。现在用的 `whisper-1` 2027-02-26 停用，那之前要换掉。
+- **还没有定**：生产实例什么时候切、切之前先不先用自己的 Anthropic 密钥；自托管另外还收不收授权费。
 - **接第一个付费客户之前**，`ai_billing_hub` 要先完成两件事：部署时 AI 不中断；语音转写经它上线，并在 Demo 验收通过。
 - 本地 `console/cost.py` 的硬编码单价只给导演台显示用，不作为计费依据。
 
@@ -268,7 +269,7 @@ Demo 实例迁移时生成：一个 `demo` 租户「行业演示」（demo 号�
 - 服务间签名、令牌、身份规则见契约 §2、§6。
 - 生产实例没有导演台，也没有「一把令牌看所有租户」的入口；运营命令需要进容器执行。
 - 生产实例的对话保留期、停用租户的删除、顾客要求删除的处理，在 `docs/data-flow-pdpa.md` 的基础上为生产实例另写一份（阶段 1a 上线前），保留期按租户配置，默认 12 个月（Q-16）；按期删除的做法与说明里要写的几句见 [DESIGN_RETENTION.md](DESIGN_RETENTION.md) 第 4、5 节；网页聊天的对话内容例外，永久保存，说明里要写明（[DESIGN_WEB_CHAT.md](DESIGN_WEB_CHAT.md) K-3、第 10 节）。公司官网的隐私政策 2026-12-25 起写的是：企业停用后，接入时共享的聊天记录与联系人保留到它要求删除为止，提出后 30 天内删除（在那之前写的是停用本身就要在 30 天内删）；本系统把同一规则用到该租户的全部对话记录。直接联系 Acuven 的顾客要求删除的，也是 30 天内；其他企业的顾客提出的，先转给该企业（官网第 8 节）。这些删除不做成功能（Kelvin 2026-12-25 定），由人工删。官网那一行没有写保留期：落盘文件到期会先删，比官网说的早，生产实例的数据说明里要写明。
-- 发给 Anthropic、OpenAI、Meta 的数据范围不变；业务系统能力返回的个人数据只进本次对话的模型上下文与对话记录。
+- 发给 Anthropic、OpenAI、Meta 的数据范围不变；切到标准接口后（§10），发给 Anthropic 的对话、图片与文件会先经过 `ai_billing_hub`：它不存进库、不写日志，但大的请求会短暂落盘、请求结束即删，对话编号会随用量长期保留；切换之前要写进个人资料说明；业务系统能力返回的个人数据只进本次对话的模型上下文与对话记录。
 - 工作台同事账号、登录记录与分配记录的保留与删除见 [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) 第 3 节、第 12 节。
 
 ## 12. 分阶段
