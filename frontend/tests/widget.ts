@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
-import { test as base, expect, type Frame, type Page } from '@playwright/test'
+import { test as base, expect, type Frame, type Page, type Request } from '@playwright/test'
 
-// The web chat's page tests (CHAT-TASK-170): the files in backend/app/widget/
+// The web chat's page tests (CHAT-TASK-170, 171): the files in backend/app/widget/
 // read from disk, on a made-up website and a made-up Chatbot, two origins,
 // every request answered here. Not the console's fixtures: those answer one
 // origin, the preview server's, and these never ask it for anything.
@@ -39,7 +39,12 @@ export interface Served {
   body: string
   type?: string
   headers?: Record<string, string>
+  /** 200 unless said. */
+  status?: number
 }
+
+/** What an address answers: always the same, or worked out for each request; null is no answer at all, as with no network. */
+export type Answer = Served | ((request: Request) => Served | null | Promise<Served | null>)
 
 // No favicon is asked for: an icon of no bytes, given in the page.
 const NO_ICON = '<link rel="icon" href="data:,">'
@@ -55,16 +60,18 @@ export function sayingReady(): string {
 /** The made-up internet: what each address, query aside, answers; and every request made, in order. */
 export class Sites {
   readonly requests: string[] = []
-  private readonly pages = new Map<string, Served>([
+  /** Whether some request was answered with an error, or not at all, as a test chose. */
+  failed = false
+  private readonly pages = new Map<string, Answer>([
     [LOADER, { body: widgetFile('loader.js'), type: 'text/javascript; charset=utf-8' }],
     [FRAME, { body: FAKE_WINDOW }],
   ])
 
-  serve(address: string, served: Served): void {
-    this.pages.set(address, served)
+  serve(address: string, answer: Answer): void {
+    this.pages.set(address, answer)
   }
 
-  find(address: string): Served | undefined {
+  find(address: string): Answer | undefined {
     return this.pages.get(address)
   }
 
@@ -86,14 +93,15 @@ export class Sites {
   }
 }
 
-// Kept in the website's own page by a script of the test's, which no CSP stops:
-// where each message it heard came from, and what its CSP refused.
+// Kept by a script of the test's, which no CSP stops: in every page and frame,
+// what its CSP refused; in the website's own page, where each message it heard
+// came from.
 const LISTENING = `
+window.__refused = []
+document.addEventListener('securitypolicyviolation', (event) => window.__refused.push(event.violatedDirective))
 if (window === window.top) {
   window.__heard = []
-  window.__refused = []
   window.addEventListener('message', (event) => window.__heard.push(event.origin))
-  document.addEventListener('securitypolicyviolation', (event) => window.__refused.push(event.violatedDirective))
 }
 `
 
@@ -108,19 +116,26 @@ export const test = base.extend<{ sites: Sites }>({
       const problems: string[] = []
       context.on('weberror', (failure) => problems.push(`a page threw: ${failure.error().message}`))
       context.on('console', (message) => {
-        if (message.type() === 'error') problems.push(`a page logged: ${message.text()}`)
+        if (message.type() !== 'error') return
+        // What the browser says of an answer a test chose to be an error, or none.
+        if (sites.failed && message.text().startsWith('Failed to load resource')) return
+        problems.push(`a page logged: ${message.text()}`)
       })
       await context.addInitScript({ content: LISTENING })
       await context.route('**/*', async (route) => {
         const url = new URL(route.request().url())
         sites.requests.push(url.href)
-        const served = sites.find(`${url.origin}${url.pathname}`)
-        if (served === undefined) {
+        const answer = sites.find(`${url.origin}${url.pathname}`)
+        if (answer === undefined) {
           problems.push(`nothing answers ${url.href}`)
           return route.abort()
         }
+        const served = typeof answer === 'function' ? await answer(route.request()) : answer
+        const status = served?.status ?? 200
+        if (served === null || status >= 400) sites.failed = true
+        if (served === null) return route.abort('failed')
         return route.fulfill({
-          status: 200,
+          status,
           contentType: served.type ?? 'text/html; charset=utf-8',
           headers: served.headers,
           body: served.body,
