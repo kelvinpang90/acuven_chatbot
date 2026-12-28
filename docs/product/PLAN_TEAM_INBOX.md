@@ -41,7 +41,7 @@ YCloud 也有 AI 客服、摘要、建议与翻译，所以「有 AI」不是差
 | 步 | 做什么 | 完成标准 | 设计 |
 | --- | --- | --- | --- |
 | 1 上线自用 | 接备用号，验收共存、AI 让位、交还；再接客服号。清单见第 4 节 | Acuven 每天真的用它接待客户 | 已有：DESIGN.md 阶段 1a、W-17 |
-| 2 收件箱好用 | 姓名、最后一句、搜索、发图片与文件、主管管账号、CRM 标签备注 | 同事接待时不用再切换别的工具 | [DESIGN_INBOX.md](DESIGN_INBOX.md)（待批准） |
+| 2 收件箱好用 | 姓名、最后一句、搜索（含聊天内容）、发图片、文件与语音、主管管账号、CRM 标签备注 | 同事接待时不用再切换别的工具 | [DESIGN_INBOX.md](DESIGN_INBOX.md) |
 | 3 AI 同事 | 导入历史；对话摘要、回复草稿、标签建议、交接摘要 | 同事多数草稿只需小改就能发 | 未写 |
 | 4 AI 办事与群发 | 做完对接业务系统；群发、分组、定时、退订 | 从群发、AI 答复到查单或下单，走通一遍 | 对接已批准；群发未写 |
 | 5 当产品卖 | 客户自助开户、套餐收费、用量报表、没买 CRM 的客户用的简版标签备注 | 第一个外部客户付费使用 | 未写；对应 DESIGN.md 阶段 3、4 |
@@ -91,10 +91,10 @@ YCloud 也有 AI 客服、摘要、建议与翻译，所以「有 AI」不是差
 
 | 冲突 | 怎么处理 |
 | --- | --- |
-| T-1 与 T-2 撞在一起：Acuven 自己的客服号在生产实例，而关联 CRM 在阶段 3 前只能在 Demo 实例（DESIGN_CRM_LINK L-2）；现有的 CRM 又已定为演示项目，不放真实客户 | 要 Kelvin 定，见 DESIGN_INBOX.md K-3 |
-| REQUIREMENTS_ASSIGNMENT 的 R-9.4、P-3（账号由 Acuven 人员开通、停用） | DESIGN_INBOX.md K-4 批准后改 |
+| T-1 与 T-2 撞在一起：Acuven 自己的客服号在生产实例，而关联 CRM 在阶段 3 前只能在 Demo 实例（DESIGN_CRM_LINK L-2）；现有的 CRM 又已定为演示项目，不放真实客户 | Kelvin 2026-12-28 定：标签备注先只在 Demo 上做，自用的号码等定下真实 CRM 再开（DESIGN_INBOX.md K-3） |
+| REQUIREMENTS_ASSIGNMENT 的 R-9.4、P-3（账号由 Acuven 人员开通、停用） | Kelvin 2026-12-28 已定由主管自己管（DESIGN_INBOX.md K-4），登记任务时改 |
 | R-8.2（不说成已支持客户自助配置） | 第 5 步之前照旧 |
-| 工作台首期不发图片、文件（DESIGN_WORKBENCH 1.2、DESIGN §8.4） | DESIGN_INBOX.md 批准后改 |
+| 工作台首期不发图片、文件（DESIGN_WORKBENCH 1.2、DESIGN §8.4） | Kelvin 2026-12-28 已定要做（DESIGN_INBOX.md K-2），登记任务时改 |
 | DESIGN §8.4 不做报表 | 第 5 步的用量报表只管用量与收费，不统计同事的表现 |
 
 ## 6. 风险
