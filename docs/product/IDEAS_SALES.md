@@ -1,6 +1,6 @@
 # 促成购买的功能：候选清单
 
-> 版本：0.2｜2026-12-28｜状态：**Kelvin 2026-12-28 定：先做零售，第一批做 S-1 聊天里付款、S-2 看图选购、A-1 成绩单**。这三项各自还要出设计批准；其余仍供讨论。
+> 版本：0.2｜2026-12-28｜状态：**Kelvin 2026-12-28 定：先做零售，第一批做 S-1 聊天里付款、S-2 看图选购、A-1 成绩单**。开发计划见 [PLAN_RETAIL_SALES.md](PLAN_RETAIL_SALES.md)，各自还要出设计批准；其余仍供讨论。
 >
 > 起因：Kelvin 问还有什么功能能让顾客更方便、更想买，从而多卖。这里分两种「多卖」：**商家的顾客多买**（第 1～3 节），与 **Acuven 多卖出 Chatbot**（第 4 节）。前者做得到，后者才有话说。
 >
@@ -70,6 +70,7 @@
 - 从 WhatsApp 广告进来的顾客，商家 24 小时内回复了，会有 72 小时的免费时段（[SleekFlow](https://help.sleekflow.io/en_US/whatsapp/understanding-click-to-whatsapp-ads-ctwa-and-the-72-hour-free-window)）。也有供应商说 2026 年 10 月起有的商家会变长（[Gupshup](https://partner-docs.gupshup.io/changelog/october-2026)），没有核实。
 - 马来西亚一条营销消息多少钱，各家说法不同：约 0.35 令吉（[respond.io](https://respond.io/pt/blog/whatsapp-api-pricing-malaysia.md)）到 0.42 令吉（[AiSensy](https://m.aisensy.com/blog/best-whatsapp-api-providers-malaysia/)）。报价前看 Meta 自己的价目表。
 - 马来西亚个人资料法让顾客可以要求停止拿他的资料做营销（[Baker McKenzie](https://insightplus.bakermckenzie.com/bm/data-technology/malaysia-new-legal-requirements-under-the-general-code-of-practice-of-personal-data-protection)）。所以同意与退订要有记录。正式做营销之前请懂法律的人看。
+- **2026-10-01 起，24 小时内的普通回复也按条收费**，算法与影响见 PLAN_RETAIL_SALES.md 第 2 节。
 - 商品图、按钮、付款链接在共存号上能不能用，没有核实。
 
 ## 7. 放进五步规划的哪里
