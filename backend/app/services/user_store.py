@@ -129,6 +129,11 @@ class UserProfile:
     # now would be inventing them for scenes nobody has written. tasks/todo.md
     # task 31 lists what each bot is expected to keep when its turn comes.
     profile: dict[str, dict] = field(default_factory=dict)
+    # The last order this customer's bot placed, and the conversation it was in:
+    # a second one in the same conversation is asked about first (`tools/erp.py`,
+    # DESIGN_RETAIL_CHECKS.md). "" is one that may or may not have gone in.
+    ordered_no: str | None = None
+    ordered_in: str | None = None
     # The conversation whose last call of the model failed, or None
     # (DESIGN_AI_INTERFACE.md 4.3, CHAT-TASK-177): a second failure in the same
     # one hands it over. See `ai_failure`.

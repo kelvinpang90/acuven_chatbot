@@ -2,7 +2,7 @@ import io
 import json
 import re
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import date, datetime
 from unittest.mock import Mock, patch
 
 import httpx
@@ -12,7 +12,7 @@ from pypdf import PdfReader
 from app.bots.registry import get_bot
 from app.services import api_client, erp_client, notify, outbox, whatsapp, whatsapp_media
 from app.services.api_client import ApiClientError
-from app.services.user_store import UserProfile, identity
+from app.services.user_store import UserProfile, identity, user_store
 from app.services.whatsapp_media import MediaError
 from app.tools import erp, local
 
@@ -52,6 +52,8 @@ def messaging_from(number: str | None):
         profile = UserProfile(key_id=A_HIDDEN_NUMBER, user_id=A_HIDDEN_NUMBER)
     else:
         profile = UserProfile(key_id=identity(number), phone=identity(number))
+    # The totals the order tests book at, told already: no order goes in without.
+    profile.add_message("assistant", "1 for RM 94.34 or 3 for RM 283.02. Shall I place the order?")
     with local.serving(RETAIL, profile):
         yield
 
@@ -805,6 +807,152 @@ def test_a_confirm_that_timed_out_says_the_order_exists_anyway(_credentials):
 
     assert answer == erp._confirmation_unknown("SO-2026-0042")
     assert "Do not create the order again" in answer
+
+
+# -- the total told first, and one order at a time -----------------------------
+
+
+def _placing(quantity: float, sku: dict = SKU_DETAIL, again_after: str = "", posts: list | None = None):
+    """What the tool said, and how many orders it wrote."""
+    erp_client.reset()
+    if posts is None:
+        posts = [_response(DRAFT_ORDER, 201), _response(CONFIRMED_ORDER)]
+    with patch.object(api_client.httpx, "post", side_effect=[_response(_LOGIN), *posts]) as post:
+        with patch.object(api_client.httpx, "get", return_value=_response(sku)):
+            answer = erp.erp_create_sales_order(
+                3, [{"sku_id": 12, "quantity": quantity}], in_addition_to=again_after
+            )
+    written = [call for call in post.call_args_list if call.args[0].endswith("/api/sales-orders")]
+    return answer, len(written)
+
+
+def _bot_said(words: str) -> None:
+    profile = local.customer()
+    profile.add_message("assistant", words)
+    profile.add_message("user", "ok")
+
+
+def test_an_order_whose_total_was_not_told_is_not_placed(_credentials):
+    """They agreed to one at RM 94.34 and then said two: the new total comes first."""
+    _bot_said("It is RM 94.34, 18 in stock. How many would you like?")
+
+    answer, written = _placing(2)
+
+    assert "RM 188.68" in answer
+    assert written == 0
+
+
+def test_only_the_last_reply_counts_as_telling_the_total(_credentials):
+    _bot_said("Two come to RM 188.68.")
+    _bot_said("Which branch should it ship from?")
+
+    assert _placing(2)[1] == 0
+
+
+@pytest.mark.parametrize(
+    "words",
+    ["Two come to RM 188.68, SST included.", "两个一共 RM188.68，含税", "*RM 188.70* semua sekali"],
+)
+def test_a_total_told_in_the_last_reply_lets_the_order_through(_credentials, words):
+    """The last one is a unit price rounded before it was multiplied."""
+    _bot_said(words)
+
+    assert _placing(2)[1] == 1
+
+
+def test_a_total_in_the_thousands_is_read_with_its_comma(_credentials):
+    _bot_said("That is RM 1,886.80 for twenty.")
+
+    assert _placing(20)[1] == 1
+
+
+def test_the_total_is_the_whole_order_s_not_one_line_s(_credentials):
+    _bot_said("Each is RM 94.34.")
+    items = [{"sku_id": 12, "quantity": 1}, {"sku_id": 12, "quantity": 1}]
+
+    with patch.object(api_client.httpx, "post", side_effect=[_response(_LOGIN)]):
+        with patch.object(api_client.httpx, "get", return_value=_response(SKU_DETAIL)):
+            answer = erp.erp_create_sales_order(3, items)
+
+    assert "RM 188.68" in answer
+
+
+def test_a_product_with_no_price_with_tax_is_a_colleague_s(_credentials):
+    answer, written = _placing(1, sku={**SKU_DETAIL, "unit_price_incl_tax": "0"})
+
+    assert answer == erp.NO_PRICE_TO_TELL
+    assert written == 0
+
+
+def test_a_second_order_in_one_conversation_is_asked_about_first(_credentials):
+    assert _placing(1)[1] == 1
+
+    answer, written = _placing(1)
+
+    assert "SO-2026-0042" in answer and "in_addition_to" in answer
+    assert written == 0
+
+
+def test_a_second_order_the_customer_wants_as_well_goes_in(_credentials):
+    _placing(1)
+
+    assert _placing(1, again_after="SO-2026-0042")[1] == 1
+    # And the third is asked about like the second was.
+    assert _placing(1)[1] == 0
+
+
+def test_some_other_order_s_number_does_not_let_a_second_one_in(_credentials):
+    _placing(1)
+
+    assert _placing(1, again_after="SO-2026-0001")[1] == 0
+
+
+def test_an_order_that_may_exist_is_never_joined_by_another(_credentials):
+    answer, _ = _placing(1, posts=[httpx.ReadTimeout("timed out")])
+    assert answer == erp.ORDER_UNKNOWN
+
+    answer, written = _placing(1, again_after="SO-2026-0042")
+
+    assert answer == erp.ORDER_IN_DOUBT
+    assert written == 0
+
+
+def test_an_order_erp_os_refused_does_not_stand_in_the_way_of_the_next(_credentials):
+    answer, _ = _placing(1, posts=[_response({}, 400, text='{"detail":"closed"}')])
+    assert answer == erp.ORDER_FAILED
+
+    assert _placing(1)[1] == 1
+
+
+def test_a_drafted_order_nobody_confirmed_still_counts_as_one(_credentials):
+    _placing(1, posts=[_response(DRAFT_ORDER, 201), _response({}, 400)])
+
+    answer, written = _placing(1)
+
+    assert "SO-2026-0042" in answer
+    assert written == 0
+
+
+def test_the_next_conversation_starts_with_no_order(_credentials):
+    local.customer().conversation_id = "first"
+    _placing(1)
+    local.customer().conversation_id = "second"
+
+    assert _placing(1)[1] == 1
+
+
+def test_two_messages_answered_at_once_place_one_order(_credentials):
+    """Each turn has its own copy of the record, read before either ordered."""
+    mine = local.customer()
+    mine.conversation_id = "c-1"
+    user_store.save(mine)
+    theirs = user_store.get(mine.key_id)
+    try:
+        _placing(1)
+        with local.serving(RETAIL, theirs):
+            assert _placing(1)[1] == 0
+    finally:
+        user_store.delete(mine.key_id)
 
 
 # -- finding the customer the order is billed to -----------------------------
@@ -1755,6 +1903,17 @@ def test_a_customer_with_no_orders_at_all_is_told_that_not_shown_a_search(_crede
             assert erp.erp_find_order_by_sku(3, "SKU-00012") == erp.NO_ORDERS
 
 
+TODAY = date(2026, 9, 6)
+
+
+def _give_back(*args, **answers) -> str:
+    """A refund asked for on 6 September by a customer who gave every answer
+    the policy wants; `answers` are the ones this test is about."""
+    said = {"received_on": "2026-09-04", "unused": "yes", "original_packaging": "yes", **answers}
+    with patch.object(erp, "_today", return_value=TODAY):
+        return erp.erp_create_credit_note(*args, **said)
+
+
 def test_the_refund_note_is_raised_against_the_invoice_line_not_the_order_line(_credentials):
     """The acceptance criterion, and the thing that made this task bigger than it
     reads: erp_os credits `invoice_line_id`, so order line 501 is not what goes
@@ -1766,7 +1925,7 @@ def test_the_refund_note_is_raised_against_the_invoice_line_not_the_order_line(_
             api_client.httpx, "get", side_effect=_invoice_gets(SO_DETAIL, FINAL_INVOICE)
         ):
             payload = json.loads(
-                erp.erp_create_credit_note("SO-2026-0042", 3, "SKU-00012", "case arrived cracked")
+                _give_back("SO-2026-0042", 3, "SKU-00012", "case arrived cracked")
             )
 
     write = post.call_args_list[1]
@@ -1788,7 +1947,7 @@ def test_only_what_is_coming_back_is_credited_when_the_customer_says_a_number(_c
         with patch.object(
             api_client.httpx, "get", side_effect=_invoice_gets(SO_DETAIL, FINAL_INVOICE)
         ):
-            erp.erp_create_credit_note("SO-2026-0042", 3, "SKU-00012", "one is faulty", quantity=1)
+            _give_back("SO-2026-0042", 3, "SKU-00012", "one is faulty", quantity=1)
 
     assert post.call_args_list[1].kwargs["json"]["lines"] == [
         {"invoice_line_id": 8801, "qty": "1.0"}
@@ -1803,7 +1962,7 @@ def test_more_than_was_invoiced_is_refused_before_anything_is_written(_credentia
         with patch.object(
             api_client.httpx, "get", side_effect=_invoice_gets(SO_DETAIL, FINAL_INVOICE)
         ):
-            answer = erp.erp_create_credit_note("SO-2026-0042", 3, "SKU-00012", "", quantity=5)
+            answer = _give_back("SO-2026-0042", 3, "SKU-00012", "", quantity=5)
 
     assert answer == erp.BAD_RETURN_QUANTITY
     assert len(post.call_args_list) == 1  # the login, and nothing else
@@ -1812,7 +1971,7 @@ def test_more_than_was_invoiced_is_refused_before_anything_is_written(_credentia
 def test_an_order_that_was_never_invoiced_has_nothing_to_credit(_credentials):
     with patch.object(api_client.httpx, "post", return_value=_response(_LOGIN)) as post:
         with patch.object(api_client.httpx, "get", side_effect=_invoice_gets(SO_DETAIL)):
-            answer = erp.erp_create_credit_note("SO-2026-0042", 3, "SKU-00012")
+            answer = _give_back("SO-2026-0042", 3, "SKU-00012")
 
     assert "not been invoiced" in answer
     assert len(post.call_args_list) == 1
@@ -1826,7 +1985,7 @@ def test_an_invoice_still_going_through_lhdn_is_not_credited_yet(_credentials, s
 
     with patch.object(api_client.httpx, "post", return_value=_response(_LOGIN)) as post:
         with patch.object(api_client.httpx, "get", side_effect=_invoice_gets(SO_DETAIL, invoice)):
-            answer = erp.erp_create_credit_note("SO-2026-0042", 3, "SKU-00012")
+            answer = _give_back("SO-2026-0042", 3, "SKU-00012")
 
     assert status in answer and "validated" in answer
     assert len(post.call_args_list) == 1
@@ -1840,7 +1999,7 @@ def test_a_void_invoice_is_not_something_to_refund_against(_credentials, status)
 
     with patch.object(api_client.httpx, "post", return_value=_response(_LOGIN)) as post:
         with patch.object(api_client.httpx, "get", side_effect=_invoice_gets(SO_DETAIL, invoice)):
-            answer = erp.erp_create_credit_note("SO-2026-0042", 3, "SKU-00012")
+            answer = _give_back("SO-2026-0042", 3, "SKU-00012")
 
     assert status.lower() in answer and "colleague" in answer
     assert len(post.call_args_list) == 1
@@ -1851,7 +2010,7 @@ def test_a_product_that_was_not_on_that_invoice_is_refused(_credentials):
         with patch.object(
             api_client.httpx, "get", side_effect=_invoice_gets(SO_DETAIL, FINAL_INVOICE)
         ):
-            answer = erp.erp_create_credit_note("SO-2026-0042", 3, "SKU-00099")
+            answer = _give_back("SO-2026-0042", 3, "SKU-00099")
 
     assert "SKU-00099" in answer
     assert len(post.call_args_list) == 1
@@ -1863,7 +2022,7 @@ def test_an_order_number_that_belongs_to_nobody_here_refunds_nothing(_credential
     invented finds nothing rather than refunding a stranger."""
     with patch.object(api_client.httpx, "post", return_value=_response(_LOGIN)) as post:
         with patch.object(api_client.httpx, "get", return_value=_response({"items": []})):
-            answer = erp.erp_create_credit_note("SO-9999-9999", 3, "SKU-00012")
+            answer = _give_back("SO-9999-9999", 3, "SKU-00012")
 
     assert answer == erp.NO_SUCH_ORDER_TO_CREDIT
     assert len(post.call_args_list) == 1
@@ -1878,7 +2037,7 @@ def test_a_refund_that_may_have_landed_never_tells_the_model_to_try_again(_crede
         with patch.object(
             api_client.httpx, "get", side_effect=_invoice_gets(SO_DETAIL, FINAL_INVOICE)
         ):
-            answer = erp.erp_create_credit_note("SO-2026-0042", 3, "SKU-00012")
+            answer = _give_back("SO-2026-0042", 3, "SKU-00012")
 
     assert answer == erp.CREDIT_UNKNOWN
     assert "Do not try again" in answer
@@ -1892,7 +2051,7 @@ def test_a_refund_erp_os_refused_says_so_without_suggesting_a_smaller_one(_crede
         with patch.object(
             api_client.httpx, "get", side_effect=_invoice_gets(SO_DETAIL, FINAL_INVOICE)
         ):
-            answer = erp.erp_create_credit_note("SO-2026-0042", 3, "SKU-00012")
+            answer = _give_back("SO-2026-0042", 3, "SKU-00012")
 
     assert answer == erp.CREDIT_FAILED
     assert "different quantity" in answer
@@ -1907,7 +2066,7 @@ def test_the_refund_note_is_left_as_a_draft_rather_than_submitted(_credentials):
         with patch.object(
             api_client.httpx, "get", side_effect=_invoice_gets(SO_DETAIL, FINAL_INVOICE)
         ):
-            payload = json.loads(erp.erp_create_credit_note("SO-2026-0042", 3, "SKU-00012"))
+            payload = json.loads(_give_back("SO-2026-0042", 3, "SKU-00012"))
 
     assert len(post.call_args_list) == 2  # the login and the credit note, nothing after
     assert not any("submit" in call.args[0] for call in post.call_args_list)
@@ -1921,7 +2080,7 @@ def test_a_reason_nobody_gave_is_not_invented_into_the_document(_credentials):
         with patch.object(
             api_client.httpx, "get", side_effect=_invoice_gets(SO_DETAIL, FINAL_INVOICE)
         ):
-            erp.erp_create_credit_note("SO-2026-0042", 3, "SKU-00012", reason="   ")
+            _give_back("SO-2026-0042", 3, "SKU-00012", reason="   ")
 
     assert "reason_description" not in post.call_args_list[1].kwargs["json"]
 
@@ -1934,7 +2093,7 @@ def test_a_reason_longer_than_the_column_is_cut_rather_than_losing_the_refund(_c
         with patch.object(
             api_client.httpx, "get", side_effect=_invoice_gets(SO_DETAIL, FINAL_INVOICE)
         ):
-            erp.erp_create_credit_note("SO-2026-0042", 3, "SKU-00012", reason=essay)
+            _give_back("SO-2026-0042", 3, "SKU-00012", reason=essay)
 
     written = post.call_args_list[1].kwargs["json"]["reason_description"]
     assert len(written) == erp_client.MAX_CREDIT_REASON_CHARS
@@ -1950,11 +2109,106 @@ def test_an_invoice_with_no_branch_on_it_says_so_rather_than_already_refunded(_c
 
     with patch.object(api_client.httpx, "post", return_value=_response(_LOGIN)) as post:
         with patch.object(api_client.httpx, "get", side_effect=_invoice_gets(SO_DETAIL, homeless)):
-            answer = erp.erp_create_credit_note("SO-2026-0042", 3, "SKU-00012")
+            answer = _give_back("SO-2026-0042", 3, "SKU-00012")
 
     assert "no branch recorded" in answer
     assert "already" not in answer
     assert len(post.call_args_list) == 1  # the login, and nothing written
+
+
+def _refund_asked(shipped_at: str | None, **answers) -> tuple[str, int]:
+    """What the tool said, and how many credit notes it wrote."""
+    erp_client.reset()  # a login of its own, so what is counted is the writes
+    order = {**SHIPPED_SO, "business_date": "2026-08-01", "fully_shipped_at": shipped_at}
+    posts = [_response(_LOGIN), _response(CREDIT_NOTE, 201)]
+    with patch.object(api_client.httpx, "post", side_effect=posts) as post:
+        with patch.object(api_client.httpx, "get", side_effect=_invoice_gets(order, FINAL_INVOICE)):
+            answer = _give_back("SO-2026-0042", 3, "SKU-00012", "case cracked", **answers)
+    return answer, len(post.call_args_list) - 1
+
+
+def test_a_return_inside_the_policy_is_refunded(_credentials):
+    answer, written = _refund_asked("2026-08-30T03:00:00", received_on="2026-09-03")
+
+    assert json.loads(answer)["credit_note_no"] == "CN-2026-0003"
+    assert written == 1
+
+
+@pytest.mark.parametrize(
+    ("unsaid", "asked"),
+    [
+        ({"received_on": ""}, "the day it arrived"),
+        ({"unused": "not said"}, "whether it has been used"),
+        ({"original_packaging": "not said"}, "whether they still have the original packaging"),
+    ],
+)
+def test_what_the_customer_has_not_said_is_asked_before_a_refund(_credentials, unsaid, asked):
+    answer, written = _refund_asked("2026-09-01T03:00:00", **unsaid)
+
+    assert asked in answer
+    # Only what is missing: the rest they have answered already.
+    assert sum(q in answer for q in erp.RETURN_QUESTIONS.values()) == 1
+    assert written == 0
+
+
+def test_nothing_said_asks_for_all_three(_credentials):
+    answer, written = _refund_asked(
+        "2026-09-01T03:00:00", received_on="", unused="not said", original_packaging="not said"
+    )
+
+    assert all(question in answer for question in erp.RETURN_QUESTIONS.values())
+    assert written == 0
+
+
+@pytest.mark.parametrize(
+    ("shipped_at", "answers"),
+    [
+        ("2026-08-25T03:00:00", {"received_on": "2026-08-29"}),  # eight days ago
+        ("2026-09-01T03:00:00", {"unused": "no"}),
+        ("2026-09-01T03:00:00", {"original_packaging": "no"}),
+        # Settled already, whatever else they have not said.
+        ("2026-09-01T03:00:00", {"unused": "no", "received_on": ""}),
+        # Nineteen days since it shipped: no delivery takes that long and leaves a week.
+        ("2026-08-18T03:00:00", {"received_on": "2026-09-05"}),
+        ("2026-08-18T03:00:00", {"received_on": ""}),
+    ],
+)
+def test_a_return_outside_the_policy_goes_to_a_colleague(_credentials, shipped_at, answers):
+    answer, written = _refund_asked(shipped_at, **answers)
+
+    assert "request_human_help" in answer
+    # Not ours to refuse: a fault out of the window may still be under warranty.
+    assert "Do not tell them the return is refused" in answer
+    assert written == 0
+
+
+@pytest.mark.parametrize(
+    ("shipped_at", "received_on"),
+    [("2026-08-28T03:00:00", "2026-08-30"), ("2026-08-19T03:00:00", "2026-09-01")],
+    ids=["received-seven-days-ago", "shipped-eighteen-days-ago"],
+)
+def test_the_last_day_of_each_limit_still_counts(_credentials, shipped_at, received_on):
+    assert _refund_asked(shipped_at, received_on=received_on)[1] == 1
+
+
+@pytest.mark.parametrize("received_on", ["2026-08-31", "2026-09-07", "last Friday"])
+def test_a_date_that_cannot_be_right_is_checked_with_the_customer(_credentials, received_on):
+    """Before it shipped, after today, or not a date."""
+    answer, written = _refund_asked("2026-09-01T03:00:00", received_on=received_on)
+
+    assert answer == erp.RETURN_DATE_WRONG
+    assert written == 0
+
+
+def test_an_order_with_no_shipping_moment_goes_by_its_invoice(_credentials):
+    """Part shipped: erp_os stamps the moment only once everything has gone, and
+    invoices nothing before some of it has."""
+    assert _refund_asked(None, received_on="2026-09-04")[1] == 1
+    with patch.dict(FINAL_INVOICE, {"business_date": "2026-08-10"}):
+        answer, written = _refund_asked(None, received_on="2026-09-04")
+
+    assert "request_human_help" in answer
+    assert written == 0
 
 
 # -- the phone buzzing afterwards (task 19) ------------------------------------

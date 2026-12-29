@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime
+import re
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
-from typing import TypedDict
+from typing import Literal, TypedDict
 
 from anthropic import beta_tool
 
@@ -13,6 +14,7 @@ from app.services import erp_client, invoice_pdf, notify, outbox, whatsapp, what
 from app.services import phone as phone_service
 from app.services.api_client import ApiClientError
 from app.services.language import Localized
+from app.services.user_store import UserProfile, user_store
 from app.services.whatsapp_media import MediaError
 from app.tools import local
 
@@ -665,6 +667,83 @@ def _promise_an_update(order: dict) -> None:
     )
 
 
+# Two checks before an order goes in (DESIGN_RETAIL_CHECKS.md section 3). Both
+# were left to the prompt, and a model comparison on 2026-12-29 ended a
+# conversation with two orders where the customer wanted one.
+NO_PRICE_TO_TELL = (
+    "Nothing was booked: the ERP has no price with tax for one of these products, "
+    "so the customer cannot be told what the order comes to. Call "
+    "request_human_help and say a colleague will complete the order."
+)
+ORDER_IN_DOUBT = (
+    "Nothing was booked. An order from this conversation is still going in, or it "
+    "is not known whether it did. Do not place another. If the customer is waiting "
+    "to hear, say their order is being checked and call request_human_help."
+)
+
+_AMOUNT = re.compile(r"\d[\d,]*(?:\.\d+)?")
+
+
+def _last_told(profile: UserProfile | None) -> str:
+    """The last reply the customer has read; what the model is writing now is not one yet."""
+    history = profile.history if profile is not None else []
+    return next((said.content for said in reversed(history) if said.role == "assistant"), "")
+
+
+def _untold_total(client: erp_client.ErpClient, lines: list[tuple[int, float]], told: str) -> str | None:
+    """Why the order waits for its total to be told, or None when `told` has it."""
+    total = Decimal(0)
+    for sku_id, qty in lines:
+        price = Decimal(str(client.sku(sku_id).get("unit_price_incl_tax") or 0))
+        if price <= 0:
+            return NO_PRICE_TO_TELL
+        total += price * Decimal(str(qty))
+    # A sen a unit, for a price rounded before it was multiplied.
+    slack = Decimal("0.01") * max(Decimal(1), sum(Decimal(str(qty)) for _, qty in lines))
+    amounts = (Decimal(found.replace(",", "")) for found in _AMOUNT.findall(told))
+    if any(abs(amount - total) <= slack for amount in amounts):
+        return None
+    return (
+        f"Nothing was booked. These items come to {_money('MYR', total)} with tax, and your "
+        "last message to the customer did not say so. Tell them what they are ordering and "
+        "that total, ask whether to go ahead, and call this again once they say yes."
+    )
+
+
+def _ordered_already(order_no: str) -> str:
+    return (
+        f"Nothing was booked: order {order_no} was placed in this conversation already. Ask "
+        "the customer whether they want these items as well as that order, or want that "
+        "order changed. As well: call this again with in_addition_to set to "
+        f'"{order_no}". Changed: orders cannot be changed or cancelled from here, so call '
+        "request_human_help."
+    )
+
+
+def _order_on_record(profile: UserProfile) -> str | None:
+    """The order this conversation has placed, "" for one in doubt, None for none.
+
+    Read off the record on file as well as the one in hand: two messages sent
+    together are answered at once, each turn with a copy read before the other
+    had ordered.
+    """
+    for record in (user_store.get(profile.key_id), profile):
+        if record is not None and record.ordered_no is not None and record.ordered_in == profile.conversation_id:
+            return record.ordered_no
+    return None
+
+
+def _record_order(profile: UserProfile, order_no: str | None) -> None:
+    """On the copy in hand, which is saved with the turn, and on the record on file now."""
+    for record in (user_store.get(profile.key_id), profile):
+        if record is None:
+            continue
+        record.ordered_no = order_no
+        record.ordered_in = profile.conversation_id if order_no is not None else None
+        if record is not profile:
+            user_store.save(record, only_if_present=True)
+
+
 class OrderLine(TypedDict):
     """One line of a sales order. Price and tax come from the catalogue."""
 
@@ -678,12 +757,16 @@ def erp_create_sales_order(
     items: list[OrderLine],
     warehouse_id: int = erp_client.DEFAULT_WAREHOUSE_ID,
     shipping_address: str = "",
+    in_addition_to: str = "",
 ) -> str:
     """Create a real sales order in the ERP and confirm it, reserving the stock.
 
     This writes to the live back office, so only call it once the customer has
     agreed to the products and quantities. Check stock with erp_get_inventory
     first. Prices are taken from the catalogue, never from the conversation.
+
+    Your last message to the customer has to have told them the total of this
+    very order, tax included; nothing is booked otherwise.
 
     The customer_id must come from erp_find_customer. Never guess one and never
     reuse an id from the CRM: every integer is some real customer's account, so a
@@ -703,6 +786,9 @@ def erp_create_sales_order(
             they did -- otherwise the order carries no address and nobody knows
             where it goes. Never invent one and never reuse an address from
             another conversation; leave it empty if they did not say.
+        in_addition_to: Leave it empty. Only when this conversation has placed an
+            order already and the customer has said they want these items as well
+            as that one: the number of that order.
     """
     try:
         lines = [(int(item["sku_id"]), float(item["quantity"])) for item in items]
@@ -725,6 +811,24 @@ def erp_create_sales_order(
     if refusal:
         return refusal
 
+    profile = local.customer()
+    earlier = _order_on_record(profile)
+    if earlier == "":
+        return ORDER_IN_DOUBT
+    if earlier and str(in_addition_to or "").strip().upper() != earlier.upper():
+        return _ordered_already(earlier)
+
+    try:
+        untold = _untold_total(client, lines, _last_told(profile))
+    except ApiClientError:
+        # A read: whatever became of it, nothing was booked.
+        logger.exception("could not price an order for customer %s", customer_id)
+        return ORDER_FAILED
+    if untold:
+        return untold
+
+    # In doubt from before the write until its answer.
+    _record_order(profile, "")
     try:
         order = client.create_sales_order(
             customer_id=customer_id,
@@ -736,9 +840,13 @@ def erp_create_sales_order(
         logger.exception("erp_create_sales_order failed for customer %s", customer_id)
         # "It failed" and "I do not know" are different instructions to the person
         # on the other end: one of them makes them order again.
-        return ORDER_UNKNOWN if exc.may_have_landed else ORDER_FAILED
+        if exc.may_have_landed:
+            return ORDER_UNKNOWN
+        _record_order(profile, earlier)
+        return ORDER_FAILED
 
     document_no = order.get("document_no", "")
+    _record_order(profile, document_no)
     try:
         order = client.confirm_sales_order(order["id"])
     except (ApiClientError, KeyError) as exc:
@@ -1024,6 +1132,87 @@ BAD_RETURN_QUANTITY = (
     "again with that number."
 )
 
+# The policy customers are told (`bots/data/retail.json`, "returns"): within
+# seven days of delivery, unused, in its original packaging.
+RETURN_DAYS = 7
+# The slowest delivery the shop quotes, seven business days, in calendar days.
+# erp_os records when an order shipped and never when it arrived, so this is what
+# a misremembered arrival is caught by.
+LONGEST_DELIVERY_DAYS = 11
+
+RETURN_QUESTIONS = {
+    "received_on": "the day it arrived",
+    "unused": "whether it has been used",
+    "original_packaging": "whether they still have the original packaging",
+}
+RETURN_DATE_WRONG = (
+    "No refund note was raised: that arrival date cannot be right -- it is before "
+    "the order was shipped, after today, or not a date. Check the day it arrived "
+    "with the customer and call this again."
+)
+
+
+def _return_needs_a_person(why: str) -> str:
+    return (
+        f"No refund note was raised: {why}, so a colleague has to decide this one. "
+        "Call request_human_help and tell the customer a colleague will look at "
+        "their return. Do not tell them the return is refused, and do not call "
+        "this again with different answers."
+    )
+
+
+def _today() -> date:
+    return datetime.now(erp_client.MALAYSIA_TIME).date()
+
+
+def _day(value: object) -> date | None:
+    """The day in an ERP date or moment, or in one the model wrote; None if there is none."""
+    try:
+        return date.fromisoformat(str(value or "").strip()[:10])
+    except ValueError:
+        return None
+
+
+def _not_returnable(
+    order: dict, invoice: dict, received_on: str, unused: str, original_packaging: str
+) -> str | None:
+    """Why no refund note is raised for these goods yet, or None when one is.
+
+    What already settles it comes before what is still to be asked, so nobody
+    answers three questions to be handed to a colleague anyway.
+    """
+    today = _today()
+    shipped = _day(order.get("fully_shipped_at"))
+    # Part shipped: no moment on the order, but erp_os invoices only what has shipped.
+    left_by = shipped or _day(invoice.get("business_date"))
+    if left_by is None or today - left_by > timedelta(days=LONGEST_DELIVERY_DAYS + RETURN_DAYS):
+        return _return_needs_a_person("the order was shipped too long ago")
+    if unused == "no":
+        return _return_needs_a_person("the item has been used")
+    if original_packaging == "no":
+        return _return_needs_a_person("the original packaging is gone")
+
+    if str(received_on or "").strip():
+        received = _day(received_on)
+        earliest = shipped or _day(order.get("business_date"))
+        if received is None or received > today or (earliest and received < earliest):
+            return RETURN_DATE_WRONG
+        if today - received > timedelta(days=RETURN_DAYS):
+            return _return_needs_a_person(f"it arrived more than {RETURN_DAYS} days ago")
+
+    answers = {
+        "received_on": str(received_on or "").strip(),
+        "unused": unused == "yes",
+        "original_packaging": original_packaging == "yes",
+    }
+    missing = [RETURN_QUESTIONS[name] for name, answered in answers.items() if not answered]
+    if missing:
+        return (
+            f"No refund note was raised yet. Ask the customer {' and '.join(missing)}, "
+            "then call this again. Do not fill in an answer they have not given."
+        )
+    return None
+
 
 def _matches_sku(line: dict, wanted: str) -> bool:
     """Is this order or invoice line the product the customer means?
@@ -1181,12 +1370,20 @@ def erp_create_credit_note(
     sku: str,
     reason: str = "",
     quantity: float = 0,
+    received_on: str = "",
+    unused: Literal["yes", "no", "not said"] = "not said",
+    original_packaging: Literal["yes", "no", "not said"] = "not said",
 ) -> str:
     """Raise the refund note for goods a customer is sending back.
 
     This writes to the live back office and puts the goods back into stock, so
     only call it once the customer has said what is wrong and what they are
     returning. Find the order with erp_find_order_by_sku first.
+
+    The shop takes goods back within 7 days of delivery, unused and in their
+    original packaging. This checks that and raises nothing until the customer
+    has answered all three, so ask before calling. What falls outside is a
+    colleague's to decide.
 
     What it creates is the credit note against the invoice -- the document the
     accounts office refunds from. It is not the money arriving in their account,
@@ -1211,6 +1408,12 @@ def erp_create_credit_note(
         quantity: How many units are coming back. Leave it out to credit the
             whole quantity that was invoiced, which is what a customer returning
             "it" means.
+        received_on: The day the goods arrived, as the customer said it, written
+            YYYY-MM-DD. Leave it empty if they have not said -- the order date is
+            not the arrival date.
+        unused: "yes" or "no" as the customer said it. Damaged on arrival and not
+            used since is unused. "not said" until they have told you.
+        original_packaging: Whether they still have it, the same way.
     """
     client = erp_client.client()
     refusal = _refuse_unless_theirs(client, customer_id)
@@ -1240,6 +1443,10 @@ def erp_create_credit_note(
     line = next((row for row in invoice.get("lines", []) if _matches_sku(row, sku)), None)
     if line is None:
         return _not_on_the_invoice(order_no, sku)
+
+    refusal = _not_returnable(order, invoice, received_on, unused, original_packaging)
+    if refusal:
+        return refusal
 
     try:
         invoiced = float(line.get("qty") or 0)
