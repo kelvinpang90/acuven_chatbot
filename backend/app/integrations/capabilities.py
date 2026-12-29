@@ -1,11 +1,12 @@
-"""Opening a business system's capabilities one by one, and stopping one that grew looser (CHAT-TASK-186).
+"""Opening a business system's capabilities one by one, stopping one that grew looser, and what a bot may use now.
 
-DESIGN_INTEGRATION.md 3.2 (I-2, I-3), 3.3 and 15.8, and the rules common to
-15.7 to 15.14. Three writes -- opening a capability, closing it and tightening
-or letting it go -- the operator's list, and `suspend_loosened`, which
-app.integrations.service runs in the transaction that stores a manifest. What
-a bot may use at this moment is CHAT-TASK-187's. Nothing but the tests and the
-manifest's storing calls this yet.
+CHAT-TASK-186 and 187. DESIGN_INTEGRATION.md 3.2 (I-2, I-3, I-8), 3.3 and
+15.8, and the rules common to 15.7 to 15.14. Three writes -- opening a
+capability, closing it and tightening or letting it go -- the operator's list,
+`suspend_loosened`, which app.integrations.service runs in the transaction
+that stores a manifest, and the two reads of what a bot may use at this
+moment: `usable_capabilities` and `usable_capability`. Nothing but the tests
+and the manifest's storing calls this yet.
 
 As app.integrations.service: every write runs on the caller's Connection, in
 the caller's transaction, neither commits nor rolls back, locks the tenant's
@@ -32,25 +33,40 @@ in, only when the operator says its member numbers are the same set.
 Storing a manifest suspends every open capability it lists that grew looser,
 records it as `system`, and leaves the others alone; one not listed is not
 loosened and keeps its row, compared again when it comes back.
+
+What a bot may use now is read from the database each time, never through the
+bots' and channels' cache of a few seconds (I-8), so that closing, tightening
+or disabling counts from the next call on. A capability is usable when every
+condition 15.8 lists holds; the bot's own list is the `capabilities` its
+stored configuration holds, guarded here, as only importing checks it. Whether
+the customer's identity is sent is never what a manifest says of itself: only
+the integration that knows the tenant's members gets it, and only while its
+manifest says it issues web chat tokens. The keys are app.integrations.service's
+to open.
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection
 
+from app.integrations import client
 from app.integrations import manifest as manifests
 from app.integrations import service as integrations
 from app.tenancy import service
-from app.tenancy.models import IntegrationCapability
+from app.tenancy.models import Bot, IntegrationCapability
+
+logger = logging.getLogger(__name__)
 
 CAPABILITY = IntegrationCapability.__table__
+BOT = Bot.__table__
 TENANT = integrations.TENANT
 INTEGRATION = integrations.INTEGRATION
 ACTION = integrations.ACTION
@@ -69,6 +85,10 @@ CAPABILITY_NAME = re.compile(rf"[a-z][a-z0-9_]{{2,{CAPABILITY.c.name.type.length
 # A UTF-16 half with no other half: what JSON's \\ud800 decodes to, and what UTF-8 cannot encode.
 LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 REPLACEMENT = "�"
+
+# Where a bot's stored configuration lists its capabilities, and how many of them are taken (15.8, 15.9).
+BOT_CAPABILITIES = "capabilities"
+MAX_BOT_CAPABILITIES = 20
 
 # Said whenever a capability needing a member is shown or opened (15.8).
 TOKEN_REMINDER = "the website's member tokens must be issued by this system"
@@ -119,6 +139,37 @@ class Review:
 
     capability: CapabilityView
     notes: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Usable:
+    """One capability a bot may use now (15.8); the repr shows neither the address nor the manifest's text.
+
+    `capability` is what the stored manifest lists, `effective_risk` its level
+    with the row's tightening and `requires_customer` whether it needs a member
+    now. `sends_customer` is whether the customer's identity goes with a
+    request: only to the integration that knows the tenant's members, while its
+    manifest says it issues web chat tokens.
+    """
+
+    integration_id: int
+    public_id: str
+    kind: str
+    base_url: str = field(repr=False)
+    tenant_ref: str
+    name: str
+    capability: manifests.Capability = field(repr=False)
+    effective_risk: str
+    requires_customer: bool
+    sends_customer: bool
+
+
+@dataclass(frozen=True)
+class Ready:
+    """One capability usable now and what a request for it needs; the repr shows neither the address nor the key."""
+
+    capability: Usable
+    endpoint: client.Endpoint
 
 
 @dataclass(frozen=True)
@@ -193,6 +244,19 @@ def local_tools() -> frozenset[str]:
     from app.tools.registry import CATALOGUE, PRODUCTION_CATALOGUE
 
     return frozenset(CATALOGUE) | frozenset(PRODUCTION_CATALOGUE)
+
+
+def bot_capabilities(config: object) -> tuple[str, ...]:
+    """The capability names a bot's stored configuration lists, in its order, guarded as 15.8 has it.
+
+    Only importing checks the configuration: one that is not a list is none, an
+    entry that is not text is skipped, one twice counts once, and the first
+    `MAX_BOT_CAPABILITIES` of the rest are taken.
+    """
+    listed = config.get(BOT_CAPABILITIES) if isinstance(config, dict) else None
+    if not isinstance(listed, list):
+        return ()
+    return tuple(dict.fromkeys(name for name in listed if isinstance(name, str)))[:MAX_BOT_CAPABILITIES]
 
 
 # --- in the caller's transaction
@@ -632,3 +696,172 @@ def review(connection: Connection, slug: str, kind: str, name: str) -> Review:
         ).first() is not None:
             notes.append(_same_members_asked(whose))
     return Review(view, tuple(notes))
+
+
+# --- what a bot may use now
+
+
+def _tenant_and_bot(connection: Connection, tenant_id: int, bot_id: int, lock: bool) -> tuple[sa.Row, sa.Row]:
+    """The tenant and then its bot, read now; with `lock`, under shared locks, in that order."""
+    tenant = connection.execute(
+        integrations._shared(sa.select(TENANT.c.id, TENANT.c.status).where(TENANT.c.id == tenant_id), lock)
+    ).first()
+    if tenant is None:
+        raise service.NotFound(f"no tenant has the id {tenant_id!r}")
+    bot = connection.execute(
+        integrations._shared(
+            sa.select(BOT.c.id, BOT.c.status, BOT.c.config).where(BOT.c.id == bot_id, BOT.c.tenant_id == tenant_id),
+            lock,
+        )
+    ).first()
+    if bot is None:
+        raise service.NotFound(f"the tenant with the id {tenant_id!r} has no bot with the id {bot_id!r}")
+    return tenant, bot
+
+
+def _tenant_capabilities(connection: Connection, tenant_id: int, lock: bool) -> list[sa.Row]:
+    """Every capability row of the tenant's integrations, by id; with `lock`, those rows only, under shared locks.
+
+    The integrations are named in a subquery, which a locking read does not lock.
+    """
+    mine = sa.select(INTEGRATION.c.id).where(INTEGRATION.c.tenant_id == tenant_id)
+    return connection.execute(
+        integrations._shared(
+            sa.select(CAPABILITY).where(CAPABILITY.c.integration_id.in_(mine)).order_by(CAPABILITY.c.id), lock
+        )
+    ).all()
+
+
+def _member_system(rows: list[sa.Row]) -> int | None:
+    """The id of the integration that knows the tenant's members (15.8), from all the tenant's capability rows.
+
+    None when none does. Opening never leaves two; were there two, neither is
+    taken: a member number sent to another system is someone else's there.
+    """
+    holders = {
+        current.integration_id
+        for current in rows
+        if current.opened_requires_customer and (current.enabled or current.suspended_at is not None)
+    }
+    return next(iter(holders)) if len(holders) == 1 else None
+
+
+def _judge(
+    row: sa.Row, manifest: manifests.Manifest | None, current: sa.Row, member_system: int | None, tools: frozenset[str]
+) -> Usable | None:
+    """The capability row `current` of the integration `row` as usable now, or None.
+
+    Every condition of 15.8 but the tenant's, the bot's and the bot's list,
+    which are the callers': the integration enabled, the capability open,
+    listed and not verifying, no looser by the manifest stored now than when it
+    was opened, no local tool's name; needing a member, the integration the
+    member system and its manifest issuing web chat tokens.
+    """
+    if row.status != ACTIVE or not current.enabled or manifest is None:
+        return None
+    capability = _find(manifest, current.name)
+    if capability is None or capability.verifies or current.name in tools:
+        return None
+    if manifests.loosened(capability, current.tightened, current.opened_risk, current.opened_requires_customer):
+        return None
+    sends_customer = row.id == member_system and manifest.webchat_token
+    if capability.requires_customer and not sends_customer:
+        return None
+    return Usable(
+        integration_id=row.id,
+        public_id=row.public_id,
+        kind=row.kind,
+        base_url=row.base_url,
+        tenant_ref=row.tenant_ref,
+        name=current.name,
+        capability=capability,
+        effective_risk=manifests.effective_risk(capability, current.tightened),
+        requires_customer=capability.requires_customer,
+        sends_customer=sends_customer,
+    )
+
+
+def _manifest_of(row: sa.Row) -> manifests.Manifest | None:
+    read = integrations.read_stored(row.manifest, row.kind, row.public_id)
+    return read[0] if read is not None else None
+
+
+def usable_capabilities(connection: Connection, *, tenant_id: int, bot_id: int) -> list[Usable]:
+    """Every capability the bot may use now, in the order its configuration lists them (15.8).
+
+    Read now, never through a cache (I-8); empty while the tenant or the bot is
+    not active. Not found when the tenant has no bot with this id.
+    """
+    tenant, bot = _tenant_and_bot(connection, tenant_id, bot_id, lock=False)
+    names = bot_capabilities(bot.config)
+    if tenant.status != ACTIVE or bot.status != ACTIVE or not names:
+        return []
+    rows = _tenant_capabilities(connection, tenant_id, lock=False)
+    member_system = _member_system(rows)
+    named: dict[str, list[sa.Row]] = {}
+    for current in rows:
+        if current.name in names:
+            named.setdefault(current.name, []).append(current)
+    wanted = {current.integration_id for listed in named.values() for current in listed}
+    found = (
+        connection.execute(sa.select(INTEGRATION).where(INTEGRATION.c.id.in_(wanted))).all() if wanted else []
+    )
+    integrations_by_id = {row.id: (row, _manifest_of(row)) for row in found}
+    tools = local_tools()
+    usable = []
+    for name in names:
+        for current in named.get(name, ()):
+            row, manifest = integrations_by_id[current.integration_id]
+            judged = _judge(row, manifest, current, member_system, tools)
+            if judged is not None:
+                usable.append(judged)
+                break
+    return usable
+
+
+def usable_capability(
+    connection: Connection, *, tenant_id: int, bot_id: int, name: str, lock: bool = False
+) -> Ready | None:
+    """The one capability if the bot may use it now, with what a request for it needs; None when it may not.
+
+    Asked before each request is sent, read now (I-8). With `lock`, the tenant,
+    the bot, the integration, every capability of the tenant -- to judge which
+    integration knows its members; those rows only, no other integration's --
+    and the key are read under shared locks, in that order; the caller holding
+    the integration already is no matter. No current outbound key, or one that
+    cannot be opened, is None too, and logged as an error naming the
+    integration and the capability only. Not found when the tenant has no bot
+    with this id.
+    """
+    tenant, bot = _tenant_and_bot(connection, tenant_id, bot_id, lock)
+    if tenant.status != ACTIVE or bot.status != ACTIVE or name not in bot_capabilities(bot.config):
+        return None
+    # A capability's name starts with its kind and an underscore, and a kind has none.
+    kind = name.partition("_")[0]
+    row = connection.execute(
+        integrations._shared(
+            sa.select(INTEGRATION).where(INTEGRATION.c.tenant_id == tenant_id, INTEGRATION.c.kind == kind), lock
+        )
+    ).first()
+    if row is None:
+        return None
+    rows = _tenant_capabilities(connection, tenant_id, lock)
+    current = next(
+        (current for current in rows if current.integration_id == row.id and current.name == name), None
+    )
+    if current is None:
+        return None
+    judged = _judge(row, _manifest_of(row), current, _member_system(rows), local_tools())
+    if judged is None:
+        return None
+    try:
+        outbound = integrations.outbound_key(connection, row.id, lock=lock)
+    except integrations.KeyUnreadable as error:
+        logger.error("integration %s: %s cannot be used now: %s", row.public_id, name, error)
+        return None
+    if outbound is None:
+        logger.error(
+            "integration %s: %s cannot be used now: it has no current outbound key", row.public_id, name
+        )
+        return None
+    return Ready(judged, outbound.endpoint)

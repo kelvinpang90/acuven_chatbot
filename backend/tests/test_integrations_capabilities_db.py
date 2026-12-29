@@ -1,7 +1,8 @@
-"""Opening, closing and tightening capabilities, and stopping one that grew looser, against a database (CHAT-TASK-186).
+"""Opening, closing and tightening capabilities, stopping one that grew looser, and what a bot may use now,
+against a database (CHAT-TASK-186, 187).
 
-DESIGN_INTEGRATION.md 3.2 (I-2, I-3) and 15.8, and the rules common to 15.7
-to 15.14. Every test here is marked `integration` and starts, as
+DESIGN_INTEGRATION.md 3.2 (I-2, I-3, I-8) and 15.8, and the rules common to
+15.7 to 15.14. Every test here is marked `integration` and starts, as
 test_integrations_service_db.py's do, from a database migrated to head as the
 demo instance with a tenant and its web chat channel written straight in; the
 clock is held at `NOW`. A manifest is stored by fetching it from the client
@@ -28,10 +29,14 @@ from tests.test_integrations_client import Recorder, reply
 from tests.test_integrations_service_db import (
     ACTOR,
     EARLIER,
+    KEY,
     NOW,
     NOW_SQL,
+    OTHER_KEY,
+    OTHER_SLUG,
     SLUG,
     WAIT,
+    _enable,
     _execute,
     _insert,
     _records,
@@ -39,7 +44,7 @@ from tests.test_integrations_service_db import (
     _world,
     keys,
 )
-from tests.test_migrations import raw
+from tests.test_migrations import bot_row, raw
 
 pytestmark = pytest.mark.integration
 
@@ -817,3 +822,350 @@ def test_an_operator_waits_on_the_tenant_storing_holds_and_holds_no_integration_
     row = _capabilities(world.url)[REFUND_NAME]
     assert (row["enabled"], row["suspended_at"]) == (0, None)
     assert [record["actor"] for record in _ours(world.url)][-2:] == ["system", ACTOR]
+
+
+# --- what a bot may use now
+
+
+def _bot(world) -> int:
+    return _rows(world.url, "SELECT id FROM bot WHERE tenant_id = %s", (world.tenant,))[0]["id"]
+
+
+def _lists(world, *names, config=None) -> None:
+    """The bot's stored configuration, written straight in: giving it capabilities is CHAT-TASK-188's."""
+    config = {"id": "web-bot", "capabilities": list(names)} if config is None else config
+    _execute(world.url, "UPDATE bot SET config = %s WHERE tenant_id = %s", (json.dumps(config), world.tenant))
+
+
+def _usable(world) -> list[capabilities.Usable]:
+    return _read(world, capabilities.usable_capabilities, tenant_id=world.tenant, bot_id=_bot(world))
+
+
+def _names(world) -> list[str]:
+    return [usable.name for usable in _usable(world)]
+
+
+def _one(world, name, **options) -> capabilities.Ready | None:
+    return _read(world, capabilities.usable_capability, tenant_id=world.tenant, bot_id=_bot(world), name=name,
+                 **options)
+
+
+def _ready(world, *listed, kind="shop", **options) -> integrations.Created:
+    """An integration enabled, every capability of `listed` opened, and the bot listing them all."""
+    made = _connect(world, *listed, kind=kind, **options)
+    names = [_of_kind(capability, kind)["name"] for capability in listed]
+    for name in names:
+        _open(world, name, kind=kind)
+    _enable(world, made.id)
+    _lists(world, *names)
+    return made
+
+
+def test_one_usable_carries_what_15_8_lists_in_the_bots_order(world):
+    made = _connect(world, REFUND, SEARCH, ORDERS)
+    _open(world, REFUND_NAME, tightened=True)
+    _open(world, SEARCH_NAME)
+    _open(world, ORDERS_NAME)
+    _enable(world, made.id)
+    _lists(world, ORDERS_NAME, REFUND_NAME, SEARCH_NAME)
+
+    orders, refund, search = _usable(world)
+
+    assert [orders.name, refund.name, search.name] == [ORDERS_NAME, REFUND_NAME, SEARCH_NAME]
+    assert (refund.integration_id, refund.public_id, refund.kind, refund.base_url, refund.tenant_ref) == (
+        made.id, made.public_id, "shop", "https://shop.example.com", "tenant-apple"
+    )
+    assert (refund.capability.name, refund.capability.risk, refund.capability.description) == (
+        REFUND_NAME, "write_low", REFUND["description"]
+    )
+    assert refund.capability.title == manifests.Title(en="Request a refund", zh="申请退款")
+    assert (refund.effective_risk, refund.requires_customer, refund.sends_customer) == ("write_confirm", False, True)
+    assert (orders.effective_risk, orders.requires_customer, orders.sends_customer) == ("read", True, True)
+    assert (search.effective_risk, search.requires_customer, search.sends_customer) == ("read", False, True)
+
+
+def _suspend_tenant(world, made):
+    _execute(world.url, "UPDATE tenant SET status = 'suspended' WHERE id = %s", (world.tenant,))
+
+
+def _disable_bot(world, made):
+    _execute(world.url, "UPDATE bot SET status = 'disabled' WHERE tenant_id = %s", (world.tenant,))
+
+
+def _disable_integration(world, made):
+    _execute(world.url, "UPDATE integration SET status = 'disabled' WHERE id = %s", (made.id,))
+
+
+def _close_search(world, made):
+    _close(world, SEARCH_NAME)
+
+
+def _unlist_search(world, made):
+    _store(world, made.id, manifest(ORDERS))
+
+
+def _search_verifies(world, made):
+    _store(world, made.id, manifest(SEARCH, ORDERS, verify=[SEARCH_NAME]))
+
+
+def _search_looser_unsuspended(world, made):
+    # Looser by the manifest now than recorded, without a storing that suspended it.
+    _execute(world.url, "UPDATE integration_capability SET opened_risk = 'write_low' WHERE name = %s", (SEARCH_NAME,))
+
+
+def _bot_without_search(world, made):
+    _lists(world, ORDERS_NAME)
+
+
+def _not_the_member_system(world, made):
+    _execute(world.url, "UPDATE integration_capability SET opened_requires_customer = 0 WHERE name = %s",
+             (ORDERS_NAME,))
+
+
+def _no_webchat_token(world, made):
+    _store(world, made.id, manifest(SEARCH, ORDERS, webchat_token=False))
+
+
+@pytest.mark.parametrize(
+    ("change", "left"),
+    [
+        (_suspend_tenant, {}),
+        (_disable_bot, {}),
+        (_disable_integration, {}),
+        (_close_search, {ORDERS_NAME: True}),
+        (_unlist_search, {ORDERS_NAME: True}),
+        (_search_verifies, {ORDERS_NAME: True}),
+        (_search_looser_unsuspended, {ORDERS_NAME: True}),
+        (_bot_without_search, {ORDERS_NAME: True}),
+        (_not_the_member_system, {SEARCH_NAME: False}),
+        (_no_webchat_token, {SEARCH_NAME: False}),
+    ],
+    ids=["tenant not active", "bot not active", "integration disabled", "capability closed", "not listed",
+         "verifies", "looser now", "not in the bot's list", "not the member system", "no web chat token"],
+)
+def test_each_condition_failing_alone_drops_that_one(world, change, left):
+    made = _ready(world, SEARCH, ORDERS)
+    assert {usable.name: usable.sends_customer for usable in _usable(world)} == {SEARCH_NAME: True, ORDERS_NAME: True}
+
+    change(world, made)
+
+    assert {usable.name: usable.sends_customer for usable in _usable(world)} == left
+    for name in (SEARCH_NAME, ORDERS_NAME):
+        assert (_one(world, name) is not None) == (name in left)
+
+
+def test_one_named_as_a_local_tool_is_never_usable(world):
+    made = _connect(world, SEARCH, {**SEARCH, "name": "shop_order_status"}, kind="food")
+    _open(world, "food_search_products", kind="food")
+    _enable(world, made.id)
+    # Opening refuses it; a row written straight in stands for one that got there anyway.
+    _insert(world.url, "integration_capability", {
+        "integration_id": made.id, "name": "food_order_status", "enabled": 1, "tightened": 0, "opened_risk": "read",
+        "opened_requires_customer": 0, "created_at": NOW_SQL, "updated_at": NOW_SQL,
+    })
+    _lists(world, "food_order_status", "food_search_products")
+
+    assert _names(world) == ["food_search_products"]
+    assert _one(world, "food_order_status") is None
+
+
+@pytest.mark.parametrize(
+    ("config", "names"),
+    [
+        ({"id": "web-bot"}, []),
+        ({"id": "web-bot", "capabilities": SEARCH_NAME}, []),
+        ({"id": "web-bot", "capabilities": [7, None, ORDERS_NAME, SEARCH_NAME, ORDERS_NAME]},
+         [ORDERS_NAME, SEARCH_NAME]),
+        ({"id": "web-bot", "capabilities": [f"shop_unknown_{n:02}" for n in range(20)] + [SEARCH_NAME]}, []),
+        ([SEARCH_NAME], []),
+    ],
+    ids=["no list", "not a list", "not text, and twice", "past the 20th", "not an object"],
+)
+def test_a_bots_stored_list_is_guarded(world, config, names):
+    _ready(world, SEARCH, ORDERS)
+    _lists(world, config=config)
+
+    assert _names(world) == names
+
+
+def test_a_change_committed_elsewhere_is_seen_by_the_next_read_at_once(world):
+    """I-8: no cache of a few seconds between; each read in a transaction of its own on one connection."""
+    made = _ready(world, REFUND, SEARCH)
+    bot = _bot(world)
+
+    with world.engine.connect() as reader:
+        def now():
+            with reader.begin():
+                listed = {usable.name: usable.effective_risk
+                          for usable in capabilities.usable_capabilities(reader, tenant_id=world.tenant, bot_id=bot)}
+                one = capabilities.usable_capability(reader, tenant_id=world.tenant, bot_id=bot, name=REFUND_NAME)
+            assert (one is not None) == (REFUND_NAME in listed)
+            return listed
+
+        assert now() == {REFUND_NAME: "write_low", SEARCH_NAME: "read"}
+        _tighten(world, REFUND_NAME, True)
+        assert now() == {REFUND_NAME: "write_confirm", SEARCH_NAME: "read"}
+        _close(world, SEARCH_NAME)
+        assert now() == {REFUND_NAME: "write_confirm"}
+        _run(world, integrations.set_integration_status, slug=SLUG, kind="shop", status="disabled")
+        assert now() == {}
+        _enable(world, made.id)
+        assert now() == {REFUND_NAME: "write_confirm"}
+        _disable_bot(world, made)
+        assert now() == {}
+
+
+@pytest.mark.parametrize("how", [_disable_integration, _no_webchat_token], ids=["disabled", "no web chat token"])
+def test_another_integration_saying_it_issues_tokens_is_still_not_sent_the_customer(world, how):
+    shop = _connect(world, SEARCH, ORDERS)
+    crm = _connect(world, SEARCH, ORDERS, kind="crm")
+    for name, kind in [(SEARCH_NAME, "shop"), (ORDERS_NAME, "shop"), ("crm_search_products", "crm")]:
+        _open(world, name, kind=kind)
+    _enable(world, shop.id)
+    _enable(world, crm.id)
+    _lists(world, SEARCH_NAME, ORDERS_NAME, "crm_search_products", "crm_order_status")
+    assert {usable.name: usable.sends_customer for usable in _usable(world)} == {
+        SEARCH_NAME: True, ORDERS_NAME: True, "crm_search_products": False
+    }
+
+    how(world, shop)
+
+    left = {usable.name: usable.sends_customer for usable in _usable(world)}
+    assert left["crm_search_products"] is False and "crm_order_status" not in left
+    assert not any(left.values())
+    assert _one(world, "crm_search_products").capability.sends_customer is False
+    assert _one(world, "crm_order_status") is None
+
+
+def test_one_that_came_to_need_a_member_is_used_on_the_member_system_only(world):
+    shop = _connect(world, SEARCH, ORDERS)
+    crm = _connect(world, SEARCH, kind="crm")
+    for name, kind in [(SEARCH_NAME, "shop"), (ORDERS_NAME, "shop"), ("crm_search_products", "crm")]:
+        _open(world, name, kind=kind)
+    _enable(world, shop.id)
+    _enable(world, crm.id)
+    _lists(world, SEARCH_NAME, "crm_search_products")
+    stricter = {**SEARCH, "requires_customer": True}
+
+    assert _store(world, shop.id, manifest(stricter, ORDERS)).suspended == ()
+    assert _store(world, crm.id, manifest(stricter, kind="crm")).suspended == ()
+
+    [search] = _usable(world)
+    assert (search.name, search.requires_customer, search.sends_customer) == (SEARCH_NAME, True, True)
+    assert _one(world, SEARCH_NAME).capability.requires_customer is True
+    assert _one(world, "crm_search_products") is None
+
+
+def test_a_tenant_or_a_bot_not_there_is_not_found(world):
+    other_tenant = _rows(world.url, "SELECT id FROM tenant WHERE slug = %s", (OTHER_SLUG,))[0]["id"]
+    theirs = _insert(world.url, "bot", bot_row(other_tenant, "their-bot"))
+
+    with pytest.raises(service.NotFound):
+        _read(world, capabilities.usable_capabilities, tenant_id=999999, bot_id=_bot(world))
+    with pytest.raises(service.NotFound):
+        _read(world, capabilities.usable_capabilities, tenant_id=world.tenant, bot_id=theirs)
+    with pytest.raises(service.NotFound):
+        _read(world, capabilities.usable_capability, tenant_id=world.tenant, bot_id=theirs, name=SEARCH_NAME,
+              lock=True)
+
+
+# --- the one read before a request
+
+
+def _logged(caplog) -> list[logging.LogRecord]:
+    return [record for record in caplog.records
+            if record.name in (capabilities.logger.name, integrations.logger.name)]
+
+
+@pytest.mark.parametrize("lock", [False, True])
+def test_the_one_read_gives_the_address_and_key_and_its_repr_shows_neither(world, lock, caplog):
+    made = _ready(world, REFUND, SEARCH)
+    secret = _read(world, integrations.outbound_key, made.id).endpoint.secret
+    caplog.set_level(logging.DEBUG)
+
+    ready = _one(world, REFUND_NAME, lock=lock)
+
+    assert (ready.capability.name, ready.capability.integration_id, ready.capability.effective_risk) == (
+        REFUND_NAME, made.id, "write_low"
+    )
+    endpoint = ready.endpoint
+    assert (endpoint.base_url, endpoint.public_id, endpoint.key_version, endpoint.secret) == (
+        "https://shop.example.com", made.public_id, 1, secret
+    )
+    for shown in (repr(ready), str(ready)):
+        assert REFUND_NAME in shown
+        for hidden in (secret, "shop.example.com", REFUND["description"]):
+            assert hidden not in shown
+    assert _logged(caplog) == []
+
+
+@pytest.mark.parametrize("lock", [False, True])
+def test_one_not_usable_now_is_none_and_not_an_error(world, lock, caplog):
+    _ready(world, REFUND, SEARCH)
+    _lists(world, REFUND_NAME, "crm_search_products")
+    _close(world, REFUND_NAME)
+    caplog.set_level(logging.DEBUG)
+
+    assert _one(world, REFUND_NAME, lock=lock) is None
+    # Not in the bot's list, and of a kind the tenant has no integration of.
+    assert _one(world, SEARCH_NAME, lock=lock) is None
+    assert _one(world, "crm_search_products", lock=lock) is None
+    assert [record for record in _logged(caplog) if record.levelno >= logging.ERROR] == []
+
+
+def _no_current_key(world, made):
+    _execute(world.url, "UPDATE integration_key SET status = 'revoked', secret_enc = NULL WHERE integration_id = %s",
+             (made.id,))
+
+
+@pytest.mark.parametrize("lock", [False, True])
+@pytest.mark.parametrize("why", ["no current key", "cannot be opened"])
+def test_no_current_key_or_one_that_cannot_be_opened_is_none_logged_without_text_or_key(world, why, lock, caplog):
+    made = _ready(world, REFUND)
+    secret = _read(world, integrations.outbound_key, made.id).endpoint.secret
+    if why == "no current key":
+        _no_current_key(world, made)
+    caplog.set_level(logging.DEBUG)
+
+    with keys(OTHER_KEY if why == "cannot be opened" else KEY):
+        assert _one(world, REFUND_NAME, lock=lock) is None
+        # The list has no key to give, and still gives it.
+        assert _names(world) == [REFUND_NAME]
+
+    errors = [record for record in _logged(caplog) if record.levelno >= logging.ERROR]
+    assert len(errors) == 1
+    message = errors[0].getMessage()
+    assert made.public_id in message and REFUND_NAME in message
+    for record in _logged(caplog):
+        for hidden in (secret, REFUND["description"], "shop.example.com"):
+            assert hidden not in record.getMessage()
+
+
+@pytest.mark.parametrize("change", ["close", "disable", "no longer the member system"])
+def test_a_locking_read_after_a_plain_one_sees_what_was_committed_since(world, change):
+    made = _ready(world, SEARCH, ORDERS)
+    bot = _bot(world)
+    asked = {"tenant_id": world.tenant, "bot_id": bot, "name": SEARCH_NAME}
+
+    with world.engine.connect() as connection, connection.begin():
+        # The plain read fixes the transaction's snapshot.
+        before = capabilities.usable_capabilities(connection, tenant_id=world.tenant, bot_id=bot)
+        assert [(usable.name, usable.sends_customer) for usable in before] == [
+            (SEARCH_NAME, True), (ORDERS_NAME, True)
+        ]
+        if change == "close":
+            _close(world, SEARCH_NAME)
+        elif change == "disable":
+            _disable_integration(world, made)
+        else:
+            _close(world, ORDERS_NAME)
+
+        # Read as usual, the snapshot is what it was.
+        plain = capabilities.usable_capability(connection, **asked)
+        assert plain is not None and plain.capability.sends_customer is True
+        locked = capabilities.usable_capability(connection, **asked, lock=True)
+
+    if change == "no longer the member system":
+        assert locked is not None and locked.capability.sends_customer is False
+    else:
+        assert locked is None
