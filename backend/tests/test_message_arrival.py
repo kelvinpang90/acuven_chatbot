@@ -318,7 +318,7 @@ def test_a_form_the_bot_answers_is_the_same_row_in_the_sentence_it_booked(record
 def test_a_tapped_quick_question_keeps_its_title_and_the_model_still_reads_the_question(recording):
     seen = {}
 
-    def reply(bot, profile, history, image=None, document=None):
+    def reply(bot, profile, history, image=None, document=None, used=None):
         seen["said"] = history[-1].content
         return REPLY
 
@@ -376,7 +376,7 @@ def test_the_row_of_menu_opens_the_new_conversation(recording):
 def _with_tools(text: str = REPLY):
     """`llm.get_reply`, standing in: one tool call and one bill, filed against the turn, then `text`."""
 
-    def reply(bot, profile, history, image=None, document=None):
+    def reply(bot, profile, history, image=None, document=None, used=None):
         audit.record_tool_call(tool="erp_search_sku", tool_use_id="tu_1")
         audit.record_usage(
             model="m", input_tokens=1, output_tokens=1, cache_write_tokens=0, cache_read_tokens=0, cost_myr=0.0
@@ -558,7 +558,7 @@ def test_a_stranger_who_only_saw_the_menu_has_their_words_the_menu_and_a_record(
     contact = {"wa_id": STRANGER, "user_id": "MY.1430000000000000001", "profile": {"name": "Mei"}}
     seen = {}
 
-    def reply(bot, profile, history, image=None, document=None):
+    def reply(bot, profile, history, image=None, document=None, used=None):
         seen["history"] = [m.content for m in history]
         return REPLY
 

@@ -38,7 +38,7 @@ from app.services.human_request import asked_for_a_person
 from app.services.language import Localized
 from app.services.message_lines import DOCUMENT_MARKER, PHOTO_MARKER
 from app.services.user_store import UserProfile, identity, user_store
-from app.session_store import session_store
+from app.session_store import ToolCall, session_store
 from app.tenancy import db as tenancy_db
 from app.tenancy import resolve
 from app.tools import erp, human, realestate
@@ -1778,8 +1778,9 @@ def _reply(
         # Whatever file this customer last sent, on every turn until they send
         # another -- `llm` hangs it back on the line it arrived as, and drops it
         # once that line has rolled out of the history window.
+        used: list[ToolCall] = []
         reply = llm.get_reply(
-            bot, profile, profile.history, image=image, document=doc_store.get(sender.key)
+            bot, profile, profile.history, image=image, document=doc_store.get(sender.key), used=used
         )
         # A turn takes seconds and several tool calls, and the moment somebody
         # reaches for the console is the moment the bot is visibly struggling --
@@ -1815,7 +1816,7 @@ def _reply(
         # What the model wrote, without the page footnote rendered under it --
         # see `llm.without_sources`. The audit log below keeps the whole
         # thing, because that is what the customer was sent.
-        filing.add("assistant", llm.without_sources(reply))
+        filing.add("assistant", llm.without_sources(reply), used)
         # Saved after the reply, so the exchange survives a restart and is still
         # there when they write again days later - this is what "the bot remembers
         # me" is actually made of.
@@ -1871,13 +1872,13 @@ class _Filing:
     def __init__(self, profile: UserProfile, base: UserProfile) -> None:
         self.profile = profile
         self.base = base
-        self._unsaved: list[tuple[str, str]] = []
+        self._unsaved: list[tuple[str, str, list[ToolCall]]] = []
         self._conversation = (base.bot_id, base.conversation_id)
 
-    def add(self, role: str, content: str) -> None:
+    def add(self, role: str, content: str, tools: list[ToolCall] | None = None) -> None:
         """Something this turn said: on the copy in hand now, on the record at the next `save`."""
-        self.profile.add_message(role, content)
-        self._unsaved.append((role, content))
+        self.profile.add_message(role, content, tools)
+        self._unsaved.append((role, content, list(tools or ())))
 
     def save(self) -> UserProfile | None:
         """The record as saved, merged; None when it is another conversation by now."""
@@ -1890,8 +1891,8 @@ class _Filing:
         # A conversation the turn found with no id yet may be given one by another message: the same one.
         if on_file.bot_id != bot_id or (conversation_id and on_file.conversation_id != conversation_id):
             return None
-        for role, content in self._unsaved:
-            on_file.add_message(role, content)
+        for role, content, tools in self._unsaved:
+            on_file.add_message(role, content, tools)
         for name in _MERGED_FIELDS:
             mine = getattr(self.profile, name)
             if mine != getattr(self.base, name):
@@ -1970,10 +1971,11 @@ def _reply_assigning(
             file=lambda: filing.save() is not None,
         )
         reply = None
+        used: list[ToolCall] = []
         with human.assigning(turn):
             try:
                 reply = llm.get_reply(
-                    bot, profile, profile.history, image=image, document=doc_store.get(sender.key)
+                    bot, profile, profile.history, image=image, document=doc_store.get(sender.key), used=used
                 )
             except Exception as error:
                 if turn.answer is None and not turn.gone:
@@ -1984,9 +1986,9 @@ def _reply_assigning(
         if turn.gone:
             return [], False
         if turn.answer is not None:
-            return _told_instead(sender, filing, turn, grouped)
+            return _told_instead(sender, filing, turn, grouped, used)
         if turn.handover:
-            return _reply_handed_over(sender, filing, reply)
+            return _reply_handed_over(sender, filing, reply, used)
 
         if _person_has_it(None, sender.key):
             logger.info("on channel %s: the bot's answer dropped, the conversation is not the bot's by now",
@@ -1994,7 +1996,7 @@ def _reply_assigning(
             filing.save()
             return [], False
         payloads = [whatsapp.build_text_message(sender.key, reply), *outbox.drain(sender.key)]
-        filing.add("assistant", llm.without_sources(reply))
+        filing.add("assistant", llm.without_sources(reply), used)
         if filing.save() is None:
             logger.info("on channel %s: another conversation by now; the bot's answer not sent", channel.id)
             return [], False
@@ -2005,7 +2007,9 @@ def _reply_assigning(
     return payloads, True
 
 
-def _reply_handed_over(sender: Sender, filing: _Filing, reply: str) -> tuple[list[dict], bool]:
+def _reply_handed_over(
+    sender: Sender, filing: _Filing, reply: str, used: list[ToolCall]
+) -> tuple[list[dict], bool]:
     """The model's answer on a channel switched off since it was read, the tool's handover begun: as on any other.
 
     The check after the model answers is `begun_this_turn`'s, as on a channel
@@ -2020,7 +2024,7 @@ def _reply_handed_over(sender: Sender, filing: _Filing, reply: str) -> tuple[lis
         filing.save()
         return [], True
     payloads = [whatsapp.build_text_message(sender.key, reply), *outbox.drain(sender.key)]
-    filing.add("assistant", llm.without_sources(reply))
+    filing.add("assistant", llm.without_sources(reply), used)
     if filing.save() is None:
         logger.info("another conversation with %s by now; the bot's answer not sent", sender.key)
         return [], False
@@ -2028,7 +2032,9 @@ def _reply_handed_over(sender: Sender, filing: _Filing, reply: str) -> tuple[lis
     return payloads, True
 
 
-def _told_instead(sender: Sender, filing: _Filing, turn: human.Turn, grouped: bool) -> tuple[list[dict], bool]:
+def _told_instead(
+    sender: Sender, filing: _Filing, turn: human.Turn, grouped: bool, used: list[ToolCall]
+) -> tuple[list[dict], bool]:
     """What the customer is told in place of the bot's words, the tool having asked for a person (D-19).
 
     The message and anything else this turn said are filed by a merge
@@ -2039,7 +2045,8 @@ def _told_instead(sender: Sender, filing: _Filing, turn: human.Turn, grouped: bo
     forms do not. Nothing to say -- a void second step, the conversation
     already queued and told by the loop, or with a colleague -- is nothing
     sent; nor is anything for a message that told the customer its group a
-    moment ago, nor for a conversation that is another by now.
+    moment ago, nor for a conversation that is another by now. `used`, the
+    calls the model made, are kept with the line in its words' place.
     """
     engine = turn.engine
     _remind_later(engine, turn.answer.claims)
@@ -2061,7 +2068,7 @@ def _told_instead(sender: Sender, filing: _Filing, turn: human.Turn, grouped: bo
     if spoken is None:
         return [], True
     payload, said = spoken
-    filing.add("assistant", said)
+    filing.add("assistant", said, used)
     if filing.save() is None:
         logger.info("on channel %s: another conversation by now; the line not sent", turn.channel_id)
         return [], False

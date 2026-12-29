@@ -68,7 +68,7 @@ def _model(*outcomes, before=None):
     anything else answered. `before(profile)` first."""
     left = list(outcomes)
 
-    def loop(bot, model, system, messages, tools):
+    def loop(bot, model, system, messages, tools, used):
         if before is not None:
             before(local.customer())
         outcome = left.pop(0) if len(left) > 1 else left[0]

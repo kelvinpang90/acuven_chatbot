@@ -120,7 +120,7 @@ def _menu_answered(answer: intake.Answer):
 def _model(seen: dict | None = None):
     """`llm.get_reply`, standing in: the history it was given, kept in `seen`."""
 
-    def reply(bot, profile, history, image=None, document=None):
+    def reply(bot, profile, history, image=None, document=None, used=None):
         if seen is not None:
             seen["history"] = [(m.role, m.content) for m in history]
         return REPLY

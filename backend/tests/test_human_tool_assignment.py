@@ -23,6 +23,7 @@ from app.routers import whatsapp_webhook
 from app.routers.whatsapp_webhook import dispatch_message
 from app.services import ai_failure, audit, crm_events, handover, llm, outbox, whatsapp
 from app.services.user_store import user_store
+from app.session_store import ToolCall
 from app.tenancy import db as tenancy_db
 from app.tenancy import resolve
 from app.tools import human, local
@@ -131,7 +132,7 @@ def _model(seen: dict | None = None, *, reason="wants a refund", before=None, af
     """
     seen = {} if seen is None else seen
 
-    def get_reply(bot, profile, history, image=None, document=None):
+    def get_reply(bot, profile, history, image=None, document=None, used=None):
         with local.serving(bot, profile):
             if before is not None:
                 before(profile)
@@ -574,6 +575,27 @@ def test_messages_filed_meanwhile_stay_and_this_one_is_filed_once():
     assert after.call_args.kwargs["messages"] == ["hi", "it arrived broken", "I want a refund"]
 
 
+@pytest.mark.parametrize("handed_over", [False, True], ids=["the line sent instead", "switched off meanwhile"])
+def test_the_calls_the_model_made_are_kept_with_what_the_customer_was_told(handed_over):
+    """CHAT-130: the ticket it opened before asking for a person is still opened."""
+    opened = ToolCall(id="tu_1", name="saas_create_ticket", input={"subject": "login"}, output="TCK-1")
+    stand_in = _model().new.side_effect
+
+    def get_reply(bot, profile, history, image=None, document=None, used=None):
+        used.append(opened)
+        return stand_in(bot, profile, history)
+
+    first = intake.Answer(intake.HANDOVER) if handed_over else STARTED
+    with _on(ASSIGNING, answering.NO_ROUND), _asked(first), _after(QUEUED), \
+            patch.object(llm, "get_reply", Mock(side_effect=get_reply)):
+        _customer(language="en")
+        sent = dispatch_message(_text("open a ticket, I want my money back"))
+        said = _on_file().history[-1]
+
+    assert (said.role, said.content) == ("assistant", _said(sent)[0])
+    assert said.tools == [opened]
+
+
 def test_the_language_read_this_turn_is_kept():
     with _on(ASSIGNING, answering.NO_ROUND), _asked(STARTED), _after(ASSIGNED), \
             _model(before=_meanwhile("还有")):
@@ -646,7 +668,7 @@ A_COLLEAGUE_HAS_IT = intake.Answer(intake.GOING_ON, conversation_id=7, round_no=
 
 def _loop(outcome, before=None):
     """The model's loop: `before(profile)`, then `outcome` raised if an error, else answered."""
-    def loop(bot, model, system, messages, tools):
+    def loop(bot, model, system, messages, tools, used):
         if before is not None:
             before(local.customer())
         if isinstance(outcome, BaseException):

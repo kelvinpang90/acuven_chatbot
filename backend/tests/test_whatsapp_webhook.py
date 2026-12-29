@@ -240,7 +240,7 @@ def test_tapping_a_product_reaches_the_model_as_the_order_it_is():
     _in_conversation(phone)
     seen = {}
 
-    def capture(bot, customer, history, image=None, document=None):
+    def capture(bot, customer, history, image=None, document=None, used=None):
         seen["said"] = history[-1].content
         return "How many would you like?"
 
@@ -271,7 +271,7 @@ def test_the_model_is_handed_the_number_that_actually_wrote_in():
     _in_conversation(phone)
     seen = {}
 
-    def capture(bot, customer, history, image=None, document=None):
+    def capture(bot, customer, history, image=None, document=None, used=None):
         seen["customer"] = customer
         return "Sure."
 
@@ -307,7 +307,7 @@ def test_writing_in_again_continues_where_they_left_off():
 
     seen = {}
 
-    def capture(bot, customer, history, image=None, document=None):
+    def capture(bot, customer, history, image=None, document=None, used=None):
         seen["bot"] = bot.id
         seen["history"] = [m.content for m in history]
         return "Ten in KL."
@@ -648,7 +648,7 @@ def test_a_voice_note_reaches_the_model_as_the_sentence_that_was_spoken():
     spoken = "Boleh tak you check ada stock tak, 那个 earbuds?"
     seen = {}
 
-    def capture(bot, customer, history, image=None, document=None):
+    def capture(bot, customer, history, image=None, document=None, used=None):
         seen["said"] = history[-1].content
         return "Let me check the stock."
 
@@ -838,7 +838,7 @@ def test_a_photo_reaches_the_model_as_an_image_alongside_its_caption():
     _in_conversation(phone)
     seen = {}
 
-    def capture(bot, customer, history, image=None, document=None):
+    def capture(bot, customer, history, image=None, document=None, used=None):
         seen["said"] = history[-1].content
         seen["image"] = image
         return "Those are the SP-1001 earbuds."
@@ -859,7 +859,7 @@ def test_a_photo_with_no_caption_is_still_a_turn_and_not_an_empty_one():
     _in_conversation(phone)
     seen = {}
 
-    def capture(bot, customer, history, image=None, document=None):
+    def capture(bot, customer, history, image=None, document=None, used=None):
         # Read inside the call: the reply is appended to this same list on the
         # way out, so by the time `call_args` is inspected the last turn is the
         # bot's, not the customer's.
@@ -1031,7 +1031,7 @@ def test_a_pdf_reaches_the_model_as_a_document_alongside_its_caption():
     _in_conversation(phone)
     seen = {}
 
-    def capture(bot, customer, history, image=None, document=None):
+    def capture(bot, customer, history, image=None, document=None, used=None):
         seen["said"] = history[-1].content
         seen["document"] = document
         return "RM 320 a night."
@@ -1055,7 +1055,7 @@ def test_the_file_is_still_in_front_of_the_model_on_the_question_after_it():
     _in_conversation(phone)
     seen = []
 
-    def capture(bot, customer, history, image=None, document=None):
+    def capture(bot, customer, history, image=None, document=None, used=None):
         seen.append(document)
         return "RM 320 a night."
 
@@ -1093,7 +1093,7 @@ def test_a_pdf_with_no_caption_still_leaves_a_line_naming_the_file():
     _in_conversation(phone)
     seen = {}
 
-    def capture(bot, customer, history, image=None, document=None):
+    def capture(bot, customer, history, image=None, document=None, used=None):
         seen["said"] = history[-1].content
         return "Got it."
 
@@ -1111,7 +1111,7 @@ def test_a_file_meta_sent_us_with_no_name_is_still_called_something():
     _in_conversation(phone)
     seen = {}
 
-    def capture(bot, customer, history, image=None, document=None):
+    def capture(bot, customer, history, image=None, document=None, used=None):
         seen["said"] = history[-1].content
         return "Got it."
 
@@ -1268,7 +1268,7 @@ def test_a_queue_for_follow_ups_is_open_while_the_model_runs():
     _in_conversation(phone)
     seen = {}
 
-    def capture(bot, customer, history, image=None, document=None):
+    def capture(bot, customer, history, image=None, document=None, used=None):
         seen["open"] = notify.available()
         return "Done."
 

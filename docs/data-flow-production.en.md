@@ -28,7 +28,7 @@ Customer's WhatsApp ──► Meta (official WhatsApp API) ──► Our server 
 
 | Data | Where | Retention |
 |---|---|---|
-| Current conversation memory: phone number (for a customer who hides it, the WhatsApp user ID and username), name, language, last 20 exchanges | Our server (Redis) | **Deleted automatically 7 days** after the last message |
+| Current conversation memory: phone number (for a customer who hides it, the WhatsApp user ID and username), name, language, last 20 exchanges, and the tool calls behind those replies (the input, and the first 2,000 characters of each result; may include names, phone numbers, addresses and orders) | Our server (Redis) | **Deleted automatically 7 days** after the last message |
 | Full conversation log: every customer message (recorded on arrival, including those the AI does not answer), the AI's replies, and replies colleagues send from the phone app. For a location it keeps the place name, address and coordinates; for a contact card, the name and phone number on it (which may be someone else's) | Our server (MySQL) | Counted from each message's own time, **deleted automatically at the end of the retention period** |
 | Input and output of every tool call (for example handing over to a person) | Our server (MySQL) | Counted from each call's own time, deleted at the end of the retention period |
 | Usage and cost of every model call, with the customer's number or WhatsApp user ID, no conversation content | Our server (MySQL) | **Kept indefinitely**, even after the conversation is deleted |
