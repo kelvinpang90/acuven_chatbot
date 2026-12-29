@@ -6437,7 +6437,7 @@ tasks:
       一、机器人配置模型加 capabilities 一项。带能力的机器人只能给网页渠道用，两头都挡：导入机器人时，与选渠道的机器人时。后一头写在 backend/app/tenancy/service.py 的 _chosen_bot 里，建渠道、接入号码、改渠道的机器人与接入前的核对四处一起管到。拒绝信息写明是哪个机器人、哪些渠道。
       二、新模块 backend/app/integrations/channel_identity.py：生成、作废渠道的身份令牌密钥，与现读一个渠道的密钥。明文只在生成的结果里。密文绑着列名，换列要解开再重新加密。列渠道时多一项认不认会员。有两条现有测试列着哪些文件可以引用租户服务与加密模块，把新文件加进去，别的断言不动。
       明确不碰：令牌怎么核对（CHAT-TASK-192）、运营命令、窗口、WhatsApp 的流程、行业机器人的配置文件、数据库结构、依赖、文档。含测试预计约 900 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-187
     acceptance_criteria:
