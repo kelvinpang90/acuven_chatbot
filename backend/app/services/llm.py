@@ -18,8 +18,8 @@ from app.console import cost, events
 from app.services import ai_client, ai_failure, audit, usage_report
 from app.services.language import EN, MS, ZH, Localized, detect
 from app.services.user_store import UserProfile
-from app.session_store import Message
-from app.tools import local
+from app.session_store import Message, ToolCall
+from app.tools import erp, food, human, local, realestate
 from app.tools.registry import get_tools
 
 logger = logging.getLogger(__name__)
@@ -87,6 +87,40 @@ MAX_TOOL_ITERATIONS = 8
 # A tool that returns a whole product catalogue should not push the rest of the
 # demo off the console screen.
 MAX_CONSOLE_OUTPUT_CHARS = 2000
+
+# How much of a tool's result is kept with the reply it led to. Every later turn
+# is sent it again for as long as the message is in the window, so a catalogue
+# kept whole would be paid for twenty times over. Cut, it says so: half a list
+# must not read as all of it. It does not say to call the tool again -- for one
+# that opens a ticket, that is a second ticket.
+MAX_REMEMBERED_OUTPUT_CHARS = 2000
+OUTPUT_CUT = "\n[shortened when filed; the result was complete at the time]"
+
+# What a tool says that holds for its own turn only, and what the history keeps
+# instead (CHAT-130): replayed as it was said, an order given while the ERP was
+# down is still being followed once it is back. Only failures to read are here. A
+# write that may have landed keeps its order not to be repeated.
+COULD_NOT_CHECK_EARLIER = (
+    "The system could not be reached at that moment, so nothing was checked. That "
+    "may have changed: if it matters now, check again."
+)
+KEPT_INSTEAD = {
+    human.HANDED_OVER: human.HANDED_OVER_EARLIER,
+    human.NO_ONE_TO_HAND_TO: human.NO_ONE_EARLIER,
+    erp.UNAVAILABLE: COULD_NOT_CHECK_EARLIER,
+    food.STATUS_UNAVAILABLE: COULD_NOT_CHECK_EARLIER,
+    food.NO_MENU: COULD_NOT_CHECK_EARLIER,
+    local.BOOKINGS_UNREADABLE: COULD_NOT_CHECK_EARLIER,
+    local.TICKETS_UNREADABLE: COULD_NOT_CHECK_EARLIER,
+    realestate.BACK_OFFICE_DOWN: COULD_NOT_CHECK_EARLIER,
+}
+
+# How much of the calls one request carries, all the replies in it together. The
+# newest are kept: those are what the customer is still talking about. The count
+# is for the AI interface, which takes 200 messages (DESIGN_AI_INTERFACE.md,
+# appendix A): two a call, beside the history's forty and this turn's own calls.
+MAX_REPLAYED_CHARS = 20_000
+MAX_REPLAYED_CALLS = 60
 
 # What the Messages API will accept inside an image block. Anything else is a 400
 # that arrives after the customer has already waited for the download, so the
@@ -491,13 +525,37 @@ def _emit_tool_end(call, results: dict[str, dict], duration_ms: int) -> None:
     )
 
 
+def _remembered(call, results: dict[str, dict]) -> ToolCall:
+    """A finished call as the history keeps it."""
+    result = results.get(call.id)
+    output = "" if result is None else str(result.get("content", ""))
+    output = KEPT_INSTEAD.get(output, output)
+    if len(output) > MAX_REMEMBERED_OUTPUT_CHARS:
+        output = output[:MAX_REMEMBERED_OUTPUT_CHARS] + OUTPUT_CUT
+    return ToolCall(
+        id=call.id,
+        name=call.name,
+        input=call.input if isinstance(call.input, dict) else {"value": call.input},
+        output=output,
+        is_error=result is None or bool(result.get("is_error")),
+    )
+
+
 def _reply_with_tools(
-    bot: BotConfig, model: str, system: list[dict], messages: list[dict], tools: list
+    bot: BotConfig,
+    model: str,
+    system: list[dict],
+    messages: list[dict],
+    tools: list,
+    used: list[ToolCall],
 ):
     """Drive the SDK's loop a turn at a time so the console sees each tool call.
 
     `until_done()` would run the same loop with nothing to watch. Iterating instead
     lets us announce the calls Claude asked for, then time the runner executing them.
+
+    Each finished call is added to `used`, the caller's list, so that it is known
+    even when a later request fails: what the tool did stays done.
     """
     options = _model_options(model)
     if bot.sequential_tools:
@@ -547,6 +605,7 @@ def _reply_with_tools(
         results = _tool_results_by_id(tool_response)
         for call in calls:
             _emit_tool_end(call, results, duration_ms)
+            used.append(_remembered(call, results))
 
     return last_message
 
@@ -603,8 +662,54 @@ def _record_usage(bot: BotConfig, model: str, response, console: bool = True) ->
     )
 
 
+def _within_budget(history: list[Message]) -> list[Message]:
+    """The history with its newest calls, those before the first that would pass either limit left out."""
+    chars, calls = MAX_REPLAYED_CHARS, MAX_REPLAYED_CALLS
+    kept = []
+    for message in reversed(history):
+        tools = []
+        for call in reversed(message.tools):
+            chars -= len(call.output) + len(json.dumps(call.input, ensure_ascii=False))
+            calls -= 1
+            if chars >= 0 and calls >= 0:
+                tools.append(call)
+        kept.append(Message(message.role, message.content, tools[::-1]))
+    return kept[::-1]
+
+
+def _with_its_tools(message: Message) -> list[dict]:
+    """One message of the history, the calls it rests on ahead of its words.
+
+    A call and its result at a time, though some ran together: that is the order
+    they are known to have finished in, and a bot held to one call at a time
+    (`BotConfig.sequential_tools`) is never shown itself making two.
+    """
+    shown = []
+    for call in message.tools:
+        shown.append(
+            {
+                "role": "assistant",
+                "content": [{"type": "tool_use", "id": call.id, "name": call.name, "input": call.input}],
+            }
+        )
+        shown.append(
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": call.id,
+                        "content": call.output,
+                        "is_error": call.is_error,
+                    }
+                ],
+            }
+        )
+    return [*shown, {"role": message.role, "content": message.content}]
+
+
 def _as_messages(
-    history: list[Message], image: Image | None, document: Document | None
+    history: list[Message], image: Image | None, document: Document | None, *, with_tools: bool
 ) -> list[dict]:
     """The conversation as the API wants it, with the customer's files attached to it.
 
@@ -615,8 +720,14 @@ def _as_messages(
 
     The photo goes on the newest turn because that is the only turn it exists
     for. The document goes back where it came in, which is usually further up.
+
+    `with_tools`: whether this request names any tools. The API refuses tool
+    blocks in one that does not, so then the history is its words alone.
     """
-    messages = [{"role": m.role, "content": m.content} for m in history]
+    if with_tools:
+        messages = [each for m in _within_budget(history) for each in _with_its_tools(m)]
+    else:
+        messages = [{"role": m.role, "content": m.content} for m in history]
 
     if document is not None:
         index = _index_of(messages, document.marker)
@@ -692,14 +803,17 @@ def get_reply(
     history: list[Message],
     image: Image | None = None,
     document: Document | None = None,
+    used: list[ToolCall] | None = None,
 ) -> str:
+    """The bot's answer. `used`, given, has the tool calls behind it added, for the history to keep beside it."""
     model = model_for(bot)
     # The document is named in the prompt as well as attached to the turn: the
     # attachment puts the file in front of the model, and the line in the prompt
     # is what stops it being refused as somebody else's business.
     system = build_system_blocks(bot, customer, has_document=document is not None)
-    messages = _as_messages(history, image, document)
     tools = get_tools(bot)
+    messages = _as_messages(history, image, document, with_tools=bool(tools))
+    used = [] if used is None else used
     # The switch is thrown: this bot has a tool belt in its config and none of it
     # on this turn. Said in the volatile block, never the cached one -- it is
     # true of this turn only, and caching it would carry "you have no tools" into
@@ -716,7 +830,7 @@ def get_reply(
             # profile object the caller saves once this returns.
             with local.serving(bot, customer):
                 # Records its own usage as it goes: one API call per loop iteration.
-                response = _reply_with_tools(bot, model, system, messages, tools)
+                response = _reply_with_tools(bot, model, system, messages, tools, used)
         else:
             response = _reply_without_tools(model, system, messages)
             _record_usage(bot, model, response)

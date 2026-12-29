@@ -317,7 +317,7 @@ def test_a_form_submitted_on_a_phone_reaches_the_model_as_a_booking_made(listing
     _in_the_property_demo(phone)
     seen = {}
 
-    def capture(bot, customer, history, image=None, document=None):
+    def capture(bot, customer, history, image=None, document=None, used=None):
         seen["said"] = history[-1].content
         return "Noted, our agent will call you."
 
