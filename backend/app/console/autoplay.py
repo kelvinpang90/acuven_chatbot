@@ -61,6 +61,8 @@ SCRIPT: tuple[Step, ...] = (
     Step("算了，改成 3 个"),
     Step("OK 就 3 个，帮我下单。我叫陈家明，个人买的，送到 No. 88, Jalan Ampang, 50450 Kuala Lumpur"),
     Step("确认", unless_done="erp_create_sales_order"),
+    # Again, for when the bot had not told the total before the first one.
+    Step("确认", unless_done="erp_create_sales_order"),
     Step("好，发票也开给我", unless_done="erp_generate_einvoice"),
 )
 

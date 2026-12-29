@@ -55,8 +55,8 @@ def messaging_from(number: str | None):
         profile = UserProfile(key_id=A_HIDDEN_NUMBER, user_id=A_HIDDEN_NUMBER)
     else:
         profile = UserProfile(key_id=identity(number), phone=identity(number))
-    # The totals the order tests book at, told and confirmed: no order goes in without.
-    profile.add_message("assistant", "1 for RM 94.34 or 3 for RM 283.02. Reply Confirm to order.")
+    # The total most order tests book at, told and confirmed: no order goes in without.
+    profile.add_message("assistant", "One comes to RM 94.34. Reply Confirm to order.")
     profile.add_message("user", "Confirm")
     with local.serving(RETAIL, profile):
         yield
@@ -521,7 +521,7 @@ def test_an_order_is_created_then_confirmed_with_prices_from_the_catalogue(_cred
     with patch.object(api_client.httpx, "post", side_effect=posts) as post:
         with patch.object(api_client.httpx, "get", return_value=_response(SKU_DETAIL)) as get:
             payload = json.loads(
-                erp.erp_create_sales_order(3, [{"sku_id": 12, "quantity": 3}], warehouse_id=2)
+                _order_three(warehouse_id=2)
             )
 
     # The line was priced from /api/skus/12, not from anything the caller said.
@@ -836,6 +836,11 @@ def _bot_said(words: str, reply: str = "Confirm", ask: str = " Reply Confirm to 
     profile.add_message("user", reply)
 
 
+def _order_three(**details):
+    _bot_said("3 come to RM 283.02.")
+    return erp.erp_create_sales_order(3, [{"sku_id": 12, "quantity": 3}], **details)
+
+
 @pytest.mark.parametrize("reply", [
     "确认",
     "確認。",
@@ -848,6 +853,18 @@ def _bot_said(words: str, reply: str = "Confirm", ask: str = " Reply Confirm to 
     "Sahkan",
     "Ya, saya sahkan pesanan ini",
     "确认\n谢谢",
+    "我确认",
+    "确认了",
+    "请帮我确认下单",
+    "就这样，确认啦",
+    "確認下單",
+    "對，確認訂單，謝謝",
+    "Confirm lah boss",
+    "Yes I confirm, please proceed",
+    "confirm下单",
+    "Konfirm",
+    "Sahkan, tolong",
+    "[edited] Confirm",
 ])
 def test_an_order_goes_in_once_the_customer_confirms_it(_credentials, reply):
     _bot_said("One comes to RM 94.34.", reply)
@@ -886,7 +903,11 @@ def test_any_other_reply_does_not_place_the_order(_credentials, reply):
 @pytest.mark.parametrize("ask, written", [
     (" 是否确认下单？请回复「确认」。", 1),
     (' Balas "Sahkan" untuk teruskan.', 1),
+    (" 是否確認下單？", 1),
     (" Shall I place the order?", 0),
+    (" Please confirm your address.", 0),
+    (" 请确认地址。", 0),
+    (" 无需确认。", 0),
     (" Your last order is confirmed.", 0),
     (" 上一张订单已确认。", 0),
     (" Pesanan lama anda telah disahkan.", 0),
@@ -904,6 +925,50 @@ def test_a_confirmation_followed_by_something_else_does_not_count(_credentials):
     assert _placing(1)[1] == 0
 
 
+def test_a_change_the_bot_never_answered_is_not_confirmed(_credentials):
+    _bot_said("One comes to RM 94.34.", "wait, make it two")
+    local.customer().add_message("user", "Confirm")
+
+    assert _placing(1)[1] == 0
+
+
+def test_one_confirmation_places_one_order(_credentials):
+    """The number the refusal gives out must not be all a second order needs."""
+    _bot_said("One comes to RM 94.34.")
+    assert _placing(1)[1] == 1
+
+    answer, written = _placing(1, again_after="SO-2026-0042")
+
+    assert written == 0
+    assert "as well as that order" in answer
+    assert "确认, Confirm or Sahkan" in answer
+
+
+def test_the_same_question_asked_again_can_be_confirmed_again(_credentials):
+    _bot_said("One comes to RM 94.34.")
+    _placing(1)
+    profile = local.customer()
+    profile.add_message("assistant", "Order SO-2026-0042 is placed.")
+    profile.add_message("user", "one more of the same")
+    _bot_said("One comes to RM 94.34.")
+
+    assert _placing(1, again_after="SO-2026-0042")[1] == 1
+
+
+def test_an_order_that_did_not_go_in_can_be_tried_on_the_same_confirmation(_credentials):
+    _bot_said("One comes to RM 94.34.")
+    _placing(1, posts=[_response({}, 400, text='{"detail":"closed"}')])
+
+    assert _placing(1)[1] == 1
+
+
+def test_a_unit_price_is_not_the_total_that_was_confirmed(_credentials):
+    _bot_said("3 units at RM 94.34 each, RM 283.02 in all.")
+
+    assert _placing(1)[1] == 0
+    assert _placing(3)[1] == 1
+
+
 def test_an_order_as_well_is_confirmed_like_the_first(_credentials):
     _placing(1)
     _bot_said("One more comes to RM 94.34, as well as SO-2026-0042.", "yes, as well")
@@ -918,8 +983,8 @@ def test_an_order_as_well_is_confirmed_like_the_first(_credentials):
 def test_the_console_play_confirms_its_order():
     from app.console import autoplay
 
-    (line,) = [step.say for step in autoplay.SCRIPT if step.unless_done == "erp_create_sales_order"]
-    assert erp._confirmed(line)
+    lines = [step.say for step in autoplay.SCRIPT if step.unless_done == "erp_create_sales_order"]
+    assert lines and all(erp._confirmed(line) for line in lines)
 
 
 def test_an_order_whose_total_was_not_told_is_not_placed(_credentials):
@@ -985,6 +1050,7 @@ def test_a_second_order_in_one_conversation_is_asked_about_first(_credentials):
 
 def test_a_second_order_the_customer_wants_as_well_goes_in(_credentials):
     _placing(1)
+    _bot_said("One more comes to RM 94.34.")
 
     assert _placing(1, again_after="SO-2026-0042")[1] == 1
     # And the third is asked about like the second was.
@@ -993,6 +1059,7 @@ def test_a_second_order_the_customer_wants_as_well_goes_in(_credentials):
 
 def test_some_other_order_s_number_does_not_let_a_second_one_in(_credentials):
     _placing(1)
+    _bot_said("One more comes to RM 94.34.")
 
     assert _placing(1, again_after="SO-2026-0001")[1] == 0
 
@@ -1159,6 +1226,7 @@ def test_the_question_about_a_second_order_carries_its_total(_credentials):
 
 def test_a_refused_second_order_leaves_the_first_on_record(_credentials):
     _placing(1)
+    _bot_said("One more comes to RM 94.34.")
     _placing(1, again_after="SO-2026-0042", posts=[_response({}, 400, text='{"detail":"closed"}')])
 
     answer, written = _placing(1)
@@ -2503,7 +2571,7 @@ def test_a_confirmed_order_leaves_the_phone_buzzing_afterwards(_credentials, _pu
     with patch.object(notify, "add", side_effect=queued.append) as add:
         with patch.object(api_client.httpx, "post", side_effect=posts):
             with patch.object(api_client.httpx, "get", return_value=_response(SKU_DETAIL)):
-                erp.erp_create_sales_order(3, [{"sku_id": 12, "quantity": 3}])
+                _order_three()
 
     assert add.call_count == 1
     push = queued[0]
@@ -2523,7 +2591,7 @@ def test_the_order_push_is_in_the_language_the_customer_writes_in(_credentials, 
     with patch.object(notify, "add", side_effect=queued.append):
         with patch.object(api_client.httpx, "post", side_effect=posts):
             with patch.object(api_client.httpx, "get", return_value=_response(SKU_DETAIL)):
-                erp.erp_create_sales_order(3, [{"sku_id": 12, "quantity": 3}])
+                _order_three()
 
     (push,) = queued
     assert "已确认" in push.text and CONFIRMED_ORDER["document_no"] in push.text
@@ -2542,7 +2610,7 @@ def test_the_template_parameters_are_in_the_order_the_document_promised(
     with patch.object(notify, "add", side_effect=queued.append):
         with patch.object(api_client.httpx, "post", side_effect=posts):
             with patch.object(api_client.httpx, "get", return_value=_response(SKU_DETAIL)):
-                erp.erp_create_sales_order(3, [{"sku_id": 12, "quantity": 3}])
+                _order_three()
 
     template = queued[0].template
     assert template.name == notify.ORDER_CONFIRMED
@@ -2564,7 +2632,7 @@ def test_an_order_the_erp_refused_to_confirm_promises_nothing(_credentials, _pus
     with patch.object(notify, "add") as add:
         with patch.object(api_client.httpx, "post", side_effect=posts):
             with patch.object(api_client.httpx, "get", return_value=_response(SKU_DETAIL)):
-                erp.erp_create_sales_order(3, [{"sku_id": 12, "quantity": 3}])
+                _order_three()
 
     add.assert_not_called()
 
@@ -2579,7 +2647,7 @@ def test_the_web_chat_is_never_promised_a_message_it_cannot_receive(_credentials
         with patch.object(api_client.httpx, "post", side_effect=posts):
             with patch.object(api_client.httpx, "get", return_value=_response(SKU_DETAIL)):
                 payload = json.loads(
-                    erp.erp_create_sales_order(3, [{"sku_id": 12, "quantity": 3}])
+                    _order_three()
                 )
 
     # Asked before queuing rather than left to `notify.add` to refuse: the tool
@@ -2600,7 +2668,7 @@ def test_the_push_quotes_a_total_the_way_a_shop_would(_credentials, _push_queue)
     with patch.object(notify, "add", side_effect=queued.append):
         with patch.object(api_client.httpx, "post", side_effect=posts):
             with patch.object(api_client.httpx, "get", return_value=_response(SKU_DETAIL)):
-                erp.erp_create_sales_order(3, [{"sku_id": 12, "quantity": 3}])
+                _order_three()
 
     assert "RM 986.70" in queued[0].text
     assert "MYR" not in queued[0].text

@@ -15,6 +15,7 @@ from app.services import erp_client, invoice_pdf, notify, outbox, whatsapp, what
 from app.services import phone as phone_service
 from app.services.api_client import ApiClientError
 from app.services.language import Localized
+from app.services.message_lines import EDITED_MARKER
 from app.services.user_store import UserProfile, user_store
 from app.services.whatsapp_media import MediaError
 from app.tools import local
@@ -726,16 +727,29 @@ def _amounts(told: str) -> list[Decimal]:
 # The customer's go-ahead is one word they are asked for (Kelvin, 2026-12-29). An
 # address or a "yes" to another question was taken for it, and the order went in
 # before they had settled on how many.
-_ASKED_TO_CONFIRM = re.compile(r"(?<![已被])(?:确认|確認)|\bconfirm\b|\bsahkan\b", re.IGNORECASE)
-_CONFIRM = re.compile(r"确认|確認|\bco[nm]firm(?:ed)?\b|\bsahkan\b", re.IGNORECASE)
+_ASKED_TO_CONFIRM = re.compile(
+    # Asked for the word itself, or whether they confirm the order: "confirm your
+    # address" is another question.
+    r"(?:回复|回覆|回答|回(?=[「“\"])|输入|輸入|\b(?:reply|respond|answer|type|send|say|balas|taip|jawab)\b)"
+    r"[^.。!！?？\n]{0,60}?(?:(?<![已被])(?:确认|確認)|\bconfirm\b|\bsahkan\b)"
+    r"|是否(?:确认|確認)(?:下单|下單|订单|訂單)",
+    re.IGNORECASE,
+)
+_CONFIRM = re.compile(r"确认|確認|(?<![a-z])(?:co[nm]firm(?:ed)?|konfirm|sahkan)(?![a-z])", re.IGNORECASE)
 # What may stand beside the word. Anything else -- a quantity, an address, "not"
 # -- is something the bot has to answer first, so the question is put again.
 _BESIDE_IT = re.compile(
-    r"好的?|对的?|是的?|嗯|可以|没问题|下单|订单|谢谢|吧"
-    r"|\b(?:yes|yeah|yep|ok|okay|sure|i|the|this|my|order|please|thanks|thank|you|tq"
-    r"|ya|baik|betul|saya|pesanan|ini|terima|kasih)\b|[\W_]",
+    r"好的?|[对對]的?|是的?|嗯|可以|没问题|沒問題|就这样|就這樣|没错|沒錯|下单|下單|[订訂][单單]"
+    r"|谢谢|謝謝|[请請]|[帮幫]我|我|[吧了啦哦啊]"
+    r"|(?<![a-z])(?:yes|yeah|yep|ok|okay|sure|i|it|the|this|my|order|please|proceed|go|ahead"
+    r"|thanks|thank|you|tq|boss|lah?|ya|baik|betul|boleh|saya|pesanan|ini|tolong|teruskan"
+    r"|terima|kasih)(?![a-z])|[\W_]",
     re.IGNORECASE,
 )
+# The question each conversation's last order was confirmed in answer to. One
+# answer is one order: a turn that has just placed it still has the same "confirm"
+# in front of it. In memory, because only that turn can use it twice.
+_answered: dict[str | None, int] = {}
 
 
 CONFIRM_WORDS = "确认, Confirm or Sahkan"
@@ -747,10 +761,22 @@ def _confirmed(said: str) -> bool:
     return not _BESIDE_IT.sub("", _CONFIRM.sub(" ", said))
 
 
-def _last_said(profile: UserProfile | None) -> str:
-    """The customer's newest message, if it came after the bot's last reply."""
-    history = profile.history if profile is not None else []
-    return history[-1].content if history and history[-1].role == "user" else ""
+def _said_since(profile: UserProfile) -> str:
+    """All the customer has said since the bot's last reply: a change it never answered counts."""
+    said = []
+    for message in reversed(profile.history):
+        if message.role != "user":
+            break
+        said.append(message.content.removeprefix(EDITED_MARKER))
+    return "\n".join(reversed(said))
+
+
+def _question(profile: UserProfile) -> int:
+    """The bot's last reply, told from the same words said earlier by what came before it."""
+    upto = list(profile.history)
+    while upto and upto[-1].role == "user":
+        upto.pop()
+    return hash(tuple((message.role, message.content) for message in upto[-3:]))
 
 
 def _last_told(profile: UserProfile | None) -> str:
@@ -775,17 +801,19 @@ def _unconfirmed(total: Decimal, lines: list[tuple[int, float]], profile: UserPr
     told = _last_told(profile)
     # A sen a unit, for a price rounded before it was multiplied.
     slack = Decimal("0.01") * max(Decimal(1), sum(Decimal(str(qty)) for _, qty in lines))
+    # The largest one named: the price of one unit is there too, and is not what
+    # they agreed to pay for three.
     if (
-        any(abs(amount - total) <= slack for amount in _amounts(told))
+        abs(max(_amounts(told), default=Decimal(0)) - total) <= slack
         and _ASKED_TO_CONFIRM.search(told)
-        and _confirmed(_last_said(profile))
+        and _confirmed(_said_since(profile))
     ):
         return None
     return (
         "Nothing was booked: the customer has not confirmed this order yet. Tell them what "
         f"they are ordering and that it comes to {_money('MYR', total)} with tax, and ask them "
         f"to reply with one word if they confirm the order: {CONFIRM_WORDS}, in their "
-        "language. Ask nothing else in that message. Call this again once they have replied "
+        "language. Ask nothing else in that message, and name no larger amount. Call this again once they have replied "
         "with that word; a yes, an address or a new quantity is not it."
     )
 
@@ -919,7 +947,9 @@ def erp_create_sales_order(
         as_well = str(in_addition_to or "").strip().upper()
         if earlier == IN_DOUBT:
             return _doubt(profile)
-        if earlier and as_well != earlier.upper():
+        if earlier and (
+            as_well != earlier.upper() or _answered.get(profile.conversation_id) == _question(profile)
+        ):
             return _ordered_already(earlier, total)
         unconfirmed = _unconfirmed(total, lines, profile)
         if unconfirmed:
@@ -948,6 +978,7 @@ def erp_create_sales_order(
         return ORDER_FAILED
     else:
         document_no = order.get("document_no", "")
+        _answered[profile.conversation_id] = _question(profile)
         _record_order(profile, document_no)
     finally:
         _going_in.discard(profile.conversation_id)
