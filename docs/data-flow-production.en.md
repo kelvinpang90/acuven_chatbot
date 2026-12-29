@@ -4,8 +4,8 @@
 
 ## Where things stand
 
-- The production instance was deployed on 2026-12-25. As of this update **no customer service number is connected** and it has no public entry point; its allowlist is empty, so it answers nobody.
-- WhatsApp only. The workbench, the CRM link, the website chat window, keeping media originals, and calling models through `ai_billing_hub` are all switched off; there is no admin console, no industry back office and no operator web chat; no ERP, CRM or other business system is connected (not before phase 3).
+- The production instance was deployed on 2026-12-25. As of this update **no customer service number is connected**: there is no channel, the model key is empty and there is no public entry point, so it receives no customer messages. Once the number is connected, the channel's allowlist holds only test numbers at first and is then opened to everyone.
+- WhatsApp only. The workbench, the CRM link, the website chat window, keeping media originals, and calling models through `ai_billing_hub` are all switched off; there is no admin console, no industry back office and no operator web chat; no ERP, CRM or other business system is connected.
 - Colleagues reply in the WhatsApp Business App on their phones (a coexistence number, handover mode `phone_app`).
 - This notice describes the system with those switches off. Before any of the items in the last section is switched on, this notice is updated first.
 
@@ -19,25 +19,25 @@ Customers' data is stored on **servers in Malaysia hosted by Acuven**; the datab
 Customer's WhatsApp ──► Meta (official WhatsApp API) ──► Our server ──► Anthropic (Claude: writes the reply)
                                                           │         └─► OpenAI (voice messages only: speech to text)
                                                           ├─► Colleagues' phone app: they see the conversation and reply there; replies are recorded here too
-                                                          └─► Colleague on reminder duty: a WhatsApp reminder from the service number when a customer asks for a person
+                                                          └─► Admin numbers: a WhatsApp reminder from the service number when a customer asks for a person
 ```
 
 ## What is stored, where, and for how long
 
-"Retention period" is set per tenant, **12 months** by default; a cleanup that starts at 04:00 every day deletes what is past it, judging each record by its own time (Kuala Lumpur time).
+"Retention period" is set per tenant, **12 months** by default; a cleanup that starts at 04:00 every day (Kuala Lumpur time) deletes what is past it, and the table says what each kind of record is counted from.
 
 | Data | Where | Retention |
 |---|---|---|
-| Current conversation memory: phone number, name, language, last 20 exchanges | Our server (Redis) | **Deleted automatically 7 days** after the last message |
-| Full conversation log: every customer message (recorded on arrival, including those the AI does not answer), the AI's replies, and replies colleagues send from the phone app. For a location it keeps the place name, address and coordinates; for a contact card, the name and phone number on it (which may be someone else's) | Our server (MySQL) | **Deleted automatically at the end of the retention period** |
-| Input and output of every tool call (for example handing over to a person) | Our server (MySQL) | Deleted at the end of the retention period |
+| Current conversation memory: phone number (for a customer who hides it, the WhatsApp user ID and username), name, language, last 20 exchanges | Our server (Redis) | **Deleted automatically 7 days** after the last message |
+| Full conversation log: every customer message (recorded on arrival, including those the AI does not answer), the AI's replies, and replies colleagues send from the phone app. For a location it keeps the place name, address and coordinates; for a contact card, the name and phone number on it (which may be someone else's) | Our server (MySQL) | Counted from each message's own time, **deleted automatically at the end of the retention period** |
+| Input and output of every tool call (for example handing over to a person) | Our server (MySQL) | Counted from each call's own time, deleted at the end of the retention period |
 | Usage and cost of every model call, with the customer's number or WhatsApp user ID, no conversation content | Our server (MySQL) | **Kept indefinitely**, even after the conversation is deleted |
-| A coexistence number's sync data: the chat history in the phone app that Meta sends once when the number is connected, and later contact changes | Our server (files) | Deleted at the end of the retention period |
-| Handover status of each conversation: the customer's number or WhatsApp user ID, whether the AI or a colleague is replying, since when, the end of a `#hold` | Our server (MySQL) | Deleted by the daily cleanup once nobody is handling it and nothing has happened in it for the retention period |
-| A channel's admin numbers and reminder numbers | Our server (MySQL, channel settings) | Cleared when removed from the settings |
+| A coexistence number's sync data: the chat history in the phone app that Meta sends once when the number is connected, and later contact changes | Our server (files, one per day received) | Counted from **the day it was received**, deleted at the end of the retention period; the old chats sent on connecting count from that day too |
+| Handover status of each conversation: the customer's number or WhatsApp user ID, whether the AI or a colleague is replying, since when, the end of a `#hold` | Our server (MySQL) | Counted from the row's last change, deleted daily once nobody is handling it and the retention period has passed. On a phone-app channel a customer's new message is not a change, so the row can be deleted on schedule while the conversation goes on (the conversation log is not affected) |
+| Numbers in the channel settings: admin numbers (the same numbers that get the reminders) and allowlisted numbers | Our server (MySQL) | Cleared when removed from the settings |
 | Configuration change records (who changed what and when; can include the numbers above) | Our server (MySQL) | Deleted at the end of the retention period |
 | Server logs (contain phone numbers, and in some cases the customer's own words) | Our server | Rotated by size (about 30 MB at most), cleared on every system update |
-| Photos, PDFs and voice messages sent by customers | **Not written to disk.** Photos are used for that reply only; PDFs are held in memory (up to 5 per customer) until the server restarts; voice audio is discarded once transcribed | — |
+| Photos, PDFs and voice messages sent by customers | **Not written to disk.** Photos are used for that reply only; PDFs are held in memory, only the latest one per customer and those of at most 5 customers across the server, the least recently used going first, and are gone when the server restarts; voice audio is discarded once transcribed | — |
 | Database backups (everything in MySQL above) | Our server; a second copy in Cloudflare R2 | 7 days on our server; in R2 per the bucket's rule, **duration to be confirmed**. Content deleted on schedule or by hand stays in the backups until those backups expire |
 
 ## What third-party providers receive
@@ -46,7 +46,7 @@ Customer's WhatsApp ──► Meta (official WhatsApp API) ──► Our server 
 |---|---|---|---|
 | **Anthropic** (Claude) | Understand the question, write the reply | Conversation history, a summary of the customer record (phone number, name, etc.), the company's information, photos and PDFs the customer sent | API data is **not used for training by default**; inputs and outputs are **deleted within 30 days**; content flagged for usage policy violations is kept for up to 2 years |
 | **OpenAI** (Whisper) | Speech to text | Audio of voice messages | API data is **not used for training by default**; the documentation lists **no abuse-monitoring retention** for the transcription endpoint |
-| **Meta** (WhatsApp) | Sending and receiving messages; reminding a colleague when a customer asks for a person; admin numbers' commands and answers | All WhatsApp messages and media, colleagues' phone-app replies included; reminders to the colleague on duty, which contain only the **last four digits** of the customer's number and how many are waiting - no name, full number or message content; the answer an admin number gets to `#list`: the last four digits of up to 10 customers from the past 24 hours and the first 20 characters of each one's last message | Messages and media are kept by Meta for at most **30 days** |
+| **Meta** (WhatsApp) | Sending and receiving messages; reminding the admin numbers when a customer asks for a person; admin numbers' commands and answers | All WhatsApp messages and media, colleagues' phone-app replies included; reminders to the admin numbers, which contain only the **last four digits** of the customer's number and how many are waiting - no name, full number or message content; the answer an admin number gets to `#list`: the last four digits of up to 10 customers on that channel from the past 24 hours, and the first 20 characters of the last message in each conversation (which may be the customer's, the AI's or a colleague's) | Messages and media are kept by Meta for at most **30 days** |
 | **Cloudflare** (R2) | Storing database backups | Database backup files | Kept per Acuven's bucket rule |
 
 None of these providers' servers are part of our system, and they may be located outside Malaysia.
@@ -54,16 +54,15 @@ None of these providers' servers are part of our system, and they may be located
 ## Who can see the data
 
 - **Colleagues replying in the phone app:** see every conversation on that number in the WhatsApp Business App, just as without the AI
-- **The colleague on reminder duty:** the last four digits and the number waiting, in each reminder
-- **Admin numbers:** the last four digits and the start of the last message from `#list`; can pause the AI or hand back to it with `#hold` and `#bot`
-- **Acuven's operations staff:** run operator commands in the container on the server, and so see channel settings, admin numbers and reminder numbers
+- **Admin numbers** (the people who get the reminders): the last four digits and the number waiting, in each reminder; the last four digits and the start of the last message from `#list`; can pause the AI or hand back to it with `#hold` and `#bot`
+- **Acuven's operations staff:** run operator commands in the container on the server, and so see the numbers in the channel settings
 - **Server administrators:** have direct access to the database, logs, sync files and backups
 - The production instance has **no** admin console, no industry back office, and no single key that opens every tenant
 - The customer: sees their own conversation in WhatsApp
 
 ## Requests to access or delete
 
-- **Not a feature; we handle them by hand.** A manual deletion covers the conversation log, tool calls, usage records, sync files and the memory in Redis together. It cannot be undone, and the content stays in backups until they expire.
+- **Not a feature; we handle them by hand.** A manual deletion covers, together: the conversation log, tool calls, usage records, handover status, the numbers in the settings and in configuration change records, sync files, the memory in Redis, and the originals once keeping them is switched on. It cannot be undone, and the content stays in backups until they expire.
 - A customer who contacts Acuven directly and asks for deletion has it done **within 30 days**; a request from another business's customer is passed to that business first.
 - After a business stops using the service, the chat history and contacts shared on connecting are kept until it asks for deletion, and deleted within 30 days of the request (section 8 of the website's privacy policy); this system applies the same rule to all of that tenant's conversation records. Stopping does not itself trigger deletion, and the retention period keeps running, so records past it are deleted earlier than the website says.
 - Identity: **whoever is using that WhatsApp number is treated as that customer**, with no second check.
@@ -72,11 +71,12 @@ None of these providers' servers are part of our system, and they may be located
 
 | Switch | What it adds |
 |---|---|
-| Website chat window | Anonymous conversations from the website: the full text is **kept indefinitely, not deleted by the retention period**; the visitor ID is a hash of a random credential kept in the browser; the visitor's IP is kept only as a hash in rate-limit counters, for at most 24 hours; usage records are kept indefinitely as above. Anthropic receives the recent conversation and the company's information, without IP or visitor ID. Visitors are anonymous: to access or delete their data, they tell us roughly when and what, and we find it by hand |
-| Keeping originals | Photos, voice and files are saved as files on the server and follow the conversation retention period, deleted with it; originals **are not backed up** |
-| Calling models through `ai_billing_hub` | The conversations, photos and files sent to Anthropic pass through it first: it does not store them in a database or log them, but large requests are briefly written to disk and deleted when the request ends, and conversation IDs are kept long-term with the usage |
+| Website chat window | Anonymous conversations from the website: the full text is **kept indefinitely, not deleted by the retention period**; the recent conversation memory in Redis lasts only 24 hours; the visitor ID is a hash of a random credential kept in the browser; the visitor's IP is kept only as a hash in rate-limit counters, for at most 24 hours, and an IPv4 hash can be reversed by trying every address, so it is not anonymous; the shared nginx's access logs still hold the IP; usage records are kept indefinitely as above. Anthropic receives the recent conversation and the company's information, without IP or visitor ID. Visitors are anonymous: to access or delete their data, they tell us over WhatsApp or email roughly when and what, and we find it by hand |
+| Keeping originals | Kept only on channels whose handover mode is the workbench; on a phone-app channel switching it on keeps nothing. Photos, voice, video, stickers and files are saved as files on the server and follow the conversation retention period, deleted with it; originals **are not backed up** |
+| Calling models through `ai_billing_hub` | The conversations, photos and files sent to Anthropic pass through it first: it does not store them in a database or log them, but large requests are briefly written to disk and deleted when the request ends, and conversation IDs are kept long-term with the usage. After the switch nothing goes to OpenAI directly: until speech to text is offered through it, customers' voice messages cannot be understood |
 | Workbench | Colleague accounts, sign-in records, assignment records, in-page notices and drafts, on the same rules as the matching rows of [data-flow-pdpa.en.md](data-flow-pdpa.en.md) |
-| Business systems, CRM link | Not before phase 3; a separate design and an update to this notice come first |
+| Members and business systems in the website window | Accepted on the Demo first; connecting a real business system needs its own approval. Once on, the member ID the website gives and the order details the business system returns pass through this system, and the order details are sent to Anthropic to write the answer; the raw details are not stored separately, but whatever the AI writes in its answer stays in the website conversation, which is kept indefinitely; every action taken for a customer is deleted at the end of the retention period, like tool calls |
+| CRM link | Not before phase 3; a separate design comes first |
 
 ## Sources for provider policies
 

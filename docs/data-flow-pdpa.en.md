@@ -1,6 +1,6 @@
 # AI Customer Service: Data Flow and Personal Data Notice (PDPA)
 
-> Applies to: Acuven WhatsApp AI customer service demo (chatbot.acuventech.com) · Updated: 2026-12-25 · [中文](data-flow-pdpa.md) · For the production instance see [data-flow-production.en.md](data-flow-production.en.md)
+> Applies to: Acuven WhatsApp AI customer service demo (chatbot.acuventech.com) · Updated: 2026-12-29 · [中文](data-flow-pdpa.md) · For the production instance see [data-flow-production.en.md](data-flow-production.en.md)
 
 ## In one sentence
 
@@ -28,7 +28,8 @@ The web chat does not go through Meta and does not accept voice messages. An ano
 | Contacts, deals, follow-up notes | CRM | Kept as part of the CRM's business records |
 | Food orders, property viewing bookings, hotel bookings, support tickets (name, phone, address, stay dates, the problem the customer described) | Our server (MySQL) | Not deleted automatically at present |
 | Server logs (contain phone numbers, and in some cases the customer's own words) | Our server | Rotated by size (about 30 MB at most), cleared on every system update |
-| Photos, PDFs and voice messages sent by customers | **Not written to disk.** Photos are used for that reply only; PDFs are held in memory (up to 5 per customer) until the customer sends "menu" to start over or the server restarts; voice audio is discarded once transcribed | — |
+| Database backups (everything in MySQL above) | Our server; a second copy in cloud storage, Cloudflare R2, which may be outside Malaysia | 7 days on our server; in R2 per the bucket's rule, **duration to be confirmed**. Content deleted by hand stays in the backups until those backups expire |
+| Photos, PDFs and voice messages sent by customers | **Not written to disk.** Photos are used for that reply only; PDFs are held in memory, only the latest one per customer and those of at most 5 customers across the server, the least recently used going first, until the customer sends "menu" to start over or the server restarts; voice audio is discarded once transcribed | — |
 | Handover and assignment status of each conversation: the customer's number or the user ID WhatsApp assigns, whether the AI or a colleague is replying, who it is assigned to, the previous colleague, when the customer last wrote; on a channel linked to the CRM, also the ID of the customer's owner in the CRM | Our server (MySQL) | Conversations on the demo number are sent to the CRM, and **those are not deleted automatically at present**. Any other is deleted by a daily cleanup once nobody is handling it and nothing has happened in it for the retention period: **12 months** by default, adjustable per client |
 | Record of who took or transferred which conversation, or had it taken back, and when | Our server (MySQL) | Follows the conversation retention period, deleted daily once past it (the round in progress is kept) |
 | In-page notices to colleagues (pointing to a conversation or group) | Our server (MySQL) | 30 days once read; unread ones follow the conversation retention period |

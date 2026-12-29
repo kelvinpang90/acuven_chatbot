@@ -24,8 +24,8 @@ FastAPI + Redis + MySQL（Alembic 管迁移），前端 Vite + React + TypeScrip
 
 | 目录 | 内容 |
 | --- | --- |
-| `backend/` | 后端：`app/`（代码）、`migrations/`、`tests/`、`.env.example`（每个设置的说明） |
-| `frontend/` | Demo 的前端：导演台、行业后台、工作台、网页聊天窗口；生产实例现在不部署它 |
+| `backend/` | 后端：`app/`（代码；嵌在网站上的聊天窗口也在这里，`app/widget/`，由后端直接提供）、`migrations/`、`tests/`、`.env.example`（每个设置的说明） |
+| `frontend/` | Demo 的前端：导演台、行业后台、工作台、运营者网页聊天、隐私页；生产实例现在不部署它 |
 | `deploy/` | 部署脚本、健康检查、生产实例的环境模板 `production.env.example` |
 | `docs/` | 设计（`product/`）、视觉稿（`design/`）、配置步骤、数据流说明、任务清单 `TODO.md` |
 | `scripts/acceptance/` | 工作台的浏览器验收脚本 |
@@ -38,7 +38,7 @@ compose 文件：`docker-compose.yml` 是本机开发用的，`docker-compose.pr
 1. 把 `backend/.env.example` 复制成 `backend/.env`，填上要用的密钥（`CHATBOT_ENV=demo` 已写好）。
 2. `docker compose up --build`：起本机的 MySQL、Redis、后端（先跑迁移）与前端；后端在 8000 端口，前端在 8080。
 3. 后端检查（在 `backend/` 下）：`python -I -m ruff check .`；`python -m pytest -q -m "not integration"`。要真实 MySQL 的测试标了 `integration`，在 CI 里跑。
-4. 前端（在 `frontend/` 下）：`npm ci`、`npm run build`、`npm run test:pages`。
+4. 前端（在 `frontend/` 下）：`npm ci`、`npm run build`、`npm run test:pages`（页面测试用本机装好的 Chrome）。
 
 ## 部署
 
