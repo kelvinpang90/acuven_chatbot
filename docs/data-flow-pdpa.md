@@ -1,6 +1,6 @@
 # AI 客服的数据流向与个人资料说明（PDPA）
 
-> 适用于：Acuven WhatsApp AI 客服演示系统（chatbot.acuventech.com）· 更新：2026-12-25 · [English](data-flow-pdpa.en.md)
+> 适用于：Acuven WhatsApp AI 客服演示系统（chatbot.acuventech.com）· 更新：2026-12-25 · [English](data-flow-pdpa.en.md) · 生产实例见 [data-flow-production.md](data-flow-production.md)
 
 ## 一句话
 

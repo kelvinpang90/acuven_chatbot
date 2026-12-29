@@ -1,6 +1,6 @@
 # AI Customer Service: Data Flow and Personal Data Notice (PDPA)
 
-> Applies to: Acuven WhatsApp AI customer service demo (chatbot.acuventech.com) · Updated: 2026-12-25 · [中文](data-flow-pdpa.md)
+> Applies to: Acuven WhatsApp AI customer service demo (chatbot.acuventech.com) · Updated: 2026-12-25 · [中文](data-flow-pdpa.md) · For the production instance see [data-flow-production.en.md](data-flow-production.en.md)
 
 ## In one sentence
 
