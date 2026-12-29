@@ -71,6 +71,20 @@ given once for each, all of them at once, replacing the list whole. `create`
 prints the new site_key and how to enable the channel, which starts disabled.
 `tenant show` shows a web chat channel by its own fields, with no Meta ones.
 
+The `integration` commands (CHAT-TASK-189, DESIGN_INTEGRATION.md 3.1 and
+15.10) connect a tenant to a business system: the six operations of
+`app.integrations.service` that take an operator, each in the command's one
+transaction, the integration named by --slug and --kind, and `list` and
+`check`. `generate-key` shows the key it made, once: standard output that is
+not a terminal is refused before the database is connected to, and the key is
+printed only once the transaction is committed, with the public id and the
+version; a commit that fails shows none. `check` fetches the manifest at once
+(`fetch_manifest`), so it is given the engine and opens a short transaction of
+its own to find the integration, as `channel check` does; it writes what the
+fetch came to, and exits 1 when it failed. What the business system wrote is
+printed through `transcribed`, its controls, newlines and invisible characters
+as \\uXXXX (15.10).
+
 Credentials are never arguments, where the shell's history and the process
 list would keep them: they are read from standard input, without echo when it
 is a terminal and one per line when it is not. A workbench account's temporary
@@ -92,6 +106,7 @@ import json
 import logging
 import os
 import sys
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -101,6 +116,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
+from app.integrations import service as integrations
 from app.tenancy import db, seed_acceptance, seed_demo, service, vault, whatsapp_onboard
 from app.workbench import accounts, crm_link, followup, switch, templates
 
@@ -128,6 +144,7 @@ GROUPS = {
     "bot": "a tenant's bots",
     "channel": "a tenant's WhatsApp channels",
     "web-channel": "a tenant's web chat channels, the chat window on a website",
+    "integration": "a tenant's business systems: connecting one, its keys in each direction, and its manifest",
     "credentials": "the encrypted credentials: re-encrypting and checking them",
     "demo": "the Demo instance's own tenants: the industry demo, and the workbench acceptance tenant",
     "workbench-account": "a tenant's workbench accounts",
@@ -140,6 +157,7 @@ ASSIGNMENT = "assignment"
 CHANNEL_TEMPLATE = "channel-template"
 CRM_LINK = "crm-link"
 WEB_CHANNEL = "web-channel"
+INTEGRATION = "integration"
 
 
 class Failure(Exception):
@@ -174,6 +192,8 @@ class Command:
     description: str = ""
     # Given the Engine, not a Connection: it opens short transactions of its own.
     own_transactions: bool = False
+    # Prints a secret once: refused, before the database is connected to, unless standard output is a terminal.
+    shows_secret: bool = False
 
 
 # --- reading the inputs
@@ -1432,6 +1452,309 @@ def _template_disable(connection: Connection, args: argparse.Namespace, inputs: 
     return Result([f"disabled {template}; recorded in config_change"])
 
 
+# --- what the business system wrote, as printed (DESIGN_INTEGRATION.md 15.10)
+
+# The categories `transcribed` writes as \uXXXX: controls, formats, surrogates, private use, unassigned, and
+# every separator but the plain space, so a newline too.
+_HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp", "Zs"})
+# Characters of other categories that print as nothing: the combining grapheme joiner, the Hangul fillers, the
+# blank Braille pattern and the variation selectors.
+_BLANK = frozenset(
+    {0x034F, 0x115F, 0x1160, 0x2800, 0x3164, 0xFFA0, *range(0xFE00, 0xFE10), *range(0xE0100, 0xE01F0)}
+)
+
+
+def _hidden(char: str) -> bool:
+    if char == " ":
+        return False
+    # The backslash too, so a \uXXXX shown reads one way only: never as one the other side typed.
+    return char == "\\" or ord(char) in _BLANK or unicodedata.category(char) in _HIDDEN_CATEGORIES
+
+
+def _escaped(code: int) -> str:
+    if code > 0xFFFF:
+        # As JSON writes it: the two UTF-16 halves.
+        code -= 0x10000
+        return f"\\u{0xD800 + (code >> 10):04x}\\u{0xDC00 + (code & 0x3FF):04x}"
+    return f"\\u{code:04x}"
+
+
+def transcribed(text: str) -> str:
+    """Text the business system wrote, safe to print: each control or invisible character, a newline too, as \\uXXXX.
+
+    So the other side's words cannot move the cursor, clear the screen, hide a part or turn the text around
+    (15.10). The capability commands print a manifest's titles and descriptions through this too.
+    """
+    return "".join(_escaped(ord(char)) if _hidden(char) else char for char in text)
+
+
+# --- connecting a business system (CHAT-TASK-189)
+
+KEY_NOT_A_TERMINAL = (
+    "standard output is not a terminal: a key is shown once, at a terminal, never into a file, a pipe or a log; "
+    "run this command at a terminal; no key was generated and the database was not connected to"
+)
+DIRECTION_HELP = (
+    f"{integrations.OUTBOUND}: the key we sign our requests with, which the business system checks; "
+    f"{integrations.INBOUND}: the key the business system signs its callbacks with, which we check"
+)
+SAME_SYSTEM_HINT = (
+    "if it is the same business system at a new address or under a new tenant_ref, its member numbers "
+    "unchanged, run the command again with --same-system; never give --same-system for another system, nor for "
+    "one whose member numbers started again: connect that one under a new tenant; nothing was written"
+)
+CREATE_INTEGRATION_DESCRIPTION = (
+    "A tenant connects one system of each kind (I-1); the kind is fixed once made. The integration is made "
+    "disabled with a new public id, the id its keys go by. Next, as DESIGN_INTEGRATION.md 3.1 has it: "
+    f"generate a key in each direction with {INTEGRATION} generate-key and put both in the business system's "
+    f"configuration, fetch its manifest with {INTEGRATION} check, open its capabilities, and enable it with "
+    f"{INTEGRATION} set-status."
+)
+UPDATE_INTEGRATION_DESCRIPTION = (
+    "Each of --name, --base-url and --tenant-ref is kept when not given. The name changes any time. The address "
+    "and the tenant_ref change only while the integration is disabled, with no card waiting for a customer and "
+    f"no write sent within {integrations.UNSETTLED_HOURS} hours whose result is not known; once a member has "
+    "written through it, only with --same-system. Changing either clears the last check and keeps the manifest: "
+    f"fetch it again with {INTEGRATION} check before enabling the integration or opening a capability."
+)
+SET_STATUS_DESCRIPTION = (
+    "Enabling needs a manifest that can be read, a check without an error less than "
+    f"{integrations.CHECKED_WITHIN_HOURS} hour(s) ago, and a current key in each direction; the refusal names each "
+    "one missing. Disabling is never refused, and stops the next call."
+)
+GENERATE_KEY_DESCRIPTION = (
+    "The key is shown once, after it is committed, with the integration's public id and the key's version, and "
+    "never again: not in config_change, the log or any other command's output. Standard output has to be a "
+    f"terminal, or nothing is done. An {integrations.OUTBOUND} key is current when there is none, else the next "
+    f"one, switched to with {INTEGRATION} switch-key once the business system has it; an {integrations.INBOUND} "
+    "key is current at once, the one before it still taken as the previous one until it is revoked. A key lost "
+    "is replaced by generating another."
+)
+SWITCH_KEY_DESCRIPTION = (
+    f"Only {integrations.OUTBOUND} keys are switched: the next one becomes current and the current one is revoked "
+    "at once, so do it once the business system has the next one."
+)
+REVOKE_KEY_DESCRIPTION = (
+    f"An {integrations.OUTBOUND} key: only the next one. An {integrations.INBOUND} key: the previous one any time, "
+    "and the current one only while there is a previous one, which is current again. A revoked key keeps its "
+    f"row, version and status, and loses its secret; {INTEGRATION} list shows each key's version and status."
+)
+CHECK_DESCRIPTION = (
+    f"The request is signed with the current {integrations.OUTBOUND} key and given "
+    f"{integrations.FETCH_SECONDS:g} seconds; no transaction is held while it is out. A manifest that came and "
+    "passed is stored, and what changed since the last good one is said; otherwise the error and the check's time "
+    "are stored, the last good manifest kept, and this exits 1. Disabled integrations are checked too. Nothing "
+    "is recorded in config_change: what changed is the business system's."
+)
+# What to do about a check that failed, by the error code it stored (DESIGN_INTEGRATION.md 15.7).
+CHECK_HINTS = {
+    integrations.NOT_SENT: "the request was not sent: the address could not be reached, or not in time",
+    integrations.SIGNATURE_REFUSED: (
+        f"the business system refused our signature: check that it has the current {integrations.OUTBOUND} key, "
+        f"under this public id and version ({INTEGRATION} list shows them)"
+    ),
+    integrations.NO_MANIFEST: (
+        "the address answered 404: check the address, and that the business system serves the contract there"
+    ),
+    integrations.UNSURE: "no answer that keeps to the contract came in time",
+}
+MANIFEST_REFUSED_HINT = "a manifest came and was refused, as DESIGN_INTEGRATION.md 15.3 has it: the business system has to correct it"
+
+
+def _integration_arguments(parser: argparse.ArgumentParser) -> None:
+    _slug(parser)
+    parser.add_argument(
+        "--kind", required=True,
+        help="the integration's kind, its manifest's system.kind, such as shop: one of each in a tenant",
+    )
+
+
+def _direction(parser: argparse.ArgumentParser, default: str | None = None) -> None:
+    parser.add_argument("--direction", required=default is None, default=default, help=DIRECTION_HELP)
+
+
+def _integration_create_arguments(parser: argparse.ArgumentParser) -> None:
+    _integration_arguments(parser)
+    parser.add_argument("--name", required=True, help="what the integration is called, as a tenant's name")
+    parser.add_argument(
+        "--base-url", required=True,
+        help="the business system's address, https://host or https://host:port; no IP, path, account or query",
+    )
+    parser.add_argument(
+        "--tenant-ref", required=True,
+        help=f"what the business system calls this tenant: 1 to {integrations.TENANT_REF_CHARS} visible ASCII characters",
+    )
+
+
+def _integration_update_arguments(parser: argparse.ArgumentParser) -> None:
+    _integration_arguments(parser)
+    parser.add_argument("--name", default=None, help="a new name; changes any time")
+    parser.add_argument("--base-url", default=None, help="a new address, as with create; only while disabled")
+    parser.add_argument("--tenant-ref", default=None, help="a new tenant_ref, as with create; only while disabled")
+    parser.add_argument(
+        "--same-system", action="store_true",
+        help=(
+            "say that the business system at the new address or tenant_ref is still the same one, with the same "
+            "member numbers; needed once a member has written through it. Never for another system, nor one whose "
+            "member numbers started again: connect that one under a new tenant"
+        ),
+    )
+
+
+def _integration_named(args: argparse.Namespace) -> str:
+    return f"the {args.kind} integration of tenant {args.slug!r}"
+
+
+def _integration_create(connection: Connection, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
+    created = integrations.create_integration(
+        connection,
+        actor=args.actor,
+        slug=args.slug,
+        kind=args.kind,
+        name=args.name,
+        base_url=args.base_url,
+        tenant_ref=args.tenant_ref,
+    )
+    which = f"--slug {args.slug} --kind {args.kind}"
+    return Result([
+        f"created {_integration_named(args)} (id {created.id}), public id {created.public_id}; "
+        "recorded in config_change",
+        f"it is {integrations.DISABLED}. Next: {PROG} {INTEGRATION} generate-key --actor ACTOR {which} --direction "
+        f"{integrations.OUTBOUND}, and again with --direction {integrations.INBOUND}; put both keys in the business "
+        f"system's configuration; then {PROG} {INTEGRATION} check {which}",
+    ])
+
+
+def _integration_update(connection: Connection, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
+    outcome = integrations.update_integration(
+        connection,
+        actor=args.actor,
+        slug=args.slug,
+        kind=args.kind,
+        name=args.name,
+        base_url=args.base_url,
+        tenant_ref=args.tenant_ref,
+        same_system=args.same_system,
+    )
+    given = [what for what, value in (("name", args.name), ("address", args.base_url), ("tenant_ref", args.tenant_ref))
+             if value is not None]
+    result = _reported(outcome, f"{_integration_named(args)}: {', '.join(given)} as given", creates=False)
+    if outcome.changed and (args.base_url is not None or args.tenant_ref is not None):
+        result.lines.append(
+            "where its address or tenant_ref changed, its last check is cleared and its manifest kept: fetch it "
+            f"again with {PROG} {INTEGRATION} check --slug {args.slug} --kind {args.kind} before enabling it or "
+            "opening a capability"
+        )
+    return result
+
+
+def _after_generating(args: argparse.Namespace, key: integrations.GeneratedKey) -> str:
+    which = f"--slug {args.slug} --kind {args.kind}"
+    if key.direction == integrations.OUTBOUND and key.status == integrations.NEXT:
+        return (
+            "we still sign with the current one: once the business system has this one, switch to it with "
+            f"{PROG} {INTEGRATION} switch-key --actor ACTOR {which}"
+        )
+    if key.direction == integrations.OUTBOUND:
+        return "we sign our requests with it from now on; the business system checks them with it"
+    return (
+        "the business system signs its callbacks with it from now on; an older one, if there was one, is the "
+        "previous one and still taken: once the business system signs with this one, revoke the previous one with "
+        f"{PROG} {INTEGRATION} revoke-key --actor ACTOR {which} --direction {integrations.INBOUND} --key-version N, "
+        f"{INTEGRATION} list giving its version"
+    )
+
+
+def _integration_generate_key(connection: Connection, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
+    # Printed by _execute only once the transaction is committed: a commit that fails shows no key.
+    key = integrations.generate_key(
+        connection, actor=args.actor, slug=args.slug, kind=args.kind, direction=args.direction
+    )
+    return Result([
+        f"generated the {key.direction} key {key.key_version} of {_integration_named(args)} (id "
+        f"{key.integration_id}), now {key.status}; recorded in config_change, without the key",
+        f"public id {key.public_id}, {key.direction} key version {key.key_version}:",
+        f"  {key.secret}",
+        "shown this once only, and never again: put it in the business system's configuration now; a key lost is "
+        "not looked up but replaced, by generating another",
+        _after_generating(args, key),
+    ])
+
+
+def _names(names: tuple[str, ...] | None) -> str:
+    return ", ".join(transcribed(name) for name in names or ()) or "none"
+
+
+def _checked_lines(args: argparse.Namespace, checked: integrations.Checked) -> list[str]:
+    manifest = f"the manifest of {_integration_named(args)} (public id {checked.public_id})"
+    if checked.discarded:
+        return [
+            f"fetched {manifest}, but its address or tenant_ref changed meanwhile: the answer was dropped and "
+            "nothing written; run this command again"
+        ]
+    if not checked.ok:
+        code = checked.error_code or "unknown"
+        if checked.where:
+            place = f" at {transcribed(checked.where)}"
+        elif checked.where == "":
+            place = " (the whole manifest)"
+        else:
+            place = ""
+        if code.startswith(integrations.MANIFEST_ERROR_PREFIX):
+            hint = MANIFEST_REFUSED_HINT
+        else:
+            hint = CHECK_HINTS.get(code, "")
+        return [
+            f"checking {manifest} failed: error {code}{place}",
+            *([hint] if hint else []),
+            "the error is stored with the check's time and the last good manifest kept; run this command again "
+            "once it is put right",
+        ]
+    suspended = f"suspended, looser than when they were opened: {_names(checked.suspended)}"
+    if checked.suspended:
+        suspended += "; each stays off until it is opened again"
+    return [
+        f"fetched and stored {manifest}: {checked.capabilities} capabilities",
+        f"added since the last good manifest: {_names(checked.added)}",
+        f"removed since the last good manifest: {_names(checked.removed)}",
+        suspended,
+    ]
+
+
+def _integration_check(engine: Engine, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
+    kind = integrations.check_kind(args.kind)
+    # A short transaction of its own, over before the request is sent.
+    with engine.begin() as connection:
+        found = [one for one in integrations.list_integrations(connection, args.slug) if one.kind == kind]
+    if not found:
+        raise service.NotFound(f"the tenant {args.slug!r} has no {kind} integration")
+    checked = integrations.fetch_manifest(engine, found[0].id)
+    return Result(_checked_lines(args, checked), OK if checked.ok else FAILED)
+
+
+def _moment(moment: datetime | None) -> str:
+    return "never" if moment is None else str(moment)
+
+
+def _integration_lines(one: integrations.IntegrationView) -> list[str]:
+    """An integration as stored, and each key's direction, version and status; never a key."""
+    keys = ", ".join(f"{key.direction} {key.key_version} {key.status}" for key in one.keys) or "none"
+    return [
+        f"{one.kind}  id={one.id}  public_id={one.public_id}  status={one.status}  name=\"{transcribed(one.name)}\"",
+        f"    base_url={transcribed(one.base_url)}  tenant_ref={transcribed(one.tenant_ref)}",
+        f"    manifest_at={_moment(one.manifest_at)}  checked_at={_moment(one.checked_at)}  "
+        f"check_error={one.check_error or 'none'}",
+        f"    keys: {keys}",
+        f"    created {one.created_at}, updated {one.updated_at}",
+    ]
+
+
+def _integration_list(connection: Connection, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
+    found = integrations.list_integrations(connection, args.slug)
+    lines = [line for one in found for line in _integration_lines(one)]
+    return Result(lines or [f"the tenant {args.slug!r} has no integration"])
+
+
 COMMANDS: list[Command] = [
     # tenant
     _write(
@@ -1699,6 +2022,65 @@ COMMANDS: list[Command] = [
         lambda args, inputs: {"site_key": args.site_key, "status": args.status},
         lambda args: f"{_web_channel_named(args.site_key)}: status {args.status}",
     ),
+    # integration
+    Command(
+        INTEGRATION, "create", "connect a tenant to a business system: a new integration, disabled",
+        _integration_create_arguments, _integration_create,
+        operation=integrations.create_integration, description=CREATE_INTEGRATION_DESCRIPTION,
+    ),
+    Command(
+        INTEGRATION, "update", "change an integration's name, address or tenant_ref",
+        _integration_update_arguments, _integration_update,
+        operation=integrations.update_integration, description=UPDATE_INTEGRATION_DESCRIPTION,
+    ),
+    _write(
+        INTEGRATION, "set-status", "enable or disable an integration",
+        integrations.set_integration_status,
+        lambda parser: (
+            _integration_arguments(parser),
+            parser.add_argument("--status", required=True, help=" or ".join(integrations.INTEGRATION_STATUSES)),
+        ),
+        lambda args, inputs: {"slug": args.slug, "kind": args.kind, "status": args.status},
+        lambda args: f"{_integration_named(args)}: status {args.status}",
+        description=SET_STATUS_DESCRIPTION,
+    ),
+    Command(
+        INTEGRATION, "generate-key",
+        "generate a key for one direction of an integration, and show it this once; only at a terminal",
+        lambda parser: (_integration_arguments(parser), _direction(parser)), _integration_generate_key,
+        operation=integrations.generate_key, shows_secret=True, description=GENERATE_KEY_DESCRIPTION,
+    ),
+    _write(
+        INTEGRATION, "switch-key", "make an integration's next outbound key current, revoking the current one",
+        integrations.switch_key,
+        lambda parser: (_integration_arguments(parser), _direction(parser, integrations.OUTBOUND)),
+        lambda args, inputs: {"slug": args.slug, "kind": args.kind, "direction": args.direction},
+        lambda args: f"{_integration_named(args)}: the next {args.direction} key made current, the current one revoked",
+        description=SWITCH_KEY_DESCRIPTION,
+    ),
+    _write(
+        INTEGRATION, "revoke-key", "revoke one of an integration's keys",
+        integrations.revoke_key,
+        lambda parser: (
+            _integration_arguments(parser),
+            _direction(parser),
+            parser.add_argument("--key-version", type=int, required=True, help="the key's version, as list shows it"),
+        ),
+        lambda args, inputs: {
+            "slug": args.slug, "kind": args.kind, "direction": args.direction, "key_version": args.key_version,
+        },
+        lambda args: f"{_integration_named(args)}: {args.direction} key {args.key_version} revoked",
+        description=REVOKE_KEY_DESCRIPTION,
+    ),
+    Command(
+        INTEGRATION, "check",
+        "fetch an integration's manifest now and store it; exits 1 when that failed",
+        _integration_arguments, _integration_check, own_transactions=True, description=CHECK_DESCRIPTION,
+    ),
+    Command(
+        INTEGRATION, "list", "list a tenant's integrations, and each key's direction, version and status; never a key",
+        _slug, _integration_list,
+    ),
     # credentials
     Command(
         "credentials", "reencrypt",
@@ -1828,6 +2210,7 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             "Configure this instance's tenants, Meta Apps, bots and channels (DESIGN.md section 5.4), "
             "its web chat channels (DESIGN_WEB_CHAT.md section 4.1), "
+            "the business systems a tenant is connected to (DESIGN_INTEGRATION.md section 3.1), "
             "its workbench accounts (DESIGN_WORKBENCH.md section 4.3), whether a channel assigns its "
             "conversations (section 9) and a channel's templates (section 5.12)."
         ),
@@ -1875,7 +2258,14 @@ def _check_instance(engine: Engine, env: str) -> None:
         ) from None
 
 
+def _stdout_is_a_terminal() -> bool:
+    return sys.stdout.isatty()
+
+
 def _execute(command: Command, args: argparse.Namespace) -> int:
+    # Before anything else, the database above all: a key shown into a file or a pipe is kept there (I-6).
+    if command.shows_secret and not _stdout_is_a_terminal():
+        raise Failure(KEY_NOT_A_TERMINAL)
     env = db.require_env(os.environ.get(db.ENV_VAR))
     engine = db.engine_from_url(os.environ.get(db.URL_VAR), feature=FEATURE)
     try:
@@ -1923,6 +2313,8 @@ def _refusal(error: Exception) -> str:
         return f"{error}; {CRM_LINK_HINTS[error.kind]}"
     if isinstance(error, templates.TemplateRefused):
         return f"{error}; {TEMPLATE_HINTS[error.kind]}"
+    if isinstance(error, integrations.NotSameSystem):
+        return f"{error}; {SAME_SYSTEM_HINT}"
     return str(error)
 
 
@@ -1939,7 +2331,7 @@ def main(argv: list[str] | None = None) -> int:
         return exit.code if isinstance(exit.code, int) else USAGE_ERROR
     try:
         return _execute(args.command, args)
-    except (service.Refused, db.InstanceError, vault.VaultError, Failure) as error:
+    except (service.Refused, db.InstanceError, vault.VaultError, integrations.KeyUnreadable, Failure) as error:
         return _fail(_refusal(error))
     except KeyboardInterrupt:
         return _fail("interrupted; nothing was committed")
