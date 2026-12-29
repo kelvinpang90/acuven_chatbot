@@ -992,6 +992,19 @@ def test_a_weight_in_the_name_is_not_an_amount(_credentials):
     assert _placing(1)[1] == 1
 
 
+@pytest.mark.parametrize("words", ["RM 94.34 x 3 = 283.02.", "单价 RM 94.34，3 台共 283.02。"])
+def test_a_total_without_its_currency_still_outweighs_the_unit_price(_credentials, words):
+    _bot_said(words)
+
+    assert _placing(1)[1] == 0
+    assert _placing(3)[1] == 1
+
+
+@pytest.mark.parametrize("size", ["119.6g", "119.6 g", "119.6克", "119.6 ml", "119.6L"])
+def test_a_size_is_not_an_amount_however_it_is_written(size):
+    assert erp._amounts(f"Oreo {size}, RM 9.90") == [erp.Decimal("9.90")]
+
+
 def test_the_question_about_a_second_order_says_to_name_no_larger_amount(_credentials):
     _placing(1)
 

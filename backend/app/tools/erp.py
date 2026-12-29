@@ -711,20 +711,22 @@ _NUMBER = re.compile(r"\d+(?:,\d+)*(?:\.\d+)?")
 _CURRENCY_BEFORE = re.compile(r"(?:RM|MYR|马币|令吉)\s*[:：]?\s*$", re.IGNORECASE)
 # Unless it is the next number's: "Model 50 RM 25".
 _CURRENCY_AFTER = re.compile(r"\s*(?:RM|MYR|ringgit|令吉|马币|元|块)(?!\s*[:：]?\s*\d)", re.IGNORECASE)
+# "119.6g" in a product's name has the decimals of a price.
+_MEASURE_AFTER = re.compile(
+    r"\s?(?:[mk]?g|m?l|[cmk]?m|[mgt]b|k?w|m?ah|hz|oz|inch|gram|lit(?:er|re))(?![a-z])|\s?(?:[千毫]?[克升米]|公斤|英?寸)",
+    re.IGNORECASE,
+)
+
 
 
 def _amounts(told: str) -> list[Decimal]:
     told = told.replace("*", "")
-    found = list(_NUMBER.finditer(told))
-    priced = [
-        number
-        for number in found
-        if _CURRENCY_BEFORE.search(told, 0, number.start()) or _CURRENCY_AFTER.match(told, number.end())
-    ]
-    # Sen alone count only where nothing has its currency: "119.6g" has them too.
     return [
-        Decimal(number[0].replace(",", ""))
-        for number in priced or [number for number in found if "." in number[0]]
+        Decimal(found[0].replace(",", ""))
+        for found in _NUMBER.finditer(told)
+        if ("." in found[0] and not _MEASURE_AFTER.match(told, found.end()))
+        or _CURRENCY_BEFORE.search(told, 0, found.start())
+        or _CURRENCY_AFTER.match(told, found.end())
     ]
 
 
@@ -740,14 +742,6 @@ _ASKED_TO_CONFIRM = re.compile(
     r"|(?<![已被])(?:确认|確認|(?<![a-z])(?:confirm|sahkan)(?![a-z]))"
     r"[^.。!！\n]{0,20}(?:下单|下單|[订訂][单單]|order|pesanan)[^.。!！\n]{0,10}[?？]",
     re.IGNORECASE | re.DOTALL,
-)
-_CONFIRM = re.compile(
-    # Asked for the word itself, or whether they confirm the order: "confirm your
-    # address" is another question.
-    r"(?:回复|回覆|回答|回(?=[「“\"])|输入|輸入|\b(?:reply|respond|answer|type|send|say|balas|taip|jawab)\b)"
-    r"[^.。!！?？\n]{0,60}?(?:(?<![已被])(?:确认|確認)|\bconfirm\b|\bsahkan\b)"
-    r"|是否(?:确认|確認)(?:下单|下單|订单|訂單)",
-    re.IGNORECASE,
 )
 _CONFIRM = re.compile(r"确认|確認|(?<![a-z])(?:co[nm]firm(?:ed)?|konfirm|sahkan)(?![a-z])", re.IGNORECASE)
 # What may stand beside the word. Anything else -- a quantity, an address, "not"
