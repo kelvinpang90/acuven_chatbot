@@ -37,9 +37,9 @@ UNAVAILABLE = (
 )
 NOT_FOUND = (
     "No matching product found in the ERP system. Product names there are mostly "
-    "English, some Malay, none Chinese. If you have not yet, search again for the "
-    "brand alone, or the kind of product in the other language, before you tell "
-    "the customer there is none."
+    "English, some Malay, none Chinese. If you have not yet, search again for "
+    "less: the kind of product alone, without what it is like, in English and in "
+    "Malay, or the brand alone, before you tell the customer there is none."
 )
 # What history keeps in place of it (`llm.KEPT_INSTEAD`): an order to search again
 # is for that turn, not for every one after the customer has had their answer.
