@@ -35,7 +35,12 @@ UNAVAILABLE = (
     "say both things: that the system cannot be checked right now, and that a "
     "colleague will take it from here."
 )
-NOT_FOUND = "No matching product found in the ERP system."
+NOT_FOUND = (
+    "No matching product found in the ERP system. Product names there are in "
+    "English. If you searched in another language, or for more than the brand and "
+    "the kind of product, search again with those in English before you tell the "
+    "customer there is none."
+)
 
 # A write needs its own vocabulary. "Could not be checked" is the wrong thing to
 # tell someone who is waiting to hear whether their order went in, and the two
@@ -288,7 +293,8 @@ def erp_search_sku(keyword: str) -> str:
     of one page.
 
     Args:
-        keyword: Part of a product name or code, e.g. "earbuds" or "SKU-00012".
+        keyword: The brand, the kind of product or both, in English, e.g.
+            "earbuds" or "Sony earbuds", or a code, e.g. "SKU-00012".
     """
     try:
         matches = erp_client.client().search_skus(keyword, limit=PRODUCT_SEARCH_LIMIT)

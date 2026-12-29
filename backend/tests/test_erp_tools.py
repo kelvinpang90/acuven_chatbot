@@ -206,6 +206,55 @@ def test_an_empty_result_says_so_rather_than_returning_nothing():
         assert erp.erp_get_inventory("no-such-thing") == erp.NOT_FOUND
 
 
+_COOKER = {**SKU_ROW, "id": 31, "code": "SKU-HOM-0003", "name": "Pensonic 1.8L Rice Cooker"}
+_OTHER_COOKER = {**SKU_ROW, "id": 32, "code": "SKU-HOM-0004", "name": "Philips HD3132 Rice Cooker 2L"}
+
+
+def _contiguous(path, params=None):
+    """erp_os's own rule: the whole phrase, as it is, inside a code or a name."""
+    words = (params.get("search") or params.get("sku_query")).lower()
+    found = [sku for sku in (_COOKER, _OTHER_COOKER) if words in sku["name"].lower() or words in sku["code"].lower()]
+    if path == "/api/skus":
+        return {"items": found[: params["page_size"]], "total": len(found)}
+    return {
+        "rows": [
+            {"sku_id": sku["id"], "sku_code": sku["code"], "sku_name": sku["name"], "warehouses": []} for sku in found
+        ]
+    }
+
+
+@pytest.mark.parametrize("words", ["Pensonic rice cooker", "rice cooker  Pensonic", "Pensonic 1.8L cooker"])
+def test_a_product_is_found_by_words_that_do_not_stand_together(words):
+    """Sonnet 5 told a customer the shop had no Pensonic rice cooker on 2026-12-29."""
+    with patch.object(erp_client.ErpClient, "get", side_effect=_contiguous):
+        found = json.loads(erp.erp_search_sku(words))
+        stock = json.loads(erp.erp_get_inventory(words))
+
+    assert [product["sku_id"] for product in found["products"]] == [31]
+    assert found["total_matches"] == 1
+    assert [row["sku_id"] for row in stock] == [31]
+
+
+def test_a_phrase_that_matches_as_it_stands_is_asked_once():
+    with patch.object(erp_client.ErpClient, "get", side_effect=_contiguous) as get:
+        assert json.loads(erp.erp_search_sku("rice cooker"))["total_matches"] == 2
+
+    assert [call.kwargs["params"]["search"] for call in get.call_args_list if call.args[0] == "/api/skus"] == [
+        "rice cooker"
+    ]
+
+
+def test_a_product_missing_one_of_the_words_is_not_passed_off_as_it():
+    with patch.object(erp_client.ErpClient, "get", side_effect=_contiguous):
+        assert erp.erp_search_sku("Panasonic rice cooker") == erp.NOT_FOUND
+        assert erp.erp_get_inventory("Panasonic rice cooker") == erp.NOT_FOUND
+
+
+def test_nothing_found_says_how_the_catalogue_is_written():
+    """"kipas" and "风扇" find nothing in a catalogue that has two fans."""
+    assert "English" in erp.NOT_FOUND
+
+
 # -- the tappable product list --------------------------------------------------
 #
 # A search that finds several things ends with the customer typing a product name
