@@ -98,7 +98,7 @@ Kelvin 2026-12-27 确认。流程、状态与安全规则以 [DESIGN_INTEGRATION
 | `cancelled` | `CLOSED` | `action-shut` |
 | `cancelled` | 没有 | `action-cancelled` |
 | `unknown` | 没有 | `action-unsure`；后端说不能再查了（满 23 小时）是 `action-late` |
-| `unknown` | `CLOSED`（再查时这一项已停用） | `action-late` |
+| `unknown` | `CLOSED`（再查时这一项已停用） | 后端说不能再查了是 `action-late`；又能查了（这一项恢复了）是 `action-unsure` |
 
 ### 按了没有正常答复
 
