@@ -607,6 +607,74 @@ def test_a_bot_no_web_channel_answers_with_is_imported_with_any_tool_as_before(e
     assert _records(migrated)[-1]["action"] == "bot.import"
 
 
+# --- the business system capabilities a bot uses (DESIGN_INTEGRATION.md I-9)
+
+
+CAPABLE = ["shop_search_products", "shop_get_order"]
+
+
+@pytest.mark.integration
+def test_a_bot_using_capabilities_answers_a_web_channel_new_or_changed(engine, migrated):
+    ids = _with_web_channel(migrated)
+    capable = json.dumps({"id": "food", "capabilities": CAPABLE, "tools": ["request_human_help"]})
+    _execute(migrated, "UPDATE bot SET config = %s WHERE id = %s", (capable, ids["food"]))
+
+    made = _run(engine, service.create_web_channel, actor=ACTOR, **{**WEB, "bot_key": "food"})
+    assert _run(engine, service.set_web_channel_bot, actor=ACTOR, site_key=SITE_KEY, bot_key="food").changed
+
+    assert [row["bot_id"] for row in _channels(migrated)] == [ids["food"], ids["food"]]
+    assert made.site_key != SITE_KEY
+
+
+@pytest.mark.integration
+def test_a_bot_using_capabilities_still_declares_no_other_tool_on_a_web_channel(engine, migrated):
+    ids = _with_web_channel(migrated)
+    both = json.dumps({"id": "food", "capabilities": CAPABLE, "tools": ["request_human_help", "food_place_order"]})
+    _execute(migrated, "UPDATE bot SET config = %s WHERE id = %s", (both, ids["food"]))
+    before = _everything(migrated)
+
+    with pytest.raises(service.Refused, match="declares food_place_order"):
+        _run(engine, service.create_web_channel, actor=ACTOR, **{**WEB, "bot_key": "food"})
+    with pytest.raises(service.Refused, match="declares food_place_order"):
+        _run(engine, service.set_web_channel_bot, actor=ACTOR, site_key=SITE_KEY, bot_key="food")
+
+    assert _everything(migrated) == before
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("status", ["active", "disabled"])
+def test_a_bot_only_web_channels_answer_with_is_imported_with_capabilities(engine, migrated, status):
+    ids = _world(migrated, bots=())
+    _run(engine, service.import_bot, actor=ACTOR, slug="acuven", config=_config())
+    _run(engine, service.create_web_channel, actor=ACTOR, **WEB)
+    _execute(migrated, "UPDATE channel SET status = %s", (status,))
+
+    outcome = _run(engine, service.import_bot, actor=ACTOR, slug="acuven", config=_config(capabilities=CAPABLE))
+
+    assert outcome.changed
+    stored = registry.BotConfig(**_config(capabilities=CAPABLE)).model_dump(mode="json")
+    record = _records(migrated)[-1]
+    assert (record["tenant_id"], record["action"], record["changes"]["config"]["to"]) == (
+        ids["tenant"], "bot.import", stored
+    )
+    assert _everything(migrated)["bot"][0]["config"]["capabilities"] == CAPABLE
+    # With a tool it is refused as before, capabilities or not.
+    with pytest.raises(service.Refused, match="erp_get_inventory"):
+        _run(engine, service.import_bot, actor=ACTOR, slug="acuven",
+             config=_config(capabilities=CAPABLE, tools=["erp_get_inventory"]))
+
+
+@pytest.mark.integration
+def test_a_bot_a_web_and_a_whatsapp_channel_answer_with_is_not_imported_with_capabilities(engine, migrated):
+    _both(migrated)
+    before = _everything(migrated)
+
+    with pytest.raises(service.Refused, match=f"WhatsApp channels \\(phone_number_id\\): {PNID}"):
+        _run(engine, service.import_bot, actor=ACTOR, slug="acuven", config=_config(capabilities=CAPABLE))
+
+    assert _everything(migrated) == before
+
+
 # --- each change, recorded
 
 

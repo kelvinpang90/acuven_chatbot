@@ -21,9 +21,10 @@ import time
 from pathlib import Path
 
 import sqlalchemy as sa
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from app.config import settings
+from app.integrations import manifest as manifests
 from app.tenancy import db as tenancy_db
 from app.tenancy.models import Bot, Tenant
 
@@ -34,6 +35,8 @@ ACTIVE = "active"
 PRODUCTION = "production"
 # How long one tenant's bots, once read, are answered from memory.
 CACHE_SECONDS = 5.0
+# How many business system capabilities one bot may use (DESIGN_INTEGRATION.md 3.3).
+MAX_CAPABILITIES = 20
 
 
 class LocalizedText(BaseModel):
@@ -67,6 +70,28 @@ class BotConfig(BaseModel):
     # booking that was then refused (2026-09-14).
     sequential_tools: bool = False
     quick_questions: list[LocalizedText] = []
+    # The business system capabilities this bot may use, by name (DESIGN_INTEGRATION.md
+    # 15.9): what it uses is these, of those the tenant has opened, of those the
+    # system lists. Whether they exist or are open is not judged here: the
+    # operator chooses the order. A bot with any answers on web chat channels only (I-9).
+    # A configuration stored before it has none.
+    capabilities: list[str] = []
+
+    @field_validator("capabilities")
+    @classmethod
+    def _check_capabilities(cls, names: list[str]) -> list[str]:
+        if len(names) > MAX_CAPABILITIES:
+            raise ValueError(f"a bot uses at most {MAX_CAPABILITIES} capabilities; there are {len(names)}")
+        for position, name in enumerate(names, 1):
+            kind, _, rest = name.partition("_")
+            if not (manifests._CAPABILITY_NAME.fullmatch(name) and manifests._KIND.fullmatch(kind) and rest):
+                raise ValueError(
+                    f"capability {position} is not a capability name of the contract, its system's kind and an "
+                    f"underscore first: {name!r}"
+                )
+            if name in names[: position - 1]:
+                raise ValueError(f"capability {position} is capability {names.index(name) + 1} again: {name!r}")
+        return names
 
 
 def read_bots(
