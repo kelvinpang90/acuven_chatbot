@@ -155,6 +155,8 @@ const FORM_SENT = 'A booking form is being sent'
 const NO_FORM = 'There is no form available'
 const VIEWING_SAVED = 'IS ALREADY SAVED'
 const OUTAGE = 'could not be reached'
+// Followed by what the customer's recent orders do hold (erp.py).
+const NO_SUCH_NAME = "None of this customer's recent orders contain"
 const CONSOLE_TAKEOVER = 'taken over from the console'
 // The demo summary goes out through the same push as everything else; its text
 // is what tells it apart (backend/app/console/summary.py).
@@ -317,6 +319,7 @@ export function describe(call: Call): Card | null {
     }
     case 'erp_list_orders':
     case 'erp_find_order_by_sku': {
+      if (str(output).startsWith(NO_SUCH_NAME)) return card('lookup', '?', name, 'No product by that name -- read their recent orders')
       if (!rows) return refused('No orders found')
       const latest = rows[0]
       return card('lookup', '?', name, joined([`${rows.length} orders`, str(latest?.order_no), str(latest?.status)]))

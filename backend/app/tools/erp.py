@@ -1262,7 +1262,8 @@ NO_ORDER_WITH_THAT_SKU = (
     "None of this customer's recent orders contain a product by that name. What "
     "they do contain is below, by the catalogue's names: if the customer means one "
     "of these in other words or another language, that is the one, so go on with "
-    "it. If it could be more than one, ask which. If it is none of them, ask "
+    "it. A different brand or model from the one they named is not it: ask. If it "
+    "could be more than one, ask which. If it is none of them, ask "
     "roughly when they bought it and tell them a colleague will dig further back. "
     "Do not tell them they never bought it."
 )
