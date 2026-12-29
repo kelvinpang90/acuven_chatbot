@@ -2297,7 +2297,19 @@ def test_a_name_that_only_half_matches_is_not_that_product(_credentials):
         with patch.object(api_client.httpx, "get", side_effect=_sku_search_gets(SO_DETAIL)):
             answer = erp.erp_find_order_by_sku(3, "sony earbuds")
 
-    assert answer == erp.NO_ORDER_WITH_THAT_SKU
+    assert answer.startswith(erp.NO_ORDER_WITH_THAT_SKU)
+
+
+def test_a_product_not_found_comes_with_what_they_did_order(_credentials):
+    """"风扇" and "kipas" match no English name. Told only "none", the bot asked a
+    customer for the model of a fan that was on the order it had just read."""
+    with patch.object(api_client.httpx, "post", return_value=_response(_LOGIN)):
+        with patch.object(api_client.httpx, "get", side_effect=_sku_search_gets(SO_DETAIL, OTHER_SO_DETAIL)):
+            answer = erp.erp_find_order_by_sku(3, "无线耳机")
+
+    for order in (SO_DETAIL, OTHER_SO_DETAIL):
+        assert order["document_no"] in answer
+        assert all(line["sku_name"] in answer for line in order["lines"])
 
 
 def test_a_query_too_short_to_mean_anything_matches_nothing(_credentials):
@@ -2307,7 +2319,7 @@ def test_a_query_too_short_to_mean_anything_matches_nothing(_credentials):
         with patch.object(api_client.httpx, "get", side_effect=_sku_search_gets(SO_DETAIL)):
             answer = erp.erp_find_order_by_sku(3, "e")
 
-    assert answer == erp.NO_ORDER_WITH_THAT_SKU
+    assert answer.startswith(erp.NO_ORDER_WITH_THAT_SKU)
 
 
 def test_the_search_stops_once_it_has_enough_orders_to_offer(_credentials):

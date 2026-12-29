@@ -1259,10 +1259,12 @@ MAX_SKU_ORDER_MATCHES = 3
 MIN_SKU_QUERY_CHARS = 2
 
 NO_ORDER_WITH_THAT_SKU = (
-    "None of this customer's recent orders contain that product. Only their "
-    "most recent orders were searched, so check the product name with them, or "
-    "ask roughly when they bought it and tell them a colleague will dig further "
-    "back. Do not tell them they never bought it."
+    "None of this customer's recent orders contain a product by that name. What "
+    "they do contain is below, by the catalogue's names: if the customer means one "
+    "of these in other words or another language, that is the one, so go on with "
+    "it. If it could be more than one, ask which. If it is none of them, ask "
+    "roughly when they bought it and tell them a colleague will dig further back. "
+    "Do not tell them they never bought it."
 )
 NO_SUCH_ORDER_TO_CREDIT = (
     "No order with that number belongs to this customer, so nothing was "
@@ -1471,9 +1473,11 @@ def erp_find_order_by_sku(customer_id: int, sku: str) -> str:
     erp_search_sku where you have one, otherwise the product name in the
     customer's own words.
 
-    Only this customer's most recent orders are searched, newest first. Nothing
-    found means nothing found recently, which is not the same as never bought --
-    say so that way.
+    Only this customer's most recent orders are searched, newest first. When no
+    product goes by that name you are given what those orders do contain: look
+    there for what the customer means before you say anything is missing. Nothing
+    there means nothing recently, which is not the same as never bought -- say so
+    that way.
 
     The customer_id must come from erp_find_customer. Never guess one: every
     integer is somebody's real account, and a guessed id reads a stranger's
@@ -1500,6 +1504,7 @@ def erp_find_order_by_sku(customer_id: int, sku: str) -> str:
         return NO_ORDERS
 
     matches = []
+    contents = []
     for order in orders:
         try:
             detail = client.sales_order(order["id"])
@@ -1512,6 +1517,17 @@ def erp_find_order_by_sku(customer_id: int, sku: str) -> str:
 
         line = next((row for row in detail.get("lines", []) if _matches_sku(row, sku)), None)
         if line is None:
+            contents.append(
+                {
+                    "order_no": detail.get("document_no"),
+                    "status": detail.get("status"),
+                    "ordered_on": detail.get("business_date"),
+                    "items": [
+                        {"code": row.get("sku_code"), "name": row.get("sku_name"), "qty": row.get("qty_ordered")}
+                        for row in detail.get("lines", [])
+                    ],
+                }
+            )
             continue
         matches.append(
             {
@@ -1530,7 +1546,7 @@ def erp_find_order_by_sku(customer_id: int, sku: str) -> str:
         if len(matches) >= MAX_SKU_ORDER_MATCHES:
             break
 
-    return _as_json(matches) if matches else NO_ORDER_WITH_THAT_SKU
+    return _as_json(matches) if matches else f"{NO_ORDER_WITH_THAT_SKU}\n{_as_json(contents)}"
 
 
 @beta_tool
