@@ -1046,6 +1046,102 @@ def test_only_the_last_reply_counts_as_telling_the_total(_credentials):
     assert _placing(2)[1] == 0
 
 
+REMINDER = "抱歉，需要您回复「确认」这个词才能帮您下单。"
+
+
+def _asked_then_reminded(*replies: str, reminder: str = REMINDER) -> None:
+    """The total told once, and after each reply the bot asking for the word again without it."""
+    _bot_said("一副，总价 RM 94.34（含税）。", replies[0], "请回复「确认」以完成下单。")
+    for reply in replies[1:]:
+        _bot_said(reminder, reply, "")
+
+
+def test_a_reminder_without_the_total_does_not_cost_a_second_confirmation(_credentials):
+    """好, 要, 确认 on a real phone on 2026-12-30: the total was asked for, and 确认, all over again."""
+    _asked_then_reminded("好", "要", "确认")
+
+    assert _placing(1)[1] == 1
+
+
+@pytest.mark.parametrize("reply", ["改成两个", "12, Jalan Damai", "多少钱？", "不要", "好，要黑色的", "[photo]"])
+def test_a_reminder_after_anything_but_a_yes_needs_the_total_again(_credentials, reply):
+    _asked_then_reminded(reply, "确认")
+
+    assert _placing(1)[1] == 0
+
+
+def test_a_reminder_does_not_carry_another_order_s_total(_credentials):
+    _asked_then_reminded("好", "确认")
+
+    assert _placing(2)[1] == 0
+
+
+def test_a_reminder_that_names_an_amount_is_the_one_that_counts(_credentials):
+    _asked_then_reminded("好", "确认", reminder="总价改为 RM 188.68，请回复「确认」。")
+
+    assert _placing(1)[1] == 0
+    assert _placing(2)[1] == 1
+
+
+def test_a_question_that_is_no_reminder_needs_the_total_again(_credentials):
+    _asked_then_reminded("好", "确认", reminder="请问送到哪里？")
+
+    assert _placing(1)[1] == 0
+
+
+@pytest.mark.parametrize("words", [
+    "您是要取消吗？请回复「确认」取消。",
+    "好的，改成 2 副，请回复「确认」。",
+    "好的，两副，请回复「确认」。",
+    "两副总额 188，请回复「确认」。",
+    "从槟城分店发货，可以吗？请回复「确认」。",
+    "Reply Confirm to cancel the order.",
+    "Balas Sahkan untuk tukar pesanan.",
+    "再加一副，请回复「确认」。",
+    "好的，两条，请回复「确认」。",
+    "那这单作废，请回复「确认」。",
+    "It will ship from Penang. Reply Confirm.",
+])
+def test_a_reply_that_says_something_new_is_no_reminder(_credentials, words):
+    _asked_then_reminded("好", "确认", reminder=words)
+
+    assert _placing(1)[1] == 0
+
+
+@pytest.mark.parametrize("words", [
+    "请回复「确认」两个字。",
+    "麻烦您回复「确认」这两个字，我才能帮您下单。",
+    "请回复「确认」，我马上帮您安排发货。",
+    "请回复「确认」，之后就不能更改了。",
+    "Please reply Confirm so we can ship it today.",
+])
+def test_the_ways_a_reminder_is_worded(_credentials, words):
+    _asked_then_reminded("好", "确认", reminder=words)
+
+    assert _placing(1)[1] == 1
+
+
+@pytest.mark.parametrize("reply", ["要的", "可以的", "行", "ok", "ya"])
+def test_the_ways_of_saying_yes_before_a_reminder(_credentials, reply):
+    _asked_then_reminded(reply, "确认", reminder="还是需要您回复完整的\"确认\"二字才能帮您提交订单哈，麻烦您发一下\"确认\"。")
+
+    assert _placing(1)[1] == 1
+
+
+def test_a_reminder_does_not_reuse_a_confirmation_already_given(_credentials):
+    """A "confirm" further back may have placed an order; it is not agreement to another."""
+    _asked_then_reminded("确认", "确认")
+
+    assert _placing(1)[1] == 0
+
+
+def test_a_reminder_with_no_total_ever_told_places_nothing(_credentials):
+    _bot_said(REMINDER, "好", "")
+    _bot_said(REMINDER, "确认", "")
+
+    assert _placing(1)[1] == 0
+
+
 @pytest.mark.parametrize(
     "words",
     ["Two come to RM 188.68, SST included.", "两个一共 RM188.68，含税", "*RM 188.70* semua sekali"],
