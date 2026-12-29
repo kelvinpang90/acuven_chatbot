@@ -61,6 +61,12 @@ its `site_key`, not a phone_number_id, so the operations on a WhatsApp channel
 never reach one; it has operations of its own, locking in the same order. Its
 bot declares no tool but `request_human_help` (D-4): judged when the channel is
 made, when its bot is changed and when a bot one uses is imported again.
+
+A bot listing business system capabilities answers on web chat channels only
+(DESIGN_INTEGRATION.md I-9, CHAT-TASK-188), judged at both ends, disabled
+channels and bots counted: importing it, and choosing a WhatsApp channel's
+bot in `_chosen_bot`. A channel's identity token keys are
+app.integrations.channel_identity's.
 """
 from __future__ import annotations
 
@@ -148,6 +154,9 @@ MAX_ORIGINS = 10
 PRIVACY_URL_CHARS = CHANNEL.c.privacy_url.type.length
 # The one tool a web chat channel's bot may declare (D-4).
 WEB_CHAT_TOOLS = ("request_human_help",)
+# Where a bot's configuration lists the business system capabilities it uses,
+# which keep it to web chat channels (DESIGN_INTEGRATION.md I-9).
+BOT_CAPABILITIES = "capabilities"
 SITE_KEY_PREFIX = "ws_"
 SITE_KEY_HEX_DIGITS = 24
 # The one host the demo instance also takes over http, for a local test page (section 4.1).
@@ -268,6 +277,8 @@ class ChannelView:
     `crm_linked` whether it is linked to the CRM (DESIGN_CRM_LINK.md section 5).
     A web chat channel has none of the Meta fields and the last five, which a
     WhatsApp channel has none of (DESIGN_WEB_CHAT.md section 4.1).
+    `knows_members` is whether it has an identity token key (DESIGN_INTEGRATION.md
+    15.9), never the key.
     """
 
     id: int
@@ -295,6 +306,7 @@ class ChannelView:
     contact_number: str | None = None
     privacy_url: str | None = None
     site_daily_limit: int | None = None
+    knows_members: bool = False
 
 
 @dataclass(frozen=True)
@@ -653,6 +665,18 @@ def web_chat_refused_tools(config: dict[str, Any]) -> list[str]:
         if tool not in WEB_CHAT_TOOLS and tool not in refused:
             refused.append(tool)
     return refused
+
+
+def bot_capabilities(config: object) -> list[str]:
+    """The business system capabilities a stored bot configuration lists, each once (DESIGN_INTEGRATION.md 15.9).
+
+    Guarded as the configuration is read when it is used: one stored before
+    the field, or not a list, lists none, and an entry that is not text is skipped.
+    """
+    listed = config.get(BOT_CAPABILITIES) if isinstance(config, dict) else None
+    if not isinstance(listed, list):
+        return []
+    return list(dict.fromkeys(name for name in listed if isinstance(name, str)))
 
 
 # --- writing
@@ -1046,9 +1070,12 @@ def _lock_channel(connection: Connection, phone_number_id: str) -> tuple[sa.Row,
     return tenant, channel
 
 
-def _active_bot(connection: Connection, tenant: sa.Row, bot_key: str, lock: bool = True) -> int:
-    """The id of the tenant's bot `bot_key`, read under a shared lock unless `lock` is false; refused unless it is active."""
-    query = sa.select(BOT.c.id, BOT.c.status).where(BOT.c.tenant_id == tenant.id, BOT.c.bot_key == bot_key)
+def _active_bot(connection: Connection, tenant: sa.Row, bot_key: str, lock: bool = True) -> sa.Row:
+    """The tenant's bot `bot_key`, its id and configuration, read under a shared lock unless `lock` is false;
+    refused unless it is active."""
+    query = sa.select(BOT.c.id, BOT.c.status, BOT.c.config).where(
+        BOT.c.tenant_id == tenant.id, BOT.c.bot_key == bot_key
+    )
     if lock:
         query = query.with_for_update(read=True)
     found = connection.execute(query).first()
@@ -1059,20 +1086,52 @@ def _active_bot(connection: Connection, tenant: sa.Row, bot_key: str, lock: bool
             f"the bot {bot_key!r} of the tenant {tenant.slug!r} is {found.status}: "
             "a channel can only answer with an active bot"
         )
-    return found.id
+    return found
 
 
 def _chosen_bot(
-    connection: Connection, tenant: sa.Row, bot_selection: str, bot_key: str | None, lock: bool = True
+    connection: Connection,
+    tenant: sa.Row,
+    bot_selection: str,
+    bot_key: str | None,
+    lock: bool = True,
+    channel: str = "a WhatsApp channel",
 ) -> int | None:
-    """The `bot_id` a channel with this selection is to have."""
+    """The `bot_id` a WhatsApp channel with this selection is to have.
+
+    Refused, as I-9 has it, when the bot chosen uses business system
+    capabilities, or for a menu while any of the tenant's bots does, disabled
+    or not: enabled again, it would be offered without being judged again.
+    `channel` names the channel in the refusal.
+    """
     if bot_selection == MENU:
         if tenant.kind != DEMO:
             raise Refused(
                 f"bot selection {MENU} is only for {DEMO} tenants; the tenant {tenant.slug!r} is {tenant.kind}"
             )
+        query = sa.select(BOT.c.bot_key, BOT.c.config).where(BOT.c.tenant_id == tenant.id).order_by(BOT.c.id)
+        if lock:
+            query = query.with_for_update(read=True)
+        using = [
+            f"{bot.bot_key!r} ({', '.join(names)})"
+            for bot in connection.execute(query)
+            if (names := bot_capabilities(bot.config))
+        ]
+        if using:
+            raise Refused(
+                f"these bots of the tenant {tenant.slug!r}, disabled ones counted, use business system capabilities: "
+                f"{'; '.join(using)}; a bot that does answers on web chat channels only, so {channel} cannot "
+                f"offer the {MENU}"
+            )
         return None
-    return _active_bot(connection, tenant, bot_key, lock)
+    bot = _active_bot(connection, tenant, bot_key, lock)
+    names = bot_capabilities(bot.config)
+    if names:
+        raise Refused(
+            f"the bot {bot_key!r} of the tenant {tenant.slug!r} uses business system capabilities "
+            f"({', '.join(names)}): it answers on web chat channels only, not on {channel}"
+        )
+    return bot.id
 
 
 def _change(
@@ -1101,6 +1160,49 @@ def _change(
     return Outcome(row.id, True)
 
 
+def _refuse_capabilities_on_whatsapp(
+    connection: Connection, tenant: sa.Row, row: sa.Row | None, bot_key: str, stored: dict[str, Any]
+) -> None:
+    """Refused when the configuration lists capabilities and the bot `row` (None for a new one) could answer
+    on WhatsApp: a WhatsApp channel's bot, or the tenant has a menu; disabled channels too (I-9).
+
+    The channels are read under a shared lock, after the tenant's and the bot's.
+    """
+    names = bot_capabilities(stored)
+    if not names:
+        return
+    whatsapp = CHANNEL.c.kind == WHATSAPP
+    own = (
+        connection.execute(
+            sa.select(CHANNEL.c.phone_number_id)
+            .where(CHANNEL.c.bot_id == row.id, whatsapp)
+            .order_by(CHANNEL.c.id)
+            .with_for_update(read=True)
+        ).scalars().all()
+        if row is not None
+        else []
+    )
+    menus = connection.execute(
+        sa.select(CHANNEL.c.phone_number_id)
+        .where(CHANNEL.c.tenant_id == tenant.id, CHANNEL.c.bot_selection == MENU, whatsapp)
+        .order_by(CHANNEL.c.id)
+        .with_for_update(read=True)
+    ).scalars().all()
+    listed = []
+    if own:
+        listed.append(f"it answers on these WhatsApp channels (phone_number_id): {', '.join(own)}")
+    if menus:
+        listed.append(
+            f"the tenant {tenant.slug!r} has these channels offering the {MENU} (phone_number_id): {', '.join(menus)}"
+        )
+    if listed:
+        raise Refused(
+            f"the new configuration of the bot {bot_key!r} of the tenant {tenant.slug!r} uses business system "
+            f"capabilities ({', '.join(names)}), and a bot that does answers on web chat channels only: "
+            f"{'; and '.join(listed)}, disabled ones counted; nothing is imported"
+        )
+
+
 def import_bot(connection: Connection, *, actor: str, slug: str, config: Any) -> Outcome:
     """The tenant's bot `config["id"]`, new and active, or its configuration replaced whole.
 
@@ -1109,7 +1211,10 @@ def import_bot(connection: Connection, *, actor: str, slug: str, config: Any) ->
     as is any import into a database without an instance record. So is a new
     configuration declaring a tool other than `request_human_help` for a bot a
     web chat channel answers with, disabled or not (DESIGN_WEB_CHAT.md D-4),
-    naming the tools and the channels.
+    naming the tools and the channels. A configuration listing business
+    system capabilities is refused for a bot a WhatsApp channel answers with,
+    and in a tenant with a channel offering the menu, disabled or not
+    (DESIGN_INTEGRATION.md I-9): enabled again, a channel is not judged again.
     """
     actor = check_actor(actor)
     slug = check_slug(slug)
@@ -1138,6 +1243,8 @@ def import_bot(connection: Connection, *, actor: str, slug: str, config: Any) ->
                     f"{', '.join(sites)}, whose bot declares no tool but {', '.join(WEB_CHAT_TOOLS)}; the new "
                     f"configuration declares {', '.join(refused)}; nothing is imported"
                 )
+    _refuse_capabilities_on_whatsapp(connection, tenant, row, bot_key, stored)
+    if row is not None:
         return _change(connection, actor, BOT, row, "import", {"config": stored})
     values = {"tenant_id": tenant.id, "bot_key": bot_key, "config": stored, "status": ACTIVE}
     at = sql_timestamp()
@@ -1236,7 +1343,10 @@ def create_channel(
     daily_limit = check_daily_limit(daily_limit)
     tenant = _lock_tenant(connection, slug)
     app = _lock_meta_app(connection, app_id)
-    bot_id = _chosen_bot(connection, tenant, bot_selection, bot_key)
+    bot_id = _chosen_bot(
+        connection, tenant, bot_selection, bot_key,
+        channel=f"the channel with the phone_number_id {phone_number_id!r}",
+    )
     values = {
         "tenant_id": tenant.id,
         "kind": WHATSAPP,
@@ -1405,12 +1515,19 @@ def set_channel_handover(
 def set_channel_bot(
     connection: Connection, *, actor: str, phone_number_id: str, bot_selection: str, bot_key: str | None = None
 ) -> Outcome:
-    """`single` with an active bot of the channel's tenant, or `menu` (demo tenants only) with none."""
+    """`single` with an active bot of the channel's tenant, or `menu` (demo tenants only) with none.
+
+    Neither while the bot, or for a menu any of the tenant's, uses business system capabilities (I-9).
+    """
     actor = check_actor(actor)
     phone_number_id = check_meta_id(phone_number_id, "phone_number_id")
     bot_selection, bot_key = check_bot_choice(bot_selection, bot_key)
     tenant, row = _lock_channel(connection, phone_number_id)
-    values = {"bot_selection": bot_selection, "bot_id": _chosen_bot(connection, tenant, bot_selection, bot_key)}
+    bot_id = _chosen_bot(
+        connection, tenant, bot_selection, bot_key,
+        channel=f"the channel with the phone_number_id {phone_number_id!r}",
+    )
+    values = {"bot_selection": bot_selection, "bot_id": bot_id}
     return _change(connection, actor, CHANNEL, row, "set_bot", values)
 
 
@@ -1903,7 +2020,7 @@ def list_bots(connection: Connection, slug: str) -> list[BotView]:
 
 
 def list_channels(connection: Connection, slug: str) -> list[ChannelView]:
-    """The tenant's channels, without their business tokens: only whether each has one.
+    """The tenant's channels, without their business tokens or identity keys: only whether each has one.
 
     The Meta App is joined outer: a web chat channel has none.
     """
@@ -1935,6 +2052,7 @@ def list_channels(connection: Connection, slug: str) -> list[ChannelView]:
             CHANNEL.c.contact_number,
             CHANNEL.c.privacy_url,
             CHANNEL.c.site_daily_limit,
+            _present(CHANNEL.c.identity_key_enc).label("knows_members"),
         )
         .select_from(
             CHANNEL.outerjoin(META_APP, CHANNEL.c.meta_app_id == META_APP.c.id).outerjoin(
@@ -1949,6 +2067,7 @@ def list_channels(connection: Connection, slug: str) -> list[ChannelView]:
         found = dict(row._mapping)
         found["has_business_token"] = bool(found["has_business_token"])
         found["crm_linked"] = bool(found["crm_linked"])
+        found["knows_members"] = bool(found["knows_members"])
         views.append(ChannelView(**found))
     return views
 

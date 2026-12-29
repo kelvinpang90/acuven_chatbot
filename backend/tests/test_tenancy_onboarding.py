@@ -427,6 +427,42 @@ def test_check_onboarding_refuses_what_create_channel_would(engine, migrated, ch
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("status", ["active", "disabled"])
+def test_check_onboarding_refuses_a_bot_using_capabilities_and_a_menu_beside_one(engine, migrated, status):
+    """DESIGN_INTEGRATION.md I-9: such a bot answers on web chat channels only, judged before the code is spent."""
+    _world(migrated, kind="demo", bots=("retail", "food"))
+    capable = {**_config("food"), "capabilities": ["shop_search_products"]}
+    _write(migrated, service.import_bot, actor=ACTOR, slug="acuven", config=capable)
+
+    with engine.begin() as connection:
+        with pytest.raises(service.Refused, match=r"'food' .*\(shop_search_products\).*web chat channels only"):
+            service.check_onboarding(connection, "acuven", APP_ID, "single", "food")
+    _write(migrated, service.set_bot_status, actor=ACTOR, slug="acuven", bot_key="food", status=status)
+    with engine.begin() as connection:
+        with pytest.raises(service.Refused, match=r"disabled ones counted.*'food' \(shop_search_products\)"):
+            service.check_onboarding(connection, "acuven", APP_ID, "menu", None)
+        # A bot without them is taken as ever.
+        assert service.check_onboarding(connection, "acuven", APP_ID, "single", "retail").app_secret == APP_SECRET
+
+    _write(migrated, service.import_bot, actor=ACTOR, slug="acuven", config=_config("food"))
+    with engine.begin() as connection:
+        assert service.check_onboarding(connection, "acuven", APP_ID, "menu", None).app_secret == APP_SECRET
+
+
+@pytest.mark.integration
+def test_connect_channel_refuses_a_bot_using_capabilities_and_writes_nothing(engine, migrated):
+    _world(migrated)
+    capable = {**_config("retail"), "capabilities": ["shop_search_products"]}
+    _write(migrated, service.import_bot, actor=ACTOR, slug="acuven", config=capable)
+    before = _snapshot(migrated)
+
+    with pytest.raises(service.Refused, match=f"web chat channels only, not on the channel with the phone_number_id '{PNID}'"):
+        _connect(engine)
+
+    assert _snapshot(migrated) == before
+
+
+@pytest.mark.integration
 def test_channel_access_gives_the_business_token_and_waba(engine, migrated):
     _world(migrated)
     _channel(migrated)

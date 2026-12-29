@@ -1,4 +1,5 @@
 import json
+import re
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -9,8 +10,10 @@ from fastapi.testclient import TestClient
 from app import instance
 from app.bots import registry
 from app.config import Settings, settings
+from app.integrations import capabilities
 from app.main import BotsError, check_bots, create_app
 from app.tenancy import db as tenancy_db
+from app.tenancy import service
 from app.tenancy.seed_demo import SLUG
 from app.tools import registry as tool_registry
 from tests.test_migrations import at_head, bot_row, insert, raw, tenant_row
@@ -194,6 +197,87 @@ def test_the_switch_still_empties_even_a_bot_whose_tools_are_wrong():
         assert tool_registry.get_tools(_with_tools("erp_serch_sku")) == []
     finally:
         tool_registry.set_tools_enabled(True)
+
+
+# --- the business system capabilities a bot uses (DESIGN_INTEGRATION.md 15.9)
+
+
+def _bot_config(**overrides) -> dict:
+    text = {"zh": "零售助手", "en": "Retail assistant", "ms": "Pembantu runcit"}
+    config = {
+        "id": "retail",
+        "name": text,
+        "menu_title": "Retail 零售",
+        "description": text,
+        "icon": "shop",
+        "disclaimer": text,
+        "persona_prompt": "You help shoppers.",
+    }
+    return {**config, **overrides}
+
+
+def test_a_configuration_stored_before_capabilities_reads_as_listing_none():
+    assert registry.BotConfig(**_bot_config()).capabilities == []
+    assert registry.BotConfig(**_bot_config()).model_dump(mode="json")["capabilities"] == []
+    for bot in registry.list_bots():
+        assert bot.capabilities == []
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        [],
+        ["shop_search_products"],
+        ["shop_search_products", "shop_get_order", "crm_find_customer"],
+        ["ab_c", "shop_x9", "shop__x", "s" * 15 + "z_" + "x" * 31],
+        [f"shop_item{n}" for n in range(20)],
+    ],
+)
+def test_capabilities_in_the_contracts_form_are_kept_in_their_order(names):
+    assert registry.BotConfig(**_bot_config(capabilities=names)).capabilities == names
+
+
+@pytest.mark.parametrize(
+    ("names", "says"),
+    [
+        ([f"shop_item{n}" for n in range(21)], "at most 20"),
+        (["shop_get_order", "shop_list", "shop_get_order"], "capability 3 is capability 1 again"),
+        (["Shop_get_order"], "capability 1 is not a capability name"),
+        (["shop"], "capability 1 is not"),
+        (["shop_"], "capability 1 is not"),
+        (["_shop_get"], "capability 1 is not"),
+        (["s_get_order"], "capability 1 is not"),
+        (["1shop_get"], "capability 1 is not"),
+        (["shop-get"], "capability 1 is not"),
+        (["shop_get order"], "capability 1 is not"),
+        (["shop_get", "shop_" + "x" * 44], "capability 2 is not"),
+        (["a" * 17 + "_get"], "capability 1 is not"),
+        ([7], "capabilities.0"),
+        (["shop_get", None], "capabilities.1"),
+        ("shop_get_order", "capabilities"),
+    ],
+)
+def test_capabilities_out_of_form_too_many_or_twice_are_refused(names, says):
+    with pytest.raises(ValueError, match=re.escape(says)):
+        registry.BotConfig(**_bot_config(capabilities=names))
+    with pytest.raises(service.Refused, match=re.escape(says)):
+        service.check_bot_config(_bot_config(capabilities=names))
+
+
+def test_a_configuration_stored_with_capabilities_is_read_by_what_a_bot_may_use():
+    names = ["shop_search_products", "shop_get_order"]
+    _bot_key, stored = service.check_bot_config(_bot_config(capabilities=names))
+
+    assert stored["capabilities"] == names
+    assert capabilities.bot_capabilities(stored) == tuple(names)
+    assert service.bot_capabilities(stored) == names
+    assert capabilities.bot_capabilities(service.check_bot_config(_bot_config())[1]) == ()
+    # What was stored before the field lists none, at both readers.
+    assert capabilities.bot_capabilities({"id": "retail"}) == ()
+    assert service.bot_capabilities({"id": "retail"}) == []
+    assert service.bot_capabilities({"capabilities": "shop_x"}) == []
+    assert service.bot_capabilities({"capabilities": ["shop_x", 7, "shop_x", "shop_y"]}) == ["shop_x", "shop_y"]
+    assert service.bot_capabilities(None) == []
 
 
 # --- reading per tenant, without a database
