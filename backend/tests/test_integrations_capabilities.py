@@ -1,6 +1,6 @@
-"""Opening capabilities (CHAT-TASK-186): what is judged before the database is touched.
+"""Opening capabilities and what a bot may use now (CHAT-TASK-186, 187): what is judged before the database is touched.
 
-DESIGN_INTEGRATION.md 3.2 (I-2, I-3), 3.3 and 15.8. Everything that writes or
+DESIGN_INTEGRATION.md 3.2 (I-2, I-3, I-8), 3.3 and 15.8. Everything that writes or
 reads rows is in test_integrations_capabilities_db.py, against the migrated
 database. The capabilities are plainly examples.
 """
@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from app.integrations import capabilities
+from app.integrations import client
 from app.integrations import manifest as manifests
 from app.tenancy import service
 
@@ -154,6 +155,60 @@ def test_no_review_code_asks_for_one():
         capabilities.open_capability(None, actor=ACTOR, **NAMED, review_code=None)
 
 
+# --- what a bot lists, and what is shown of one usable now
+
+
+JUNK = [f"shop_unknown_{number:02}" for number in range(30)]
+
+
+@pytest.mark.parametrize(
+    ("config", "names"),
+    [
+        ({"id": "web-bot"}, ()),
+        ({"capabilities": None}, ()),
+        ({"capabilities": "shop_request_refund"}, ()),
+        ({"capabilities": {"shop_request_refund": True}}, ()),
+        (["shop_request_refund"], ()),
+        (None, ()),
+        ({"capabilities": []}, ()),
+        ({"capabilities": [7, None, ["shop_a"], "shop_request_refund", True]}, ("shop_request_refund",)),
+        ({"capabilities": ["shop_b", "shop_a", "shop_b", "shop_a", "shop_c"]}, ("shop_b", "shop_a", "shop_c")),
+        ({"capabilities": JUNK[:20] + ["shop_request_refund"]}, tuple(JUNK[:20])),
+        ({"capabilities": JUNK[:19] + ["shop_request_refund"]}, (*JUNK[:19], "shop_request_refund")),
+        # One twice counts once before the 20 are taken.
+        ({"capabilities": ["shop_a"] * 25 + ["shop_b"]}, ("shop_a", "shop_b")),
+    ],
+    ids=["no list", "null", "text", "an object", "not an object", "no configuration", "empty", "not text skipped",
+         "twice counts once", "the first 20", "the 20th", "twice before the 20"],
+)
+def test_a_bots_list_is_guarded_as_15_8_has_it(config, names):
+    assert capabilities.bot_capabilities(config) == names
+
+
+def _usable() -> capabilities.Usable:
+    capability = manifests.Capability(
+        name="shop_request_refund", title=manifests.Title(en="Request a refund"),
+        description="Ask for a refund of one order.", risk="write_low", requires_customer=False, confirmable=True,
+        input_schema=None, verifies=False,
+    )
+    return capabilities.Usable(
+        integration_id=4, public_id="ig_" + "a" * 24, kind="shop", base_url="https://shop.example.com",
+        tenant_ref="tenant-apple", name=capability.name, capability=capability, effective_risk="write_low",
+        requires_customer=False, sends_customer=True,
+    )
+
+
+def test_the_repr_of_one_usable_shows_neither_the_address_the_text_nor_the_key():
+    usable = _usable()
+    ready = capabilities.Ready(usable, client.Endpoint("https://shop.example.com", usable.public_id, 2, "s3cr3t-key"))
+
+    for shown in (repr(usable), repr(ready), str(ready)):
+        assert "shop_request_refund" in shown and usable.public_id in shown
+        for hidden in ("shop.example.com", "s3cr3t-key", "Ask for a refund", "Request a refund"):
+            assert hidden not in shown
+    assert (ready.endpoint.base_url, ready.endpoint.secret) == ("https://shop.example.com", "s3cr3t-key")
+
+
 # --- refused before the database is touched
 
 
@@ -210,6 +265,16 @@ def test_the_vault_is_not_used_here():
     """The keys are app.integrations.service's to open; this module never needs one."""
     assert not re.search(r"^\s*(from\s+app\.tenancy\s+import\s.*\bvault\b|(from|import)\s+app\.tenancy\.vault\b)",
                          SOURCE, re.MULTILINE)
+
+
+def test_what_a_bot_may_use_is_read_from_the_database_not_a_cache():
+    """I-8: neither the bots' nor the channels' cache of a few seconds, nor one of this module's own."""
+    assert not re.search(r"^\s*(from|import)\s+(app\.tenancy\.resolve|app\.bots|functools)\b", SOURCE, re.MULTILINE)
+    assert "CACHE_SECONDS" not in SOURCE and "lru_cache" not in SOURCE
+
+
+def test_the_key_is_had_through_the_service_modules_read():
+    assert "integrations.outbound_key(" in inspect.getsource(capabilities.usable_capability)
 
 
 def test_the_levels_are_the_manifest_modules_own():
