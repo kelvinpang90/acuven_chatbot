@@ -294,7 +294,8 @@ def test_a_malformed_previous_key_is_the_vaults_error_not_a_refusal():
 def test_only_the_cli_uses_the_service():
     """CHAT-010's command line, CHAT-011's demo seed and CHAT-091's acceptance seed are the callers,
     and CHAT-043's workbench accounts, CHAT-071's assignment switch, CHAT-073's channel templates and
-    CHAT-094's CRM link take its checks and its refusal; elsewhere a comment may name it, no import may."""
+    CHAT-094's CRM link take its checks and its refusal, as CHAT-184's integrations do; elsewhere a comment
+    may name it, no import may."""
     imports = re.compile(
         r"^\s*(from\s+app\.tenancy\s+import\s.*\bservice\b|(from|import)\s+app\.tenancy\.service\b)",
         re.MULTILINE,
@@ -305,6 +306,7 @@ def test_only_the_cli_uses_the_service():
         if imports.search(path.read_text(encoding="utf-8"))
     ]
     assert sorted(users) == [
+        "app/integrations/service.py",
         "app/tenancy/cli.py",
         "app/tenancy/seed_acceptance.py",
         "app/tenancy/seed_demo.py",
