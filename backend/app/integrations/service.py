@@ -1,15 +1,16 @@
-"""Connecting a tenant to a business system, and its signing keys in both directions (CHAT-TASK-184).
+"""Connecting a tenant to a business system, its signing keys in both directions, and its manifest.
 
-DESIGN_INTEGRATION.md 3.2 (I-1, I-5 to I-7), the rules common to sections 15.7
-to 15.14, and 15.7. Five writes -- making an integration, changing it, and
-generating, switching and revoking a key -- and the reads that give the
-address and the keys to whoever signs or checks a request. Enabling and
-disabling, the manifest and the capabilities are later tasks'. Nothing calls
-this yet.
+CHAT-TASK-184 and 185. DESIGN_INTEGRATION.md 3.2 (I-1, I-4 to I-7), the rules
+common to sections 15.7 to 15.14, and 15.7. Six writes -- making an
+integration, changing it, enabling or disabling it, and generating, switching
+and revoking a key -- the reads that give the address, the keys and the stored
+manifest, and `fetch_manifest`, which fetches the manifest at once. The
+capabilities are later tasks'. Nothing but the tests calls this yet.
 
 As app.tenancy.service, whose refusals these are (`Refused`, `NotFound`,
 `AlreadyExists`): every write runs on the caller's Connection, in the caller's
-transaction, and neither commits nor rolls back. It locks the tenant's row
+transaction, and neither commits nor rolls back; only `fetch_manifest` takes an
+Engine and runs transactions of its own. A write locks the tenant's row
 FOR UPDATE, then the integration's, then the rows it judges; every read a rule
 is judged on after that is a locking read. A change writes one config_change
 row, written here as app.workbench.templates writes its own; nothing that
@@ -41,22 +42,45 @@ direction's keys move is 15.7's table (I-7):
 
 A revoked key keeps its row and loses its ciphertext. A key the vault cannot
 open is `KeyUnreadable`, this module's own, never taken for no key.
+
+Enabling needs a manifest that can be read, a check with no error less than
+`CHECKED_WITHIN_HOURS` ago, and a current key in each direction; the refusal
+names each one missing. Disabling is never refused.
+
+The manifest is stored as the other side wrote it, `{"text": "..."}`: stored
+as JSON, MySQL would make a large whole number a float and order the keys
+anew, and what was read back might no longer pass 15.3. Read back, the text is
+encoded again and read with the same `read_manifest`; one that cannot be read
+is no manifest, and a warning names only the public id.
+
+`fetch_manifest` holds no transaction while the request is out: a short one
+reads the address and the current outbound key, the request is sent with
+`FETCH_SECONDS`, and another transaction locks the rows and stores what came,
+run again once on a deadlock without sending again. The result is dropped when
+the address or the tenant_ref changed meanwhile. Answered, the text, the
+manifest's time and the check's are stored and the error cleared; otherwise
+only the check's time and its error code, the manifest kept (I-4). An error
+is logged as one when it is not the last check's, and a recovery as info. The
+fetch writes no config_change: what changed is the other side's.
 """
 from __future__ import annotations
 
 import logging
 import re
 import secrets
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, TypeVar
 
 import sqlalchemy as sa
-from sqlalchemy.engine import Connection
+from sqlalchemy.engine import Connection, Engine
 
 from app.integrations import client
+from app.integrations import manifest as manifests
 from app.tenancy import db, service, vault
 from app.tenancy.models import (
+    INTEGRATION_STATUSES,
     KEY_DIRECTIONS,
     REVOKED,
     BusinessAction,
@@ -93,6 +117,30 @@ NAME_CHARS = INTEGRATION.c.name.type.length
 TENANT_REF_CHARS = INTEGRATION.c.tenant_ref.type.length
 # What config_change says of a key, in place of any value.
 CHANGED = service.CHANGED
+
+# How long a check without an error lets an integration be enabled; a check exactly this old is too old.
+CHECKED_WITHIN_HOURS = 1
+# What the request for the manifest is given (15.7).
+FETCH_SECONDS = 10.0
+# The key the manifest's text is stored under.
+MANIFEST_TEXT = "text"
+# What a check stores when the manifest did not come (15.7), the client's outcome by outcome.
+NOT_SENT = "not_sent"
+SIGNATURE_REFUSED = "signature_refused"
+NO_MANIFEST = "no_manifest"
+UNSURE = "unsure"
+MANIFEST_ERROR_PREFIX = "manifest_"
+_CHECK_ERRORS = {
+    client.NOT_SENT: NOT_SENT,
+    client.SIGNATURE_REFUSED: SIGNATURE_REFUSED,
+    client.NO_CAPABILITY: NO_MANIFEST,
+    client.UNSURE: UNSURE,
+}
+# MySQL's number for a deadlock, and how many more times the transaction that hit one is run (15.7's common rules).
+ER_LOCK_DEADLOCK = 1213
+DEADLOCK_RETRIES = 1
+
+T = TypeVar("T")
 
 # The contract's `system.kind` (SUPPORT_CONTRACT_V1.md section 3).
 KIND = re.compile(r"[a-z][a-z0-9]{1,15}")
@@ -173,6 +221,41 @@ class InboundKey:
     secret: str = field(repr=False)
 
 
+@dataclass(frozen=True)
+class StoredManifest:
+    """The last good manifest, read from its text, and when it came; the repr leaves the text out."""
+
+    manifest: manifests.Manifest = field(repr=False)
+    text: str = field(repr=False)
+    at: datetime
+
+
+@dataclass(frozen=True)
+class Checked:
+    """What fetching the manifest came to, as 15.7 has it.
+
+    `ok` only when a manifest came and was stored. `error_code` is what the
+    check stored, or would have, and `where` the place 15.3 gives for a
+    manifest refused ("" for the whole of it). The count of capabilities, and
+    the names added and removed since the last good manifest, are None when
+    nothing was stored: never the old manifest's. `suspended`, the
+    capabilities stopped for loosening (I-3), stays empty until CHAT-TASK-186.
+    `discarded` when the address or the tenant_ref changed while the request
+    was out, and nothing was written.
+    """
+
+    integration_id: int
+    public_id: str
+    ok: bool
+    error_code: str | None
+    where: str | None
+    capabilities: int | None
+    added: tuple[str, ...] | None
+    removed: tuple[str, ...] | None
+    suspended: tuple[str, ...]
+    discarded: bool
+
+
 # --- checks, without a database
 
 
@@ -206,6 +289,42 @@ def check_key_version(key_version: object) -> int:
     if isinstance(key_version, bool) or not isinstance(key_version, int) or key_version < 1:
         raise service.Refused(f"a key version is a whole number from 1; got {key_version!r}")
     return key_version
+
+
+def error_of(answer: client.Answer) -> tuple[str | None, str | None]:
+    """The error code a check stores for the client's answer, and 15.3's place; (None, None) when answered."""
+    if answer.outcome == client.ANSWERED:
+        return None, None
+    if answer.manifest_error is not None:
+        return MANIFEST_ERROR_PREFIX + answer.manifest_error.code, answer.manifest_error.where
+    return _CHECK_ERRORS[answer.outcome], None
+
+
+def stored_value(text: str) -> dict[str, str]:
+    """What the manifest column holds: the text as written, under one key."""
+    return {MANIFEST_TEXT: text}
+
+
+def read_stored(value: object, kind: str, public_id: str) -> tuple[manifests.Manifest, str] | None:
+    """The manifest the column holds and its text, read as one fetched is; None for none, or one that cannot be read.
+
+    One that cannot be read is logged as a warning naming the public id only.
+    """
+    if value is None:
+        return None
+    text = value.get(MANIFEST_TEXT) if isinstance(value, dict) else None
+    read: object = None
+    if isinstance(text, str):
+        try:
+            raw = text.encode("utf-8")
+        except UnicodeEncodeError:
+            raw = None
+        if raw is not None:
+            read = manifests.read_manifest(raw, kind)
+    if not isinstance(read, manifests.Manifest):
+        logger.warning("integration %s: the stored manifest cannot be read, and is taken as none", public_id)
+        return None
+    return read, text
 
 
 def _now() -> datetime:
@@ -413,6 +532,62 @@ def update_integration(
         changes=changes,
         at=at,
     )
+    return service.Outcome(row.id, True)
+
+
+def _refuse_enabling(connection: Connection, row: sa.Row, whose: str, now: datetime) -> None:
+    """Refused, naming each thing missing, unless the integration may be enabled now (15.7)."""
+    missing = []
+    if read_stored(row.manifest, row.kind, row.public_id) is None:
+        missing.append("it has no manifest that can be read: fetch it")
+    if row.checked_at is None:
+        missing.append(
+            "it has not been checked since it was made or its address or tenant_ref changed: fetch the manifest"
+        )
+    elif row.check_error is not None:
+        missing.append(f"its last check failed ({row.check_error}): fetch the manifest again once that is put right")
+    elif now - row.checked_at >= timedelta(hours=CHECKED_WITHIN_HOURS):
+        missing.append(
+            f"its last check was {CHECKED_WITHIN_HOURS} hour(s) ago or more: fetch the manifest again"
+        )
+    current = set(
+        connection.execute(
+            sa.select(KEY.c.direction)
+            .where(KEY.c.integration_id == row.id, KEY.c.status == CURRENT)
+            .with_for_update(read=True)
+        ).scalars()
+    )
+    for direction in KEY_DIRECTIONS:
+        if direction not in current:
+            missing.append(f"it has no current {direction} key: generate one")
+    if missing:
+        raise service.Refused(f"{whose} cannot be enabled: " + "; ".join(missing))
+
+
+def set_integration_status(connection: Connection, *, actor: str, slug: str, kind: str, status: str) -> service.Outcome:
+    """The integration enabled, when `_refuse_enabling` allows it, or disabled, which is never refused."""
+    actor = service.check_actor(actor)
+    slug = service.check_slug(slug)
+    kind = check_kind(kind)
+    status = service.check_choice(status, INTEGRATION_STATUSES, "integration status")
+    _tenant, row = _lock_integration(connection, slug, kind)
+    if row.status == status:
+        return service.Outcome(row.id, False)
+    now = _now()
+    if status == ACTIVE:
+        _refuse_enabling(connection, row, f"the {kind} integration of the tenant {slug!r}", now)
+    at = _sql(now)
+    connection.execute(INTEGRATION.update().where(INTEGRATION.c.id == row.id).values(status=status, updated_at=at))
+    _record(
+        connection,
+        actor=actor,
+        operation="set_status",
+        integration_id=row.id,
+        tenant_id=row.tenant_id,
+        changes={"status": {"from": row.status, "to": status}},
+        at=at,
+    )
+    logger.info("integration %s is %s", row.public_id, status)
     return service.Outcome(row.id, True)
 
 
@@ -730,3 +905,160 @@ def inbound_key(
         return None
     secret = _open(key.secret_enc, row.public_id, INBOUND, key_version)
     return InboundKey(row.id, row.tenant_id, row.public_id, key_version, secret)
+
+
+def stored_manifest(connection: Connection, integration_id: int, *, lock: bool = False) -> StoredManifest | None:
+    """The integration's last good manifest, read now; None when there is none or it cannot be read.
+
+    With `lock`, the tenant and the integration are read under shared locks, in that order.
+    """
+    tenant_id = connection.execute(
+        sa.select(INTEGRATION.c.tenant_id).where(INTEGRATION.c.id == integration_id)
+    ).scalar()
+    if tenant_id is None:
+        raise service.NotFound(f"no integration has the id {integration_id!r}")
+    if lock:
+        _lock_tenant_shared(connection, tenant_id)
+    row = connection.execute(
+        _shared(
+            sa.select(
+                INTEGRATION.c.kind, INTEGRATION.c.public_id, INTEGRATION.c.manifest, INTEGRATION.c.manifest_at
+            ).where(INTEGRATION.c.id == integration_id),
+            lock,
+        )
+    ).one()
+    read = read_stored(row.manifest, row.kind, row.public_id)
+    if read is None:
+        return None
+    return StoredManifest(read[0], read[1], row.manifest_at)
+
+
+# --- fetching the manifest, in transactions of its own
+
+
+def _error_number(error: Exception) -> int | None:
+    args = getattr(getattr(error, "orig", None), "args", ())
+    return args[0] if args and isinstance(args[0], int) else None
+
+
+def _transaction(engine: Engine, work: Callable[[Connection], T]) -> T:
+    """`work` in one transaction, committed; the whole of it run again on a deadlock, `DEADLOCK_RETRIES` times.
+
+    `work` starts from nothing each time. Any other error, and the last deadlock, is raised as it is.
+    """
+    for attempt in range(1 + DEADLOCK_RETRIES):
+        try:
+            with engine.begin() as connection:
+                return work(connection)
+        except sa.exc.SQLAlchemyError as error:
+            if _error_number(error) == ER_LOCK_DEADLOCK and attempt < DEADLOCK_RETRIES:
+                continue
+            raise
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+def _names(manifest: manifests.Manifest) -> list[str]:
+    return [capability.name for capability in manifest.capabilities]
+
+
+def _store_check(connection: Connection, sent: Outbound, answer: client.Answer) -> tuple[Checked, str | None]:
+    """What the fetch came to, stored under the locks; and the last check's error, for the log.
+
+    Locks the tenant's row shared, then the integration's FOR UPDATE. Nothing
+    is written when the address or the tenant_ref is not the one the request
+    was sent with.
+    """
+    public_id = sent.endpoint.public_id
+    code, where = error_of(answer)
+    _lock_tenant_shared(connection, sent.tenant_id)
+    row = connection.execute(
+        sa.select(INTEGRATION).where(INTEGRATION.c.id == sent.integration_id).with_for_update()
+    ).one()
+    unchanged = (row.base_url, row.tenant_ref) == (sent.endpoint.base_url, sent.tenant_ref)
+    nothing = Checked(
+        integration_id=row.id,
+        public_id=public_id,
+        ok=False,
+        error_code=code,
+        where=where,
+        capabilities=None,
+        added=None,
+        removed=None,
+        suspended=(),
+        discarded=not unchanged,
+    )
+    if not unchanged:
+        return nothing, row.check_error
+    at = _sql(_now())
+    if code is not None:
+        connection.execute(
+            INTEGRATION.update().where(INTEGRATION.c.id == row.id).values(checked_at=at, check_error=code)
+        )
+        return nothing, row.check_error
+    if answer.manifest is None or answer.manifest_text is None:
+        raise AssertionError("an answered manifest carries its text")  # pragma: no cover
+    before = read_stored(row.manifest, row.kind, row.public_id)
+    old = _names(before[0]) if before is not None else []
+    new = _names(answer.manifest)
+    connection.execute(
+        INTEGRATION.update()
+        .where(INTEGRATION.c.id == row.id)
+        .values(
+            manifest=stored_value(answer.manifest_text),
+            manifest_at=at,
+            checked_at=at,
+            check_error=None,
+            updated_at=at,
+        )
+    )
+    checked = Checked(
+        integration_id=row.id,
+        public_id=public_id,
+        ok=True,
+        error_code=None,
+        where=None,
+        capabilities=len(new),
+        added=tuple(name for name in new if name not in old),
+        removed=tuple(name for name in old if name not in new),
+        suspended=(),
+        discarded=False,
+    )
+    return checked, row.check_error
+
+
+def fetch_manifest(
+    engine: Engine, integration_id: int, *, transport_factory: client.TransportFactory | None = None
+) -> Checked:
+    """The integration's manifest fetched now and stored, in three steps, no transaction open while it is out.
+
+    Disabled or not: the manifest is looked at before the integration is
+    enabled. Refused, with nothing sent or written, when there is no current
+    outbound key. `transport_factory` is the client's, for the tests.
+    """
+    sent = _transaction(engine, lambda connection: outbound_key(connection, integration_id))
+    if sent is None:
+        raise service.Refused(
+            f"the integration with the id {integration_id!r} has no current {OUTBOUND} key to sign the request "
+            "with: generate one, and put it in the business system's configuration first"
+        )
+    answer = client.fetch_manifest(
+        sent.endpoint, sent.kind, seconds_left=FETCH_SECONDS, transport_factory=transport_factory
+    )
+    checked, last_error = _transaction(engine, lambda connection: _store_check(connection, sent, answer))
+    # Logged once committed, so a transaction run again does not log twice.
+    if checked.discarded:
+        logger.warning(
+            "integration %s: its address or the tenant's reference changed while the manifest was fetched; "
+            "the result is dropped",
+            checked.public_id,
+        )
+    elif checked.error_code is not None and checked.error_code != last_error:
+        logger.error(
+            "integration %s: the manifest check failed: %s%s",
+            checked.public_id,
+            checked.error_code,
+            f" at {checked.where}" if checked.where else "",
+        )
+    elif checked.ok and last_error is not None:
+        logger.info("integration %s: the manifest check succeeded again", checked.public_id)
+    return checked

@@ -1,9 +1,10 @@
 """The support contract's client: the manifest, a preview, a call (CHAT-TASK-182).
 
 DESIGN_INTEGRATION.md 6 (T-5 to T-7), 7.2 (C-1), 10 and 15.4;
-SUPPORT_CONTRACT_V1.md 4. Nothing calls this yet, and it reads no database: the
-caller gives the address and the key in an `Endpoint`, and how many seconds its
-sentence has left.
+SUPPORT_CONTRACT_V1.md 4. It reads no database: the caller gives the address
+and the key in an `Endpoint`, and how many seconds its sentence has left. A
+manifest answered also carries its text as written, which is what
+app.integrations.service stores (15.7, CHAT-TASK-185).
 
 Every answer is one of five outcomes, which is how C-1 tells "not done" from
 "not known": `ANSWERED` (a 200 that keeps to the contract), `NOT_SENT` (httpx
@@ -161,6 +162,8 @@ class Answer:
     pending_id: str | None = field(default=None, repr=False)
     message: str | None = field(default=None, repr=False)
     manifest: manifests.Manifest | None = field(default=None, repr=False)
+    # The manifest as the other side wrote it, decoded from its UTF-8 bytes; only with `manifest` (15.7).
+    manifest_text: str | None = field(default=None, repr=False)
     # Why a 200's manifest was refused.
     manifest_error: manifests.ManifestError | None = None
     seconds: float = field(default=0.0, compare=False)
@@ -507,7 +510,8 @@ def _manifest_answer(raw: _Raw, kind: str) -> Answer:
         return Answer(settled, manifest_error=refused)
     read = manifests.read_manifest(raw.body, kind)
     if isinstance(read, manifests.Manifest):
-        return Answer(ANSWERED, manifest=read)
+        # Read already, so the bytes are UTF-8; the text is what gets stored, not the manifest parsed.
+        return Answer(ANSWERED, manifest=read, manifest_text=raw.body.decode("utf-8"))
     return Answer(UNSURE, manifest_error=read)
 
 
