@@ -5,8 +5,8 @@ common to sections 15.7 to 15.14, and 15.7. Six writes -- making an
 integration, changing it, enabling or disabling it, and generating, switching
 and revoking a key -- the reads that give the address, the keys and the stored
 manifest, and `fetch_manifest`, which fetches the manifest at once. The
-capabilities are app.integrations.capabilities'. Nothing but the tests and
-that module calls this yet.
+capabilities are app.integrations.capabilities'. The operator commands
+(app.tenancy.cli's `integration` group, CHAT-TASK-189) are each one of these.
 
 As app.tenancy.service, whose refusals these are (`Refused`, `NotFound`,
 `AlreadyExists`): every write runs on the caller's Connection, in the caller's
@@ -154,6 +154,13 @@ TENANT_REF = re.compile(rf"[\x21-\x7e]{{1,{TENANT_REF_CHARS}}}")
 
 class KeyUnreadable(Exception):
     """A key is there and the vault cannot open it; the message names the integration and the key, never a value."""
+
+
+class SameSystemUnsaid(service.Refused):
+    """A new address or tenant_ref refused because members wrote through it and `same_system` was not said.
+
+    A refusal as any other; its own class only so the command can say which argument it was.
+    """
 
 
 @dataclass(frozen=True)
@@ -474,7 +481,7 @@ def _refuse_moving(connection: Connection, row: sa.Row, whose: str, same_system:
         sa.select(ACTION.c.id).where(mine, ACTION.c.subject.is_not(None)).limit(1).with_for_update(read=True)
     ).first()
     if member is not None:
-        raise service.Refused(
+        raise SameSystemUnsaid(
             f"members have written through {whose}: say that it is still the same system with the same member "
             "numbers (same_system), or a new member could see an old member's requests; a system that is not the "
             "same is connected under a new tenant"
