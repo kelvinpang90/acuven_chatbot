@@ -137,9 +137,11 @@ class UserProfile:
     # record, and on a visitor's before their first.
     web_last: WebLast | None = None
 
-    def add_message(self, role: str, content: str, tools: list[ToolCall] | None = None) -> None:
+    def add_message(
+        self, role: str, content: str, tools: list[ToolCall] | None = None, photo_read: bool = False
+    ) -> None:
         """Append a turn, keeping the same window the in-memory session uses."""
-        self.history.append(Message(role=role, content=content, tools=list(tools or ())))
+        self.history.append(Message(role=role, content=content, tools=list(tools or ()), photo_read=photo_read))
         del self.history[: max(0, len(self.history) - MAX_HISTORY_MESSAGES)]
 
 
@@ -254,7 +256,12 @@ def _deserialise(raw: str) -> UserProfile | None:
         # apology, fixable only by deleting their key by hand. Healing on read
         # means the records already spoiled recover by themselves.
         history = [
-            Message(role=m["role"], content=m["content"], tools=_tool_calls(m.get("tools")))
+            Message(
+                role=m["role"],
+                content=m["content"],
+                tools=_tool_calls(m.get("tools")),
+                photo_read=m.get("photo_read") is True,
+            )
             for m in data.get("history", [])
             if (m.get("content") or "").strip()
         ]

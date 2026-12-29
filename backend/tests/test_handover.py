@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 from unittest.mock import patch
 
 import pytest
+from anthropic.types.beta import BetaTextBlock
 from fastapi.testclient import TestClient
 
 from app.bots import registry
@@ -33,6 +34,7 @@ from app.tools import human, local
 from app.services.user_store import user_store
 from app.session_store import session_store
 from tests.test_audit_tenant_migration import _tenant_with_channels
+from tests.test_llm import _assistant_message
 from tests.test_migrations import at_head
 
 client = TestClient(app)
@@ -1667,3 +1669,58 @@ def test_on_an_unreachable_database_the_bot_does_not_answer():
         assert handover.active(profile) is True
         assert handover.waiting() == []
         assert handover.begin(profile) is False
+
+
+# -- a photo the bot was never shown -------------------------------------------
+
+
+def _photo(seq: int, caption: str | None = None) -> dict:
+    image = {"id": f"media-{seq}", "mime_type": "image/png"}
+    if caption is not None:
+        image["caption"] = caption
+    return {"id": f"wamid.photo.{seq}", "from": PHONE, "type": "image", "image": image}
+
+
+def _asked(message: dict, stop_reason: str = "end_turn"):
+    """The call the model was sent for `message`, or None if it was not asked."""
+    response = _assistant_message([BetaTextBlock(type="text", text="The Sony WF-C710N.")], stop_reason)
+    with (
+        patch.object(llm, "get_tools", return_value=[]),
+        patch("app.routers.whatsapp_webhook._fetch_photo", return_value=llm.Image(b"x", "image/png")),
+        patch.object(llm._client.messages, "create", return_value=response) as create,
+    ):
+        dispatch_message(message)
+    return create.call_args
+
+
+def _told_it_saw_a_photo() -> bool:
+    call = _asked(_said(PHONE, "so which model is it?", 90))
+    return llm.PHOTO_SEEN_EARLIER in call.kwargs["system"][-1]["text"]
+
+
+def test_a_photo_the_bot_answered_is_one_it_saw():
+    _customer()
+    _asked(_photo(1, "what is this?"))
+
+    assert _told_it_saw_a_photo()
+
+
+def test_a_photo_a_colleague_answered_is_not_one_the_bot_saw():
+    """A colleague's reply is filed as the assistant's: told it had seen the
+    picture, the model would stand by what the colleague read off it."""
+    _customer()
+    _take_over()
+    assert _asked(_photo(1)) is None
+    profile = user_store.get(PHONE)
+    profile.add_message("assistant", "Hi, Ali here, that is the Sony")
+    user_store.save(profile)
+    _give_back()
+
+    assert not _told_it_saw_a_photo()
+
+
+def test_a_photo_the_model_gave_no_answer_to_is_not_one_it_saw():
+    _customer()
+    _asked(_photo(1), stop_reason="refusal")
+
+    assert not _told_it_saw_a_photo()

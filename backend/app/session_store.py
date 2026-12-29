@@ -56,6 +56,10 @@ class Message:
     # claims back: on 2026-12-20 it told a customer it had never searched what it
     # had searched a minute before.
     tools: list[ToolCall] = field(default_factory=list)
+    # On an assistant message: the model's own answer to a photo it was shown.
+    # The history keeps no picture, and a "[photo]" in it may be one that only a
+    # colleague saw.
+    photo_read: bool = False
 
 
 def _default_client(url: str):

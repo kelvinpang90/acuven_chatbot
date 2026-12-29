@@ -17,7 +17,6 @@ from app.config import settings
 from app.console import cost, events
 from app.services import ai_client, ai_failure, audit, usage_report
 from app.services.language import EN, MS, ZH, Localized, detect
-from app.services.message_lines import PHOTO_MARKER
 from app.services.user_store import UserProfile
 from app.session_store import Message, ToolCall
 from app.tools import erp, food, human, local, realestate
@@ -814,7 +813,11 @@ def get_reply(
     document: Document | None = None,
     used: list[ToolCall] | None = None,
 ) -> str:
-    """The bot's answer. `used`, given, has the tool calls behind it added, for the history to keep beside it."""
+    """The bot's answer. `used`, given, has the tool calls behind it added, for the history to keep beside it.
+
+    An answer to `image` marks the message it came with `photo_read`, for the
+    caller to file on the answer; an apology in its place does not.
+    """
     model = model_for(bot)
     # The document is named in the prompt as well as attached to the turn: the
     # attachment puts the file in front of the model, and the line in the prompt
@@ -823,7 +826,7 @@ def get_reply(
         bot,
         customer,
         has_document=document is not None,
-        seen_photo=any(m.role == "user" and m.content.startswith(PHOTO_MARKER) for m in history[:-1]),
+        seen_photo=any(m.role == "assistant" and m.photo_read for m in history[:-1]),
     )
     tools = get_tools(bot)
     messages = _as_messages(history, image, document, with_tools=bool(tools))
@@ -862,7 +865,11 @@ def get_reply(
         logger.error("Tool runner finished without producing a message")
         return FALLBACK_REPLY.pick(customer.language if customer else None)
 
-    return _reply_text(bot, response, customer.language if customer else None)
+    language = customer.language if customer else None
+    reply = _reply_text(bot, response, language)
+    if image is not None and reply != FALLBACK_REPLY.pick(language):
+        history[-1].photo_read = True
+    return reply
 
 
 def get_web_reply(

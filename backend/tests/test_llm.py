@@ -942,7 +942,7 @@ def test_after_the_photos_turn_the_prompt_says_the_picture_was_seen():
     picture a turn before: "I cannot see the photo, I was guessing"."""
     history = [
         Message(role="user", content="[photo]"),
-        Message(role="assistant", content="That is the Sony WF-C710N."),
+        Message(role="assistant", content="That is the Sony WF-C710N.", photo_read=True),
         Message(role="user", content="how many left?"),
     ]
 
@@ -959,9 +959,30 @@ def test_no_word_of_an_earlier_photo_where_there_was_none():
 
     assert llm.PHOTO_SEEN_EARLIER not in _system_sent([Message(role="user", content="hi")])[1]
     assert llm.PHOTO_SEEN_EARLIER not in _system_sent([Message(role="user", content="[photo]")], photo)[1]
-    # The assistant's own words are never a photo, whatever they open with.
-    said = [Message(role="assistant", content="[photo] ok"), Message(role="user", content="hi")]
-    assert llm.PHOTO_SEEN_EARLIER not in _system_sent(said)[1]
+    # A photo nobody showed the model, a colleague answering it: not one it saw.
+    theirs = [
+        Message(role="user", content="[photo]"),
+        Message(role="assistant", content="Hi, Ali here, let me check"),
+        Message(role="user", content="hi"),
+    ]
+    assert llm.PHOTO_SEEN_EARLIER not in _system_sent(theirs)[1]
+
+
+def test_the_word_of_an_earlier_photo_lasts_and_leaves_the_rest_of_the_prompt():
+    history = [
+        Message(role="user", content="[photo] what is this?"),
+        Message(role="assistant", content="That is the Sony WF-C710N.", photo_read=True),
+    ]
+    for _ in range(4):
+        history += [Message(role="user", content="and?"), Message(role="assistant", content="Yes.")]
+    history.append(Message(role="user", content="sure?"))
+
+    without = llm.build_system_blocks(get_bot("retail"), _customer(), has_document=True)[-1]["text"]
+    tail = llm.build_system_blocks(get_bot("retail"), _customer(), has_document=True, seen_photo=True)[-1]["text"]
+
+    assert llm.PHOTO_SEEN_EARLIER in _system_sent(history)[1]
+    assert tail.startswith(without)
+    assert llm.DOCUMENT_IN_HAND in tail
 
 
 def test_a_turn_with_no_photo_still_sends_plain_strings():
