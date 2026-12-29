@@ -6318,7 +6318,7 @@ tasks:
       一、拒绝用 backend/app/tenancy/service.py 的 Refused、NotFound、AlreadyExists，地址用那里的 check_origin 查；config_change 自己写，照 backend/app/workbench/templates.py 的先例，不改租户服务那个文件。有两条现有测试列着哪些文件可以引用租户服务与加密模块，把新文件加进去，别的断言不动。
       二、密钥怎么走照 15.7 的表。明文只在生成的结果里，加密用现有的 vault。
       明确不碰：启用停用、清单与拉清单（CHAT-TASK-185）、能力、运营命令、数据库结构、依赖、文档。含测试预计约 1200 行；接入与密钥共用同一套锁与拒绝规则，超过 1500 行也不再拆。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-179
       - CHAT-TASK-182
