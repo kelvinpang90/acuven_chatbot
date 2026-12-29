@@ -1089,6 +1089,28 @@ def test_a_question_that_is_no_reminder_needs_the_total_again(_credentials):
     assert _placing(1)[1] == 0
 
 
+@pytest.mark.parametrize("words", [
+    "您是要取消吗？请回复「确认」取消。",
+    "好的，改成 2 副，请回复「确认」。",
+    "好的，两副，请回复「确认」。",
+    "两副总额 188，请回复「确认」。",
+    "从槟城分店发货，可以吗？请回复「确认」。",
+    "Reply Confirm to cancel the order.",
+    "Balas Sahkan untuk tukar pesanan.",
+])
+def test_a_reply_that_says_something_new_is_no_reminder(_credentials, words):
+    _asked_then_reminded("好", "确认", reminder=words)
+
+    assert _placing(1)[1] == 0
+
+
+@pytest.mark.parametrize("reply", ["要的", "可以的", "行", "ok", "ya"])
+def test_the_ways_of_saying_yes_before_a_reminder(_credentials, reply):
+    _asked_then_reminded(reply, "确认", reminder="还是需要您回复完整的\"确认\"二字才能帮您提交订单哈，麻烦您发一下\"确认\"。")
+
+    assert _placing(1)[1] == 1
+
+
 def test_a_reminder_does_not_reuse_a_confirmation_already_given(_credentials):
     """A "confirm" further back may have placed an order; it is not agreement to another."""
     _asked_then_reminded("确认", "确认")

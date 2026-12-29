@@ -747,11 +747,18 @@ _CONFIRM = re.compile(r"确认|確認|(?<![a-z])(?:co[nm]firm(?:ed)?|konfirm|sah
 # What may stand beside the word. Anything else -- a quantity, an address, "not"
 # -- is something the bot has to answer first, so the question is put again.
 _BESIDE_IT = re.compile(
-    r"好的?|[对對]的?|是的?|嗯|可以|没问题|沒問題|就这样|就這樣|没错|沒錯|下单|下單|[订訂][单單]"
-    r"|谢谢|謝謝|[请請]|[帮幫]我|我|要|[吧了啦哦啊呀哈喔]"
+    r"好的?|[对對]的?|是的?|嗯|可以的?|行的?|没问题|沒問題|就这样|就這樣|没错|沒錯|下单|下單|[订訂][单單]"
+    r"|谢谢|謝謝|[请請]|[帮幫]我|我|要的?|[吧了啦哦啊呀哈喔]"
     r"|(?<![a-z])(?:yes|yeah|yep|yup|ok|okay|sure|i|it|the|this|my|order|please|pls|proceed|go|ahead"
     r"|thanks|thank|you|tq|thx|boss|bro|lah?|nak|je|ya|baik|betul|boleh|saya|pesanan|ini|tolong|teruskan"
     r"|terima|kasih)(?![a-z])|[\W_]",
+    re.IGNORECASE,
+)
+# A reply asking for the word that also says any of this is about something new, not
+# a reminder: a number, a change, a cancellation, where it ships from.
+_SAYS_MORE = re.compile(
+    r"\d|[两兩二三四五六七八九十]\s?[个個副台件盒双雙只隻套]|取消|[改换換]|[仓倉]|分店|[发發][货貨]"
+    r"|cancel|change|instead|switch|branch|warehouse|ship|batal|tukar|ubah|cawangan|gudang|hantar dari",
     re.IGNORECASE,
 )
 # The question each conversation's last order was confirmed in answer to. One
@@ -792,7 +799,7 @@ def _question(profile: UserProfile) -> int:
 def _last_told(profile: UserProfile | None) -> str:
     """The last reply the customer has read; what the model is writing now is not one yet.
 
-    A reply that only asks for the word again, with no amount in it, stands for the
+    A reply that only asks for the word again, and says nothing new, stands for the
     question it repeats, as long as the customer had answered that with a bare yes:
     nothing has changed since the total. Read by itself it had none, and a customer
     who then sent the word was asked for it a second time.
@@ -805,7 +812,7 @@ def _last_told(profile: UserProfile | None) -> str:
         answers = []
         while history and history[-1].role == "user":
             answers.append(history.pop().content)
-        reminder = _ASKED_TO_CONFIRM.search(told) and not _amounts(told)
+        reminder = _ASKED_TO_CONFIRM.search(told) and not _SAYS_MORE.search(told)
         if not (reminder and answers and all(_only_a_yes(answer) for answer in answers)):
             return told
     return ""
