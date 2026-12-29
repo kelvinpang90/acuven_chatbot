@@ -5,8 +5,8 @@ common to sections 15.7 to 15.14, and 15.7. Six writes -- making an
 integration, changing it, enabling or disabling it, and generating, switching
 and revoking a key -- the reads that give the address, the keys and the stored
 manifest, and `fetch_manifest`, which fetches the manifest at once. The
-capabilities are app.integrations.capabilities'. Nothing but the tests and
-that module calls this yet.
+capabilities are app.integrations.capabilities'. Besides the tests and that
+module, only app.tenancy.cli's `integration` commands (CHAT-TASK-189) call this.
 
 As app.tenancy.service, whose refusals these are (`Refused`, `NotFound`,
 `AlreadyExists`): every write runs on the caller's Connection, in the caller's
@@ -156,6 +156,10 @@ class KeyUnreadable(Exception):
     """A key is there and the vault cannot open it; the message names the integration and the key, never a value."""
 
 
+class SameSystemUnsaid(service.Refused):
+    """The address or tenant_ref moved after members wrote through it, without `same_system` said (15.7)."""
+
+
 @dataclass(frozen=True)
 class Created:
     """What `create_integration` made: the integration's id and its public id."""
@@ -166,7 +170,12 @@ class Created:
 
 @dataclass(frozen=True)
 class GeneratedKey:
-    """A key just generated, and its plaintext, shown once; the repr leaves the plaintext out."""
+    """A key just generated, and its plaintext, shown once; the repr leaves the plaintext out.
+
+    `alongside` is the version of the live key it stands beside, for the
+    operator's next step: the current outbound key a next one is to replace, or
+    the inbound key that became the previous one. None when it stands alone.
+    """
 
     integration_id: int
     public_id: str
@@ -174,6 +183,7 @@ class GeneratedKey:
     key_version: int
     status: str
     secret: str = field(repr=False)
+    alongside: int | None = None
 
 
 @dataclass(frozen=True)
@@ -474,7 +484,7 @@ def _refuse_moving(connection: Connection, row: sa.Row, whose: str, same_system:
         sa.select(ACTION.c.id).where(mine, ACTION.c.subject.is_not(None)).limit(1).with_for_update(read=True)
     ).first()
     if member is not None:
-        raise service.Refused(
+        raise SameSystemUnsaid(
             f"members have written through {whose}: say that it is still the same system with the same member "
             "numbers (same_system), or a new member could see an old member's requests; a system that is not the "
             "same is connected under a new tenant"
@@ -698,7 +708,8 @@ def generate_key(connection: Connection, *, actor: str, slug: str, kind: str, di
     )
     moves[version] = (None, status)
     _record_keys(connection, actor, "generate_key", row, direction, moves, at)
-    return GeneratedKey(row.id, row.public_id, direction, version, status, plaintext)
+    alongside = live[CURRENT].key_version if CURRENT in live else None
+    return GeneratedKey(row.id, row.public_id, direction, version, status, plaintext, alongside)
 
 
 def switch_key(connection: Connection, *, actor: str, slug: str, kind: str, direction: str) -> service.Outcome:
