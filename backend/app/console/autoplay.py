@@ -18,7 +18,7 @@ no PDF is sent, and there is no push -- which is also what the web chat does.
 
 A script cannot listen, so it does the next best thing: a line whose work the
 bot has already done in this run is skipped. The model often places the order
-the moment it has the customer's details, and "yes, place it" after that would
+the moment it has the customer's details, and "confirm" after that would
 read as a customer who was not paying attention.
 """
 from __future__ import annotations
@@ -60,7 +60,7 @@ SCRIPT: tuple[Step, ...] = (
     Step("Boss 这个 earbuds 还有 stock 吗? 我要 2 个, 可以 COD 吗?"),
     Step("算了，改成 3 个"),
     Step("OK 就 3 个，帮我下单。我叫陈家明，个人买的，送到 No. 88, Jalan Ampang, 50450 Kuala Lumpur"),
-    Step("对，没问题，下单吧", unless_done="erp_create_sales_order"),
+    Step("确认", unless_done="erp_create_sales_order"),
     Step("好，发票也开给我", unless_done="erp_generate_einvoice"),
 )
 

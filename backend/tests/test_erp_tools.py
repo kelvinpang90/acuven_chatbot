@@ -55,8 +55,9 @@ def messaging_from(number: str | None):
         profile = UserProfile(key_id=A_HIDDEN_NUMBER, user_id=A_HIDDEN_NUMBER)
     else:
         profile = UserProfile(key_id=identity(number), phone=identity(number))
-    # The totals the order tests book at, told already: no order goes in without.
-    profile.add_message("assistant", "1 for RM 94.34 or 3 for RM 283.02. Shall I place the order?")
+    # The totals the order tests book at, told and confirmed: no order goes in without.
+    profile.add_message("assistant", "1 for RM 94.34 or 3 for RM 283.02. Reply Confirm to order.")
+    profile.add_message("user", "Confirm")
     with local.serving(RETAIL, profile):
         yield
 
@@ -829,10 +830,96 @@ def _placing(quantity: float, sku: dict = SKU_DETAIL, again_after: str = "", pos
     return answer, len(written)
 
 
-def _bot_said(words: str) -> None:
+def _bot_said(words: str, reply: str = "Confirm", ask: str = " Reply Confirm to order.") -> None:
     profile = local.customer()
-    profile.add_message("assistant", words)
-    profile.add_message("user", "ok")
+    profile.add_message("assistant", words + ask)
+    profile.add_message("user", reply)
+
+
+@pytest.mark.parametrize("reply", [
+    "确认",
+    "確認。",
+    "对，确认下单",
+    "确认，谢谢",
+    "Confirm",
+    "yes, confirm 👍",
+    "I confirm the order, thank you!",
+    "comfirm",
+    "Sahkan",
+    "Ya, saya sahkan pesanan ini",
+    "确认\n谢谢",
+])
+def test_an_order_goes_in_once_the_customer_confirms_it(_credentials, reply):
+    _bot_said("One comes to RM 94.34.", reply)
+
+    assert _placing(1)[1] == 1
+
+
+@pytest.mark.parametrize("reply", [
+    "好",
+    "Yes, go ahead",
+    "ya",
+    "👍",
+    "12, Jalan Damai, 50000 Kuala Lumpur",
+    "确认，送到 12, Jalan Damai",
+    "确认，改成两个",
+    "Confirm, 3 units",
+    "先不确认",
+    "don't confirm",
+    "jangan sahkan",
+    "确认一下价格",
+    "Confirm the price please",
+    "确认了吗",
+    "Confirmed?",
+    "确认？",
+])
+def test_any_other_reply_does_not_place_the_order(_credentials, reply):
+    """An address or a yes to something else was taken for agreement on 2026-12-29."""
+    _bot_said("One comes to RM 94.34.", reply)
+
+    answer, written = _placing(1)
+
+    assert written == 0
+    assert "RM 94.34" in answer and "确认, Confirm or Sahkan" in answer
+
+
+@pytest.mark.parametrize("ask, written", [
+    (" 是否确认下单？请回复「确认」。", 1),
+    (' Balas "Sahkan" untuk teruskan.', 1),
+    (" Shall I place the order?", 0),
+    (" Your last order is confirmed.", 0),
+    (" 上一张订单已确认。", 0),
+    (" Pesanan lama anda telah disahkan.", 0),
+])
+def test_the_bot_has_to_have_asked_for_the_confirmation(_credentials, ask, written):
+    _bot_said("One comes to RM 94.34.", ask=ask)
+
+    assert _placing(1)[1] == written
+
+
+def test_a_confirmation_followed_by_something_else_does_not_count(_credentials):
+    _bot_said("One comes to RM 94.34.")
+    local.customer().add_message("user", "wait, make it two")
+
+    assert _placing(1)[1] == 0
+
+
+def test_an_order_as_well_is_confirmed_like_the_first(_credentials):
+    _placing(1)
+    _bot_said("One more comes to RM 94.34, as well as SO-2026-0042.", "yes, as well")
+
+    assert _placing(1, again_after="SO-2026-0042")[1] == 0
+
+    _bot_said("One more comes to RM 94.34, as well as SO-2026-0042.")
+
+    assert _placing(1, again_after="SO-2026-0042")[1] == 1
+
+
+def test_the_console_play_confirms_its_order():
+    from app.console import autoplay
+
+    (line,) = [step.say for step in autoplay.SCRIPT if step.unless_done == "erp_create_sales_order"]
+    assert erp._confirmed(line)
 
 
 def test_an_order_whose_total_was_not_told_is_not_placed(_credentials):

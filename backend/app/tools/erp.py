@@ -723,6 +723,36 @@ def _amounts(told: str) -> list[Decimal]:
     ]
 
 
+# The customer's go-ahead is one word they are asked for (Kelvin, 2026-12-29). An
+# address or a "yes" to another question was taken for it, and the order went in
+# before they had settled on how many.
+_ASKED_TO_CONFIRM = re.compile(r"(?<![已被])(?:确认|確認)|\bconfirm\b|\bsahkan\b", re.IGNORECASE)
+_CONFIRM = re.compile(r"确认|確認|\bco[nm]firm(?:ed)?\b|\bsahkan\b", re.IGNORECASE)
+# What may stand beside the word. Anything else -- a quantity, an address, "not"
+# -- is something the bot has to answer first, so the question is put again.
+_BESIDE_IT = re.compile(
+    r"好的?|对的?|是的?|嗯|可以|没问题|下单|订单|谢谢|吧"
+    r"|\b(?:yes|yeah|yep|ok|okay|sure|i|the|this|my|order|please|thanks|thank|you|tq"
+    r"|ya|baik|betul|saya|pesanan|ini|terima|kasih)\b|[\W_]",
+    re.IGNORECASE,
+)
+
+
+CONFIRM_WORDS = "确认, Confirm or Sahkan"
+
+
+def _confirmed(said: str) -> bool:
+    if re.search(r"[?？]", said) or not _CONFIRM.search(said):
+        return False
+    return not _BESIDE_IT.sub("", _CONFIRM.sub(" ", said))
+
+
+def _last_said(profile: UserProfile | None) -> str:
+    """The customer's newest message, if it came after the bot's last reply."""
+    history = profile.history if profile is not None else []
+    return history[-1].content if history and history[-1].role == "user" else ""
+
+
 def _last_told(profile: UserProfile | None) -> str:
     """The last reply the customer has read; what the model is writing now is not one yet."""
     history = profile.history if profile is not None else []
@@ -740,16 +770,23 @@ def _total(client: erp_client.ErpClient, lines: list[tuple[int, float]]) -> Deci
     return total
 
 
-def _untold(total: Decimal, lines: list[tuple[int, float]], told: str) -> str | None:
-    """Why the order waits for its total to be told, or None when `told` has it."""
+def _unconfirmed(total: Decimal, lines: list[tuple[int, float]], profile: UserProfile) -> str | None:
+    """Why the order waits, or None once its total was told and the customer confirmed it."""
+    told = _last_told(profile)
     # A sen a unit, for a price rounded before it was multiplied.
     slack = Decimal("0.01") * max(Decimal(1), sum(Decimal(str(qty)) for _, qty in lines))
-    if any(abs(amount - total) <= slack for amount in _amounts(told)):
+    if (
+        any(abs(amount - total) <= slack for amount in _amounts(told))
+        and _ASKED_TO_CONFIRM.search(told)
+        and _confirmed(_last_said(profile))
+    ):
         return None
     return (
-        f"Nothing was booked. These items come to {_money('MYR', total)} with tax, and your "
-        "last message to the customer did not say so. Tell them what they are ordering and "
-        "that total, ask whether to go ahead, and call this again once they say yes."
+        "Nothing was booked: the customer has not confirmed this order yet. Tell them what "
+        f"they are ordering and that it comes to {_money('MYR', total)} with tax, and ask them "
+        f"to reply with one word if they confirm the order: {CONFIRM_WORDS}, in their "
+        "language. Ask nothing else in that message. Call this again once they have replied "
+        "with that word; a yes, an address or a new quantity is not it."
     )
 
 
@@ -762,8 +799,9 @@ def _ordered_already(order_no: str, total: Decimal) -> str:
     return (
         f"Nothing was booked: order {order_no} was placed in this conversation already. Ask "
         "the customer whether they want these items as well as that order, or want that "
-        f"order changed, and say in the same message that these come to {_money('MYR', total)} "
-        "with tax. As well: call this again with in_addition_to set to "
+        f"order changed. Say in the same message that these come to {_money('MYR', total)} "
+        f"with tax, and that to order them as well they reply with one word: {CONFIRM_WORDS}, in "
+        "their language. Once they have: call this again with in_addition_to set to "
         f'"{order_no}". Changed: orders cannot be changed or cancelled from here, so call '
         "request_human_help."
     )
@@ -809,11 +847,15 @@ def erp_create_sales_order(
     """Create a real sales order in the ERP and confirm it, reserving the stock.
 
     This writes to the live back office, so only call it once the customer has
-    agreed to the products and quantities. Check stock with erp_get_inventory
-    first. Prices are taken from the catalogue, never from the conversation.
+    confirmed the order. Check stock with erp_get_inventory first. Prices are
+    taken from the catalogue, never from the conversation.
 
-    Your last message to the customer has to have told them the total of this
-    very order, tax included; nothing is booked otherwise.
+    Your last message to the customer has to have told them what they are
+    ordering and the total of this very order, tax included, and asked them to
+    reply with one word if they confirm it: 确认, Confirm or Sahkan, in their
+    language. Their reply has to be that word; nothing is booked otherwise. A
+    yes, an address or a changed quantity is not a confirmation: ask again, with
+    whatever changed.
 
     The customer_id must come from erp_find_customer. Never guess one and never
     reuse an id from the CRM: every integer is some real customer's account, so a
@@ -879,9 +921,9 @@ def erp_create_sales_order(
             return _doubt(profile)
         if earlier and as_well != earlier.upper():
             return _ordered_already(earlier, total)
-        untold = _untold(total, lines, _last_told(profile))
-        if untold:
-            return untold
+        unconfirmed = _unconfirmed(total, lines, profile)
+        if unconfirmed:
+            return unconfirmed
         _record_order(profile, IN_DOUBT)
         _going_in.add(profile.conversation_id)
 
