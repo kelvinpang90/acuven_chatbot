@@ -308,6 +308,7 @@ def test_only_the_cli_uses_the_service():
     ]
     assert sorted(users) == [
         "app/integrations/capabilities.py",
+        "app/integrations/channel_identity.py",
         "app/integrations/service.py",
         "app/tenancy/cli.py",
         "app/tenancy/seed_acceptance.py",
