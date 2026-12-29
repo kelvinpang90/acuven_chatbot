@@ -4,7 +4,7 @@
 
 ## In one sentence
 
-Your customers' data is stored on **servers in Malaysia hosted by Acuven** (the ERP and CRM run there too). Conversations are sent to an AI provider only when AI processing is needed (for example, to write a reply), and under the providers' commercial terms that content is **not used to train their models by default**.
+Your customers' data is stored on **servers in Malaysia hosted by Acuven** (the ERP and CRM run there too); the database is also backed up nightly to cloud storage (Cloudflare R2), which may be outside Malaysia. Conversations are sent to an AI provider only when AI processing is needed (for example, to write a reply), and under the providers' commercial terms that content is **not used to train their models by default**.
 
 ## Where a customer's message goes
 
@@ -47,6 +47,7 @@ The web chat does not go through Meta and does not accept voice messages. An ano
 | **Anthropic** (Claude) | Understand the question, write the reply; on channels with assignment turned on, decide which category a conversation needing a person belongs to | Conversation history, a summary of the customer record (phone number, name, etc.), ERP/CRM lookup results, photos and PDFs the customer sent. For sorting it gets only the customer's last 6 messages (up to 500 characters each), the reason the AI gave for handing over, and the client's list of categories (number, name, description) - no phone number or name | API data is **not used for training by default**; inputs and outputs are **deleted within 30 days**; content flagged for usage policy violations is kept for up to 2 years |
 | **OpenAI** (Whisper) | Speech to text | Audio of voice messages | API data is **not used for training by default**; the documentation lists **no abuse-monitoring retention** for the transcription endpoint |
 | **Meta** (WhatsApp) | Sending and receiving messages; on channels with assignment turned on, reminding supervisors | All WhatsApp messages and media, workbench replies included; supervisors' reminder numbers and the reminders sent to them, which contain only a group name - no customer name, number or message content | Messages and media are kept by Meta for at most **30 days** |
+| **Cloudflare** (R2) | Storing database backups | Database backup files | Kept per Acuven's bucket rule |
 
 None of these providers' servers are part of our system, and they may be located outside Malaysia.
 
@@ -56,7 +57,7 @@ None of these providers' servers are part of our system, and they may be located
 
 - **Acuven's demo operators:** with the access key for the admin console, they can view every conversation and tool call on WhatsApp and in the demo web chat, take over a conversation, and reply on the bot's behalf. The same key opens the demo back office (`/admin`), which lists every food order, property viewing, hotel booking and support ticket with the names and phone numbers on them. The web chat needs the same key; without it the page does not open, so nobody can type in a phone number to pull up someone else's conversation
 - **Acuven's operations staff:** can see colleagues' accounts, supervisors' reminder numbers and sign-in records
-- **Server administrators:** have direct access to the databases and logs on the server
+- **Server administrators:** have direct access to the databases, logs and backups on the server
 - **Workbench colleagues** (only once a channel replies through the workbench): every active workbench account of the same company can see, and reply to, every conversation on that channel along with the customers' numbers; colleagues see one another's usernames, online status, and who took or transferred which conversation. A channel linked to the CRM is narrower: a colleague sees only the customers they own in the CRM, a supervisor sees them all, and a customer with no owner yet is visible to supervisors only. The CRM owner ID itself is never shown on screen
 - **Anyone with an ERP or CRM account:** can see the customers, orders and follow-up notes the AI writes into those systems; CRM users can also see the conversation copies, within their CRM permissions - not just the contacts and deals
 - The customer: sees their own conversation in WhatsApp, but not which colleague is replying
