@@ -6472,7 +6472,7 @@ tasks:
       一、显示密钥的命令，标准输出不是终端就拒绝，这一步在连数据库之前；事务提交之后才显示。现有的框架是提交之后才打印，照着用。
       二、立刻拉清单的命令自己开短事务，照现有的 channel check 的先例，照函数给回的结果写。
       三、写一个转写对方文字的小函数，照 15.10，CHAT-TASK-190 也用它。
-      服务模块在允许路径里，只为补命令要显示而结果里没有的字段，规则不改。明确不碰：能力与身份密钥的命令、别的命令、总开关、文档。含测试预计约 900 行。
+      服务模块在允许路径里，只为补命令要显示而结果里没有的字段，规则不改。backend/tests/test_workbench_account_cli.py 里有一份名单，写着命令的操作可以来自哪些模块：只把接入的服务模块加进去，跟着改它的注释与导入，别的断言不动。明确不碰：能力与身份密钥的命令、别的命令、总开关、文档。含测试预计约 900 行。
     status: ready
     depends_on:
       - CHAT-TASK-185
@@ -6489,6 +6489,7 @@ tasks:
       - backend/app/tenancy/cli.py
       - backend/app/integrations/service.py
       - backend/tests/test_tenancy_cli.py
+      - backend/tests/test_workbench_account_cli.py
       - backend/tests/test_integrations_cli.py
       - backend/tests/test_integrations_cli_db.py
     allowed_commands:
@@ -6501,7 +6502,7 @@ tasks:
       照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）第 3.1 节与 15.10，在 backend/app/tenancy/cli.py 加 capability 一组命令，web-channel 组加两条身份令牌密钥的命令。写法、显示密钥的规矩与转写照 CHAT-TASK-189。
       一、打开能力的命令不带看过码时只打印说明原文与看过码，不打开。
       二、列能力照 backend/app/integrations/capabilities.py 给运营者的列表写，不能用的原因一条不漏。
-      能力模块在允许路径里，只为补命令要显示而结果里没有的字段，规则不改。明确不碰：接入的命令、别的命令、总开关、文档。含测试预计约 700 行。
+      能力模块在允许路径里，只为补命令要显示而结果里没有的字段，规则不改。backend/tests/test_workbench_account_cli.py 里那份操作来源模块的名单，只把能力与渠道身份两个模块加进去，跟着改它的注释与导入，别的断言不动。明确不碰：接入的命令、别的命令、总开关、文档。含测试预计约 700 行。
     status: ready
     depends_on:
       - CHAT-TASK-188
@@ -6518,6 +6519,7 @@ tasks:
       - backend/app/tenancy/cli.py
       - backend/app/integrations/capabilities.py
       - backend/tests/test_tenancy_cli.py
+      - backend/tests/test_workbench_account_cli.py
       - backend/tests/test_integrations_capability_cli.py
       - backend/tests/test_integrations_capability_cli_db.py
     allowed_commands:
