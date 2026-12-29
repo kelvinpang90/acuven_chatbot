@@ -21,6 +21,8 @@ MALAYSIA_TIME = timezone(timedelta(hours=8))
 DEFAULT_RESULT_LIMIT = 5
 # The most erp_os gives on one page of products.
 MAX_PAGE_SIZE = 100
+# And of stock rows.
+MAX_MATRIX_PAGE_SIZE = 200
 # A search of more words than this is a sentence, and each word is a request.
 MAX_SEARCH_WORDS = 6
 
@@ -63,16 +65,31 @@ CREDIT_NOTE_REASON = "RETURN"
 MAX_CREDIT_REASON_CHARS = 500
 
 
+def _words(phrase: str) -> list[str]:
+    """What to look for one at a time once the phrase itself found nothing; none for one word or a sentence."""
+    words = list(dict.fromkeys(str(phrase).lower().split()))
+    return words if 1 < len(words) <= MAX_SEARCH_WORDS else []
+
+
+def _has_all(words: list[str], *fields: object) -> bool:
+    text = " ".join(str(field or "") for field in fields).lower()
+    return all(word in text for word in words)
+
+
 class SkuMatches(NamedTuple):
     """One page of matching products, and how many the ERP found in all.
 
     `total` is the ERP's own count over the whole catalogue, so it can be
     larger than `items` -- that gap is the thing worth carrying: it is the
     difference between "we stock these five" and "here are five of eight".
+
+    `searched` is the one word the ERP was asked for them by, when the phrase as
+    it stood found nothing: its stock can be read by that word in one request.
     """
 
     items: list[dict]
     total: int
+    searched: str = ""
 
 
 def _is_the_same_document(found: str, wanted: str) -> bool:
@@ -167,20 +184,20 @@ class ErpClient(JsonApiClient):
         shown them everything.
         """
         found = self._skus_with(keyword, limit)
-        words = list(dict.fromkeys(str(keyword).lower().split()))
-        if found.items or not 1 < len(words) <= MAX_SEARCH_WORDS:
+        words = _words(keyword)
+        if found.items or not words:
             return found
-        # erp_os looks for the phrase as it stands, so "Pensonic rice cooker" misses
-        # "Pensonic 1.8L Rice Cooker". The rarest word's products, less those
+        # erp_os looks for the phrase as it stands, so "Dutch Lady milk" misses
+        # "Dutch Lady UHT Full Cream Milk 1L". The rarest word's products, less those
         # without the others.
-        pages = [self._skus_with(word, MAX_PAGE_SIZE) for word in words]
-        rarest = min(pages, key=lambda page: page.total)
+        pages = {word: self._skus_with(word, MAX_PAGE_SIZE) for word in words}
+        rarest = min(pages, key=lambda word: pages[word].total)
         items = [
             sku
-            for sku in rarest.items
-            if all(word in f"{sku.get('code')} {sku.get('name')} {sku.get('barcode')}".lower() for word in words)
+            for sku in pages[rarest].items
+            if _has_all(words, sku.get("code"), sku.get("name"), sku.get("barcode"))
         ]
-        return SkuMatches(items=items[:limit], total=len(items))
+        return SkuMatches(items=items[:limit], total=len(items), searched=rarest)
 
     def _skus_with(self, phrase: str, limit: int) -> SkuMatches:
         payload = self.get("/api/skus", params={"search": phrase, "page_size": limit})
@@ -206,18 +223,20 @@ class ErpClient(JsonApiClient):
             params={"sku_query": sku_query, "page_size": limit},
         )
         rows = payload.get("rows", [])
-        if rows or len(str(sku_query).split()) < 2:
+        words = _words(sku_query)
+        if rows or not words:
             return rows
-        # The same phrase rule as the catalogue's; a code finds its product alone.
-        return [
-            row
-            for sku in self.search_skus(sku_query, limit=limit).items
-            if sku.get("code")
-            for row in self.get(
-                "/api/inventory/branch-matrix", params={"sku_query": sku["code"], "page_size": limit}
+        # The same phrase rule as the catalogue's.
+        pages = [
+            self.get(
+                "/api/inventory/branch-matrix", params={"sku_query": word, "page_size": MAX_MATRIX_PAGE_SIZE}
             ).get("rows", [])
-            if row.get("sku_id") == sku.get("id")
+            for word in words
         ]
+        rows = [
+            row for row in min(pages, key=len) if _has_all(words, row.get("sku_code"), row.get("sku_name"))
+        ]
+        return rows[:limit]
 
     def sku(self, sku_id: int) -> dict:
         """One product, including the fields an order line needs."""
