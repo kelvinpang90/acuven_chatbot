@@ -1097,11 +1097,28 @@ def test_a_question_that_is_no_reminder_needs_the_total_again(_credentials):
     "从槟城分店发货，可以吗？请回复「确认」。",
     "Reply Confirm to cancel the order.",
     "Balas Sahkan untuk tukar pesanan.",
+    "再加一副，请回复「确认」。",
+    "好的，两条，请回复「确认」。",
+    "那这单作废，请回复「确认」。",
+    "It will ship from Penang. Reply Confirm.",
 ])
 def test_a_reply_that_says_something_new_is_no_reminder(_credentials, words):
     _asked_then_reminded("好", "确认", reminder=words)
 
     assert _placing(1)[1] == 0
+
+
+@pytest.mark.parametrize("words", [
+    "请回复「确认」两个字。",
+    "麻烦您回复「确认」这两个字，我才能帮您下单。",
+    "请回复「确认」，我马上帮您安排发货。",
+    "请回复「确认」，之后就不能更改了。",
+    "Please reply Confirm so we can ship it today.",
+])
+def test_the_ways_a_reminder_is_worded(_credentials, words):
+    _asked_then_reminded("好", "确认", reminder=words)
+
+    assert _placing(1)[1] == 1
 
 
 @pytest.mark.parametrize("reply", ["要的", "可以的", "行", "ok", "ya"])

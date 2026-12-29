@@ -755,10 +755,12 @@ _BESIDE_IT = re.compile(
     re.IGNORECASE,
 )
 # A reply asking for the word that also says any of this is about something new, not
-# a reminder: a number, a change, a cancellation, where it ships from.
+# a reminder: a number, a change, a cancellation, where it ships from. "两个字" is
+# the word itself, and "we ship once you do" is no news.
 _SAYS_MORE = re.compile(
-    r"\d|[两兩二三四五六七八九十]\s?[个個副台件盒双雙只隻套]|取消|[改换換]|[仓倉]|分店|[发發][货貨]"
-    r"|cancel|change|instead|switch|branch|warehouse|ship|batal|tukar|ubah|cawangan|gudang|hantar dari",
+    r"\d|[两兩二三四五六七八九十]\s?(?:[个個](?!字)|[副台件盒双雙只隻套条條支份对對])"
+    r"|取消|作[废廢]|不要|退[货貨]|再加|改成|改[为為]|[换換]|[仓倉]|分店|[从從][^，。,.\n]{0,12}[发發]"
+    r"|cancel|change|instead|switch|branch|warehouse|ship(?:ped|ping)? from|void|batal|tukar|ubah|cawangan|gudang|hantar dari",
     re.IGNORECASE,
 )
 # The question each conversation's last order was confirmed in answer to. One
