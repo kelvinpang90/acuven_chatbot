@@ -24,14 +24,17 @@ services:
     # Meta sends a coexistence number's sync once; see docker-compose.prod.yml.
     volumes:
       - coexistence_data:/data/coexistence
-    # No proxy_net and no port: nothing outside reaches this instance until phase
-    # 1a moves its domain here. No frontend either: the one built today is the
-    # Demo's (section 4).
+    # proxy_net is where the shared nginx finds this container by name (phase 1a);
+    # that nginx decides which paths the public reaches: the webhook and /health.
+    # Still no port, and no frontend: the one built today is the Demo's (section 4).
     networks:
       - default
+      - proxy_net
       - data_net
 
 networks:
+  proxy_net:
+    external: true
   data_net:
     external: true
 

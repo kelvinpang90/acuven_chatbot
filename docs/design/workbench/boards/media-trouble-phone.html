@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en" data-wb-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>手机：没加载出来、浏览器放不了、没有转成文字</title>
+<link rel="stylesheet" href="../colors.css">
+<link rel="stylesheet" href="../inbox.css">
+<link rel="stylesheet" href="../media.css">
+<script>
+const names = { light: 'Switch to dark mode', dark: 'Switch to light mode' }
+function flip(button) {
+  const root = document.documentElement.dataset
+  root.wbTheme = root.wbTheme === 'light' ? 'dark' : 'light'
+  button.title = names[root.wbTheme]
+  button.setAttribute('aria-label', button.title)
+}
+if (location.hash === '#dark') document.documentElement.dataset.wbTheme = 'dark'
+addEventListener('load', () => { for (const el of document.querySelectorAll('.thread')) el.scrollTop = el.scrollHeight })
+</script>
+</head>
+<body>
+<div class="page phone" style="height: 960px"><header class="chathead"><button type="button" class="back" aria-label="Back to chats"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"></path></svg></button><div class="heads"><h1>+60100000101</h1><p>You’re handling this</p></div><button type="button" class="second">Hand back to AI</button></header><div class="thread grid" tabindex="0"><span class="day">Today</span><div class="msg in"><div class="bubble media"><div class="file"><span class="icon idle"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2.5"/><circle cx="8.5" cy="10" r="1.6"/><path d="M4 17l5-4 3.5 2.5L16 12l4.5 4"/></svg></span><span class="facts"><strong title="Photo">Photo</strong><span>This didn’t load.</span></span></div><button type="button" class="link">Try again</button><p class="caption">This is the chair.</p></div><div class="by">2:17 pm</div></div><div class="msg in"><div class="bubble media"><div class="file"><span class="icon idle"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg></span><span class="facts"><strong title="Voice message">Voice message</strong><span>Your browser can’t play this. Download it instead.</span></span></div><button type="button" class="link">Download</button><p class="transcript" style="margin:4px 8px 6px"><small>Transcript</small>Oh, and we’ll only get in around nine. Is that too late?</p></div><div class="by">2:19 pm</div></div><div class="msg in"><div class="bubble media voice"><div class="player"><button type="button" class="play" aria-label="Play"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg></button><div class="track"><i style="width:0%"></i><b style="left:0%"></b></div><span class="clock">0:00 / 0:03</span></div><p class="transcript"><small style="margin:0">No transcript for this one.</small></p></div><div class="by">2:21 pm</div></div></div><footer class="composer"><textarea class="box" aria-label="Write a reply…" placeholder="Write a reply…"></textarea><div class="acts"><p class="hint">You can reply until 2:21 pm tomorrow.</p><button type="button" class="second">Use a template</button><button type="button" class="first off" aria-disabled="true">Send</button></div></footer></div>
+</body>
+</html>

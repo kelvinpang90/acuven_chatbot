@@ -57,8 +57,8 @@
 | `name` | `VARCHAR(128)` 非空 | |
 | `kind` | `VARCHAR(16)` 非空，`CHECK IN ('internal','customer','demo')` | 只影响计费模式与 Demo 校验（R-2.2）；`demo` 只能在 Demo 实例出现，由 009 校验 |
 | `status` | `VARCHAR(16)` 非空，默认 `active`，`CHECK IN ('active','suspended','closed')` | |
-| `default_handover` | `VARCHAR(16)` 非空，`CHECK IN ('phone_app','crm_inbox','workbench')` | 渠道没单独选时用它（Q-03） |
-| `retention_months` | `SMALLINT UNSIGNED` 非空，默认 `12` | 对话与落盘数据的保留期（Q-16），CHAT-022 按它清理 |
+| `default_handover` | `VARCHAR(16)` 非空，`CHECK IN ('phone_app','crm_inbox','workbench')` | 渠道没单独选时用它（Q-03）。迁移 0014 去掉了 `crm_inbox`，只剩 `phone_app`、`workbench`（CHAT-TASK-157，[DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) 第 5 节） |
+| `retention_months` | `SMALLINT UNSIGNED` 非空，默认 `12` | 对话与落盘数据的保留期（Q-16），CHAT-022 按它清理。不管网页聊天的对话内容，那些永久保存（[DESIGN_WEB_CHAT.md](DESIGN_WEB_CHAT.md) K-3） |
 | `created_at`、`updated_at` | `DATETIME(3)` 非空 | |
 
 ### 3.3 `meta_app`：Meta App（按实例共用）
@@ -74,11 +74,13 @@
 
 ### 3.4 `channel`：渠道（阶段 0 只有 WhatsApp）
 
+> 迁移 0015（CHAT-TASK-161）加网页渠道：`meta_app_id`、`phone_number_id`、`waba_id`、`display_number`、`business_token_enc` 改成可空，新增五列，并按 `kind` 分开约束，见 [DESIGN_WEB_CHAT.md](DESIGN_WEB_CHAT.md) 4.1。下表是阶段 0 的样子。
+
 | 列 | 类型 | 说明 |
 | --- | --- | --- |
 | `id` | 主键 | |
 | `tenant_id` | 外键 → `tenant.id`，非空 | |
-| `kind` | `VARCHAR(16)` 非空，`CHECK (kind = 'whatsapp')` | 1b 的迁移放开为 `whatsapp`、`webchat` |
+| `kind` | `VARCHAR(16)` 非空，`CHECK (kind = 'whatsapp')` | 迁移 0015 放开为 `whatsapp`、`webchat`（CHAT-TASK-161） |
 | `meta_app_id` | 外键 → `meta_app.id`，非空 | 验签用哪个 App 的 secret |
 | `phone_number_id` | `VARCHAR(32)` 非空，**全实例唯一** | 入站路由键（§5.2、N-5） |
 | `waba_id` | `VARCHAR(32)` 非空 | |
@@ -89,7 +91,7 @@
 | `reply_numbers` | `JSON` 非空，默认 `(JSON_ARRAY())` | 数字字符串数组；只在 `listed` 时生效 |
 | `admin_numbers` | `JSON` 非空，默认 `(JSON_ARRAY())` | 能发管理指令的同事号码；空 = 管理指令关闭 |
 | `daily_limit` | `INT UNSIGNED` 非空，默认 `100` | 每个顾客号码每天最多处理几条（现状 `whatsapp_daily_msg_limit`） |
-| `handover` | `VARCHAR(16)` 可空，取值同 `tenant.default_handover` | 空 = 用租户默认（Q-03） |
+| `handover` | `VARCHAR(16)` 可空，取值同 `tenant.default_handover` | 空 = 用租户默认（Q-03）。迁移 0014 同样去掉了 `crm_inbox`；迁移 0015 给网页渠道加了 `whatsapp_link`，只用在渠道上（CHAT-TASK-161） |
 | `verification` | `VARCHAR(64)` 可空 | 用哪个业务系统的哪项核验能力；阶段 0 没有业务系统，恒为空 = 不能用需要顾客身份的能力（§5.1） |
 | `bot_selection` | `VARCHAR(16)` 非空，默认 `single`，`CHECK IN ('single','menu')` | `menu` 只给 Demo 号：顾客从该租户的机器人里选 |
 | `bot_id` | 外键 → `bot.id`，可空 | `single` 时必填、`menu` 时为空，由 009 校验 |
@@ -121,7 +123,7 @@
 | `changes` | `JSON` 非空 | `{"列名": {"from": …, "to": …}}`；密文列只记 `"changed"`，不记值 |
 | `created_at` | `DATETIME(3)` 非空 | |
 
-只增不改：服务层只插入，没有更新、删除的代码路径。记录里会有号码（如加进白名单的号码），保留期跟随租户（Q-16）。
+只增不改：服务层只插入，没有更新、删除的代码路径。记录里会有号码（如加进白名单的号码），保留期跟随租户（Q-16）；按期删除由 CHAT-TASK-137 加进每日清理。`tenant_id` 为空的行（Meta App 的改动、重新加密，里面没有号码）不按保留期删（Kelvin 2026-12-24 定）。
 
 ---
 

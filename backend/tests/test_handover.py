@@ -25,8 +25,9 @@ from app.config import Settings, settings
 from app.console import events
 from app.conversations import store as conversation_store
 from app.main import app
-from app.routers.whatsapp_webhook import _asked_for_a_person, dispatch_message
+from app.routers.whatsapp_webhook import dispatch_message
 from app.services import audit, crm_events, handover, llm, notify
+from app.services.human_request import asked_for_a_person as _asked_for_a_person
 from app.tenancy import resolve
 from app.tools import human, local
 from app.services.user_store import user_store
@@ -668,6 +669,27 @@ def test_only_the_bots_own_timed_push_is_dropped():
         "can I chat with a human",
         "nak cakap dengan manusia",
         "boleh saya bercakap dengan wakil",
+        "人工",
+        "有真人客服吗",
+        "我需要人工",
+        "我要跟真人聊",
+        "human please",
+        "live agent",
+        "connect me to an agent",
+        "transfer me to a customer service agent",
+        "I need a human",
+        "I'd like to talk to a real person",
+        "I'm a customer service manager, let me talk to a human",
+        "你好，人工客服",
+        "在吗 人工",
+        "要人工",
+        "轉人工",
+        "transfer to human",
+        "need human help",
+        "软件打不开，转人工",
+        "get me a human right now",
+        "connect me to a person who can help",
+        "give me a real person to talk to",
     ],
 )
 def test_the_ways_people_actually_ask_for_a_person(said):
@@ -687,6 +709,41 @@ def test_the_ways_people_actually_ask_for_a_person(said):
         "我找同事帮我下单",
         "boleh saya cakap dengan orang yang hantar barang tu?",
         "I want a personal recommendation",
+        # Round three (2026-12-25): what Acuven's own customers ask about.
+        "I want an AI agent for my shop",
+        "Can your bot replace a human agent?",
+        "can your chatbot transfer to a human agent?",
+        "get one more person to use the CRM",
+        "I need a human resources system",
+        "I'll talk to the person in charge first",
+        "How many agents can use it?",
+        "give this agent admin access",
+        "can you give this person a login",
+        "give me a human readable report",
+        "give me an agent price",
+        "give us a person to contact at your company",
+        "with your system, can a customer talk to a human?",
+        "Can it transfer a chat to a live agent?",
+        "I don't want to talk to a human",
+        "系统可以转人工吗",
+        "智能客服可以转人工吗",
+        "顾客可以转客服吗",
+        "怎么转客服",
+        "软件能转人工吗",
+        "可以设置转人工吗",
+        "客人可以转人工吗",
+        "can users talk to a human",
+        "do you have a feature to talk to an agent",
+        "不用转人工",
+        "我们请人工处理订单",
+        "这个需要人工吗",
+        "saya tak nak cakap dengan wakil",
+        "你是真人吗？",
+        "AI客服能代替人工吗",
+        "AI 答不了的时候能转人工吗？",
+        "需要人工录入吗",
+        "我们现在请人工盘点，很慢",
+        "saya wakil syarikat ABC",
     ],
 )
 def test_deciding_out_loud_is_not_asking_for_a_person(said):
@@ -982,9 +1039,9 @@ def test_a_new_idle_ceiling_applies_from_the_next_takeover_or_action(conversatio
 
 # -- the default ceiling is a day (task 42.2) ------------------------------------
 #
-# D2 / Q7 of the CRM phase-two design: a person replying from the CRM keeps the
-# conversation for 24 hours after their last reply, and there is one takeover
-# for the console and the CRM alike. Read off the class default rather than
+# D2 / Q7 of the CRM phase-two design: a colleague keeps the conversation for
+# 24 hours after their last action, and there is one takeover however they
+# took it. Read off the class default rather than
 # `settings`, which a local .env may override.
 
 DEFAULT_IDLE = Settings.model_fields["handover_idle_seconds"].default
@@ -1007,9 +1064,8 @@ def test_with_the_default_a_takeover_holds_for_just_under_a_day(conversations):
 
 
 def test_with_the_default_a_takeover_lapses_at_exactly_a_day():
-    """`<`, so the 24th hour itself is lapsed -- the CRM's reply window closes
-    at exactly 24 hours too (contract section 14, item 2). Asked for a person
-    and nobody came: back with the bot a day later."""
+    """`<`, so the 24th hour itself is lapsed. Asked for a person and nobody
+    came: back with the bot a day later."""
     phone = "60129998091"
     profile = _customer(phone)
     with patch.object(settings, "handover_idle_seconds", DEFAULT_IDLE):
@@ -1021,15 +1077,17 @@ def test_with_the_default_a_takeover_lapses_at_exactly_a_day():
             assert handover.active(profile) is False
 
 
-def test_with_the_default_the_crm_is_told_a_day_from_the_last_reply(conversations):
-    _customer("60129998092")
-    with patch.object(settings, "handover_idle_seconds", DEFAULT_IDLE):
-        _take_over("60129998092")
-    taken = _row(conversations, "60129998092").since.timestamp()
+def test_with_the_default_the_crm_is_told_a_day_from_the_last_action(conversations):
+    phone = "60129998092"
+    _customer(phone)
+    with patch.object(settings, "handover_idle_seconds", DEFAULT_IDLE), \
+            patch.object(crm_events, "enqueue") as told:
+        _take_over(phone)
+        taken = handover.hold(user_store.get(phone), via=handover.VIA_CONSOLE)
+    acted = _row(conversations, phone).last_human_at.timestamp()
 
-    state = handover.crm_state(user_store.get("60129998092"))
-
-    assert state == {"active": True, "expires_at": crm_events.utc(taken + A_DAY)}
+    assert taken["expires_at"] == crm_events.utc(acted + A_DAY)
+    assert told.call_args.kwargs["handover"] == {"active": True, "expires_at": crm_events.utc(acted + A_DAY)}
 
 
 # -- the conversation's row: what is read, what is written (CHAT-TASK-032) -------
@@ -1057,16 +1115,14 @@ def test_nobody_on_file_is_neither_active_nor_held_and_nothing_is_read(conversat
     assert handover.held(None) is False
 
 
-def test_held_and_crm_state_say_when_the_row_cannot_be_read(conversations):
-    """Only `active` and `waiting` swallow a failed read; these two have callers
+def test_held_says_when_the_row_cannot_be_read(conversations):
+    """Only `active` and `waiting` swallow a failed read; `held` has a caller
     that must not mistake "cannot tell" for "not held"."""
     profile = _customer("60129998061")
     conversations.fail_reads = True
 
     with pytest.raises(conversation_store.ConversationUnavailable):
         handover.held(profile)
-    with pytest.raises(conversation_store.ConversationUnavailable):
-        handover.crm_state(profile)
 
 
 def test_the_console_list_is_empty_rather_than_an_error_when_the_table_cannot_be_read(conversations):
@@ -1105,8 +1161,8 @@ def test_a_change_the_database_did_not_take_is_told_to_nobody(conversations):
         assert handover.begin(user_store.get("60129998065")) is False
         assert handover.touch(user_store.get(phone)) is False
         assert handover.end(user_store.get(phone)) is False
-        assert handover.hold(user_store.get(phone)) is None
-        assert handover.release(user_store.get(phone), time.time()) is None
+        assert handover.hold(user_store.get(phone), via=handover.VIA_CONSOLE) is None
+        assert handover.park(user_store.get(phone)) is False
 
     told.assert_not_called()
     assert _row(conversations, phone) == before
@@ -1144,7 +1200,7 @@ def test_a_reply_does_not_take_over_again_what_lapsed(conversations):
 
 def test_only_the_record_object_this_turn_handed_over_counts_as_its_own():
     """What the mid-turn check asks: `request_human_help` is given the object
-    the turn holds; the console, the CRM and the seed have objects of their own,
+    the turn holds; the console, the phone app and the seed have objects of their own,
     and outside a turn nothing is remembered at all."""
     phone = "60129998068"
     held_by_the_turn = _customer(phone)
@@ -1210,7 +1266,7 @@ def test_every_change_the_crm_is_told_of_names_the_records_key(conversations):
 
     with patch.object(crm_events, "enqueue") as told:
         assert handover.begin(profile) is True
-        assert handover.hold(user_store.get(hidden)) is not None
+        assert handover.hold(user_store.get(hidden), via=handover.VIA_CONSOLE) is not None
         assert handover.end(user_store.get(hidden)) is True
 
     assert [call.args[0] for call in told.call_args_list] == ["handover_changed"] * 3
@@ -1396,15 +1452,15 @@ def test_every_committed_change_is_told_to_the_subscribers(subscribers, conversa
     assert handover.begin(profile, reason="wants a person") is True
     assert handover.begin(profile) is True  # a round already: no change told
     assert handover.touch(profile) is True
-    held = handover.hold(profile, reason="from the CRM")
+    held = handover.hold(profile, reason="taken over on the console", via=handover.VIA_CONSOLE)
     assert handover.park(profile, reason="#hold") is True
-    assert handover.end(profile) is True
+    parked = _row(conversations, phone)
+    ended_at = time.time()
+    with patch("app.services.handover.time.time", return_value=ended_at):
+        assert handover.end(profile) is True
     assert handover.end(profile) is False  # nobody held it: no change told
-    handover.hold(profile)
-    released_at = time.time()
-    assert handover.release(profile, released_at) == {"active": False, "expires_at": None}
 
-    assert [change.function for change in heard] == ["begin", "touch", "hold", "park", "end", "hold", "release"]
+    assert [change.function for change in heard] == ["begin", "touch", "hold", "park", "end"]
     begun = heard[0]
     assert begun.profile is profile
     assert (begun.before.round_no, begun.after.round_no, begun.after.state) == (0, 1, "requested")
@@ -1412,10 +1468,12 @@ def test_every_committed_change_is_told_to_the_subscribers(subscribers, conversa
     assert begun.reason == "wants a person"
     assert heard[2].at == heard[2].after.last_human_at.timestamp()
     assert crm_events.utc(heard[2].at) == held["occurred_at"]
-    assert heard[2].reason == "from the CRM"
+    assert heard[2].reason == "taken over on the console"
+    assert heard[3].after == parked
+    assert heard[3].at == parked.last_human_at.timestamp()
     assert heard[4].before.state == "human" and heard[4].after.state == "ai"
-    assert heard[6].at == released_at
-    assert heard[6].after == _row(conversations, phone)
+    assert heard[4].at == ended_at
+    assert heard[4].after == _row(conversations, phone)
 
 
 def test_a_change_that_was_not_committed_is_told_to_no_subscriber(subscribers, conversations):
@@ -1425,9 +1483,9 @@ def test_a_change_that_was_not_committed_is_told_to_no_subscriber(subscribers, c
     conversations.fail_writes = True
 
     handover.begin(profile)
-    handover.hold(profile)
+    handover.hold(profile, via=handover.VIA_CONSOLE)
     handover.park(profile)
-    handover.release(profile, time.time())
+    handover.end(profile)
 
     assert heard == []
 
@@ -1454,17 +1512,15 @@ def test_a_subscriber_that_fails_stops_neither_the_others_nor_the_answer(subscri
     assert phone not in failures[0]
 
 
-def test_a_crm_hand_back_of_a_round_already_ended_is_held_for_nothing(conversations):
-    """The console's closing span counts from the round's start; with none left, from nothing."""
+def test_a_hold_must_name_who_acted(conversations):
+    """No default source: every caller names itself, and nothing is written for one that does not."""
     phone = "60129998089"
     profile = _customer(phone)
-    events.clear()
 
-    handover.release(profile, time.time())
+    with pytest.raises(TypeError):
+        handover.hold(profile)
 
-    (ended,) = [e for e in events.since(0) if e.tool == handover.HANDOVER_TOOL]
-    assert (ended.type, ended.duration_ms) == (events.TOOL_END, 0)
-    events.clear()
+    assert _row(conversations, phone) is None
 
 
 # -- against a real MySQL (CHAT-TASK-032) -----------------------------------------
@@ -1518,7 +1574,7 @@ def test_on_the_database_asking_for_a_person_silences_the_bot_and_a_quiet_day_gi
     assert handover.active(profile) is True
     clock[0] += 1
     assert handover.active(profile) is False
-    # Lapsed, not yet ended: the CRM's hand-back still counts it as held.
+    # Lapsed, not yet ended: the phone app's hand-back still counts it as held.
     assert handover.held(profile) is True
 
 
@@ -1559,20 +1615,20 @@ def test_on_the_database_a_reply_does_not_take_over_again_what_ended_or_lapsed(o
 
 
 @pytest.mark.integration
-def test_on_the_database_a_crm_hold_and_release_answer_with_the_committed_row(on_a_database):
+def test_on_the_database_a_console_hold_answers_with_the_committed_row(on_a_database):
     clock = on_a_database
     profile = _customer(DATABASE_PHONE)
 
-    taken = handover.hold(profile, reason="replied from the CRM")
+    taken = handover.hold(profile, reason="taken over on the console", via=handover.VIA_CONSOLE)
 
+    row = _stored()
+    assert (row.state, row.via, row.last_human_at) == ("human", "console", _at(clock[0]))
     assert taken == {
         "active": True,
-        "expires_at": crm_events.utc(clock[0] + A_DAY),
-        "occurred_at": crm_events.utc(clock[0]),
+        "expires_at": crm_events.utc(row.expires_at.timestamp()),
+        "occurred_at": crm_events.utc(row.last_human_at.timestamp()),
     }
-    assert _stored().via == "crm"
-    assert handover.release(profile, clock[0] + 60) == {"active": False, "expires_at": None}
-    assert _stored().state == "ai"
+    assert taken["expires_at"] == crm_events.utc(clock[0] + A_DAY)
 
 
 @pytest.mark.integration

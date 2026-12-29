@@ -30,9 +30,11 @@ if config.config_file_name is not None and config.attributes.get("configure_logg
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 # The models describe the tenant tables; the audit tables are the migrations'
-# (0001 and 0003) and are not modelled, so autogenerate must not offer to drop them.
+# (0001 and 0003), and so is 0012's `message_media`, whose foreign key to
+# `chat_messages` no model can carry. None is modelled, so autogenerate must
+# not offer to drop them.
 target_metadata = Base.metadata
-UNMODELLED_TABLES = frozenset({"chat_messages", "tool_calls", "model_usage"})
+UNMODELLED_TABLES = frozenset({"chat_messages", "tool_calls", "model_usage", "message_media"})
 
 
 def include_name(name, type_, parent_names) -> bool:

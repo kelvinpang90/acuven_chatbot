@@ -4,9 +4,9 @@ DESIGN_CRM_LINK.md 0.3 section 6.1 point 2, section 7 and section 14's third
 point the CRM made: the body is `type`, `visitor`, `owner_ref` and
 `owner_set_at`; `type` is exactly `owner_changed`, so a body captured from
 another route here is refused; the visitor is a number, a BSUID or both;
-`owner_ref` must be there and may be null. The door is the other routes' --
-the same keys, 503 with none, 401 on a bad signature, 422 on a bad body -- and
-every signature is computed here, never by the module under test.
+`owner_ref` must be there and may be null. The door is `test_internal_crm.py`'s
+-- the same keys, 503 with none, 401 on a bad signature, 422 on a bad body --
+and every signature is computed here, never by the module under test.
 
 The write itself is conftest's stand-in for `conversation_store.set_crm_owner`;
 `test_crm_owner_api_db.py` is the same route against a database. Numbers and

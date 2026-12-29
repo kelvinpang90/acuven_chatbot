@@ -23,7 +23,7 @@ import sqlalchemy as sa
 from app.config import settings
 from app.tenancy import cli, db, service, vault, whatsapp_onboard
 from app.tenancy.whatsapp_onboard import GraphFailed
-from tests.test_migrations import _snapshot, at_head, raw
+from tests.test_migrations import _snapshot, at_head, insert, raw, template_row
 
 KEY = base64.b64encode(bytes([5]) * 32).decode()
 CODE = "demo-code"
@@ -328,7 +328,7 @@ def _world(url, slug="acuven", kind="customer", app=True, bots=("retail",)):
     """A tenant with its active bots and, unless `app` is false, the Meta App APP_ID."""
     _write(
         url, service.create_tenant, actor=ACTOR, slug=slug, name=f"Tenant {slug}", kind=kind,
-        default_handover="crm_inbox",
+        default_handover="phone_app",
     )
     if app:
         _app(url)
@@ -346,6 +346,20 @@ def _channel(url, slug="acuven", app_id=APP_ID, waba_id=WABA, token=OLD_TOKEN):
 
 def _channels(url):
     return _rows(url, "SELECT * FROM channel ORDER BY id")
+
+
+def _answering_everyone(url):
+    """The channel PNID, answered from the phone app, given a number to tell and the template, then everyone."""
+    _write(url, service.set_channel_admin_numbers, actor=ACTOR, phone_number_id=PNID, admin_numbers=[NUMBER])
+    [channel] = _channels(url)
+    conn = raw(url)
+    try:
+        insert(conn, "channel_template", template_row(
+            channel["id"], "customer_waiting", "person_waiting", body="Ending in {{1}}. Waiting: {{2}}.", slot_count=2
+        ))
+    finally:
+        conn.close()
+    _write(url, service.set_channel_reply_scope, actor=ACTOR, phone_number_id=PNID, reply_scope="everyone")
 
 
 def _records(url):
@@ -475,10 +489,25 @@ def test_connect_channel_creates_a_coexistence_channel_answering_nobody(engine, 
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("there", [False, True])
+def test_connect_channel_never_hands_a_channel_over_to_the_crm_inbox(engine, migrated, there):
+    _world(migrated)
+    if there:
+        _channel(migrated)
+    before = _snapshot(migrated)
+
+    with pytest.raises(service.Refused) as refused:
+        _connect(engine, handover="crm_inbox")
+
+    assert str(refused.value) == "the channel handover must be one of phone_app, workbench; got 'crm_inbox'"
+    assert _snapshot(migrated) == before
+
+
+@pytest.mark.integration
 def test_connect_channel_only_replaces_the_token_of_the_channel_there(engine, migrated):
     _world(migrated, bots=("retail", "food"))
     _channel(migrated)
-    _write(migrated, service.set_channel_reply_scope, actor=ACTOR, phone_number_id=PNID, reply_scope="everyone")
+    _answering_everyone(migrated)
     [before] = _channels(migrated)
 
     # A different bot, handover and display number: none of them is used.
@@ -640,7 +669,7 @@ def test_exchange_creates_the_channel(migrated, run, graph, stdin, transactions)
 def test_exchange_replaces_the_token_of_the_channel_there_and_nothing_else(migrated, run, graph, stdin):
     _world(migrated)
     _channel(migrated)
-    _write(migrated, service.set_channel_reply_scope, actor=ACTOR, phone_number_id=PNID, reply_scope="everyone")
+    _answering_everyone(migrated)
     _write(migrated, service.set_channel_handover, actor=ACTOR, phone_number_id=PNID, handover="workbench")
     [before] = _channels(migrated)
 
@@ -690,6 +719,7 @@ def test_exchange_refuses_a_channel_elsewhere_and_changes_nothing(migrated, run,
     [
         (_exchange(actor=" "), None, "actor"),
         (_exchange("--handover", "email"), None, "channel handover"),
+        (_exchange("--handover", "crm_inbox"), None, "channel handover must be one of phone_app, workbench; got 'crm_inbox'"),
         (_exchange(), "UPDATE tenant SET status = 'suspended'", "suspended"),
         (_exchange(), "UPDATE bot SET status = 'disabled'", "disabled"),
         (_exchange(bot=("--bot-selection", "menu")), None, "demo"),
@@ -1012,8 +1042,9 @@ def test_exchange_help_says_what_the_operator_has_to_know(capsys, monkeypatch):
     assert code == cli.OK
     assert "--bot-selection, --bot-key and --handover that pass the checks too" in text
     assert "bot set-status" in text
-    assert "crm_inbox stops every CRM reply and push" in text
-    assert "industry-demo tenant stops the demo entry" in text
+    # The CRM inbox is no longer a handover that can be given (DESIGN_CRM_LINK.md section 15 rule 15).
+    assert "crm_inbox" not in text and "CRM reply and push" not in text
+    assert "Mind: a second channel of the industry-demo tenant stops the demo entry" in text
     assert "24 hours" in text and "Meta gives each once" in text
     assert "channel sync --sync-type history and channel sync --sync-type smb_app_state_sync" in text
     assert "not out" not in text and "do not take a number" not in text

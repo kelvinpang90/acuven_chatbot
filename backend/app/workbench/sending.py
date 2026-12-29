@@ -31,8 +31,7 @@ In one synchronous call:
    moment read again after sending (`_now`), so the reply is not put before a
    message of the customer's that came while it was on its way.
 
-What came of sending it, as services/crm_send.py tells it: Meta answering
-4xx, no channel to send on (ChannelUnavailable, no channel found, one that
+What came of sending it, told by Meta's answer: Meta answering 4xx, no channel to send on (ChannelUnavailable, no channel found, one that
 cannot be read) or a message that cannot be built is a refusal, kept as
 `failed`; Meta answering 5xx, a timeout, a broken connection, a success with
 no message id and anything else unexpected is no answer, kept as `unknown`;
@@ -43,7 +42,7 @@ page sees one story.
 
 The audit log's conversation id and the bot are the customer record's
 (user_store, read in the turn on the channel). With no record one is made,
-as crm_send makes one; with no conversation id one is minted, as
+under the conversation row's customer; with no conversation id one is minted, as
 `audit.begin_for` mints it; either is saved before sending, so the record read
 again afterwards carries the same id. Once Meta took it, the record is read
 again and the text written to its history as the bot's and saved, so the AI

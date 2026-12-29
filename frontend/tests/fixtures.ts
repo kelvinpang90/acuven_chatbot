@@ -5,13 +5,19 @@ export { expect }
 
 /**
  * One answer: JSON, a body that is not JSON, a status with no body at all (a
- * 204), or no answer at all, as when the network is down.
+ * 204), or no answer at all, as when the network is down. Since CHAT-TASK-150
+ * also a file: its bytes, of `type`, with `headers` besides; a 200 asked for a
+ * Range is answered 206 with that part, as the backend does, or 416 when the
+ * range starts past the end, an empty file's included.
  */
 export type Reply =
   | { status: number; body: object }
   | { status: number; text: string }
   | { status: number; empty: true }
+  | FileReply
   | { offline: true }
+
+export type FileReply = { status: number; bytes: Uint8Array | string; type: string; headers?: Record<string, string> }
 
 /**
  * What the fake backend answers: a body for 200, or a function that picks the
@@ -79,13 +85,60 @@ const WORKBENCH = '/api/workbench/'
 // dependency does there; the login has none to check.
 const WORKBENCH_LOGIN = '/api/workbench/session'
 const WORKBENCH_PASSWORD = '/api/workbench/password'
-const TAKES_JSON = [WORKBENCH_LOGIN, WORKBENCH_PASSWORD]
+// Since CHAT-TASK-127 the login with the CRM's token, which has no anti-forgery header to check either.
+const WORKBENCH_CRM_LOGIN = '/api/workbench/session/crm'
+const LOGINS = [WORKBENCH_LOGIN, WORKBENCH_CRM_LOGIN]
+const TAKES_JSON = [WORKBENCH_LOGIN, WORKBENCH_PASSWORD, WORKBENCH_CRM_LOGIN]
+// A reply to a conversation (backend/app/routers/workbench_actions.py) takes JSON only too, and so,
+// since CHAT-TASK-112, does a template sent in one, and since CHAT-TASK-116 a transfer and an assignment.
+const WORKBENCH_REPLY = /^\/api\/workbench\/conversations\/[^/]+\/(reply|template|transfer|assign)$/
+// Going online or away (backend/app/routers/workbench_desk.py) too, since CHAT-TASK-113; and,
+// since CHAT-TASK-121, every PUT and PATCH of the workbench, the supervisor's settings among them.
+const TAKES_JSON_ALWAYS = ['PUT', 'PATCH']
+// Since CHAT-TASK-122 a group created (backend/app/routers/workbench_manage.py), and since CHAT-TASK-124 a category.
+const WORKBENCH_CREATED = ['/api/workbench/groups', '/api/workbench/categories']
 
 // What reads and does not change anything.
 const READS = ['GET', 'HEAD', 'OPTIONS']
 
 function mediaType(headers: Record<string, string>): string {
   return (headers['content-type'] ?? '').split(';', 1)[0].trim().toLowerCase()
+}
+
+// One range of bytes, as a browser asks for it: `bytes=0-0`, `bytes=100-`, `bytes=-500`.
+const RANGE = /^bytes=(\d*)-(\d*)$/
+
+/**
+ * A file's answer: the whole of it, or with a Range the part asked for, 206,
+ * with Content-Range and Accept-Ranges, without which a browser cannot seek in
+ * a sound; 416 for a range that starts past the end. Not a 200, it is as it is.
+ */
+function fileAnswer(reply: FileReply, range: string | undefined) {
+  const whole = typeof reply.bytes === 'string' ? Buffer.from(reply.bytes, 'utf8') : Buffer.from(reply.bytes)
+  const headers = { 'Accept-Ranges': 'bytes', ...reply.headers }
+  const asked = range === undefined || reply.status !== 200 ? null : RANGE.exec(range.trim())
+  if (asked === null || (asked[1] === '' && asked[2] === '')) {
+    return { status: reply.status, contentType: reply.type, headers, body: whole }
+  }
+  const total = whole.length
+  let start: number
+  let end: number
+  if (asked[1] === '') {
+    start = Math.max(0, total - Number(asked[2]))
+    end = total - 1
+  } else {
+    start = Number(asked[1])
+    end = asked[2] === '' ? total - 1 : Math.min(Number(asked[2]), total - 1)
+  }
+  if (start >= total || end < start) {
+    return { status: 416, contentType: reply.type, headers: { ...headers, 'Content-Range': `bytes */${total}` }, body: '' }
+  }
+  return {
+    status: 206,
+    contentType: reply.type,
+    headers: { ...headers, 'Content-Range': `bytes ${start}-${end}/${total}` },
+    body: whole.subarray(start, end + 1),
+  }
 }
 
 // Chrome's own line for a 4xx or 5xx. The tests that answer with one mean to.
@@ -140,15 +193,15 @@ export const test = base.extend<{ backend: FakeBackend }>({
           if (headers['x-console-token'] !== undefined) {
             problems.push(`the console token went to ${request.method()} ${url.pathname}`)
           }
-          const login = request.method() === 'POST' && url.pathname === WORKBENCH_LOGIN
+          const login = request.method() === 'POST' && LOGINS.includes(url.pathname)
           if (!login && !READS.includes(request.method()) && headers['x-csrf-token'] !== backend.csrfToken) {
             return route.fulfill({ status: 403, json: { detail: 'csrf_failed' } })
           }
-          if (
-            request.method() === 'POST' &&
-            TAKES_JSON.includes(url.pathname) &&
-            mediaType(headers) !== 'application/json'
-          ) {
+          const takesJson =
+            (request.method() === 'POST' &&
+              (TAKES_JSON.includes(url.pathname) || WORKBENCH_REPLY.test(url.pathname) || WORKBENCH_CREATED.includes(url.pathname))) ||
+            TAKES_JSON_ALWAYS.includes(request.method())
+          if (takesJson && mediaType(headers) !== 'application/json') {
             return route.fulfill({ status: 415, json: { detail: 'unsupported_media_type' } })
           }
         } else if (token !== TOKEN && url.pathname !== PUBLIC) {
@@ -171,6 +224,7 @@ export const test = base.extend<{ backend: FakeBackend }>({
         if ('offline' in reply) return route.abort('internetdisconnected')
         if ('text' in reply) return route.fulfill({ status: reply.status, contentType: 'text/html', body: reply.text })
         if ('empty' in reply) return route.fulfill({ status: reply.status, body: '' })
+        if ('bytes' in reply) return route.fulfill(fileAnswer(reply, headers['range']))
         return route.fulfill({ status: reply.status, json: reply.body })
       })
 

@@ -4,13 +4,16 @@ What it decides from the database's migration revision is tested with the
 revision handed in, and again against a real MySQL (integration); how it
 reports, and that it runs the app's own startup checks, without one.
 """
+from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from app import main, switch_check
+from app.services import ai_client, message_media, person_notice, usage_report
 from app.tenancy import db
 from tests.test_migrations import HEAD, VERSION_TABLE, at_head, empty, migrate, raw
+from tests.test_usage_report import API_KEY, SECRET, billing  # noqa: F401
 
 
 def _set_revision(url, revision):
@@ -100,7 +103,8 @@ def test_the_startup_checks_run_in_the_lifespan_order():
     with patch.object(switch_check.instance, "check", lambda env, settings: calls.append("instance")), \
             patch.object(db, "check_database", lambda url, env: calls.append("database")), \
             patch.object(switch_check, "check_revision", lambda url, script: calls.append("revision") or HEAD), \
-            patch.object(main, "check_bots", lambda env: calls.append("bots")):
+            patch.object(main, "check_bots", lambda env: calls.append("bots")), \
+            patch.object(person_notice, "check_configuration", lambda: None):
         assert switch_check.check("demo") == HEAD
 
     assert calls == ["instance", "revision", "database", "bots"]
@@ -122,3 +126,203 @@ def test_a_pass_exits_zero(capsys):
         assert switch_check.run() == 0
 
     assert f"database is at migration {HEAD}" in capsys.readouterr().out
+
+
+# --- the usage report's configuration (CHAT-TASK-140) ---------------------------
+
+
+@contextmanager
+def _the_four_pass(calls: list):
+    """The four checks before the usage report's, each passing and saying it ran; the last of all, passing."""
+    with patch.object(switch_check.instance, "check", lambda env, read_from: calls.append("instance")), \
+            patch.object(db, "check_database", lambda url, env: calls.append("database")), \
+            patch.object(switch_check, "check_revision", lambda url, script: calls.append("revision") or HEAD), \
+            patch.object(main, "check_bots", lambda env: calls.append("bots")), \
+            patch.object(person_notice, "check_configuration", lambda: None):
+        yield
+
+
+def test_the_usage_report_is_checked_after_the_four():
+    calls = []
+    with _the_four_pass(calls), \
+            patch.object(usage_report, "check_configuration", lambda env: calls.append(f"billing {env}")):
+        assert switch_check.check("demo") == HEAD
+
+    assert calls == ["instance", "revision", "database", "bots", "billing demo"]
+
+
+@pytest.mark.parametrize("switch", ["", "false"])
+def test_switched_off_the_check_passes_as_before(monkeypatch, capsys, switch):
+    monkeypatch.setattr(switch_check.settings,"billing_report_enabled", switch)
+    with _the_four_pass([]):
+        assert switch_check.run() == 0
+
+    assert f"the switch check passed: the database is at migration {HEAD}" in capsys.readouterr().out
+
+
+def test_switched_on_and_configured_the_check_passes_and_makes_no_file(monkeypatch, capsys, billing):  # noqa: F811
+    monkeypatch.setattr(switch_check.settings,"billing_report_enabled", "true")
+    with _the_four_pass([]):
+        assert switch_check.run() == 0
+
+    assert "the switch check passed" in capsys.readouterr().out
+    assert list(billing.folder.iterdir()) == []
+
+
+def _mistyped_switch(monkeypatch, folder):
+    monkeypatch.setattr(switch_check.settings,"billing_report_enabled", "ture")
+
+
+def _unset_secret(monkeypatch, folder):
+    monkeypatch.setattr(switch_check.settings,"billing_report_enabled", "true")
+    monkeypatch.delenv("ACUVEN_BILLING_API_SECRET")
+
+
+def _no_folder(monkeypatch, folder):
+    monkeypatch.setattr(switch_check.settings,"billing_report_enabled", "true")
+    monkeypatch.setenv("ACUVEN_BILLING_OUTBOX_PATH", str(folder / "missing" / "outbox.sqlite3"))
+
+
+@pytest.mark.parametrize(
+    "wrong, named",
+    [
+        (_mistyped_switch, "BILLING_REPORT_ENABLED"),
+        (_unset_secret, "API_SECRET"),
+        (_no_folder, "ACUVEN_BILLING_OUTBOX_PATH"),
+    ],
+)
+def test_a_usage_report_set_wrongly_exits_non_zero_naming_the_variable(monkeypatch, capsys, billing, wrong, named):  # noqa: F811
+    wrong(monkeypatch, billing.folder)
+    with _the_four_pass([]):
+        assert switch_check.run() == 1
+
+    refused = capsys.readouterr().err
+    assert refused.startswith("the switch check refused: ")
+    assert named in refused
+    for secret in (API_KEY, SECRET):
+        assert secret not in refused
+    assert list(billing.folder.iterdir()) == []
+
+
+# --- the AI hub's configuration (CHAT-TASK-175) -----------------------------------
+
+
+def test_the_ai_hub_is_checked_after_the_bots_and_before_the_usage_report():
+    calls = []
+    with _the_four_pass(calls), \
+            patch.object(ai_client, "check_configuration", lambda env: calls.append(f"ai hub {env}")), \
+            patch.object(usage_report, "check_configuration", lambda env: calls.append(f"billing {env}")):
+        assert switch_check.check("demo") == HEAD
+
+    assert calls == ["instance", "revision", "database", "bots", "ai hub demo", "billing demo"]
+
+
+# Plain words, not the shape of a real key.
+HUB_KEY = "plain-words-standing-in-for-the-ai-hub-key"
+
+
+def _hub_mistyped(monkeypatch):
+    monkeypatch.setattr(switch_check.settings, "ai_hub_enabled", "ture")
+
+
+def _hub_without_an_address(monkeypatch):
+    monkeypatch.setattr(switch_check.settings, "ai_hub_enabled", "true")
+    monkeypatch.setattr(switch_check.settings, "ai_hub_base_url", "")
+    monkeypatch.setattr(switch_check.settings, "ai_hub_api_key", HUB_KEY)
+
+
+def _hub_with_the_usage_report(monkeypatch):
+    monkeypatch.setattr(switch_check.settings, "ai_hub_enabled", "true")
+    monkeypatch.setattr(switch_check.settings, "ai_hub_base_url", "http://ai-billing-hub:8000/anthropic")
+    monkeypatch.setattr(switch_check.settings, "ai_hub_client_id", "chatbot-client-words")
+    monkeypatch.setattr(switch_check.settings, "ai_hub_api_key", HUB_KEY)
+    monkeypatch.setattr(switch_check.settings, "anthropic_api_key", "")
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    monkeypatch.setattr(switch_check.settings, "billing_report_enabled", "true")
+
+
+@pytest.mark.parametrize(
+    "wrong, named",
+    [
+        (_hub_mistyped, "AI_HUB_ENABLED"),
+        (_hub_without_an_address, "AI_HUB_BASE_URL"),
+        (_hub_with_the_usage_report, "BILLING_REPORT_ENABLED"),
+    ],
+)
+def test_an_ai_hub_set_wrongly_exits_non_zero_naming_the_variable(monkeypatch, capsys, wrong, named):
+    wrong(monkeypatch)
+    with _the_four_pass([]), \
+            patch.object(usage_report, "check_configuration", lambda env: pytest.fail("checked past the refusal")):
+        assert switch_check.run() == 1
+
+    refused = capsys.readouterr().err
+    assert refused.startswith("the switch check refused: ")
+    assert named in refused
+    assert HUB_KEY not in refused
+    assert "ai-billing-hub" not in refused
+
+
+# --- the originals' directory (CHAT-TASK-147) -------------------------------------
+
+
+def test_the_originals_directory_is_checked_after_the_usage_report():
+    calls = []
+    with _the_four_pass(calls), \
+            patch.object(usage_report, "check_configuration", lambda env: calls.append("billing")), \
+            patch.object(message_media, "check_configuration", lambda: calls.append("media")):
+        assert switch_check.check("demo") == HEAD
+
+    assert calls == ["instance", "revision", "database", "bots", "billing", "media"]
+
+
+def test_switched_on_without_the_directory_exits_non_zero_saying_why(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(switch_check.settings, "media_store_enabled", True)
+    monkeypatch.setattr(switch_check.settings, "media_dir", str(tmp_path / "not-mounted"))
+    with _the_four_pass([]):
+        assert switch_check.run() == 1
+
+    refused = capsys.readouterr().err
+    assert refused.startswith("the switch check refused: ")
+    assert "MEDIA_DIR" in refused and "mounted" in refused
+    assert not (tmp_path / "not-mounted").exists()
+
+
+def test_switched_on_with_the_directory_passes_and_leaves_nothing_in_it(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(switch_check.settings, "media_store_enabled", True)
+    monkeypatch.setattr(switch_check.settings, "media_dir", str(tmp_path))
+    with _the_four_pass([]):
+        assert switch_check.run() == 0
+
+    assert f"the switch check passed: the database is at migration {HEAD}" in capsys.readouterr().out
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_switched_off_without_the_directory_the_check_passes_as_before(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(switch_check.settings, "media_dir", str(tmp_path / "not-mounted"))
+    with _the_four_pass([]):
+        assert switch_check.run() == 0
+
+    assert capsys.readouterr().out == f"the switch check passed: the database is at migration {HEAD}\n"
+
+
+# --- telling a colleague that a customer waits (DESIGN_WAITING_NOTICE.md) -----------
+
+
+def test_the_waiting_customers_are_checked_last():
+    calls = []
+    with _the_four_pass(calls), \
+            patch.object(message_media, "check_configuration", lambda: calls.append("media")), \
+            patch.object(person_notice, "check_configuration", lambda: calls.append("waiting")):
+        assert switch_check.check("demo") == HEAD
+
+    assert calls == ["instance", "revision", "database", "bots", "media", "waiting"]
+
+
+def test_a_channel_with_nobody_to_tell_exits_non_zero_saying_why(capsys):
+    def refuse():
+        raise db.InstanceError("channel 3 has no admin numbers")
+
+    with _the_four_pass([]), patch.object(person_notice, "check_configuration", refuse):
+        assert switch_check.run() == 1
+
+    assert "the switch check refused: channel 3 has no admin numbers" in capsys.readouterr().err

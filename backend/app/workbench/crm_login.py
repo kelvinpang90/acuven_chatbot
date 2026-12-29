@@ -55,7 +55,8 @@ own:
    or no account bound to (tenant, `sub`), is a `crm_user_unlinked`; the
    account's row is locked, and one disabled or past its expiry is a
    `disabled`; otherwise a session is made as sessions.login makes one (12
-   hours, never longer) and the login is a `success`. A suspended tenant is
+   hours, never longer), its CRM user the locked row's `crm_user_ref`, and
+   the login is a `success`. A suspended tenant is
    logged in to, as by password. The outcome of step 2 is recorded here too.
 
 Run side by side, logins may each get one past a limit, as sessions accepts.
@@ -108,7 +109,8 @@ KEY_GRACE_SECONDS = 30
 MAX_CONVERSATION_ID = 2**63 - 1
 
 KEY_PREFIX = "chat:crm_login:"
-# As services/crm_send.py: Redis is one hop away, and down it must cost a second.
+# Redis is one hop away, and down it must cost a second, not a default
+# multi-second timeout: the colleague is waiting on the sign-in.
 CONNECT_TIMEOUT_SECONDS = 1.0
 OPERATION_TIMEOUT_SECONDS = 1.0
 
@@ -130,7 +132,7 @@ _CONVERSATION = re.compile(r"[1-9][0-9]{0,18}")
 _TENANT = sa.text("SELECT id, status FROM tenant WHERE slug = :slug")
 _LINKED = sa.text("SELECT 1 FROM channel WHERE tenant_id = :tenant_id AND crm_linked LIMIT 1")
 _LOCK_ACCOUNT = sa.text(
-    "SELECT id, tenant_id, username, temp_password_expires_at, role, expires_at, disabled_at"
+    "SELECT id, tenant_id, username, temp_password_expires_at, role, expires_at, disabled_at, crm_user_ref"
     " FROM workbench_account WHERE tenant_id = :tenant_id AND crm_user_ref = :crm_user_ref FOR UPDATE"
 )
 
@@ -335,7 +337,7 @@ def _default_client(url: str):
     )
 
 
-# Swapped out by tests, the way services/crm_send.py does it.
+# Swapped out by tests, so they need no Redis.
 _client_factory = _default_client
 _client = None
 

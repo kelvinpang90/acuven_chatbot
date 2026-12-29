@@ -21,8 +21,10 @@ import pytest
 import sqlalchemy as sa
 
 from app.config import settings
-from app.tenancy import db, service, vault
-from tests.test_migrations import MOMENT, at_head, channel_row, insert, meta_app_row, raw, tenant_row
+from app.tenancy import db, models, service, vault
+from tests.test_business_systems_migration import integration_row, key_row
+from tests.test_migrations import MOMENT, at_head, bot_row, channel_row, insert, meta_app_row, raw, tenant_row
+from tests.test_webchat_channel_migration import webchat_row
 
 BACKEND = Path(__file__).resolve().parents[1]
 
@@ -34,6 +36,8 @@ SECRET = "demo-app-secret"
 VERIFY = "demo-verify"
 ACTOR = "kelvin"
 STORED_MOMENT = datetime.fromisoformat(MOMENT)
+# Migration 0016's encrypted columns, which may be empty.
+BUSINESS_ENC_COLUMNS = ("channel.identity_key_enc", "channel.identity_key_previous_enc", "integration_key.secret_enc")
 
 
 @contextmanager
@@ -100,7 +104,51 @@ def test_a_value_outside_the_models_list_is_refused(choices, value):
 def test_the_models_lists_are_the_ones_checked():
     assert service.TENANT_KINDS == ("internal", "customer", "demo")
     assert service.TENANT_STATUSES == ("active", "suspended", "closed")
-    assert service.HANDOVERS == ("phone_app", "crm_inbox", "workbench")
+    assert service.HANDOVERS == ("phone_app", "workbench")
+
+
+def test_crm_inbox_is_not_a_handover_that_can_be_given():
+    """DESIGN_CRM_LINK.md section 15 rules 15 and 21: any of the models' list, which has no crm_inbox."""
+    for handover in service.HANDOVERS:
+        assert service.check_handover(handover) == handover
+    assert service.check_handover(None) is None
+    with pytest.raises(service.Refused) as refused:
+        service.check_handover("crm_inbox")
+    assert str(refused.value) == "the channel handover must be one of phone_app, workbench; got 'crm_inbox'"
+
+
+@pytest.mark.parametrize(
+    ("operation", "arguments", "what"),
+    [
+        (service.create_tenant, {"slug": "acuven", "name": "Acuven", "kind": "internal"}, "default handover"),
+        (service.set_tenant_default_handover, {"slug": "acuven"}, "default handover"),
+    ],
+)
+def test_a_tenant_is_never_given_crm_inbox_as_its_default(operation, arguments, what):
+    # No connection at all: the refusal comes before anything would use one.
+    with pytest.raises(service.Refused) as refused:
+        operation(None, actor=ACTOR, default_handover="crm_inbox", **arguments)
+    assert str(refused.value) == f"the {what} must be one of phone_app, workbench; got 'crm_inbox'"
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        lambda handover: service.create_tenant(
+            None, actor=ACTOR, slug="acuven", name="Acuven", kind="internal", default_handover=handover
+        ),
+        lambda handover: service.set_tenant_default_handover(
+            None, actor=ACTOR, slug="acuven", default_handover=handover
+        ),
+    ],
+    ids=["create_tenant", "set_tenant_default_handover"],
+)
+def test_a_tenant_never_follows_the_whatsapp_link(operation):
+    """DESIGN_WEB_CHAT.md D-3: whatsapp_link is a web chat channel's own handover, never a default."""
+    assert models.CHANNEL_HANDOVERS == (*service.HANDOVERS, "whatsapp_link")
+    with pytest.raises(service.Refused) as refused:
+        operation("whatsapp_link")
+    assert str(refused.value) == "the default handover must be one of phone_app, workbench; got 'whatsapp_link'"
 
 
 @pytest.mark.parametrize("months", [1, 12, 65535])
@@ -180,7 +228,7 @@ def test_every_refusal_is_one_kind_of_error_and_not_the_vaults():
 # --- refused before the database or the vault is touched
 
 
-TENANT = {"slug": "acuven", "name": "Acuven", "kind": "internal", "default_handover": "crm_inbox"}
+TENANT = {"slug": "acuven", "name": "Acuven", "kind": "internal", "default_handover": "phone_app"}
 APP = {"app_id": "1000000001", "name": "Acuven Connect", "app_secret": SECRET, "verify_token": VERIFY}
 # What creating a tenant writes, besides the two timestamps.
 TENANT_COLUMNS = ("slug", "name", "kind", "status", "default_handover", "retention_months")
@@ -414,7 +462,7 @@ def test_a_tenant_is_created_active_and_recorded_with_every_column_it_wrote(engi
         slug="acuven",
         name="  Acuven Tech \n",
         kind="internal",
-        default_handover="crm_inbox",
+        default_handover="phone_app",
     )
 
     finished = datetime.now()
@@ -425,7 +473,7 @@ def test_a_tenant_is_created_active_and_recorded_with_every_column_it_wrote(engi
         "name": "Acuven Tech",
         "kind": "internal",
         "status": "active",
-        "default_handover": "crm_inbox",
+        "default_handover": "phone_app",
         "retention_months": 12,
     }
     # The process's local time, to the millisecond, as the audit rows are.
@@ -444,7 +492,7 @@ def test_a_tenant_is_created_active_and_recorded_with_every_column_it_wrote(engi
             "name": {"from": None, "to": "Acuven Tech"},
             "kind": {"from": None, "to": "internal"},
             "status": {"from": None, "to": "active"},
-            "default_handover": {"from": None, "to": "crm_inbox"},
+            "default_handover": {"from": None, "to": "phone_app"},
             "retention_months": {"from": None, "to": 12},
         },
         "created_at": row["created_at"],
@@ -494,6 +542,7 @@ def test_a_slug_already_taken_is_refused_and_the_transaction_goes_on(engine, mig
         {"name": " "},
         {"kind": "reseller"},
         {"default_handover": "email"},
+        {"default_handover": "crm_inbox"},
         {"retention_months": 0},
     ],
 )
@@ -640,6 +689,7 @@ def test_a_tenant_that_is_not_there_is_not_found(engine, migrated, operation, co
     [
         (service.set_tenant_status, {"status": "deleted"}),
         (service.set_tenant_default_handover, {"default_handover": "email"}),
+        (service.set_tenant_default_handover, {"default_handover": "crm_inbox"}),
         (service.set_tenant_retention_months, {"retention_months": 65536}),
     ],
 )
@@ -671,7 +721,7 @@ def _set_default(engine, default_handover):
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("default_handover", ["phone_app", "crm_inbox"])
+@pytest.mark.parametrize("default_handover", ["phone_app"])
 def test_the_default_does_not_leave_the_workbench_while_a_channel_following_it_assigns(engine, migrated, default_handover):
     tenant = _seed_tenant(migrated, default_handover="workbench")
     _seed_channel(migrated, tenant, "3000000001")
@@ -717,7 +767,7 @@ def test_the_default_moves_freely_when_no_channel_following_it_assigns(engine, m
 @pytest.mark.integration
 def test_the_default_becomes_the_workbench_only_for_whatsapp_channels_following_it(engine, migrated):
     # Every channel in the database is WhatsApp's (its CHECK): the kind is judged by `workbench_allowed`.
-    tenant = _seed_tenant(migrated, default_handover="crm_inbox")
+    tenant = _seed_tenant(migrated, default_handover="phone_app")
     _seed_channel(migrated, tenant, "3000000001")
     before = _everything(migrated)
 
@@ -726,7 +776,8 @@ def test_the_default_becomes_the_workbench_only_for_whatsapp_channels_following_
             _set_default(engine, "workbench")
         assert _everything(migrated) == before
         allowed.assert_called_once_with("whatsapp")
-        # Another default is not judged by it.
+        # Another default is not judged by it: written straight in on the workbench, it moves off it.
+        _execute(migrated, "UPDATE tenant SET default_handover = 'workbench' WHERE id = %s", (tenant,))
         assert _set_default(engine, "phone_app").changed
 
     assert _set_default(engine, "workbench").changed
@@ -921,6 +972,8 @@ def test_re_encrypting_is_recorded_once_against_the_instance(engine, migrated):
             "meta_app.app_secret_enc": vault.Tally(reencrypted=1, current=1),
             "meta_app.verify_token_enc": vault.Tally(reencrypted=1, current=1),
             "channel.business_token_enc": vault.Tally(reencrypted=0, current=0),
+            # Migration 0016's: no row has one.
+            **{name: vault.Tally() for name in BUSINESS_ENC_COLUMNS},
         },
         True,
     )
@@ -986,7 +1039,7 @@ TRANSACTIONAL = [
     pytest.param(
         _tenant_seeded,
         service.set_tenant_default_handover,
-        {"slug": "acuven", "default_handover": "workbench"},
+        {"slug": "acuven", "default_handover": "phone_app"},
         id="set_default_handover",
     ),
     pytest.param(
@@ -1049,10 +1102,51 @@ def test_credentials_are_counted_by_the_key_that_opens_them(engine, migrated):
     for column in ("meta_app.app_secret_enc", "meta_app.verify_token_enc"):
         assert both[column] == service.KeyCount(current=1, previous=1, unreadable=1)
         assert current_only[column] == service.KeyCount(current=1, previous=0, unreadable=2)
-    assert both["channel.business_token_enc"] == service.KeyCount()
+    for column in ("channel.business_token_enc", *BUSINESS_ENC_COLUMNS):
+        assert both[column] == service.KeyCount(), column
     shown = repr(both) + repr(current_only)
     assert SECRET not in shown and VERIFY not in shown
     assert _everything(migrated) == before
+
+
+def _seed_business_keys(url) -> None:
+    """A web chat channel with no identity key and one with both; a shop's key in use and one revoked."""
+    conn = raw(url)
+    try:
+        tenant = insert(conn, "tenant", tenant_row("acuven"))
+        bot = insert(conn, "bot", bot_row(tenant))
+        insert(conn, "channel", webchat_row(tenant, bot, "ws_no-keys"))
+        insert(
+            conn,
+            "channel",
+            webchat_row(
+                tenant,
+                bot,
+                "ws_two-keys",
+                identity_key_enc=_sealed("demo-identity-new", NEW, "identity_key_enc", "channel"),
+                identity_key_previous_enc=_sealed("demo-identity-old", OLD, "identity_key_previous_enc", "channel"),
+            ),
+        )
+        shop = insert(conn, "integration", integration_row(tenant))
+        insert(conn, "integration_key", key_row(shop, 1, status="revoked", secret_enc=None))
+        insert(conn, "integration_key", key_row(shop, 2, secret_enc=_sealed("demo-signing", OTHER, "secret_enc", "integration_key")))
+    finally:
+        conn.close()
+
+
+@pytest.mark.integration
+def test_the_business_keys_are_counted_and_empty_ones_skipped(engine, migrated):
+    _seed_business_keys(migrated)
+
+    with keys(NEW, OLD), engine.begin() as connection:
+        found = service.check_credentials(connection)
+
+    assert {name: found[name] for name in BUSINESS_ENC_COLUMNS} == {
+        "channel.identity_key_enc": service.KeyCount(current=1),
+        "channel.identity_key_previous_enc": service.KeyCount(previous=1),
+        # The revoked key has no ciphertext, so it is not counted at all.
+        "integration_key.secret_enc": service.KeyCount(unreadable=1),
+    }
 
 
 @pytest.mark.integration

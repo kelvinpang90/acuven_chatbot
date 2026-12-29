@@ -10,7 +10,7 @@ import httpx
 import pytest
 
 from app import session_store as ss
-from app.config import settings
+from app.config import Settings, settings
 from app.services import whatsapp
 from app.session_store import session_store
 from app.tenancy import resolve
@@ -400,14 +400,12 @@ def test_a_wrapper_passes_a_channel_on_only_when_it_has_one(send):
 def test_without_a_channel_or_a_turn_channel_nothing_is_sent_and_nothing_is_read(send):
     with resolve.serving(None), \
             patch.object(resolve, "read_channel") as read, \
-            patch.object(resolve, "read_inbox_channel") as inbox, \
             _ok() as mock_post:
         with pytest.raises(whatsapp.ChannelUnavailable) as refused:
             send()
 
     mock_post.assert_not_called()
     read.assert_not_called()
-    inbox.assert_not_called()
     assert not isinstance(refused.value, whatsapp.WhatsAppSendError)
     assert "gave none" in str(refused.value)
 
@@ -448,6 +446,71 @@ def test_the_settings_number_and_token_are_no_longer_read_here():
 
     assert "whatsapp_access_token" not in source
     assert "whatsapp_phone_number_id" not in source
+
+
+# -- a web chat channel sends nothing to Meta (CHAT-TASK-164) ---------------------
+#
+# DESIGN_WEB_CHAT.md, "for the implementer": its Meta fields are empty, and an
+# empty number and token are never handed to Meta.
+
+
+WEB = resolve.ResolvedChannel(
+    id=31,
+    phone_number_id="",
+    status="active",
+    tenant_id=1,
+    tenant_slug="acme",
+    tenant_status="active",
+    app_id="",
+    business_token="",
+    app_secret="",
+    kind="webchat",
+    site_key="ws_0123456789abcdef01234567",
+)
+
+@pytest.mark.parametrize("send", list(SENDS.values()), ids=list(SENDS))
+def test_a_web_chat_channel_given_is_refused_and_nothing_is_sent(send):
+    with patch.object(resolve, "read_channel") as read, _ok() as mock_post:
+        with pytest.raises(whatsapp.ChannelUnavailable) as refused:
+            send(channel=WEB)
+
+    mock_post.assert_not_called()
+    read.assert_not_called()
+    assert not isinstance(refused.value, whatsapp.WhatsAppSendError)
+    assert "webchat" in str(refused.value)
+
+
+@pytest.mark.parametrize("send", list(SENDS.values()), ids=list(SENDS))
+def test_a_web_chat_turn_channel_is_refused_and_nothing_is_sent(send):
+    with resolve.serving(WEB), _ok() as mock_post:
+        with pytest.raises(whatsapp.ChannelUnavailable):
+            send()
+
+    mock_post.assert_not_called()
+
+
+def test_a_whatsapp_channel_given_in_a_web_chat_turn_is_sent_on():
+    with resolve.serving(WEB), _ok() as mock_post:
+        whatsapp.send_text_message("60123456789", "hi", channel=ACME)
+
+    assert mock_post.call_args.args[0] == f"{whatsapp.GRAPH_API_BASE}/{ACME.phone_number_id}/messages"
+
+
+@pytest.mark.parametrize("given", [True, False], ids=["given", "the turn's"])
+def test_a_typing_indicator_on_a_web_chat_channel_requests_nothing(given):
+    with resolve.serving(WEB), _ok() as mock_post:
+        assert whatsapp.send_typing_indicator("wamid.abc", **({"channel": WEB} if given else {})) is None
+
+    mock_post.assert_not_called()
+
+
+def test_sending_channel_refuses_a_web_chat_channel_given_or_the_turns():
+    with pytest.raises(whatsapp.ChannelUnavailable):
+        whatsapp.sending_channel(WEB)
+    with resolve.serving(WEB):
+        with pytest.raises(whatsapp.ChannelUnavailable):
+            whatsapp.sending_channel(None)
+    assert whatsapp.sending_channel(ACME) is ACME
 
 
 # -- a coexistence number remembers what it sent (CHAT-TASK-037) ------------------
@@ -594,3 +657,32 @@ def test_a_refused_message_is_not_remembered_and_still_raises():
     mark.assert_not_called()
     assert failure.value.status_code == 400
     assert failure.value.response is refusal
+
+
+# -- CRM_TEMPLATES left in the environment (CHAT-TASK-154) ------------------------
+#
+# The CRM's template sends are gone, and the setting with them (DESIGN_CRM_LINK
+# section 15 rule 19): a container still given the line starts as before.
+
+LEFTOVER_TEMPLATES = {
+    "as it was set": (
+        '[{"name": "order_update", "language": "en", "category": "UTILITY",'
+        ' "params": [{"label": "Order", "max_len": 20}], "body": "Your order {{1}} is ready."}]'
+    ),
+    # What the old checks stopped the process on: a slot with no param, listed twice.
+    "as the old checks refused": (
+        '[{"name": "a", "language": "en", "category": "UTILITY", "params": [], "body": "{{2}}"},'
+        ' {"name": "a", "language": "en", "category": "UTILITY", "params": [], "body": "{{2}}"}]'
+    ),
+    "not json": "not json at all",
+}
+
+
+@pytest.mark.parametrize("value", list(LEFTOVER_TEMPLATES.values()), ids=list(LEFTOVER_TEMPLATES))
+def test_crm_templates_left_in_the_environment_do_not_stop_the_settings(monkeypatch, value):
+    monkeypatch.setenv("CRM_TEMPLATES", value)
+
+    built = Settings(_env_file=None)
+
+    assert not hasattr(built, "crm_templates")
+    assert "crm_templates" not in Settings.model_fields

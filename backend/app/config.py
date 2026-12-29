@@ -1,45 +1,4 @@
-import json
-import re
-from typing import Annotated
-
-from pydantic import BaseModel, Field, field_validator, model_validator
-from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
-
-# A slot in an approved template's body: `{{1}}`, `{{2}}`, ...
-TEMPLATE_SLOT = re.compile(r"\{\{(\d+)\}\}")
-
-
-class CrmTemplateParam(BaseModel):
-    """One `{{n}}` slot of a CRM template, as the CRM's form shows it."""
-
-    label: str = Field(min_length=1)
-    max_len: int = Field(ge=1, le=1024)
-
-
-class CrmTemplate(BaseModel):
-    """One template the CRM may send (phase-three contract, section 5.3).
-
-    `body` is Meta's approved wording copied by hand, which is exactly where a
-    slot gets lost: then the CRM's preview and the history would read one thing
-    and the visitor's phone another, and nothing at runtime would notice. So the
-    slots have to be precisely `{{1}}`..`{{n}}`, n being the number of params.
-    """
-
-    name: str = Field(min_length=1)
-    language: str = Field(min_length=1)
-    category: str = Field(min_length=1)
-    params: list[CrmTemplateParam]
-    body: str = Field(min_length=1)
-
-    @model_validator(mode="after")
-    def _slots_match_params(self) -> "CrmTemplate":
-        slots = {int(n) for n in TEMPLATE_SLOT.findall(self.body)}
-        if slots != set(range(1, len(self.params) + 1)):
-            raise ValueError(
-                f"{self.name}/{self.language}: body must use exactly {{{{1}}}}..{{{{{len(self.params)}}}}}, "
-                f"one per param; it uses {sorted(slots)}"
-            )
-        return self
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -112,10 +71,10 @@ class Settings(BaseSettings):
     # How long a handover survives without the person doing anything (task 20).
     # A setting for the same reason the push delay is one: it is a judgement
     # about how a room behaves, not a technical constant. It was two hours, for
-    # a demo watched continuously. From task 42.2 it is a day: agents now answer
-    # these visitors from the CRM's inbox, and a reply there keeps the bot quiet
-    # for 24 hours after it (D2 of the CRM phase-two design). There is one
-    # takeover for the console and the CRM, so the console's is a day too (Q7).
+    # a demo watched continuously. From task 42.2 it is a day: colleagues answer
+    # these visitors from the workbench, and a reply there keeps the bot quiet
+    # for 24 hours after it. There is one takeover for the console and the
+    # workbench, so the console's is a day too.
     # A rehearsal where you want to watch it lapse still wants about a minute.
     handover_idle_seconds: float = 24 * 60 * 60
     # The number autoplay (task 29) talks as. Nobody's phone: it only ever goes
@@ -166,13 +125,40 @@ class Settings(BaseSettings):
     # The HMAC key, the same value as the CRM's CHATBOT_EVENTS_SECRET. This
     # repository is public: never give it a default.
     crm_events_secret: str = ""
-    # The other direction (task 41.1): the CRM asking us to send its agents'
-    # replies, `routers/internal_crm.py`. Checks the CRM's CHATBOT_SEND_SECRET,
-    # which must be a different value from the one above. Empty means every
-    # /internal/crm/* request is refused with 503 -- there is no separate switch.
+    # The other direction (CHAT-TASK-103): the CRM telling us that a visitor's
+    # owner changed, POST /internal/crm/owner in `routers/internal_crm.py`, and
+    # nothing else. Checks the CRM's CHATBOT_SEND_SECRET, which must be a
+    # different value from the one above. Empty means that notice is refused
+    # with 503 -- there is no separate switch.
     # The previous key is only for rotating: either one passes while both are set.
     crm_send_secret: str = ""
     crm_send_secret_previous: str = ""
+
+    # Each model call's tokens, reported to ai_billing_hub
+    # (DESIGN_BILLING_USAGE.md B-6 and 4.4, `services/usage_report.py`). Text on
+    # purpose, not a bool: a bool setting written wrong stops the whole process,
+    # and billing must never take the customer service down (B-7). The module
+    # reads it: `true` is on, empty or `false` off, anything else a mistake that
+    # leaves it off and fails the switch check. The client's own seven
+    # ACUVEN_BILLING_* variables are read from the environment by the package,
+    # not here.
+    billing_report_enabled: str = ""
+    # On the production instance, the one tenant whose usage is reported: one
+    # set of credentials is one billing project (4.3). Not read on the demo one.
+    billing_tenant_slug: str = ""
+    # The model called through ai_billing_hub's standard interface instead of
+    # Anthropic directly (DESIGN_AI_INTERFACE.md 3.1, `services/ai_client.py`).
+    # The switch is text for the same reason as BILLING_REPORT_ENABLED's, and
+    # read by that module: `true` is on, empty or `false` off, anything else a
+    # mistake that reads as off and refuses to start (K-2). The address ends at
+    # /anthropic; the client id and the key are the hub project's. The tenant
+    # is read on the production instance only: the one whose channels may use
+    # the key. This repository is public: never give the key a default.
+    ai_hub_enabled: str = ""
+    ai_hub_base_url: str = ""
+    ai_hub_client_id: str = ""
+    ai_hub_api_key: str = ""
+    ai_hub_tenant_slug: str = ""
     # The key the CRM signs its one-time workbench login tokens with
     # (DESIGN_CRM_LINK.md section 6.2, `routers/workbench.py`'s
     # POST /api/workbench/session/crm), the same value as the CRM's
@@ -182,33 +168,6 @@ class Settings(BaseSettings):
     # This repository is public: never give either a default.
     crm_login_secret: str = ""
     crm_login_secret_previous: str = ""
-    # The templates the CRM may send outside the 24-hour window (task 46,
-    # `services/crm_templates.py`): one line of JSON. Empty is a supported
-    # state -- the CRM shows "no templates" and every send-template is a 422 --
-    # and stays empty until Meta marks a template Active. Checked at startup:
-    # a body whose slots do not match its params stops the process, on
-    # purpose, rather than send visitors one wording and file another.
-    crm_templates: Annotated[list[CrmTemplate], NoDecode] = []
-
-    @field_validator("crm_templates", mode="before")
-    @classmethod
-    def _json_or_nothing(cls, value):
-        # Decoded here rather than by pydantic-settings, which fails on the bare
-        # `CRM_TEMPLATES=` that `.env.example` ships: empty means no templates.
-        if isinstance(value, str):
-            return json.loads(value) if value.strip() else []
-        return value
-
-    @field_validator("crm_templates")
-    @classmethod
-    def _one_entry_per_template(cls, value: list[CrmTemplate]) -> list[CrmTemplate]:
-        seen = set()
-        for template in value:
-            key = (template.name, template.language)
-            if key in seen:
-                raise ValueError(f"CRM_TEMPLATES lists {template.name}/{template.language} twice")
-            seen.add(key)
-        return value
 
     # The shared infra_redis, where customer profiles live. Empty on purpose:
     # unset means "keep everything in memory", which is how this service ran
@@ -256,6 +215,16 @@ class Settings(BaseSettings):
     # mounted volume.
     coexistence_dir: str = "/data/coexistence"
 
+    # The originals of the photos, voice notes, videos, stickers and files in a
+    # conversation (DESIGN_FULL_RECORD.md 4.1, M-7; `services/message_media.py`).
+    # Off by default: the privacy page still says nothing is written to disk,
+    # and it is changed first. Off, nothing is registered or fetched.
+    media_store_enabled: bool = False
+    # Where they are kept, under {instance}/{channel id}/{month}/. It has to be a
+    # mounted volume, and is never created: a directory that is not there is
+    # the volume not mounted, and writing on would fill the container's own disk.
+    media_dir: str = "/data/media"
+
     # The staff workbench's sign-in under /api/workbench/ (CHAT-TASK-045,
     # DESIGN_WORKBENCH.md section 4.2): logging in, the session, logging out
     # and changing one's password. Off by default on both instances; off, none
@@ -267,6 +236,11 @@ class Settings(BaseSettings):
     # tenant's categories (CHAT-TASK-054, DESIGN_WORKBENCH.md 7.1 step 2, D-12):
     # `workbench/classify.py`. Empty means the same model the bots answer with.
     assignment_classify_model: str = ""
+
+    # The web chat window's endpoints under /api/widget/ (CHAT-TASK-168,
+    # DESIGN_WEB_CHAT.md W-6): `routers/widget.py`. Off by default on both
+    # instances; off, none of its routes is mounted and every path is a 404.
+    web_chat_enabled: bool = False
 
     # Guards everything under /console: the live tool feed, and from task 37.1
     # the audit log behind it. Empty means the console is closed rather than

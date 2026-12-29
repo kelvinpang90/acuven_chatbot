@@ -34,6 +34,8 @@ HUMAN = "human"
 STATES = (AI, REQUESTED, HUMAN)
 # Who started the round: ck_customer_conversation_via of migration 0004,
 # spelt here rather than taken from the models, which import the database.
+# `crm` is no longer written: it stays for the rows a CRM colleague once took
+# over, which still carry it.
 VIAS = ("customer", "tool", "phone_app", "crm", "workbench", "console", "admin")
 # How long `#hold` keeps a conversation with the colleagues, at the least.
 HOLD_DURATION = timedelta(days=30)
@@ -78,7 +80,7 @@ def in_progress(row: Handover | None, now: datetime) -> bool:
 
 
 def held(row: Handover | None) -> bool:
-    """Whether the row is not with the AI, expired or not: what the CRM's hand-back checks."""
+    """Whether the row is not with the AI, expired or not: what the phone app's hand-back checks."""
     return row is not None and row.state != AI
 
 
@@ -110,7 +112,7 @@ def request(row: Handover | None, now: datetime, via: str, idle_seconds: float) 
 
 
 def act(row: Handover | None, now: datetime, via: str, idle_seconds: float) -> Handover:
-    """A colleague acted: a CRM reply, a console takeover or reply, an echo from the phone.
+    """A colleague acted: a takeover or reply on the workbench or the console, an echo from the phone.
 
     In a round, the colleagues have it, and it lasts the idle time from their
     latest action -- the latest of the one recorded, the round's start and

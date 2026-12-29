@@ -3,7 +3,7 @@
 DESIGN_WORKBENCH.md 0.4 sections 5.12, 9 and 10, D-16 and W-15's template
 part. Every test here is marked `integration` and starts from an empty
 database migrated to head, with a tenant written straight in: its default
-handover the CRM inbox, a WhatsApp channel that does not assign, and a second
+handover the workbench, a WhatsApp channel that does not assign, and a second
 one; a second tenant has a channel of its own. The operations are called in a
 transaction of the test's, as the command calls them; the commands are run
 in-process through `main`. Names, numbers and bodies are plainly examples.

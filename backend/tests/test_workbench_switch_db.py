@@ -305,7 +305,7 @@ def test_a_disabled_channel_a_suspended_tenant_and_a_coexistence_number_are_swit
 
 
 def test_a_channel_handed_over_to_the_workbench_by_its_own_setting_is_switched_on(world, engine):
-    _execute(world.url, "UPDATE tenant SET default_handover = 'crm_inbox' WHERE id = %s", (world.tenant,))
+    _execute(world.url, "UPDATE tenant SET default_handover = 'phone_app' WHERE id = %s", (world.tenant,))
     _execute(world.url, "UPDATE channel SET handover = 'workbench' WHERE id = %s", (world.channel,))
 
     assert _enable(engine).changed
@@ -326,7 +326,7 @@ def test_switched_on_again_changes_and_records_nothing(world, engine):
 
 @pytest.mark.parametrize(
     ("channel_handover", "tenant_default"),
-    [("phone_app", "workbench"), ("crm_inbox", "workbench"), (None, "crm_inbox"), (None, "phone_app")],
+    [("phone_app", "workbench"), (None, "phone_app")],
 )
 def test_a_channel_not_handed_over_to_the_workbench_is_refused(world, engine, channel_handover, tenant_default):
     _execute(world.url, "UPDATE tenant SET default_handover = %s WHERE id = %s", (tenant_default, world.tenant))
@@ -643,7 +643,7 @@ def test_switching_and_changing_handovers_at_once_neither_deadlocks_nor_breaks_t
             for _ in range(rounds_each)
             for step in (
                 lambda: handover(lambda c: service.set_tenant_default_handover(
-                    c, actor=ACTOR, slug="first-example", default_handover="crm_inbox"
+                    c, actor=ACTOR, slug="first-example", default_handover="phone_app"
                 )),
                 lambda: handover(lambda c: service.set_tenant_default_handover(
                     c, actor=ACTOR, slug="first-example", default_handover="workbench"

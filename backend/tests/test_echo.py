@@ -200,7 +200,7 @@ def test_the_bot_picks_up_after_bot_having_read_the_colleague(conversations, tol
 
 def test_bot_gives_back_a_takeover_that_only_ever_saw_media(conversations, told):
     echo.handle(_image(), CHANNEL)
-    assert _record() is None
+    assert _record().history == []
 
     echo.handle(_text("#bot"), CHANNEL)
 
@@ -241,8 +241,11 @@ def test_media_takes_over_and_writes_no_history(conversations, told):
     echo.handle(_image(), CHANNEL)
 
     assert _row(conversations).state == handover.MODE_HUMAN
-    assert _record() is None
-    assert told.audit == []
+    assert _record().history == []
+    # Filed as the colleague's, under the conversation id saved with the record (DESIGN_FULL_RECORD F-5).
+    [(role, content, source, turn)] = told.audit
+    assert (role, content, source) == ("assistant", "[photo]", audit.HUMAN)
+    assert turn.conversation_id == _record().conversation_id
 
 
 @pytest.mark.parametrize("body", ["", "   \n"])
@@ -383,6 +386,108 @@ def test_a_mark_that_cannot_be_taken_back_is_logged_and_the_first_error_raised(c
     conversations.fail_writes = False
     echo.handle(_text("one moment", message_id="wamid.echo.kept"), CHANNEL)
     assert conversations.rows == {}
+
+
+# --- media and edits on the record (DESIGN_FULL_RECORD F-5, CHAT-TASK-144)
+
+
+@pytest.mark.parametrize(
+    ("sent", "line"),
+    [
+        (lambda: _image(), "[photo]"),
+        (lambda: _echo("audio", audio={"id": "1000000000000002", "mime_type": "audio/ogg"}), "[voice]"),
+        (
+            lambda: _echo("document", document={"id": "1000000000000003", "filename": "quote.pdf", "caption": "v2"}),
+            "[document] quote.pdf v2",
+        ),
+        (
+            lambda: _echo("location", location={"name": "Pavilion KL", "latitude": 3.149, "longitude": 101.713}),
+            "[location] Pavilion KL | 3.149, 101.713",
+        ),
+    ],
+    ids=["photo", "voice", "file", "location"],
+)
+def test_media_from_the_phone_is_one_line_of_the_colleagues(conversations, told, sent, line):
+    _customer_in_a_demo()
+
+    echo.handle(sent(), LINKED)
+
+    assert [(role, content, source) for role, content, source, _ in told.audit] == [("assistant", line, audit.HUMAN)]
+    # What the model is replayed, and what the CRM is told, are as they were.
+    assert [(m.role, m.content) for m in _record().history] == [("user", "do you have helmets?")]
+    assert [call.args[0] for call in told.crm.call_args_list] == ["handover_changed"]
+
+
+def test_an_edited_text_is_a_line_of_its_own_and_not_history(conversations, told):
+    echo.handle(_text("RM 120"), LINKED)
+
+    echo.handle(_edit("  RM 110 "), LINKED)
+
+    assert [(content, source) for _, content, source, _ in told.audit] == [
+        ("RM 120", audit.HUMAN),
+        ("[edited] RM 110", audit.HUMAN),
+    ]
+    assert [m.content for m in _record().history] == ["RM 120"]
+    assert [call.args[0] for call in told.crm.call_args_list] == ["handover_changed", "phone_reply", "handover_changed"]
+
+
+@pytest.mark.parametrize(
+    "then",
+    [
+        lambda: _text("   "),
+        lambda: _echo("edit", edit={"message": {"type": "image", "image": {"id": "1"}}}),
+        lambda: _echo("revoke", revoke={"original_message_id": "wamid.echo.0"}),
+        lambda: _echo("reaction", reaction={"message_id": "wamid.echo.0"}),
+        lambda: _text("#bot"),
+    ],
+    ids=["blank", "edit-to-media", "revoke", "reaction-taken-back", "bot"],
+)
+def test_what_was_never_filed_is_still_not(conversations, told, then):
+    echo.handle(_text("one moment"), CHANNEL)
+
+    echo.handle(then(), CHANNEL)
+
+    assert [content for _, content, _, _ in told.audit] == ["one moment"]
+
+
+def test_media_repeated_or_sent_by_us_is_not_filed(conversations, told):
+    repeated = _image(message_id="wamid.echo.photo-twice")
+    session_store.mark_sent(CHANNEL, "wamid.echo.photo-ours")
+
+    echo.handle(repeated, CHANNEL)
+    echo.handle(repeated, CHANNEL)
+    echo.handle(_image(message_id="wamid.echo.photo-ours"), CHANNEL)
+
+    assert [content for _, content, _, _ in told.audit] == ["[photo]"]
+
+
+def test_a_record_with_a_conversation_is_not_saved_for_media(conversations, told):
+    _customer_in_a_demo()
+    with resolve.serving(CHANNEL):
+        profile = user_store.get(PHONE)
+        profile.conversation_id = "conversation-144"
+        user_store.save(profile)
+
+    with patch.object(user_store, "save", wraps=user_store.save) as save:
+        echo.handle(_image(), CHANNEL)
+
+    save.assert_not_called()
+    [(_, _, _, turn)] = told.audit
+    assert turn.conversation_id == "conversation-144"
+
+
+def test_media_whose_record_was_not_saved_is_raised_and_filed_once_on_the_retry(conversations, told):
+    failing = _image(message_id="wamid.echo.photo-unsaved")
+
+    with patch.object(user_store, "save", return_value=False), pytest.raises(echo.EchoNotHandled):
+        echo.handle(failing, CHANNEL)
+    assert told.audit == []
+    assert audit.current() is None
+
+    echo.handle(failing, CHANNEL)
+
+    assert [content for _, content, _, _ in told.audit] == ["[photo]"]
+    assert told.audit[0][3].conversation_id == _record().conversation_id
 
 
 # --- the CRM's phone_reply (CHAT-TASK-099)

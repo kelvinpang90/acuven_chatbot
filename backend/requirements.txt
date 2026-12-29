@@ -1,8 +1,14 @@
 fastapi>=0.115,<1.0
+# 0.39 is the first whose FileResponse answers a Range, which the workbench's
+# originals need (CHAT-TASK-148); said here, as the image keeps the older layer.
+starlette>=0.39,<2.0
 uvicorn[standard]>=0.32,<1.0
 pydantic-settings>=2.7,<3.0
-# 0.78 is the first with `output_config.effort`, which services/llm.py sends.
-anthropic>=0.78,<1.0
+# Pinned (DESIGN_AI_INTERFACE.md 4.1): ai_billing_hub's standard interface
+# refuses any field it has not seen, and a newer SDK may send one. Upgrading
+# waits until the tests of the real SDK against the interface's stand-in pass
+# on the new version. (0.78 was the first with `output_config.effort`.)
+anthropic==0.125.0
 httpx>=0.27,<1.0
 redis>=5.0,<7.0
 # The audit log's three tables live in the shared infra_mysql. Pure Python, so it
@@ -19,3 +25,6 @@ alembic>=1.16,<2.0
 # WXBizMsgCrypt: WeCom encrypts its callback bodies (AES-256-CBC) rather than
 # only signing them, so the wecom webhook cannot read a request without this.
 cryptography>=43,<47
+# ai_billing_hub's own client for reporting AI usage (DESIGN_BILLING_USAGE.md
+# B-1, B-3): from the source archive of one commit, since the image has no git.
+acuven-billing-client @ https://github.com/kelvinpang90/ai_billing_hub/archive/9e7efc0fa9647a28b4c2d5ce3f2b5b6e21f2ca48.zip#subdirectory=integration-client

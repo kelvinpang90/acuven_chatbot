@@ -435,7 +435,7 @@ def test_the_loop_survives_a_redis_that_breaks(switched_on, fake):
     assert slept == [2, 4, 8]
 
 
-# --- only the CRM inbox channel's conversations (CHAT-TASK-029) ----------------
+# --- only a linked channel's conversations (CHAT-TASK-158) --------------------
 #
 # Example credentials only.
 
@@ -474,22 +474,25 @@ def test_in_a_turn_on_a_channel_that_hands_over_elsewhere_nothing_is_queued(swit
     read.assert_not_called()
 
 
-def test_in_a_turn_on_the_crm_inbox_channel_events_are_queued(switched_on, fake):
+def test_in_a_turn_on_a_linked_channel_events_are_queued(switched_on, fake):
     payload, response = _accepted()
-    with resolve.serving(_turn_channel("crm_inbox")):
+    with resolve.serving(_turn_channel("workbench", crm_linked=True)):
         crm_events.enqueue("customer_message", _someone(), message={"wa_message_id": "w1", "body": "hi"})
         crm_events.outbound("ai_reply", payload, response)
 
     assert [event["type"] for event in _queued(fake)] == ["customer_message", "ai_reply"]
 
 
-def test_in_a_turn_on_a_channel_that_does_not_say_events_are_queued(switched_on, fake):
+def test_in_a_turn_on_a_channel_not_linked_that_does_not_say_nothing_is_queued(switched_on, fake, conversations):
     payload, response = _accepted()
-    with resolve.serving(_turn_channel(None)):
+    with resolve.serving(_turn_channel(None)), \
+            patch.object(crm_events.user_store, "get") as read:
         crm_events.enqueue("customer_message", _someone(), message={"wa_message_id": "w1", "body": "hi"})
         crm_events.outbound("ai_reply", payload, response)
 
-    assert [event["type"] for event in _queued(fake)] == ["customer_message", "ai_reply"]
+    assert fake.calls == []
+    read.assert_not_called()
+    assert conversations.pushed == []
 
 
 def test_with_no_turn_channel_an_event_is_queued(switched_on, fake):
@@ -506,7 +509,6 @@ def test_with_no_turn_channel_an_event_is_queued(switched_on, fake):
 LINKED = _turn_channel("workbench", crm_linked=True, channel_id=21)
 PLAIN_WORKBENCH = _turn_channel("workbench", channel_id=22)
 PHONE_APP = _turn_channel("phone_app", channel_id=23)
-CRM_INBOX = _turn_channel("crm_inbox", channel_id=24)
 PHONE = "60123456789"
 BSUID = "MY.abc123"
 
@@ -516,18 +518,18 @@ def _push_once(channel):
         crm_events.enqueue("customer_message", _someone(), key_id=PHONE, message={"wa_message_id": "w1", "body": "hi"})
 
 
-def test_of_the_four_kinds_of_channel_the_linked_one_and_the_crm_inbox_are_pushed(switched_on, fake, conversations):
+def test_of_the_three_kinds_of_channel_only_the_linked_one_is_pushed(switched_on, fake, conversations):
     conversations.pushed_id = 501
-    for channel in (LINKED, PLAIN_WORKBENCH, PHONE_APP, CRM_INBOX):
+    for channel in (LINKED, PLAIN_WORKBENCH, PHONE_APP):
         _push_once(channel)
 
-    assert [event["conversation_ref"] for event in _queued(fake)] == ["501", "501"]
+    assert [event["conversation_ref"] for event in _queued(fake)] == ["501"]
     # The two not pushed asked the store nothing.
-    assert [channel_id for channel_id, _, _ in conversations.pushed] == [LINKED.id, CRM_INBOX.id]
+    assert [channel_id for channel_id, _, _ in conversations.pushed] == [LINKED.id]
 
 
 def test_a_linked_channel_is_pushed_whatever_it_hands_over_to(switched_on, fake):
-    """The moment of switching: either half of the one command says "push"."""
+    """Its handover is not looked at, nor whether it has one."""
     for handover in ("crm_inbox", "phone_app", None):
         _push_once(_turn_channel(handover, crm_linked=True))
 
@@ -546,7 +548,7 @@ def test_with_no_turn_channel_the_event_names_no_conversation_and_reads_nothing(
 
 def test_the_conversation_ref_is_the_rows_id_as_a_string_at_the_top_of_the_event(switched_on, fake, conversations):
     conversations.pushed_id = 501
-    with resolve.serving(CRM_INBOX):
+    with resolve.serving(LINKED):
         crm_events.enqueue("handover_changed", _someone(), key_id=PHONE, handover={"active": True, "expires_at": None})
 
     (event,) = _queued(fake)
@@ -556,7 +558,7 @@ def test_the_conversation_ref_is_the_rows_id_as_a_string_at_the_top_of_the_event
 
 
 def test_a_store_that_has_no_conversation_leaves_the_key_out(switched_on, fake):
-    with resolve.serving(CRM_INBOX):
+    with resolve.serving(LINKED):
         crm_events.enqueue("customer_message", _someone(), key_id=PHONE, message={})
 
     assert "conversation_ref" not in _queued(fake)[0]
@@ -564,7 +566,7 @@ def test_a_store_that_has_no_conversation_leaves_the_key_out(switched_on, fake):
 
 def test_a_delivery_status_names_no_conversation_and_reads_nothing(switched_on, fake, conversations):
     conversations.pushed_id = 501
-    with resolve.serving(CRM_INBOX):
+    with resolve.serving(LINKED):
         crm_events.enqueue("delivery_status", crm_events.visitor(PHONE, None, None), status={"wa_message_id": "w1"})
 
     (event,) = _queued(fake)
@@ -574,58 +576,58 @@ def test_a_delivery_status_names_no_conversation_and_reads_nothing(switched_on, 
 
 def test_the_key_id_given_is_the_row_and_nothing_else_is_looked_for(switched_on, fake, conversations):
     conversations.pushed_id = 501
-    with resolve.serving(CRM_INBOX), patch.object(crm_events.user_store, "get") as read:
+    with resolve.serving(LINKED), patch.object(crm_events.user_store, "get") as read:
         crm_events.enqueue("customer_message", _someone(), key_id=PHONE, message={})
 
-    assert conversations.pushed == [(CRM_INBOX.id, [PHONE], None)]
+    assert conversations.pushed == [(LINKED.id, [PHONE], None)]
     read.assert_not_called()
 
 
 def test_without_a_key_id_the_row_is_looked_for_by_number_then_bsuid(switched_on, fake, conversations):
-    with resolve.serving(CRM_INBOX):
+    with resolve.serving(LINKED):
         crm_events.enqueue("agent_reply", crm_events.visitor("+60 12-345 6789", BSUID, None), message={})
 
-    assert conversations.pushed == [(CRM_INBOX.id, [PHONE, BSUID], None)]
+    assert conversations.pushed == [(LINKED.id, [PHONE, BSUID], None)]
 
 
 def test_without_a_row_one_is_made_under_the_record_filed_by_the_bsuid(switched_on, fake, conversations):
     conversations.pushed_id = 501
-    with resolve.serving(CRM_INBOX):
+    with resolve.serving(LINKED):
         on_file = crm_events.user_store.get_or_create(BSUID)
         crm_events.user_store.save(on_file)
         crm_events.enqueue("agent_reply", _someone(), message={})
 
-    assert conversations.pushed == [(CRM_INBOX.id, [PHONE, BSUID], BSUID)]
+    assert conversations.pushed == [(LINKED.id, [PHONE, BSUID], BSUID)]
 
 
 def test_without_a_row_or_a_record_one_is_made_under_the_number(switched_on, fake, conversations):
     conversations.pushed_id = 501
-    with resolve.serving(CRM_INBOX):
+    with resolve.serving(LINKED):
         crm_events.enqueue("agent_reply", _someone(), message={})
 
-    assert conversations.pushed == [(CRM_INBOX.id, [PHONE, BSUID], PHONE)]
+    assert conversations.pushed == [(LINKED.id, [PHONE, BSUID], PHONE)]
 
 
 def test_records_that_cannot_be_read_make_the_row_under_the_number(switched_on, fake, conversations):
     conversations.pushed_id = 501
-    with resolve.serving(CRM_INBOX), patch.object(crm_events.user_store, "get", side_effect=RuntimeError("down")):
+    with resolve.serving(LINKED), patch.object(crm_events.user_store, "get", side_effect=RuntimeError("down")):
         crm_events.enqueue("agent_reply", _someone(), message={})
 
-    assert conversations.pushed == [(CRM_INBOX.id, [PHONE, BSUID], PHONE)]
+    assert conversations.pushed == [(LINKED.id, [PHONE, BSUID], PHONE)]
     assert _queued(fake)[0]["conversation_ref"] == "501"
 
 
 def test_a_number_that_files_under_nothing_leaves_the_bsuid(switched_on, fake, conversations):
     who = {"phone": "not a number", "bsuid": BSUID, "profile_name": None}
-    with resolve.serving(CRM_INBOX):
+    with resolve.serving(LINKED):
         crm_events.enqueue("agent_reply", who, message={})
 
-    assert conversations.pushed == [(CRM_INBOX.id, [BSUID], None)]
+    assert conversations.pushed == [(LINKED.id, [BSUID], None)]
 
 
 def test_a_visitor_who_files_under_nothing_is_queued_without_a_conversation(switched_on, fake, conversations, caplog):
     who = {"phone": "not a number", "bsuid": "--", "profile_name": None}
-    with resolve.serving(CRM_INBOX), caplog.at_level("WARNING", logger=crm_events.__name__):
+    with resolve.serving(LINKED), caplog.at_level("WARNING", logger=crm_events.__name__):
         crm_events.enqueue("agent_reply", who, message={"wa_message_id": "w1", "body": "hi"})
 
     (event,) = _queued(fake)
@@ -637,7 +639,7 @@ def test_a_visitor_who_files_under_nothing_is_queued_without_a_conversation(swit
 
 def test_a_database_that_fails_is_one_error_line_and_the_event_goes_without_it(switched_on, fake, conversations, caplog):
     conversations.fail_writes = True
-    with resolve.serving(CRM_INBOX), caplog.at_level("ERROR", logger=crm_events.__name__):
+    with resolve.serving(LINKED), caplog.at_level("ERROR", logger=crm_events.__name__):
         crm_events.enqueue("customer_message", _someone(), key_id=PHONE, message={"wa_message_id": "w1", "body": "hi"})
 
     (event,) = _queued(fake)
@@ -652,11 +654,11 @@ def test_a_database_that_fails_is_one_error_line_and_the_event_goes_without_it(s
 
 def test_an_event_redis_is_about_to_drop_reads_and_writes_no_row(switched_on, fake, clock, conversations):
     fake.fail = True
-    _push_once(CRM_INBOX)
+    _push_once(LINKED)
     assert len(conversations.pushed) == 1
 
     clock.at += 1
-    _push_once(CRM_INBOX)
+    _push_once(LINKED)
 
     assert len(conversations.pushed) == 1
     assert fake.calls == ["rpush"]
@@ -664,26 +666,25 @@ def test_an_event_redis_is_about_to_drop_reads_and_writes_no_row(switched_on, fa
 
 def test_switched_off_no_row_is_read_or_written(conversations):
     _push_once(LINKED)
-    _push_once(CRM_INBOX)
 
     assert conversations.pushed == []
 
 
 def test_a_reply_sent_by_the_record_names_the_records_row(switched_on, fake, conversations):
     payload, response = _accepted()
-    with resolve.serving(CRM_INBOX):
+    with resolve.serving(LINKED):
         crm_events.user_store.save(crm_events.user_store.get_or_create(PHONE))
         crm_events.outbound("ai_reply", payload, response)
 
-    assert conversations.pushed == [(CRM_INBOX.id, [PHONE], None)]
+    assert conversations.pushed == [(LINKED.id, [PHONE], None)]
 
 
 def test_a_reply_to_nobody_on_file_finds_the_row_by_the_number(switched_on, fake, conversations):
     payload, response = _accepted()
-    with resolve.serving(CRM_INBOX):
+    with resolve.serving(LINKED):
         crm_events.outbound("ai_reply", payload, response)
 
-    assert conversations.pushed == [(CRM_INBOX.id, [PHONE], None)]
+    assert conversations.pushed == [(LINKED.id, [PHONE], None)]
 
 
 # --- the owner in the CRM's answer (CHAT-TASK-100) -----------------------------

@@ -170,7 +170,9 @@ def test_a_right_token_makes_a_session_for_12_hours_and_names_the_conversation(c
         role="agent",
         temporary_password=False,
         expires_at=NOW_MS + timedelta(hours=12),
+        crm_user_ref=SUB,
     )
+    assert result.session.crm_user_ref == SUB
     assert _select(
         url, "SELECT token_hash, created_at, expires_at, revoked_at FROM workbench_session"
     ) == [(auth.session_token_hash(result.token), NOW_MS, NOW_MS + timedelta(hours=12), None)]
@@ -179,6 +181,21 @@ def test_a_right_token_makes_a_session_for_12_hours_and_names_the_conversation(c
     assert sessions.current_session(result.token, NOW) == result.session
     assert sessions.current_session(result.token, NOW_MS + timedelta(hours=12)) is None
     assert redis.ttls == {f"chat:crm_login:{SLUG}:{JTI}": 90}
+
+
+def test_each_crm_user_gets_a_session_of_its_own_account_naming_it(carl):
+    url, tenant, account = carl
+    dave = _bound(url, tenant, "dave", OTHER_SUB)
+
+    first = _login(sign(claims(jti="jti-carl")))
+    second = _login(sign(claims(sub=OTHER_SUB, jti="jti-dave")))
+
+    assert (first.session.account_id, first.session.crm_user_ref) == (account, SUB)
+    assert (second.session.account_id, second.session.crm_user_ref) == (dave, OTHER_SUB)
+    assert sessions.current_session(first.token, NOW).crm_user_ref == SUB
+    assert sessions.current_session(second.token, NOW).crm_user_ref == OTHER_SUB
+    for result in (first, second):
+        assert SUB not in repr(result) and OTHER_SUB not in repr(result)
 
 
 def test_without_conv_the_session_names_no_conversation(carl):

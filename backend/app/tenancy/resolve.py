@@ -18,12 +18,6 @@ no channel uses `turn_channel()` -- per turn, a context variable, the way the
 outbox and notify keep theirs. `verify_tokens` is every Meta App's verify
 token, for the webhook's subscription check; it is not on the channel.
 
-The CRM inbox channel (CHAT-TASK-029): the CRM's requests name no channel, so
-its replies and hand-backs use the one channel of this instance whose effective
-handover -- its own, else its tenant's default -- is crm_inbox. `inbox_channel`
-finds it; none is None, more than one is ChannelUnavailable, and nothing is
-guessed. That rule lasts until DESIGN_CRM_LINK section 9 step 5 (L-T8).
-
 The industry demo channel (CHAT-TASK-014): the one active WhatsApp channel of
 the industry demo tenant, whose slug the bots registry names. `demo_channel`
 finds it; none, or more than one, is ChannelUnavailable, and only a channel
@@ -49,23 +43,29 @@ inbound message goes; it is as old as the cached channel.
 
 Whether the channel is linked to the CRM (CHAT-TASK-098, DESIGN_CRM_LINK
 section 6.4): the channel carries `crm_linked`, and app.services.crm_events
-pushes a linked channel's conversations as it does a CRM inbox channel's. It
-is as old as the cached channel too; the one command that links a channel sets
-its handover in the same transaction, and either says "push", so the moment of
-switching leaves no gap.
+pushes a linked channel's conversations, and no other channel's, whatever its
+handover (CHAT-TASK-158). It is as old as the cached channel too.
 
-Whether this instance is linked to the CRM at all (CHAT-TASK-103,
-DESIGN_CRM_LINK section 7 and section 15 rule 6): the CRM's old requests name
-no channel, so once any channel of the instance is linked -- disabled or not,
-whatever its tenant's status; until phase 3 there is one CRM per instance --
-they are all refused. `crm_linked` answers that, read at most `CACHE_SECONDS`
-ago like the rest; a read that fails is ChannelUnavailable and not remembered.
+Which bot answers (DESIGN.md section 5.1, one bot to a channel): the channel
+carries its `bot_selection` and, when that is single, the `bot_key` of its bot;
+the webhook reads them. menu is the demo number's alone.
 
 A channel found by its id (CHAT-TASK-064): a sender with no message in hand
 knows the conversation's channel by its row's id. `channel_by_id` reads that
 row's phone_number_id alone and then asks `find_channel`, so the credentials
 are opened in one place and the answer is as old as that cache. No such id is
 None; so is a number that, cached, is another channel's by now.
+
+A web chat channel found by its site_key (CHAT-TASK-164, DESIGN_WEB_CHAT.md
+4.1 and 4.2): `find_web_channel` reads it on a query of its own, with no Meta
+App joined and nothing decrypted -- it has neither -- and keeps the answer for
+`CACHE_SECONDS` as `find_channel` does. A site_key not in the form the channel
+service makes them is no channel and is not looked up. Its Meta fields
+(`phone_number_id`, `app_id` and the two credentials) are empty strings, and
+`kind` says it is a web chat channel; the WhatsApp senders refuse it. Its
+statuses are carried as they are, as a WhatsApp channel's: the caller decides.
+`find_channel` and `channel_by_id` never answer one: it has no
+phone_number_id.
 
 A read that fails, or a credential that cannot be opened, raises
 ChannelUnavailable and is not remembered: a database that cannot be read is not
@@ -74,6 +74,7 @@ database's URL.
 """
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -85,7 +86,7 @@ import sqlalchemy as sa
 from app.bots import registry as bots_registry
 from app.tenancy import db as tenancy_db
 from app.tenancy import vault
-from app.tenancy.models import Channel, MetaApp, Tenant
+from app.tenancy.models import Bot, Channel, MetaApp, Tenant
 
 # How long one number's channel, once read, is answered from memory.
 CACHE_SECONDS = 5.0
@@ -94,8 +95,11 @@ CACHE_SECONDS = 5.0
 # taken from the tenancy service, which only the cli and the seed import.
 ACTIVE = "active"
 WHATSAPP = "whatsapp"
-# The handover that puts a channel's conversations in the CRM's inbox.
-CRM_INBOX = "crm_inbox"
+WEBCHAT = "webchat"
+# A site_key as the channel service makes them: `ws_` and 24 lowercase hexadecimal digits.
+SITE_KEY = re.compile(r"ws_[0-9a-f]{24}")
+# The bot selection of a channel answered by one bot, its `bot_key`.
+SINGLE = "single"
 
 
 class ChannelUnavailable(RuntimeError):
@@ -153,6 +157,20 @@ class ResolvedChannel:
     # 6.4): its conversations are pushed to the CRM. Up to `CACHE_SECONDS`
     # old, as the rest. False on a channel built without it.
     crm_linked: bool = False
+    # Which bot answers: `single`, the one of `bot_key`; `menu`, the one the
+    # customer picks. None only on a channel built without it, and is `menu`'s.
+    bot_selection: str | None = None
+    bot_key: str | None = None
+    # Which kind of channel (CHAT-TASK-164): a web chat channel's Meta fields
+    # are empty strings, and nothing is sent to Meta on it.
+    kind: str = WHATSAPP
+    # A web chat channel's own (DESIGN_WEB_CHAT.md 4.1); None, or none, on a
+    # WhatsApp channel. The contact number is left out of repr, as the others.
+    site_key: str | None = None
+    allowed_origins: tuple[str, ...] = ()
+    contact_number: str | None = field(default=None, repr=False)
+    privacy_url: str | None = None
+    site_daily_limit: int | None = None
 
 
 def _opened(data: bytes, table: str, column: str, owner: str) -> str:
@@ -190,9 +208,13 @@ def _channel_query() -> sa.Select:
             Channel.admin_numbers,
             Channel.assignment_enabled,
             Channel.crm_linked,
+            Channel.bot_selection,
+            Bot.bot_key,
         )
         .join(Tenant, Channel.tenant_id == Tenant.id)
         .join(MetaApp, Channel.meta_app_id == MetaApp.id)
+        # Outer: a channel whose customers pick from the menu has no bot.
+        .outerjoin(Bot, Channel.bot_id == Bot.id)
     )
 
 
@@ -217,6 +239,8 @@ def _resolved(row) -> ResolvedChannel:
         admin_numbers=tuple(str(number) for number in row.admin_numbers or ()),
         assignment_enabled=bool(row.assignment_enabled),
         crm_linked=bool(row.crm_linked),
+        bot_selection=row.bot_selection,
+        bot_key=row.bot_key,
     )
 
 
@@ -235,6 +259,83 @@ def read_channel(phone_number_id: str) -> ResolvedChannel | None:
     return _resolved(row)
 
 
+def _web_channel_query() -> sa.Select:
+    """Every web chat channel with its tenant and bot; no Meta App, which it has none of."""
+    return (
+        sa.select(
+            Channel.id,
+            Channel.status,
+            Tenant.id.label("tenant_id"),
+            Tenant.slug,
+            Tenant.status.label("tenant_status"),
+            _HANDOVER.label("handover"),
+            Channel.daily_limit,
+            Channel.reply_scope,
+            Channel.reply_numbers,
+            Channel.coexistence,
+            Channel.admin_numbers,
+            Channel.assignment_enabled,
+            Channel.crm_linked,
+            Channel.bot_selection,
+            Bot.bot_key,
+            Channel.site_key,
+            Channel.allowed_origins,
+            Channel.contact_number,
+            Channel.privacy_url,
+            Channel.site_daily_limit,
+        )
+        .join(Tenant, Channel.tenant_id == Tenant.id)
+        .outerjoin(Bot, Channel.bot_id == Bot.id)
+        .where(Channel.kind == WEBCHAT)
+    )
+
+
+def _resolved_web(row) -> ResolvedChannel:
+    """One row of `_web_channel_query` as a channel, its Meta fields empty."""
+    return ResolvedChannel(
+        id=row.id,
+        phone_number_id="",
+        status=row.status,
+        tenant_id=row.tenant_id,
+        tenant_slug=row.slug,
+        tenant_status=row.tenant_status,
+        app_id="",
+        business_token="",
+        app_secret="",
+        handover=row.handover,
+        daily_limit=row.daily_limit,
+        reply_scope=row.reply_scope,
+        reply_numbers=tuple(str(number) for number in row.reply_numbers or ()),
+        coexistence=bool(row.coexistence),
+        admin_numbers=tuple(str(number) for number in row.admin_numbers or ()),
+        assignment_enabled=bool(row.assignment_enabled),
+        crm_linked=bool(row.crm_linked),
+        bot_selection=row.bot_selection,
+        bot_key=row.bot_key,
+        kind=WEBCHAT,
+        site_key=row.site_key,
+        allowed_origins=tuple(str(origin) for origin in row.allowed_origins or ()),
+        contact_number=row.contact_number,
+        privacy_url=row.privacy_url,
+        site_daily_limit=row.site_daily_limit,
+    )
+
+
+def read_web_channel(site_key: str) -> ResolvedChannel | None:
+    """The web chat channel with `site_key`, read now; None when no channel has it."""
+    query = _web_channel_query().where(Channel.site_key == site_key)
+    try:
+        with tenancy_db.runtime_engine().connect() as connection:
+            row = connection.execute(query).first()
+    except (tenancy_db.InstanceError, sa.exc.SQLAlchemyError) as error:
+        raise ChannelUnavailable(
+            f"cannot read the web chat channel {site_key!r} from the database ({type(error).__name__})"
+        ) from error
+    if row is None:
+        return None
+    return _resolved_web(row)
+
+
 def read_channel_number(channel_id: int) -> str | None:
     """The phone_number_id of the channel with `channel_id`, read now; None when no channel has that id."""
     query = sa.select(Channel.phone_number_id).where(Channel.id == channel_id)
@@ -244,53 +345,6 @@ def read_channel_number(channel_id: int) -> str | None:
     except (tenancy_db.InstanceError, sa.exc.SQLAlchemyError) as error:
         raise ChannelUnavailable(
             f"cannot read the channel {channel_id} from the database ({type(error).__name__})"
-        ) from error
-
-
-def read_inbox_channel() -> ResolvedChannel | None:
-    """The CRM inbox channel, read now; None when there is none.
-
-    An active WhatsApp channel of an active tenant whose effective handover is
-    crm_inbox. More than one is ChannelUnavailable naming their numbers: which
-    of them the CRM meant is not ours to guess.
-    """
-    query = (
-        _channel_query()
-        .where(
-            Channel.kind == WHATSAPP,
-            Channel.status == ACTIVE,
-            Tenant.status == ACTIVE,
-            _HANDOVER == CRM_INBOX,
-        )
-        .order_by(Channel.phone_number_id)
-    )
-    try:
-        with tenancy_db.runtime_engine().connect() as connection:
-            rows = connection.execute(query).all()
-    except (tenancy_db.InstanceError, sa.exc.SQLAlchemyError) as error:
-        raise ChannelUnavailable(
-            f"cannot read the CRM inbox channel from the database ({type(error).__name__})"
-        ) from error
-    if not rows:
-        return None
-    if len(rows) > 1:
-        numbers = ", ".join(repr(row.phone_number_id) for row in rows)
-        raise ChannelUnavailable(
-            f"more than one active channel hands over to the CRM inbox ({numbers}); "
-            "the CRM names no channel, so none is chosen"
-        )
-    return _resolved(rows[0])
-
-
-def read_crm_linked() -> bool:
-    """Whether any channel of this instance is linked to the CRM, read now; disabled ones count."""
-    query = sa.select(Channel.id).where(Channel.crm_linked == sa.true()).limit(1)
-    try:
-        with tenancy_db.runtime_engine().connect() as connection:
-            return connection.execute(query).first() is not None
-    except (tenancy_db.InstanceError, sa.exc.SQLAlchemyError) as error:
-        raise ChannelUnavailable(
-            f"cannot read whether a channel is linked to the CRM from the database ({type(error).__name__})"
         ) from error
 
 
@@ -347,24 +401,21 @@ def read_verify_tokens() -> tuple[str, ...]:
 
 # A phone_number_id -> when its channel was read (time.monotonic) and what it was.
 _cache: dict[str, tuple[float, ResolvedChannel | None]] = {}
+# A site_key -> when its web chat channel was read (time.monotonic) and what it was.
+_web_cache: dict[str, tuple[float, ResolvedChannel | None]] = {}
 # When the verify tokens were read, and what they were; None until they are.
 _verify_tokens_cache: tuple[float, tuple[str, ...]] | None = None
-# When the CRM inbox channel was read, and what it was -- "none" included; None until it is.
-_inbox_cache: tuple[float, ResolvedChannel | None] | None = None
 # When the industry demo channel was found, and what it was; None until it is.
 _demo_cache: tuple[float, ResolvedChannel] | None = None
-# When whether a channel is linked to the CRM was read, and the answer; None until it is.
-_crm_linked_cache: tuple[float, bool] | None = None
 
 
 def clear_cache() -> None:
     """Forget every channel and the verify tokens, so the next lookup reads them again (for tests)."""
-    global _verify_tokens_cache, _inbox_cache, _demo_cache, _crm_linked_cache
+    global _verify_tokens_cache, _demo_cache
     _cache.clear()
+    _web_cache.clear()
     _verify_tokens_cache = None
-    _inbox_cache = None
     _demo_cache = None
-    _crm_linked_cache = None
 
 
 def find_channel(phone_number_id: str) -> ResolvedChannel | None:
@@ -385,6 +436,25 @@ def find_channel(phone_number_id: str) -> ResolvedChannel | None:
             if now - read_at >= CACHE_SECONDS:
                 _cache.pop(number, None)
         _cache[phone_number_id] = cached
+    return cached[1]
+
+
+def find_web_channel(site_key: str) -> ResolvedChannel | None:
+    """The web chat channel with `site_key`, read at most `CACHE_SECONDS` ago; None when none has it.
+
+    A site_key not in the form `SITE_KEY` is no channel's, and is not looked
+    up. Writing an answer drops every expired one, as `find_channel` does.
+    """
+    if not isinstance(site_key, str) or not SITE_KEY.fullmatch(site_key):
+        return None
+    now = time.monotonic()
+    cached = _web_cache.get(site_key)
+    if cached is None or now - cached[0] >= CACHE_SECONDS:
+        cached = (now, read_web_channel(site_key))
+        for key, (read_at, _) in list(_web_cache.items()):
+            if now - read_at >= CACHE_SECONDS:
+                _web_cache.pop(key, None)
+        _web_cache[site_key] = cached
     return cached[1]
 
 
@@ -413,34 +483,6 @@ def verify_tokens() -> tuple[str, ...]:
     if cached is None or now - cached[0] >= CACHE_SECONDS:
         cached = (now, read_verify_tokens())
         _verify_tokens_cache = cached
-    return cached[1]
-
-
-def inbox_channel() -> ResolvedChannel | None:
-    """The CRM inbox channel, read at most `CACHE_SECONDS` ago; None when there is none.
-
-    More than one, like a read that fails, is raised and not remembered.
-    """
-    global _inbox_cache
-    now = time.monotonic()
-    cached = _inbox_cache
-    if cached is None or now - cached[0] >= CACHE_SECONDS:
-        cached = (now, read_inbox_channel())
-        _inbox_cache = cached
-    return cached[1]
-
-
-def crm_linked() -> bool:
-    """Whether any channel of this instance is linked to the CRM, read at most `CACHE_SECONDS` ago.
-
-    A read that fails is raised and not remembered.
-    """
-    global _crm_linked_cache
-    now = time.monotonic()
-    cached = _crm_linked_cache
-    if cached is None or now - cached[0] >= CACHE_SECONDS:
-        cached = (now, read_crm_linked())
-        _crm_linked_cache = cached
     return cached[1]
 
 

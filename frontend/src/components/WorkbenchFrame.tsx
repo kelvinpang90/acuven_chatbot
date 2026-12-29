@@ -23,9 +23,14 @@ export type Notice =
   | 'changed'
   | 'not_out'
   | 'out_tab'
+  // Signed out, an account come from the CRM: where `expired` is (CHAT-TASK-127).
+  | 'crm_out'
 
 /** What a page carries to the next one after the session is read again. */
 export type Carried = 'changed' | 'other_tab' | 'out_tab'
+
+/** The frame's words: workbench.ts's, and the one notice COPY-CRM.md adds to them. */
+export type FrameText = WorkbenchText & Record<'crm_out', string>
 
 // Red for what went wrong, yellow for a wait or a warning, green only for a
 // password changed (docs/design/workbench/README.md).
@@ -40,6 +45,7 @@ const TONE: Record<Notice, string> = {
   unsure: 'wb-notice wb-notice-warn',
   other_tab: 'wb-notice wb-notice-warn',
   out_tab: 'wb-notice wb-notice-warn',
+  crm_out: 'wb-notice wb-notice-warn',
   changed: 'wb-notice wb-notice-ok',
 }
 
@@ -47,7 +53,7 @@ const TONE: Record<Notice, string> = {
  * A notice, kept as its key so that it follows the language. `strip` is the
  * signed-in page's: one band across the page under its header (inbox-lost).
  */
-export function NoticeBox({ t, notice, strip = false }: { t: WorkbenchText; notice: Notice; strip?: boolean }) {
+export function NoticeBox({ t, notice, strip = false }: { t: FrameText; notice: Notice; strip?: boolean }) {
   return (
     <div className={strip ? `${TONE[notice]} wb-notice-strip` : TONE[notice]} role="alert">
       {t[notice]}
@@ -59,7 +65,7 @@ export function NoticeBox({ t, notice, strip = false }: { t: WorkbenchText; noti
 export interface Look {
   lang: WorkbenchLang
   theme: WorkbenchTheme
-  t: WorkbenchText
+  t: FrameText
   onLang: (lang: WorkbenchLang) => void
   onTheme: () => void
 }

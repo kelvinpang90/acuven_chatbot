@@ -181,6 +181,18 @@ def test_the_repr_of_a_login_names_no_token():
         assert auth.session_token_hash(token) not in text
 
 
+def test_the_repr_of_a_session_names_no_crm_user():
+    crm_user = "crm-user-in-clear"
+    session = sessions.CurrentSession(
+        session_id=1, account_id=2, tenant_id=3, username="carl", role="agent",
+        temporary_password=False, expires_at=NOW_MS, crm_user_ref=crm_user,
+    )
+    result = sessions.LoginResult(sessions.LOGGED_IN, token="a-token", session=session)
+    for text in (repr(session), str(session), repr(result), str(result)):
+        assert crm_user not in text
+    assert session.crm_user_ref == crm_user
+
+
 # -- against a database --------------------------------------------------------------
 
 
@@ -302,6 +314,7 @@ def test_the_right_password_makes_a_session_and_records_a_success(alice):
         role="agent",
         temporary_password=False,
         expires_at=NOW_MS + timedelta(hours=12),
+        crm_user_ref=None,
     )
     token_hash, created_at, expires_at, revoked_at, bad = _session_row(url, result.session.session_id)
     assert token_hash == hashlib.sha256(result.token.encode()).hexdigest()
@@ -960,6 +973,27 @@ def test_a_bound_account_has_no_password_to_change(database, current):
     current_session = sessions.current_session(token, NOW)
     assert current_session.account_id == account and current_session.temporary_password is False
     assert sessions.current_session(other, NOW) is not None
+
+
+@pytest.mark.integration
+def test_a_session_carries_its_own_accounts_crm_user(alice, digest):
+    url, tenant, _ = alice
+    carl = _bound(url, tenant)
+    bound = _bound_session(url, tenant, carl)
+    temporary = _account(url, tenant, digest, username="bob", temp_password_expires_at=NOW_MS + timedelta(hours=72))
+
+    by_password = _login()
+    by_temporary = _login(username="bob")
+
+    assert by_password.session.crm_user_ref is None
+    assert sessions.current_session(by_password.token, NOW).crm_user_ref is None
+    assert by_temporary.session.account_id == temporary and by_temporary.session.temporary_password is True
+    assert by_temporary.session.crm_user_ref is None
+    assert sessions.current_session(by_temporary.token, NOW) == by_temporary.session
+    current = sessions.current_session(bound, NOW)
+    assert (current.account_id, current.crm_user_ref) == (carl, CRM_USER)
+    for text in (repr(current), str(current)):
+        assert CRM_USER not in text
 
 
 @pytest.mark.integration

@@ -15,7 +15,7 @@ import pytest
 
 from app.config import settings
 from app.console import cost, events
-from app.services import audit
+from app.services import audit, usage_report
 from app.services.audit import AuditStore
 from app.workbench import classify
 from app.workbench.classify import Category
@@ -362,3 +362,67 @@ def test_a_failed_call_files_no_usage(client, recording):
     audit.begin(conversation_id="c-1", key_id="60173948123", channel="whatsapp", bot_id="retail")
     assert classify.classify(CATEGORIES, [SECRET_WORDS]) is None
     assert recording.writes("model_usage") == []
+
+
+# --- usage reported to ai_billing_hub (CHAT-TASK-140) ---------------------------
+
+
+@pytest.fixture
+def reported():
+    """What the usage report is handed: a run that is on, with no writer behind it to take it away."""
+    run = usage_report._Run(config=None, feature=usage_report.FEATURES["demo"], tenant_slug=None, started=0.0)
+    with patch.object(usage_report, "_run", run):
+        yield run.queue.queue
+
+
+def _billed(call: dict) -> tuple:
+    return (
+        call["feature"],
+        call["model"],
+        call["request_id"],
+        call["input_tokens"],
+        call["output_tokens"],
+        call["cache_creation_input_tokens"],
+        call["cache_read_input_tokens"],
+    )
+
+
+def test_a_call_in_a_turn_is_reported_with_its_conversation_and_filed_locally(client, recording, reported):
+    client.answer = _response("11", input_tokens=321, output_tokens=3)
+    client.answer.id = "msg_classify"
+    audit.begin(conversation_id="c-1", key_id="60173948123", channel="whatsapp", bot_id="retail")
+    with patch.object(settings, "assignment_classify_model", "claude-sonnet-5"):
+        assert classify.classify(CATEGORIES, [SECRET_WORDS]) == 11
+
+    (call,) = reported
+    assert _billed(call) == ("industry_demo.classify", "claude-sonnet-5", "msg_classify", 321, 3, 0, 0)
+    assert call["conversation_id"] == "c-1"
+    assert len(recording.writes("model_usage")) == 1
+
+
+def test_a_call_outside_any_turn_is_reported_with_no_conversation_and_still_not_filed(client, recording, reported):
+    """The customer asking for a person, and the customer answering the menu: no turn, so no local row (4.1)."""
+    client.answer = _response("17")
+    assert audit.current() is None
+
+    assert classify.classify(CATEGORIES, [SECRET_WORDS]) == 17
+
+    (call,) = reported
+    assert _billed(call) == ("industry_demo.classify", classify.model(), None, 120, 2, 0, 0)
+    assert "conversation_id" not in call
+    assert recording.statements == []
+
+
+def test_a_local_row_that_fails_is_still_reported_and_the_answer_stands(client, recording, reported):
+    audit.begin(conversation_id="c-1", key_id="60173948123", channel="whatsapp", bot_id="retail")
+    with patch.object(audit.audit_store, "record_usage", side_effect=RuntimeError("boom")):
+        assert classify.classify(CATEGORIES, [SECRET_WORDS]) == 12
+
+    assert len(reported) == 1
+
+
+def test_a_failed_call_reports_nothing(client, reported):
+    client.answer = anthropic.APITimeoutError(request=_request())
+
+    assert classify.classify(CATEGORIES, [SECRET_WORDS]) is None
+    assert list(reported) == []

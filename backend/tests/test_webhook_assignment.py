@@ -48,6 +48,10 @@ ASSIGNING = resolve.ResolvedChannel(
 )
 # A workbench channel that does not.
 NOT_ASSIGNING = dataclasses.replace(ASSIGNING, id=671, phone_number_id="3000000671", assignment_enabled=False)
+# A channel that hands over to the phone App: not the workbench's.
+PHONE_APP = dataclasses.replace(
+    ASSIGNING, id=672, phone_number_id="3000000672", handover="phone_app", assignment_enabled=False
+)
 
 _seq = iter(range(1, 1_000_000))
 
@@ -422,13 +426,17 @@ def test_a_channel_that_does_not_assign_asks_the_handover_and_not_the_table():
     read.assert_not_called()
 
 
-def test_a_stranger_on_a_channel_that_does_not_assign_is_read_from_nowhere_and_shown_the_menu():
+def test_a_stranger_on_a_channel_that_does_not_assign_is_asked_of_the_handover_and_shown_the_menu():
+    """The record filed on arrival (CHAT-TASK-143) is asked of the handover, as anyone's is; never the assignment."""
     read = Mock(side_effect=AssertionError("the assignment was read"))
     with resolve.serving(NOT_ASSIGNING), patch.object(answering, "read", read), \
-            patch.object(conversation_store, "get", side_effect=AssertionError("the row was read")):
+            patch.object(handover, "active", return_value=False) as active:
         sent = dispatch_message(_message("sticker", {"id": "media-stk"}))
 
     assert _is_the_demo_menu(sent)
+    active.assert_called()
+    assert active.call_args.args[0].key_id == PHONE
+    read.assert_not_called()
 
 
 # --- the last message's moment
@@ -467,8 +475,8 @@ def test_every_workbench_channel_writes_it(messaged, channel):
 
 
 def test_another_channel_does_not(messaged):
-    _customer()
-    with patch.object(llm, "get_reply", return_value=REPLY):
+    with resolve.serving(PHONE_APP), patch.object(llm, "get_reply", return_value=REPLY):
+        _customer()
         dispatch_message(_text("hello?"))
 
     messaged.assert_not_called()
@@ -699,8 +707,8 @@ def test_a_phone_echo_moves_the_last_message_on_but_not_the_customers(messaged, 
 
 
 def test_another_channel_writes_no_moment_of_the_customers(messaged):
-    _customer()
-    with patch.object(llm, "get_reply", return_value=REPLY):
+    with resolve.serving(PHONE_APP), patch.object(llm, "get_reply", return_value=REPLY):
+        _customer()
         dispatch_message(_sent_at(_text("hello?"), _stamp(WROTE)))
 
     messaged.assert_not_called()
@@ -718,6 +726,112 @@ def test_a_failure_to_write_it_is_a_line_without_the_customer_and_the_message_is
     [line] = [r for r in caplog.records if "last message" in r.getMessage()]
     assert line.args == (ASSIGNING.id, "RuntimeError")
     assert PHONE not in line.getMessage()
+
+
+# --- a message slow to handle moves it on again (CHAT-TASK-141)
+
+
+class _Clock:
+    """The webhook's `time`, standing in: a monotonic clock that moves only when told."""
+
+    def __init__(self):
+        self.now = 100.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+@contextmanager
+def _clocked():
+    """The clock the webhook module sees, and only it, standing in."""
+    clock = _Clock()
+    with patch.object(whatsapp_webhook, "time", clock):
+        yield clock
+
+
+def _heard_in(clock: _Clock, seconds: float, words: str = "where is my parcel"):
+    """`_transcribe_voice_note`, standing in: `words`, heard in `seconds`."""
+    return patch.object(whatsapp_webhook, "_transcribe_voice_note",
+                        Mock(side_effect=lambda audio: clock.advance(seconds) or words))
+
+
+def _voice() -> dict:
+    return _message("audio", {"id": "media-voice", "mime_type": "audio/ogg"})
+
+
+def test_a_voice_note_slow_to_hear_moves_it_on_again_after_it_is_filed(messaged):
+    order = []
+    messaged.side_effect = lambda *args, **kwargs: order.append(("row", kwargs.get("customer_at")))
+    recorded = Mock(side_effect=lambda role, *args, **kwargs: order.append(("message", role)))
+    # Filed the moment it arrives, before anything else (CHAT-TASK-143).
+    arrived = Mock(side_effect=lambda content, source, **kwargs: order.append(("arrived", content)))
+    with _clocked() as clock, _at_now(), _heard_in(clock, 6), patch.object(audit, "record_message", recorded), \
+            patch.object(audit, "arrive", arrived), patch.object(llm, "get_reply", return_value=REPLY) as get_reply:
+        _customer()
+        sent = dispatch_message(_sent_at(_voice(), _stamp(WROTE)))
+
+    assert order == [("arrived", "[voice]"), ("row", WROTE), ("message", "user"), ("row", None)]
+    # The second time without the customer's moment.
+    assert messaged.call_args_list[1].args[1:] == (PHONE, NOW)
+    assert messaged.call_args_list[1].kwargs == {}
+    assert sent == []
+    get_reply.assert_not_called()
+
+
+@pytest.mark.parametrize(("seconds", "again"), [(6, True), (5, True), (4.9, False)])
+def test_a_photo_slow_to_download_moves_it_on_again_from_five_seconds(messaged, seconds, again):
+    photo = _message("image", {"id": "media-img", "mime_type": "image/jpeg"})
+    fetched = Mock(side_effect=lambda block: clock.advance(seconds) or Mock())
+    with _clocked() as clock, _at_now(), patch.object(whatsapp_webhook, "_fetch_photo", fetched), \
+            patch.object(llm, "get_reply", return_value=REPLY) as get_reply:
+        _customer()
+        sent = dispatch_message(_sent_at(photo, _stamp(WROTE)))
+
+    assert [_customer_at(call) for call in messaged.call_args_list] == ([WROTE, None] if again else [WROTE])
+    assert sent == []
+    get_reply.assert_not_called()
+
+
+def test_a_model_that_fails_after_six_seconds_moves_it_on_again_and_the_failure_goes_on(messaged):
+    with _clocked() as clock, _at_now(which=answering.QUEUED), \
+            patch.object(llm, "get_reply", Mock(side_effect=lambda *a, **k: clock.advance(6) or 1 / 0)):
+        _customer()
+        with pytest.raises(ZeroDivisionError):
+            dispatch_message(_sent_at(_text("do you deliver?"), _stamp(WROTE)))
+
+    assert [_customer_at(call) for call in messaged.call_args_list] == [WROTE, None]
+
+
+def test_a_customer_over_the_cap_is_not_moved_on_again_however_slow(messaged):
+    counted = Mock(side_effect=lambda key: clock.advance(60) or False)
+    with _clocked() as clock, _at_now(which=answering.QUEUED), \
+            patch.object(session_store, "check_and_increment_daily_count", counted):
+        dispatch_message(_sent_at(_text("hello?"), _stamp(WROTE)))
+
+    counted.assert_called_once()
+    assert [_customer_at(call) for call in messaged.call_args_list] == [WROTE]
+
+
+def test_a_duplicate_is_not_moved_on_again_however_slow(messaged):
+    with _clocked() as clock, _at_now(), \
+            patch.object(session_store, "is_duplicate_message", Mock(side_effect=lambda _: clock.advance(60) or True)):
+        _customer()
+        sent = dispatch_message(_voice())
+
+    assert sent == []
+    messaged.assert_not_called()
+
+
+def test_another_channel_is_not_moved_on_again_however_slow(messaged):
+    with resolve.serving(PHONE_APP), _clocked() as clock, _heard_in(clock, 60), \
+            patch.object(llm, "get_reply", return_value=REPLY):
+        _customer()
+        dispatch_message(_voice())
+
+    messaged.assert_not_called()
 
 
 # --- `menu`
@@ -752,7 +866,9 @@ def test_menu_from_a_stranger_ends_the_round_by_their_reference(ended):
 
     assert _is_the_demo_menu(sent)
     assert ended.call_args.kwargs["customer_ref"] == PHONE
-    assert on_file is None
+    # The record filed on arrival (CHAT-TASK-143), cleared like anyone's and given the menu's conversation.
+    assert (on_file.bot_id, on_file.history) == (None, [])
+    assert on_file.phone == PHONE and on_file.conversation_id
 
 
 def test_menu_tells_the_handovers_subscribers_nothing(ended):

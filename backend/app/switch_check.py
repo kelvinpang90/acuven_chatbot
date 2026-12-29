@@ -7,15 +7,28 @@ off. It exits non-zero, and the deploy stops before `up -d`, unless this image
 would start on the database as it is:
 
 - the app's own startup checks, as the lifespan runs them (`app.main`): the
-  instance, the database's instance record, the bots;
-- and, before the database's own two, where the migrations have taken it. A
+  instance, the database's instance record, the bots, and with AI_HUB_ENABLED
+  on, the standard interface's configuration (DESIGN_AI_INTERFACE.md 3.2,
+  K-2), which the lifespan refuses too;
+- before the database's own two, where the migrations have taken it. A
   revision this image does not know is what `migrate` is turned off for: a
   rollback to a commit older than the schema. Its head is a database with
   nothing left to migrate. Any other revision of its own is a database the
   migrations have not reached, which the switch would run unmigrated: refused,
-  and the deploy is to be run again with `migrate` on.
+  and the deploy is to be run again with `migrate` on;
+- and, after those, the usage report's configuration, which the lifespan
+  does not refuse: there one set wrongly only leaves the report off and says so
+  in the log (DESIGN_BILLING_USAGE.md B-7). Here it stops the deploy, naming
+  what to fix, and the running container goes on serving;
+- with MEDIA_STORE_ENABLED on, that MEDIA_DIR is there and a file can be
+  written in it (CHAT-TASK-147): a volume not mounted stops the deploy;
+- last, that a channel answered from the phone app, and answering everyone, has
+  a number and a template to tell a colleague that a customer waits
+  (DESIGN_WAITING_NOTICE.md). The lifespan does not refuse it either.
 
-Nothing is written, and nothing is started beyond the reads.
+Nothing is written but that one trial file under MEDIA_DIR, deleted at once,
+and nothing is started beyond the reads: no billing client, no outbox opened
+or made, no thread fetching originals.
 """
 from __future__ import annotations
 
@@ -29,6 +42,7 @@ from alembic.script import ScriptDirectory
 
 from app import instance, main
 from app.config import settings
+from app.services import ai_client, message_media, person_notice, usage_report
 from app.tenancy import db
 
 ALEMBIC_INI = Path(__file__).resolve().parents[1] / "alembic.ini"
@@ -81,6 +95,18 @@ def check(env: str) -> str:
     revision = check_revision(settings.mysql_url, image_migrations())
     db.check_database(settings.mysql_url, env)
     main.check_bots(env)
+    # Switched off, nothing; on, every rule of DESIGN_AI_INTERFACE.md 3.2,
+    # the AI_HUB_TENANT_SLUG tenant read from the database included.
+    ai_client.check_configuration(env)
+    # The configuration only: no client, and no outbox opened or made, since
+    # the running container still holds them.
+    usage_report.check_configuration(env)
+    # Off, nothing; on, MEDIA_DIR has to be a directory a file can be written
+    # in (CHAT-TASK-147). The trial file is deleted at once.
+    message_media.check_configuration()
+    # A customer who asks for a person on a channel answered from the phone app
+    # has to be told of to somebody (DESIGN_WAITING_NOTICE.md).
+    person_notice.check_configuration()
     return revision
 
 

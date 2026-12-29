@@ -18,10 +18,12 @@ from anthropic.types.beta import (
 
 from app.bots.registry import get_bot, list_bots
 from app.console import events
-from app.services import llm, whatsapp
+from app.services import audit, llm, usage_report, whatsapp
+from app.services.audit import AuditStore
 from app.tools import registry as tool_registry
 from app.services.user_store import UserProfile
 from app.session_store import Message
+from tests.test_audit import URL, FakeConnection
 
 PHONE = "60173948123"
 
@@ -253,6 +255,18 @@ def test_get_reply_returns_fallback_on_api_error():
     assert llm.get_tools(with_tools)
     with patch.object(llm._client.beta.messages, "parse", side_effect=error):
         assert llm.get_reply(with_tools, _customer(), history=[]) == llm.FALLBACK_REPLY.pick(None)
+
+
+@pytest.mark.parametrize("switch", ["", "true"], ids=["off", "on"])
+def test_a_stopped_ai_with_nobody_on_file_is_the_apology(switch):
+    """DESIGN_AI_INTERFACE.md 4.3: with no record there is nobody to hand over, so nothing is said to be."""
+    body = {"type": "error", "error": {"type": "permission_error", "code": "AI_SERVICE_BLOCKED", "message": "no"}}
+    request = httpx.Request("POST", "http://ai-hub/anthropic/v1/messages")
+    error = anthropic.APIStatusError("no", response=httpx.Response(403, json=body, request=request), body=body)
+
+    with patch.object(llm.settings, "ai_hub_enabled", switch), patch.object(llm, "get_tools", return_value=[]):
+        with patch.object(llm._client.messages, "create", side_effect=error):
+            assert llm.get_reply(get_bot("hotel"), None, history=[]) == llm.FALLBACK_REPLY.pick(None)
 
 
 def test_bot_without_tools_takes_the_plain_single_turn_path():
@@ -509,6 +523,130 @@ def test_every_api_call_in_a_tool_loop_is_costed_not_just_the_last():
     assert all(e.cost_myr > 0 and e.model == llm.model_for(bot) for e in usage)
 
     events.clear()
+
+
+# -- usage reported to ai_billing_hub (CHAT-TASK-140) ---------------------------
+
+
+@pytest.fixture
+def reported():
+    """What the usage report is handed: a run that is on, with no writer behind it to take it away."""
+    run = usage_report._Run(config=None, feature=usage_report.FEATURES["demo"], tenant_slug=None, started=0.0)
+    with patch.object(usage_report, "_run", run):
+        yield run.queue.queue
+
+
+def _billed(queued) -> list[tuple]:
+    return [
+        (
+            call["feature"],
+            call["model"],
+            call["request_id"],
+            call["input_tokens"],
+            call["output_tokens"],
+            call["cache_creation_input_tokens"],
+            call["cache_read_input_tokens"],
+        )
+        for call in queued
+    ]
+
+
+def _answered(message: BetaMessage, request_id: str, counts: tuple[int, int, int, int]) -> BetaMessage:
+    """`message` as answered under `request_id`, its usage the four counts: input, output, cache write, cache read."""
+    usage = BetaUsage(
+        input_tokens=counts[0],
+        output_tokens=counts[1],
+        cache_creation_input_tokens=counts[2],
+        cache_read_input_tokens=counts[3],
+    )
+    return message.model_copy(update={"id": request_id, "usage": usage})
+
+
+@beta_tool
+def _check_stock(sku: str) -> str:
+    """Look up how many units of a SKU are on hand.
+
+    Args:
+        sku: The product code to look up.
+    """
+    return "12 units in stock"
+
+
+def test_each_call_of_a_tool_loop_is_reported_with_its_own_counts_and_id(reported):
+    bot = get_bot("retail")
+    model = llm.model_for(bot)
+    wants_tool = _answered(
+        _assistant_message(
+            [BetaToolUseBlock(type="tool_use", id="tu_1", name="_check_stock", input={"sku": "X"})], "tool_use"
+        ),
+        "msg_first",
+        (1200, 30, 400, 0),
+    )
+    final = _answered(
+        _assistant_message([BetaTextBlock(type="text", text="Yes, 12 left.")], "end_turn"),
+        "msg_second",
+        (1500, 12, 0, 400),
+    )
+
+    with patch.object(llm, "get_tools", return_value=[_check_stock]):
+        with patch.object(llm._client.beta.messages, "parse", side_effect=[wants_tool, final]):
+            assert llm.get_reply(bot, _customer(), history=[]) == "Yes, 12 left."
+
+    assert _billed(reported) == [
+        ("industry_demo.reply", model, "msg_first", 1200, 30, 400, 0),
+        ("industry_demo.reply", model, "msg_second", 1500, 12, 0, 400),
+    ]
+
+
+def test_a_refused_turn_is_reported_once_on_either_path(reported):
+    refused = _answered(_assistant_message([], "refusal"), "msg_refused", (800, 0, 0, 0))
+    bot = get_bot("hotel")
+
+    with patch.object(llm, "get_tools", return_value=[]):
+        with patch.object(llm._client.messages, "create", return_value=refused):
+            assert llm.get_reply(bot, _customer(), history=[]) == llm.FALLBACK_REPLY.pick(None)
+    with patch.object(llm, "get_tools", return_value=[_check_stock]):
+        with patch.object(llm._client.beta.messages, "parse", return_value=refused):
+            assert llm.get_reply(bot, _customer(), history=[]) == llm.FALLBACK_REPLY.pick(None)
+
+    model = llm.model_for(bot)
+    assert _billed(reported) == [("industry_demo.reply", model, "msg_refused", 800, 0, 0, 0)] * 2
+
+
+def test_a_failed_request_and_a_response_with_no_usage_report_nothing(reported):
+    error = anthropic.APIConnectionError(request=httpx.Request("POST", "https://api.anthropic.com"))
+    unbilled = _assistant_message([BetaTextBlock(type="text", text="Hi")], "end_turn").model_copy(
+        update={"usage": None}
+    )
+
+    with patch.object(llm, "get_tools", return_value=[]):
+        with patch.object(llm._client.messages, "create", side_effect=error):
+            llm.get_reply(get_bot("hotel"), _customer(), history=[])
+        with patch.object(llm._client.messages, "create", return_value=unbilled):
+            assert llm.get_reply(get_bot("hotel"), _customer(), history=[]) == "Hi"
+    with patch.object(llm._client.beta.messages, "parse", side_effect=error):
+        llm.get_reply(get_bot("retail"), _customer(), history=[])
+
+    assert list(reported) == []
+
+
+def test_a_call_is_reported_with_no_audit_turn_and_with_a_local_row_that_failed(reported):
+    hello = _assistant_message([BetaTextBlock(type="text", text="Hello!")], "end_turn")
+    failing = FakeConnection(fail_on="INTO model_usage")
+
+    with patch.object(llm, "get_tools", return_value=[]):
+        with patch.object(llm._client.messages, "create", return_value=hello):
+            assert audit.current() is None
+            assert llm.get_reply(get_bot("hotel"), _customer(), history=[]) == "Hello!"
+            with patch.object(audit, "audit_store", AuditStore(URL, connect=lambda dsn: failing)):
+                audit.begin(conversation_id="c-1", key_id=PHONE, channel=audit.WHATSAPP, bot_id="hotel")
+                assert llm.get_reply(get_bot("hotel"), _customer(), history=[]) == "Hello!"
+
+    assert failing.writes("model_usage") == []
+    first, second = list(reported)
+    assert "conversation_id" not in first
+    assert second["conversation_id"] == "c-1"
+    assert [call["request_id"] for call in (first, second)] == ["msg_test", "msg_test"]
 
 
 def _tool_events() -> list:
@@ -1291,3 +1429,326 @@ def test_a_day_said_the_way_people_say_it_is_worked_out_and_read_back_not_asked_
 
     assert llm.DATES_IN_WORDS in volatile
     assert "Never ask them to type a date" in llm.DATES_IN_WORDS
+
+
+# -- the web chat's visitor (CHAT-TASK-166) -------------------------------------
+
+
+def _hello(text: str = "Hello!", stop_reason: str = "end_turn") -> BetaMessage:
+    return _assistant_message([BetaTextBlock(type="text", text=text)], stop_reason)
+
+
+def _web_request(bot, history, response=None, language="en") -> tuple[str, dict]:
+    """The web reply and what it sent, with the WhatsApp client held to sending nothing."""
+    with patch.object(llm._web_client.messages, "create", return_value=response or _hello()) as create:
+        with patch.object(llm._client.messages, "create") as whatsapp_create:
+            with patch.object(llm._client.beta.messages, "parse") as whatsapp_parse:
+                reply = llm.get_web_reply(bot, language, history)
+    whatsapp_create.assert_not_called()
+    whatsapp_parse.assert_not_called()
+    create.assert_called_once()
+    return reply, create.call_args.kwargs
+
+
+def test_a_web_visitor_is_sent_no_tools_even_by_a_bot_that_declares_them():
+    """W-5: there is nobody to hand over to, so not even `request_human_help` --
+    and not because the config happens to leave it out."""
+    bot = get_bot("retail")
+    assert "request_human_help" in bot.tools
+    assert len(bot.tools) > 1
+
+    with patch.object(llm, "get_tools", side_effect=AssertionError("the bot's tools were consulted")):
+        reply, sent = _web_request(bot, [Message(role="user", content="Hi")])
+
+    assert reply == "Hello!"
+    assert "tools" not in sent
+    assert "tool_choice" not in sent
+    assert sent["model"] == llm.model_for(bot)
+    assert sent["max_tokens"] == llm._model_options(llm.model_for(bot))["max_tokens"]
+
+
+def test_the_web_prompt_shares_the_cached_prefix_and_replaces_the_customer_block():
+    bot = get_bot("hotel")
+    with patch.object(llm, "_today", return_value=date(2026, 9, 16)):
+        _, sent = _web_request(bot, [Message(role="user", content="Hi")])
+        whatsapp_prefix = llm.build_system_blocks(bot, None)[0]
+    stable, volatile = sent["system"]
+    everything = stable["text"] + volatile["text"]
+
+    assert stable == whatsapp_prefix
+    assert stable["cache_control"] == {"type": "ephemeral"}
+    assert "cache_control" not in volatile
+    assert bot.persona_prompt in stable["text"]
+    assert json.dumps(bot.context_data, ensure_ascii=False) in stable["text"]
+    assert llm.NEVER_INVENT in stable["text"]
+    assert llm.WEB_VISITOR_TEXT in volatile["text"]
+    assert "Today is Wednesday 16 September 2026" in volatile["text"]
+    assert llm.DATES_IN_WORDS in volatile["text"]
+    for existing in (llm.ANONYMOUS_CUSTOMER_TEXT, llm.NO_PHONE_ON_FILE, llm.PHONE_ON_FILE, llm.TOOLS_WITHHELD):
+        assert existing not in everything
+    assert "as we have them on file" not in everything
+    assert llm.DOCUMENT_IN_HAND not in everything
+
+
+def test_the_visitor_note_says_each_thing_the_design_asks_of_it():
+    """DESIGN_WEB_CHAT.md 5.2, a line at a time."""
+    note = llm.WEB_VISITOR_TEXT
+
+    # a website visitor, nobody known
+    assert "visitor on this business's website" in note
+    assert "You do not know who they are" in note
+    # no personal details asked for, and none acted on if given
+    assert "Do not ask them for their name, phone number, email or address" in note
+    assert "If they give any of it anyway, do not promise that someone will contact them" in note
+    # nobody watching: no transfer, no colleague in touch
+    assert "Nobody else is watching this chat" in note
+    assert "Never say you will transfer them" in note
+    assert "never say a colleague or the team will contact them" in note
+    # no tools: the shared rules' tool for a person becomes the button
+    assert "You have no tools here at all" in note
+    assert "request_human_help" in note
+    assert "ask the visitor to tap the WhatsApp button in this chat window instead" in note
+    # what else the button is for
+    assert "when they want to talk to a person" in note
+    assert "a price or a quote that the business context data above does not give" in note
+    assert "when they want to see, correct or delete their own personal data" in note
+    # their language
+    assert "Reply in the language the visitor writes in." in note
+
+
+def test_the_web_client_tries_once_and_waits_five_seconds_to_connect_and_forty_to_read():
+    timeout = llm._web_client.timeout
+
+    assert llm._web_client.max_retries == 0
+    assert isinstance(timeout, httpx.Timeout)
+    assert (timeout.connect, timeout.read) == (5.0, 40.0)
+
+
+def test_the_whatsapp_client_keeps_the_settings_it_always_had():
+    assert llm._client.max_retries == anthropic.DEFAULT_MAX_RETRIES
+    assert llm._client.timeout == anthropic.DEFAULT_TIMEOUT
+    assert llm._web_client is not llm._client
+
+
+def test_a_whatsapp_turn_still_goes_out_on_the_whatsapp_client():
+    bot = get_bot("hotel")
+    with patch.object(llm, "get_tools", return_value=[]):
+        with patch.object(llm._web_client.messages, "create") as web_create:
+            with patch.object(llm._client.messages, "create", return_value=_hello()) as create:
+                assert llm.get_reply(bot, _customer(), history=[]) == "Hello!"
+
+    # The hotel declares tools and gets none here, so its tail carries the
+    # withheld note exactly as get_reply has always added it.
+    expected = llm.build_system_blocks(bot, _customer())
+    assert bot.tools
+    expected[-1]["text"] += f"\n\n{llm.TOOLS_WITHHELD}"
+    web_create.assert_not_called()
+    assert create.call_args.kwargs["system"] == expected
+
+
+def _web_client_answering(handler):
+    """`_web_client` as it is, except the network: every request goes to `handler`."""
+    return llm._web_client.with_options(
+        api_key="sk-not-real", http_client=httpx.Client(transport=httpx.MockTransport(handler))
+    )
+
+
+@pytest.mark.parametrize("trouble", ["rate_limited", "timed_out"])
+def test_a_web_request_that_fails_is_not_retried_and_gets_the_apology(trouble):
+    """A-3: a 429 asks the client to sleep and try again, and a slow read would
+    be tried twice more by default -- either one past nginx's 60 seconds."""
+    requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if trouble == "timed_out":
+            raise httpx.ReadTimeout("no answer", request=request)
+        return httpx.Response(
+            429,
+            headers={"retry-after": "1"},
+            json={"type": "error", "error": {"type": "rate_limit_error", "message": "slow down"}},
+        )
+
+    with patch.object(llm, "_web_client", _web_client_answering(handler)):
+        reply = llm.get_web_reply(get_bot("hotel"), "zh", [Message(role="user", content="今晚有房间吗？")])
+
+    assert len(requests) == 1
+    assert reply == llm.FALLBACK_REPLY.zh
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        _assistant_message([], "refusal"),
+        _assistant_message([BetaTextBlock(type="text", text="Our deluxe room is RM 3")], "max_tokens"),
+        _assistant_message([], "end_turn"),
+        _assistant_message([BetaTextBlock(type="text", text="   ")], "end_turn"),
+    ],
+    ids=["refused", "cut_off", "no_content", "blank_text"],
+)
+def test_a_web_turn_without_a_usable_answer_gets_the_apology_in_the_visitors_language(response):
+    history = [Message(role="user", content="今晚有房间吗？")]
+
+    reply, _ = _web_request(get_bot("hotel"), history, response=response, language="en")
+
+    assert reply == llm.FALLBACK_REPLY.zh
+
+
+def test_a_web_api_error_gets_the_apology_in_the_visitors_language():
+    error = anthropic.APIConnectionError(request=httpx.Request("POST", "https://api.anthropic.com"))
+    history = [Message(role="user", content="Ada bilik kosong untuk malam ini?")]
+
+    with patch.object(llm._web_client.messages, "create", side_effect=error):
+        assert llm.get_web_reply(get_bot("hotel"), "ms", history) == llm.FALLBACK_REPLY.ms
+
+
+def test_a_web_call_that_fails_is_told_to_on_failure_once_and_still_gets_the_apology():
+    """DESIGN_AI_INTERFACE.md 4.4: the caller decides what the failure becomes."""
+    error = anthropic.APIConnectionError(request=httpx.Request("POST", "https://api.anthropic.com"))
+    history = [Message(role="user", content="今晚有房间吗？")]
+    told = []
+
+    with patch.object(llm._web_client.messages, "create", side_effect=error):
+        reply = llm.get_web_reply(get_bot("hotel"), "en", history, on_failure=told.append)
+
+    assert reply == llm.FALLBACK_REPLY.zh
+    assert told == [error]
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        _hello(),
+        _assistant_message([], "refusal"),
+        _assistant_message([BetaTextBlock(type="text", text="Our deluxe room is RM 3")], "max_tokens"),
+        _assistant_message([], "end_turn"),
+    ],
+    ids=["answered", "refused", "cut_off", "no_content"],
+)
+def test_a_web_call_the_interface_answered_is_not_told_to_on_failure(response):
+    told = []
+
+    with patch.object(llm._web_client.messages, "create", return_value=response):
+        llm.get_web_reply(get_bot("hotel"), "en", [Message(role="user", content="Hi")], on_failure=told.append)
+
+    assert told == []
+
+
+def test_the_windows_language_answers_for_a_visitor_whose_words_do_not_say():
+    """"ok" is no language at all; the window's is the best there is."""
+    history = [Message(role="user", content="ok")]
+
+    reply, _ = _web_request(get_bot("hotel"), history, response=_assistant_message([], "refusal"), language="ms")
+
+    assert reply == llm.FALLBACK_REPLY.ms
+
+
+def test_a_web_turn_is_costed_once_and_kept_off_the_directors_console(reported, caplog):
+    """The console totals what the demo on screen costs; a website visitor is
+    not part of it. Log, billing report and local row all the same."""
+    answered = _answered(_hello(), "msg_web", (900, 20, 0, 600))
+    events.clear()
+
+    with caplog.at_level("INFO", logger="app.services.llm"):
+        with patch.object(audit, "record_usage") as local_row:
+            _web_request(get_bot("hotel"), [Message(role="user", content="Hi")], response=answered)
+
+    model = llm.model_for(get_bot("hotel"))
+    assert _billed(reported) == [("industry_demo.reply", model, "msg_web", 900, 20, 0, 600)]
+    local_row.assert_called_once()
+    assert local_row.call_args.kwargs["input_tokens"] == 900
+    assert [r.getMessage() for r in caplog.records if r.getMessage().startswith("claude usage")] == [
+        f"claude usage bot=hotel model={model} input=900 output=20 cache_write=0 cache_read=600"
+    ]
+    assert [e for e in events.since(0) if e.type == events.USAGE] == []
+    events.clear()
+
+
+def test_a_refused_web_turn_is_still_costed_once(reported):
+    refused = _answered(_assistant_message([], "refusal"), "msg_refused", (800, 0, 0, 0))
+
+    _web_request(get_bot("hotel"), [Message(role="user", content="Hi")], response=refused)
+
+    assert _billed(reported) == [("industry_demo.reply", llm.model_for(get_bot("hotel")), "msg_refused", 800, 0, 0, 0)]
+
+
+def test_double_star_bold_comes_back_as_a_single_pair():
+    """WhatsApp's door out does this for its own messages; the web chat has none."""
+    written = "Our **deluxe room** is RM 300, **breakfast** included. Code `SAVE10` applies."
+
+    reply, _ = _web_request(get_bot("hotel"), [Message(role="user", content="price?")], response=_hello(written))
+
+    assert reply == "Our *deluxe room* is RM 300, *breakfast* included. Code `SAVE10` applies."
+
+
+def _sized(role: str, character: str, count: int) -> Message:
+    return Message(role=role, content=character * count)
+
+
+def test_a_history_over_the_budget_loses_its_oldest_and_starts_on_the_visitor():
+    """Counted in UTF-8 bytes: 8,203 Chinese characters are 24,609 bytes, over
+    24 KB though far under it in characters. Once the oldest question goes, the
+    answer to it would open the conversation, so it goes too."""
+    history = [
+        _sized("user", "甲", 4000),
+        _sized("assistant", "乙", 4000),
+        _sized("user", "丙", 100),
+        _sized("assistant", "丁", 100),
+        Message(role="user", content="现在呢"),
+    ]
+    assert sum(len(m.content.encode("utf-8")) for m in history) > llm.MAX_WEB_HISTORY_BYTES
+    assert sum(len(m.content) for m in history) < llm.MAX_WEB_HISTORY_BYTES
+
+    kept = llm._within_web_budget(history)
+
+    assert kept == history[2:]
+    assert kept[0].role == "user"
+    assert kept[-1].content == "现在呢"
+
+
+def test_the_oldest_go_one_whole_message_at_a_time_and_no_more_than_needed():
+    history = [
+        _sized("user", "a", 10_000),
+        _sized("assistant", "b", 10_000),
+        _sized("user", "c", 10_000),
+        _sized("assistant", "d", 3_000),
+        Message(role="user", content="and now?"),
+    ]
+
+    kept = llm._within_web_budget(history)
+
+    # The first alone brings it under; the answer after it goes so a question opens.
+    assert kept == history[2:]
+
+
+def test_a_question_over_the_budget_on_its_own_is_still_sent():
+    question = _sized("user", "字", 9000)
+    history = [Message(role="user", content="hi"), Message(role="assistant", content="hello"), question]
+
+    assert llm._within_web_budget(history) == [question]
+
+
+def test_a_history_under_the_budget_is_sent_whole():
+    history = [
+        Message(role="assistant", content="Welcome!"),
+        _sized("user", "a", llm.MAX_WEB_HISTORY_BYTES - len("Welcome!") - 1),
+        Message(role="user", content="?"),
+    ]
+    assert sum(len(m.content.encode("utf-8")) for m in history) == llm.MAX_WEB_HISTORY_BYTES
+
+    assert llm._within_web_budget(history) == history
+
+
+def test_the_history_handed_in_is_left_as_it_was():
+    history = [
+        _sized("user", "甲", 4100),
+        _sized("assistant", "乙", 4100),
+        Message(role="user", content="现在呢"),
+    ]
+    assert sum(len(m.content.encode("utf-8")) for m in history) > llm.MAX_WEB_HISTORY_BYTES
+    before =[Message(role=m.role, content=m.content) for m in history]
+
+    _, sent = _web_request(get_bot("hotel"), history)
+
+    assert history == before
+    assert sent["messages"] == [{"role": "user", "content": "现在呢"}]

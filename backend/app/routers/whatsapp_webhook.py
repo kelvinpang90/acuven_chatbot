@@ -6,7 +6,6 @@ import hmac
 import json
 import logging
 import math
-import re
 import time
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -15,25 +14,29 @@ from datetime import datetime
 from fastapi import APIRouter, BackgroundTasks, Request, Response
 from fastapi.concurrency import run_in_threadpool
 
-from app.bots.registry import BotConfig, get_bot, list_bots
+from app.bots.registry import BotConfig, get_bot, list_bots, tenant_bot
 from app.channels import admin_commands, allowlist, coexistence, echo
 from app.config import settings
 from app.console import events
 from app.conversations import store as conversation_store
 from app.services import (
+    ai_failure,
     audit,
     crm_events,
     doc_store,
     handover,
     llm,
+    media_arrival,
     notify,
     outbox,
     transcribe,
     whatsapp,
     whatsapp_media,
 )
-from app.services import language
+from app.services import language, message_lines
+from app.services.human_request import asked_for_a_person
 from app.services.language import Localized
+from app.services.message_lines import DOCUMENT_MARKER, PHOTO_MARKER
 from app.services.user_store import UserProfile, identity, user_store
 from app.session_store import ToolCall, session_store
 from app.tenancy import db as tenancy_db
@@ -44,7 +47,9 @@ from app.workbench import answering, customer_texts, followup, grouping, inbound
 router = APIRouter(prefix="/webhook/whatsapp")
 logger = logging.getLogger(__name__)
 
-# The canned replies, written in all three languages the demo is sold in.
+# The canned replies, in all three languages. The production instance's real
+# customers read them too, so none says "demo", and none claims voice can be
+# read: it cannot on an instance without OPENAI_API_KEY.
 #
 # These are the only things a customer reads that the model did not write, and
 # they turn up mid-conversation. Seen on a real phone on 2026-09-11: a
@@ -56,16 +61,14 @@ logger = logging.getLogger(__name__)
 # word of theirs. `llm.FALLBACK_REPLY` has the same shape; anything added here
 # follows it too.
 RATE_LIMIT_MESSAGE = Localized(
-    zh="您今天在这个 demo 的消息次数已用完，请明天再试。",
-    en="You've reached today's message limit for this demo - please try again tomorrow.",
-    ms="Anda telah mencapai had mesej harian untuk demo ini - sila cuba lagi esok.",
+    zh="您今天的消息次数已用完，请明天再试。",
+    en="You've reached today's message limit - please try again tomorrow.",
+    ms="Anda telah mencapai had mesej harian - sila cuba lagi esok.",
 )
 UNSUPPORTED_TYPE_MESSAGE = Localized(
-    zh="抱歉，这个 demo 只能读文字、语音、图片和 PDF，请直接打字告诉我。",
-    en="Sorry, I can only read text, voice, photo and PDF messages in this demo - "
-    "please type your question instead.",
-    ms="Maaf, demo ini hanya boleh membaca teks, suara, gambar dan PDF - "
-    "sila taip soalan anda.",
+    zh="抱歉，这种消息我看不了，请直接打字告诉我。",
+    en="Sorry, I can't read this type of message - please type your question instead.",
+    ms="Maaf, saya tidak dapat membaca jenis mesej ini - sila taip soalan anda.",
 )
 # One line for both ways a voice note can come to nothing, because the customer's
 # next move is the same either way. Which of the two it was is on the console.
@@ -88,10 +91,10 @@ IMAGE_UNREADABLE_MESSAGE = Localized(
 # type the model cannot read at all -- and that one is worth naming, because
 # unlike a failed download it tells the customer something they can act on.
 DOCUMENT_UNREADABLE_MESSAGE = Localized(
-    zh="抱歉，这个文件我打不开，这个 demo 目前只能读 PDF，麻烦转成 PDF 再发一次。",
-    en="Sorry, I couldn't open that file - this demo can only read PDFs, "
+    zh="抱歉，这个文件我打不开，我目前只能读 PDF，麻烦转成 PDF 再发一次。",
+    en="Sorry, I couldn't open that file - I can only read PDFs, "
     "so please export it as a PDF and send it again.",
-    ms="Maaf, saya tidak dapat membuka fail itu - demo ini hanya boleh membaca PDF, "
+    ms="Maaf, saya tidak dapat membuka fail itu - saya hanya boleh membaca PDF, "
     "sila hantar semula dalam bentuk PDF.",
 )
 GREETING_SUFFIX_EN = "How can I help you today?"
@@ -104,53 +107,14 @@ NOTHING_AUDIBLE = "(nothing audible)"
 # Same reasoning as VOICE_TOOL: a download the customer is waiting on, with an
 # input and an outcome, drawn as the span it already is.
 IMAGE_TOOL = "image.download"
-# What a photo leaves behind in the history the model is replayed next turn. The
-# picture itself is gone by then -- see llm.Image -- and without this the turn
-# reads as if the customer had sent the caption on its own, or, where there was
-# no caption, as if they had sent nothing at all.
-PHOTO_MARKER = "[photo]"
 # Same reasoning again for a download the customer waits on.
 DOCUMENT_TOOL = "document.download"
-# The document's stand-in in the history -- and, unlike the photo's, also the
-# address the file is filed under: `llm` finds this exact line again on every
-# later turn and hangs the PDF back on it. Which is why the filename is in it.
-DOCUMENT_MARKER = "[document]"
+# PHOTO_MARKER and DOCUMENT_MARKER, the lines a photo and a file stand in as,
+# are `message_lines`': the row filed on arrival is written with them too.
 MENU_KEYWORDS = {"menu", "菜单"}
 # Why a round ended on `menu`, as assignment_event keeps it (CHAT-TASK-067).
 MENU_REASON = "menu_keyword"
-# Asking for a person, in the words a customer actually uses -- and only when
-# they are actually asking. A floor under the `request_human_help` tool, never a
-# replacement for it: the tool is where judgement lives, and the model reads
-# "能不能帮我转接一下人工" the way a person does. This only has to catch the
-# unambiguous cases without catching anything else.
-#
-# It has now been wrong in both directions, which is the argument for keeping it
-# narrow and giving every bot the tool:
-#
-#   round 1, bare words as substrings -- 人工智能 ("artificial intelligence")
-#            contains 人工, so "is this an AI?" muted the bot for seven days
-#   round 2, fixed phrases -- 23 of 25 realistic phrasings missed, 转接人工
-#            among them, which is how every Malaysian bank chat words it
-#
-# So: the Chinese nouns with the one compound that is not a request excluded,
-# the English nouns only next to a verb that asks for one, and in Malay the words
-# that mean a person rather than the word for person -- "cakap dengan orang yang
-# hantar barang" is about the courier, not about us.
-HUMAN_REQUEST = re.compile(
-    r"""
-    人工(?!智能|智慧|成本|费)                    # 转接人工 / 人工客服 / 人工在吗
-  | 真人                                          # 转真人 / 真人客服
-  | 转\s*接?\s*(客服|专员)                        # 转接客服
-  | \b(speak|talk|chat|connect|transfer|escalate|get|put|need|want)\b
-    [\s\w,'-]{0,25}
-    \b(human|agent|real\s+person|live\s+person|person)\b
-  | \b(human|live|customer\s+service)\s+agent\b
-  | \bmanusia\b                                   # Malay: a human being
-  | \borang\s+sebenar\b                           # a real person
-  | \bwakil\b                                     # a representative
-    """,
-    re.IGNORECASE | re.VERBOSE,
-)
+# Asking for a person is judged by `human_request`, which the web chat asks too.
 # What the keywords in a message still are to it (CHAT-TASK-068). All of them, as
 # ever; none, for a tapped row of the category menu and for a message whose answer
 # to the menu came to nothing (void); and for a message that has just set the
@@ -374,9 +338,18 @@ async def receive_webhook(request: Request, background_tasks: BackgroundTasks) -
         # Off the request like the messages are, so a slow Redis never holds up
         # Meta's callback (task 40.2). Every receipt, whoever the channel
         # answers -- but the answers to an admin number, which the CRM never
-        # saw go out (CHAT-TASK-019).
+        # saw go out (CHAT-TASK-019). One of those that failed is said in the
+        # log: Meta can take a message and fail it only after, and a colleague
+        # not told that a customer waits (DESIGN_WAITING_NOTICE.md) shows
+        # nowhere else.
         for status in change.statuses:
             if admin_commands.is_admin(channel, status.get("recipient_id")):
+                if status.get("status") == "failed":
+                    logger.error(
+                        "Meta did not deliver a message to an admin number of channel %s (error %s)",
+                        channel.id,
+                        _error_codes(status),
+                    )
                 continue
             background_tasks.add_task(_forward_status, status, channel)
 
@@ -427,6 +400,12 @@ def _changes(payload) -> list[_Change]:
                 )
             )
     return found
+
+
+def _error_codes(status: dict) -> str:
+    """Meta's codes for why a receipt failed, and nothing of its words, which can quote a number."""
+    codes = [error.get("code") for error in _dicts(status.get("errors"))]
+    return ", ".join(str(code) for code in codes if isinstance(code, int)) or "unknown"
 
 
 def _dicts(items) -> list[dict]:
@@ -580,7 +559,8 @@ def _answer(message: dict, contact: dict | None) -> None:
         # `dispatch_message`, which is contracted to send nothing itself --
         # under the gateway path it only returns payloads, and the indicator is
         # a side effect with a different lifetime from a reply.
-        whatsapp.send_typing_indicator(str(message.get("id") or ""))
+        if _expects_the_bot(message, contact):
+            whatsapp.send_typing_indicator(str(message.get("id") or ""))
         for payload in dispatch_message(message, contact):
             try:
                 response = whatsapp.send_raw(payload)
@@ -590,8 +570,13 @@ def _answer(message: dict, contact: dict | None) -> None:
                     raise
                 _say_instead_of_the_form(payload, fallback, refused)
             else:
+                # A customer who hid their number is addressed by `recipient` alone.
+                to = str(payload.get("to") or payload.get("recipient") or "")
                 crm_events.outbound("ai_reply", payload, response)
-                _last_message_now(str(payload.get("to") or ""))
+                # Once Meta has it, and before the row moves on (F-5).
+                if isinstance(payload, outbox.Unfiled):
+                    _file_sent(to, payload)
+                _last_message_now(to)
     except Exception as failure:
         logger.exception("Unhandled error processing WhatsApp message %s", message.get("id"))
         # The customer is looking at a chat where nothing arrived. Say so on the
@@ -607,6 +592,48 @@ def _answer(message: dict, contact: dict | None) -> None:
     finally:
         # After the replies, and whether or not they went (CHAT-TASK-068).
         _send_reminders()
+
+
+def _expects_the_bot(message: dict, contact: dict | None) -> bool:
+    """Whether to tell the customer the message was read and somebody is typing; Meta has the one call do both.
+
+    Not while a person has the conversation: the customer would watch a bot
+    type what never comes, and the colleague's phone may show as read what
+    nobody has. Nor for what is not answered. Never raises: not known is not.
+    """
+    if _unanswered(message):
+        return False
+    try:
+        sender = _identify(message, contact or {})
+        return sender is not None and not _person_has_it(user_store.get(sender.key), sender.key)
+    except Exception as error:
+        logger.warning("who has the conversation was not read; no typing indicator (%s)", type(error).__name__)
+        return False
+
+
+def _file_sent(to: str, payload: dict) -> None:
+    """A message Meta accepted that nothing filed when it was made, filed now (DESIGN_FULL_RECORD F-5).
+
+    As the line the CRM's inbox shows for it, under the conversation on the
+    customer's record as it reads now; no record, or one with no conversation
+    id, is nothing filed. The audit log only: the history is the model's.
+    A file is registered against its row as the original, by the id we
+    uploaded it as (CHAT-TASK-147). Never raises: the kind of failure is a
+    line of log, nothing of the customer's, and the messages after this one
+    go all the same.
+    """
+    try:
+        profile = user_store.get(to) if to else None
+        if profile is None or not profile.conversation_id:
+            return
+        audit.begin_for(profile, audit.WHATSAPP)
+        try:
+            row_id = audit.record_message("assistant", crm_events.outbound_body(payload))
+        finally:
+            audit.close()
+        media_arrival.register(row_id, resolve.turn_channel(), payload)
+    except Exception as error:
+        logger.error("a message we sent was not filed (%s)", type(error).__name__)
 
 
 def _remind_later(engine, claims) -> None:
@@ -686,9 +713,16 @@ def dispatch_message(message: dict, contact: dict | None = None) -> list[dict]:
     Run as a turn of `handover`'s own, so the check after the model answers can
     tell a round this message's turn started itself from one a person started
     meanwhile (see `handover.turn`). One message inside another's turn gets its own.
+
+    The row this message is filed as on arrival is this message's only: none
+    to begin with, and none once it is handled, however that went.
     """
-    with handover.turn():
-        return _dispatch_message(message, contact)
+    audit.forget_arrival()
+    try:
+        with handover.turn():
+            return _dispatch_message(message, contact)
+    finally:
+        audit.forget_arrival()
 
 
 def _dispatch_message(message: dict, contact: dict | None) -> list[dict]:
@@ -738,13 +772,22 @@ def _dispatch_message(message: dict, contact: dict | None) -> list[dict]:
         logger.info("Skipping duplicate WhatsApp message %s", message_id)
         return []
 
+    # First, so the row filed next names the bot too.
+    _settle_bot(sender, message)
+    # Filed before anything decides who answers it (DESIGN_FULL_RECORD F-1):
+    # over the cap, with a colleague, unreadable or of a kind nothing reads,
+    # every message the customer sent is on the record.
+    _file_arrival(sender, message)
+
     # Before the cap and everything else, so every message the customer sent
     # moves the conversation on, whatever comes of it (7.4 step 1), and the
     # moment they wrote with it (CHAT-TASK-075).
+    started = time.monotonic()
     _last_message_now(sender.key, customer_message=message)
 
     msg_type = message.get("type")
-    over_limit = not session_store.check_and_increment_daily_count(sender.key)
+    unanswered = _unanswered(message)
+    over_limit = not unanswered and not session_store.check_and_increment_daily_count(sender.key)
     # Heard before anything else so the CRM gets the words rather than "a voice
     # note" (Kelvin, 2026-10-12) -- and not for a customer over the cap, who was
     # never transcribed: Whisper is paid for per minute.
@@ -764,6 +807,9 @@ def _dispatch_message(message: dict, contact: dict | None) -> list[dict]:
         message={"wa_message_id": message_id, "body": _customer_message_body(message, spoken)},
     )
 
+    if unanswered:
+        return []
+
     if over_limit:
         logger.info("Rate limit hit for %s", sender.key)
         return _canned(sender, RATE_LIMIT_MESSAGE, (message.get("text") or {}).get("body", ""))
@@ -771,8 +817,111 @@ def _dispatch_message(message: dict, contact: dict | None) -> list[dict]:
     # The one place a message answers the category menu (7.4 step 2), whatever
     # its type; its line goes out ahead of everything else this message gets,
     # and then the message goes on as any other.
-    told, keywords = _answer_the_menu(sender, message, spoken)
-    return told + _dispatch_by_type(sender, message, spoken, keywords)
+    try:
+        told, keywords = _answer_the_menu(sender, message, spoken)
+        return told + _dispatch_by_type(sender, message, spoken, keywords)
+    finally:
+        # A message slow to hear, download or answer may reach the record after
+        # the page's second read: the row is moved on once more, and the page
+        # reads again (CHAT-TASK-141). Not the customer's moment: that is set.
+        if time.monotonic() - started >= SLOW_MESSAGE_SECONDS:
+            _last_message_now(sender.key)
+
+
+def _file_arrival(sender: Sender, message: dict) -> None:
+    """The customer's message, filed the moment it arrives as `message_lines` words it (F-1, F-3).
+
+    Under their record's conversation: a customer with no record is given one,
+    with who they are, and one with no conversation id is given one, both saved
+    so the steps after file under the same. A record that has both is not
+    written here, so nothing another message saved meanwhile is undone. Two
+    messages from a stranger at the same moment may each mint an id; the one
+    saved last stands, and the other message's row stays under the other id
+    (accepted: the workbench reads by customer). The row is remembered for the
+    rest of this message (`audit.arrive`), and the original the message
+    carries registered against it (CHAT-TASK-147): a row only written later,
+    the first write having failed, has none. Never raises: whatever fails is
+    a line of log, and the message is handled all the same.
+    """
+    try:
+        line = message_lines.line_of(message)
+        if line is None:
+            return
+        content, source = line
+        profile = user_store.get(sender.key)
+        created = profile is None
+        if created:
+            profile = user_store.get_or_create(sender.key)
+            _remember_identity(profile, sender)
+        minted = not profile.conversation_id
+        audit.begin_for(profile, audit.WHATSAPP)
+        try:
+            if created or minted:
+                user_store.save(profile)
+            row_id = audit.arrive(content, source, rewrite=_rewritten_later(message))
+        finally:
+            audit.close()
+        media_arrival.register(row_id, resolve.turn_channel(), message)
+    except Exception as error:
+        # The kind of failure only: nothing of the customer's.
+        logger.error("a customer's message was not filed on arrival (%s)", type(error).__name__)
+
+
+def _channel_bot() -> str | None:
+    """The key of the one bot that answers the turn's channel; None where the customer picks one off the menu."""
+    channel = resolve.turn_channel()
+    return channel.bot_key if channel is not None and channel.bot_selection == resolve.SINGLE else None
+
+
+def _find_bot(bot_id: str) -> BotConfig | None:
+    """The bot `bot_id` of the channel's tenant where the channel has one bot, of the industry demo elsewhere."""
+    if _channel_bot() is None:
+        return get_bot(bot_id)
+    return tenant_bot(resolve.turn_channel().tenant_slug, bot_id)
+
+
+def _settle_bot(sender: Sender, message: dict) -> None:
+    """On a channel with one bot, the customer's record says that bot, before anything asks which they picked.
+
+    So nobody there meets the demo list. Written once, at their first message
+    or after the channel was given another bot. Not for what is not answered.
+    """
+    key = _channel_bot()
+    if key is None or _unanswered(message):
+        return
+    profile = user_store.get_or_create(sender.key)
+    if profile.bot_id == key:
+        return
+    _remember_identity(profile, sender)
+    profile.bot_id = key
+    user_store.save(profile)
+
+
+def _unanswered(message: dict) -> bool:
+    """Whether nothing is said to `message`, whoever has the conversation.
+
+    A message taken back, and an edit with no words we can read; and on a
+    channel with one bot a reaction and Meta's own notices, since a thumbs-up
+    on what we said is no question. On the menu's channel those two are as ever.
+    """
+    kind = message.get("type")
+    if kind == message_lines.EDIT:
+        return not message_lines.edited_words(message)
+    return kind == message_lines.REVOKE or (_channel_bot() is not None and kind in ("system", "reaction"))
+
+
+def _is_menu(text: str) -> bool:
+    """Whether `text` asks for the demo list; never on a channel with one bot, where `menu` is a word like any other."""
+    return _channel_bot() is None and text.strip().lower() in MENU_KEYWORDS
+
+
+def _rewritten_later(message: dict) -> bool:
+    """Whether a later step's words take the place of the row filed on arrival: a voice note's, a form's."""
+    kind = message.get("type")
+    if kind == "audio":
+        return True
+    block = message.get("interactive")
+    return kind == "interactive" and isinstance(block, dict) and block.get("type") == "nfm_reply"
 
 
 def _dispatch_by_type(sender: Sender, message: dict, spoken: str, keywords: str) -> list[dict]:
@@ -826,16 +975,28 @@ def _dispatch_by_type(sender: Sender, message: dict, spoken: str, keywords: str)
             keywords=keywords,
         )
 
+    if msg_type == message_lines.EDIT:
+        # Answered as a message of its own, since what it changed may matter:
+        # five where it said three. The words alone are theirs, not our marker.
+        words = message_lines.edited_words(message)
+        return _handle_text_message(
+            sender, f"{message_lines.EDITED_MARKER} {words}", their_words=words, keywords=keywords
+        )
+
     if msg_type != "text":
         logger.info("Ignoring unsupported message type '%s' from %s", msg_type, sender.key)
         # Someone who has not picked a demo yet -- a stranger, or anyone back at
         # the menu -- gets the menu, whatever their first word was. A sticker is
-        # as likely an opener as "hi", and "this demo only reads text" is the
-        # wrong first thing to tell a person we have never spoken to. Read with
-        # `get`, never `get_or_create`: like "hi", it must leave no record.
+        # as likely an opener as "hi", and "I can't read this" is the
+        # wrong first thing to tell a person we have never spoken to. The
+        # record is the one filed on arrival (`_file_arrival`); none, where that
+        # could not be written. What the menu files for the message is what was
+        # filed on arrival, and nothing for a reaction taken back or a notice of
+        # Meta's: neither was filed at all.
         profile = user_store.get(sender.key)
         if not _person_has_it(profile, sender.key) and (profile is None or profile.bot_id is None):
-            return _menu(sender, _customer_message_body(message, ""), audit.TEXT)
+            their_line, source = message_lines.line_of(message) or ("", audit.OTHER)
+            return _menu(sender, their_line, source)
         return _canned(sender, UNSUPPORTED_TYPE_MESSAGE)
 
     text = message.get("text", {}).get("body", "")
@@ -852,7 +1013,8 @@ def _menu_words(message: dict, spoken: str) -> dict | None:
     """What of this message answers the category menu, as `intake.answer_menu` takes it; None for `menu`.
 
     The customer's own words only: a text's body, a voice note's transcript,
-    a photo's or a file's caption, the title of a button or list row tapped
+    a photo's or a file's caption, an edit's new words, the title of a button
+    or list row tapped
     -- or a row of the category menu itself, by its id. Nothing else is
     theirs, so a sticker or a form is `text` None. A text or a voice note
     that is `menu` whole is `menu`, not an answer, even where a category
@@ -874,11 +1036,13 @@ def _menu_words(message: dict, spoken: str) -> dict | None:
         said = spoken
     elif kind in ("image", "document"):
         said = str(block.get("caption") or "")
+    elif kind == message_lines.EDIT:
+        said = message_lines.edited_words(message)
     elif kind == "button":
         said = str(block.get("text") or "")
     else:
         said = ""
-    if kind in ("text", "audio") and said.strip().lower() in MENU_KEYWORDS:
+    if kind in ("text", "audio") and _is_menu(said):
         return None
     return {"text": said if said.strip() else None}
 
@@ -937,7 +1101,7 @@ def _tell(sender: Sender, profile, answer: intake.Answer) -> list[dict]:
     as the line the CRM's inbox shows for it -- as the demo list is. Nothing
     to say is nothing filed.
     """
-    spoken = _spoken(sender, answer, profile.language)
+    spoken = _spoken(sender, answer, profile)
     if spoken is None:
         return []
     payload, said = spoken
@@ -951,10 +1115,15 @@ def _tell(sender: Sender, profile, answer: intake.Answer) -> list[dict]:
     return [payload]
 
 
-def _spoken(sender: Sender, answer: intake.Answer, language: str | None) -> tuple[dict, str] | None:
-    """What `answer` says, as the message to send and the line it is filed as; None for nothing to say."""
+def _spoken(sender: Sender, answer: intake.Answer, profile) -> tuple[dict, str] | None:
+    """What `answer` says to `profile`'s customer, as the message to send and the line it is filed as; None for nothing to say.
+
+    With the AI down in this conversation (`ai_failure.down`), every line but
+    the category menu is `ai_failure.HANDED_LINE` (DESIGN_AI_INTERFACE.md 4.3).
+    """
     if answer.say is None:
         return None
+    language = profile.language
     if answer.say == intake.SAY_MENU:
         try:
             payload = customer_texts.menu_message(sender.key, answer.menu, language)
@@ -962,7 +1131,7 @@ def _spoken(sender: Sender, answer: intake.Answer, language: str | None) -> tupl
             logger.error("conversation %s: a category menu with no row in it was not sent", answer.conversation_id)
             return None
         return payload, crm_events.outbound_body(payload)
-    said = intake.LINES[answer.say].pick(language)
+    said = (ai_failure.HANDED_LINE if ai_failure.down(profile) else intake.LINES[answer.say]).pick(language)
     return whatsapp.build_text_message(sender.key, said), said
 
 
@@ -1199,9 +1368,10 @@ def _start_over(sender: Sender, *, by_menu: bool = False) -> bool:
     """Put this customer back at the demo menu, without forgetting them.
 
     The conversation goes; the customer record stays, which is the whole
-    difference between "menu" and never having written in. Nothing is stored for
-    someone we have never seen, so a stranger who opens with "menu" still leaves
-    no record behind.
+    difference between "menu" and never having written in. A stranger who opens
+    with "menu" has the record their message was filed under on arrival
+    (`_file_arrival`), and it is cleared like anyone's; with none, where that
+    could not be written, there is nothing to clear.
 
     On a channel that assigns (CHAT-TASK-067), `menu` itself (`by_menu`) ends
     the round going on with the workbench's 结束一轮, by the customer's
@@ -1258,8 +1428,14 @@ def _now() -> datetime:
     return datetime.now()
 
 
+# A customer's message whose handling took this long moves the last message on
+# again once it is done (CHAT-TASK-141). Under the page's read again ten
+# seconds after a change, so a message filed after that read is still shown.
+SLOW_MESSAGE_SECONDS = 5.0
+
+
 # The message types that move the last message on but not the moment the customer wrote.
-NOT_CUSTOMER_WRITING = frozenset({"system", "reaction"})
+NOT_CUSTOMER_WRITING = frozenset({"system", "reaction", message_lines.EDIT, message_lines.REVOKE})
 
 
 def _customer_wrote_at(message: dict, now: datetime) -> datetime | None:
@@ -1267,8 +1443,9 @@ def _customer_wrote_at(message: dict, now: datetime) -> datetime | None:
 
     Meta's moment in the container's local time. One missing, unreadable, that
     cannot be converted, or later than `now` is `now`. A `system` message is
-    not the customer's words, and a reaction is not taken to open the window:
-    Meta's documents say a message or a call does, and say nothing of it.
+    not the customer's words, and a reaction, an edit and a message taken back
+    are not taken to open the window: Meta's documents say a message or a call
+    does, and say nothing of them.
     """
     if message.get("type") in NOT_CUSTOMER_WRITING:
         return None
@@ -1356,31 +1533,21 @@ def _canned(sender: "Sender", message: Localized, their_words: str = "") -> list
     that would not transcribe, a photo that would not download, the daily cap.
     A cold review found all five, and they are the worst possible thing for the
     bot to say while somebody is typing, because they are the sentences that
-    announce there is a bot. "This demo can only read text, voice, photo and
-    PDF" arriving in the middle of a human conversation is the join made visible
-    in one line.
+    announce there is a bot. "I can't read this type of message" arriving in the
+    middle of a human conversation is the join made visible in one line.
 
     In the language of `their_words` if this message had any we can read, else
     the one on their record, else all three (task 38.1). Nothing is filed here:
-    these paths keep no record, and a stranger over the daily cap is still one.
+    the customer's message was filed on arrival (`_file_arrival`), and the
+    apology is filed by `_answer` once Meta has it (`outbox.Unfiled`) -- the
+    audit log only, never the history.
     """
     profile = user_store.get(sender.key)
     if _person_has_it(profile, sender.key):
         logger.info("swallowing a canned reply to %s: a person has it", sender.key)
         return []
     known = language.detect(their_words) or (profile.language if profile else None)
-    return [whatsapp.build_text_message(sender.key, message.pick(known))]
-
-
-def _asked_for_a_person(text: str) -> bool:
-    """Whether the customer has asked to stop talking to a machine.
-
-    Matched inside the message rather than against the whole of it, unlike
-    `menu`: nobody types this on its own, they type "can I speak to a human
-    please". See `HUMAN_REQUEST` for what two rounds of review taught this about
-    being wrong in each direction.
-    """
-    return HUMAN_REQUEST.search(" ".join(text.split())) is not None
+    return [outbox.Unfiled(whatsapp.build_text_message(sender.key, message.pick(known)))]
 
 
 def _record_while_silent(profile, text: str, source: str, reply: str = "") -> None:
@@ -1419,7 +1586,7 @@ def _handle_text_message(
     `KEYWORDS`, as ever; `NO_KEYWORDS`, neither; `GROUPED`, the message just
     set the group, and asking for a person in it is only recorded.
     """
-    if keywords == KEYWORDS and text.strip().lower() in MENU_KEYWORDS:
+    if keywords == KEYWORDS and _is_menu(text):
         logger.info("Menu reset requested by %s", sender.key)
         if not _start_over(sender, by_menu=True):
             return []
@@ -1435,7 +1602,9 @@ def _handle_text_message(
     # language this very message was written in.
     language.remember(profile, text if their_words is None else their_words)
 
-    asking = keywords != NO_KEYWORDS and _asked_for_a_person(text)
+    # In their own words where there are any: our marker before them would hide
+    # a message that is only "human please".
+    asking = keywords != NO_KEYWORDS and asked_for_a_person(their_words or text)
     if asking and keywords == GROUPED:
         # Told where they went a moment ago: the bot says nothing more.
         _record_while_silent(profile, text, source)
@@ -1561,14 +1730,20 @@ def _reply(
 ) -> list[dict]:
     """The bot's answer to `text`; `filed`, the message is on the record and in the audit log already.
 
-    On a channel that assigns, `_reply_assigning`'s: `base` is the record as
-    read before this turn changed it, `grouped` the message just set the group.
+    `base` is the record as read before this turn changed it. On a channel that
+    assigns, `_reply_assigning`'s; `grouped`, the message just set the group.
     """
     if profile.bot_id is None:
         logger.info("No bot selected yet for %s, showing bot list", sender.key)
         return _menu(sender, "" if filed else text, source)
 
-    bot = get_bot(profile.bot_id)
+    bot = _find_bot(profile.bot_id)
+    if not bot and _channel_bot() is not None:
+        # Its one bot is gone: the tenant services refuse to disable a bot an
+        # active channel uses, so something is wrong, and there is no menu to offer.
+        logger.error("channel %s: its bot %r is not among its tenant's active bots", resolve.turn_channel().id,
+                     profile.bot_id)
+        return _canned(sender, llm.FALLBACK_REPLY)
     if not bot:
         # A demo that was retired between one message and the next. Not `menu`:
         # on a channel that assigns, a round in the queue stays there (6.3).
@@ -1586,10 +1761,15 @@ def _reply(
     # Opened around the whole exchange, not just the writes: the tool calls the
     # model makes in between are recorded off this same turn, and outside one
     # they would have no conversation to belong to.
+    #
+    # Saved by `_Filing`'s merge: another message from this customer may be
+    # answered while the model thinks, and saving the copy in hand whole would
+    # take that exchange out of the history.
+    filing = _Filing(profile, base if base is not None else copy.deepcopy(profile))
     audit.begin_for(profile, audit.WHATSAPP)
     try:
         if not filed:
-            profile.add_message("user", text)
+            filing.add("user", text)
             # Recorded before the reply is attempted, and kept even if that reply
             # then fails to build. What the customer said is a fact regardless of
             # whether we managed to answer it -- and a turn that produced nothing is
@@ -1619,22 +1799,13 @@ def _reply(
         taken = user_store.get(sender.key)
         if _person_has_it(taken, sender.key) and not handover.begun_this_turn(profile):
             logger.info("dropping the bot's answer to %s: a person took over mid-turn", sender.key)
-            # Written onto the record as it is NOW, not onto the copy this turn
-            # has been holding. The first version saved the stale copy and was
-            # the lost update all over again one line lower: a second message
-            # arriving while the model thought would be filed by the silent path
-            # and then erased by this save. Round two of the review demonstrated
-            # it -- the customer's new delivery address, gone.
-            #
             # What the customer said is kept; the answer nobody sent is not. The
             # colleague picking this up needs to read the question, and the model
             # must not be replayed a reply that never left the building. The one
             # cost is order: a message that arrived while this turn ran is filed
             # ahead of this one. Nothing is lost, which is the part that matters,
             # and the audit log has both in the order they really came.
-            if not filed:
-                taken.add_message("user", text)
-                user_store.save(taken)
+            filing.save()
             return []
         # Built before it is recorded, deliberately. A reply WhatsApp will not carry
         # must not become part of this customer's history either: the turn is
@@ -1645,12 +1816,21 @@ def _reply(
         # What the model wrote, without the page footnote rendered under it --
         # see `llm.without_sources`. The audit log below keeps the whole
         # thing, because that is what the customer was sent.
-        profile.add_message("assistant", llm.without_sources(reply), used)
-        audit.record_message("assistant", reply)
+        filing.add("assistant", llm.without_sources(reply), used)
         # Saved after the reply, so the exchange survives a restart and is still
         # there when they write again days later - this is what "the bot remembers
         # me" is actually made of.
-        user_store.save(profile)
+        if filing.save() is None and not (
+            handover.begun_this_turn(profile) and _person_has_it(user_store.get(sender.key), sender.key)
+        ):
+            # `menu` while the model thought: this answer is to a conversation
+            # the customer has left, and filing it would undo their `menu`. Sent
+            # all the same when this turn asked for a person after the `menu`:
+            # the bot is silent from here on, and nothing else would tell the
+            # customer why. Before it, the `menu` ended that too.
+            logger.info("another conversation with %s by now; the bot's answer not sent", sender.key)
+            return []
+        audit.record_message("assistant", reply)
     finally:
         audit.close()
     # After the turn, because this is where the recipient is known -- a tool
@@ -1672,7 +1852,7 @@ _MERGED_FIELDS = tuple(
 
 
 class _Filing:
-    """This turn's record on a channel that assigns, saved by one merge once the model has been asked (CHAT-TASK-069).
+    """This turn's record, saved by one merge once the model has been asked (CHAT-TASK-069).
 
     The record in hand was read before the model was asked; in the seconds
     it thought, other messages were filed by other threads. So every save
@@ -1884,7 +2064,7 @@ def _told_instead(
     if grouped:
         # Told where they went a moment ago: the bot says nothing more.
         return [], True
-    spoken = _spoken(sender, told, filing.profile.language)
+    spoken = _spoken(sender, told, filing.profile)
     if spoken is None:
         return [], True
     payload, said = spoken
@@ -1991,7 +2171,16 @@ def _handle_flow_reply(sender: Sender, nfm_reply: dict, keywords: str = KEYWORDS
         # bot must not answer over them. The booking is still filed -- it is the
         # customer's, not the bot's -- and the colleague sees it on the screen.
         logger.info("%s submitted a form while a person has the conversation", sender.key)
-        realestate.book_from_form(nfm_reply, profile.phone or "")
+        said = realestate.book_from_form(nfm_reply, profile.phone or "")
+        # What it booked, in place of the form's marker, so the colleague reads
+        # it. The audit log only: the history is the model's, and it answers
+        # nothing here.
+        if said:
+            audit.begin_for(profile, audit.WHATSAPP)
+            try:
+                audit.record_message("user", said, audit.INTERACTIVE)
+            finally:
+                audit.close()
         return []
 
     if profile.bot_id is None:
@@ -2034,7 +2223,7 @@ def _resolve_quick_question(bot_id: str, button_id: str) -> str | None:
         index = int(button_id.removeprefix("qq:"))
     except ValueError:
         return None
-    bot = get_bot(bot_id)
+    bot = _find_bot(bot_id)
     if not bot or index >= len(bot.quick_questions):
         return None
     return bot.quick_questions[index].en
@@ -2049,8 +2238,9 @@ def _start_conversation(to: str, bot: BotConfig) -> list[dict]:
     payloads = [whatsapp.build_text_message(to, greeting)]
     if bot.quick_questions:
         buttons = [{"id": f"qq:{i}", "title": q.en} for i, q in enumerate(bot.quick_questions[:3])]
+        # Filed once sent (F-5): unlike the greeting, nothing files it here.
         payloads.append(
-            whatsapp.build_quick_reply_buttons(to, "Quick questions to get you started:", buttons)
+            outbox.Unfiled(whatsapp.build_quick_reply_buttons(to, "Quick questions to get you started:", buttons))
         )
     return payloads
 
@@ -2062,10 +2252,12 @@ def _menu(sender: Sender, their_line: str, source: str) -> list[dict]:
     back before they had picked a demo lost every line from the hand-back to the
     next pick -- on the console only, since the CRM is told about every message.
 
-    Customers on file only: a number that has only ever seen the menu still
-    leaves nothing behind (task 32; kept by Kelvin, 2026-10-21). And the audit
-    log only, not the history: the model has nothing to learn from the menu, and
-    a demo picked off it should not open with it.
+    Customers on file only -- which, since every message is filed on arrival
+    with a record made for a stranger (Kelvin, 2026-12-25, K-1), is a number
+    that has only ever seen the menu too; with no record, where that could not
+    be written, nothing is filed. And the audit log only, not the history: the
+    model has nothing to learn from the menu, and a demo picked off it should
+    not open with it.
     """
     payloads = _send_bot_list(sender.key)
     profile = user_store.get(sender.key)

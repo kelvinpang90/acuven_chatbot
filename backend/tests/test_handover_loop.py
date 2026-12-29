@@ -161,6 +161,11 @@ def test_the_loop_runs_on_after_a_round_fails_and_waits_5_seconds_between():
         if calls.count("workbench") == 2:
             raise RuntimeError("a bug in the workbench's part")
 
+    def tell(now):
+        calls.append("waiting")
+        if calls.count("waiting") == 3:
+            raise RuntimeError("a bug in telling a colleague")
+
     def run_daily(*, now):
         calls.append("cleanup")
         if calls.count("cleanup") == 1:
@@ -177,13 +182,14 @@ def test_the_loop_runs_on_after_a_round_fails_and_waits_5_seconds_between():
     # The daily cleanup a stand-in too: whatever the hour, this test reaches no database.
     with patch.object(store, "end_expired", side_effect=end_expired), \
             patch.object(handover.workbench_loop, "run_round", side_effect=run_round), \
+            patch.object(handover.person_notice, "tell", side_effect=tell), \
             patch.object(handover.retention, "run_daily", side_effect=run_daily), \
             pytest.raises(Stop):
         handover.run_expiry_forever(sleep=sleep)
 
-    # The lapsed takeovers first, the workbench's part, the daily cleanup, then the sleep: each round,
-    # whatever failed.
-    assert calls == ["end_expired", "workbench", "cleanup", "sleep"] * 3
+    # The lapsed takeovers first, the workbench's part, the customers waiting, the daily cleanup, then
+    # the sleep: each round, whatever failed.
+    assert calls == ["end_expired", "workbench", "waiting", "cleanup", "sleep"] * 3
     assert slept == [5.0, 5.0, 5.0]
 
 
@@ -221,6 +227,29 @@ def test_without_a_database_the_workbench_part_does_nothing_and_raises_nothing(c
         handover.workbench_round()
     group_due.assert_not_called()
     assert [record.levelno for record in caplog.records if record.name == "app.workbench.loop"] == [logging.ERROR]
+
+
+# --- the customers waiting for a person ----------------------------------------------
+
+
+def test_telling_a_colleague_is_given_now_in_local_time():
+    with patch.object(handover.person_notice, "tell") as tell:
+        before = datetime.now()
+        handover.person_notice_round()
+        after = datetime.now()
+    ((at,), kwargs) = tell.call_args
+    assert kwargs == {} and at.tzinfo is None
+    assert before - timedelta(milliseconds=1) <= at <= after + timedelta(milliseconds=1)
+
+
+def test_telling_a_colleague_failing_is_one_line_without_its_words(caplog):
+    failure = RuntimeError(f"conversation of {LAPSED} broke")
+    with patch.object(handover.person_notice, "tell", side_effect=failure), \
+            caplog.at_level(logging.INFO, logger="app.services.handover"):
+        handover.person_notice_round()
+    [(level, message)] = _lines(caplog)
+    assert level == logging.ERROR
+    assert "RuntimeError" in message and LAPSED not in message
 
 
 # --- the daily cleanup (CHAT-TASK-088) ---------------------------------------------

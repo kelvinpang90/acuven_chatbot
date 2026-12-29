@@ -18,13 +18,11 @@ Two promises, and everything below serves one of them:
    looked at before then. That holds only with one consumer, which is the same
    single-process assumption `session_store` has always made.
 
-Only the conversations of a channel linked to the CRM, or one that hands over
-to the CRM inbox, are the CRM's (CHAT-TASK-029, CHAT-TASK-098, DESIGN_CRM_LINK
-section 6.4): an event in a turn on any other channel is not queued, and
-nothing is read or written for it. One with no turn channel, or a channel that
-does not say how it hands over, is queued as before. The channel is as old as
-`resolve`'s cache; the command that links a channel sets both at once, and
-either says "push", so switching leaves no gap.
+Only the conversations of a channel linked to the CRM are the CRM's
+(CHAT-TASK-098, CHAT-TASK-158, DESIGN_CRM_LINK section 6.4): an event in a
+turn on any other channel, however it hands over, is not queued, and nothing
+is read or written for it. One with no turn channel is queued as before. The
+channel is as old as `resolve`'s cache.
 
 Every event but `delivery_status` names its conversation (CHAT-TASK-098, 6.4,
 section 14): `conversation_ref`, the id of the conversation's row on the turn's
@@ -32,9 +30,10 @@ channel as a string, the row marked `crm_pushed` before the event is queued, so
 the mark is never missing for an event the CRM has (`store.mark_pushed`). A
 caller that knows the customer's record hands over its `key_id`, and that row
 is the one; one that does not leaves the row to be found by the visitor's
-number, then their BSUID, and made, when there is none, under the record found
-the way `crm_send` finds it -- so a takeover that follows does not make a second
-row -- else under the number's filing identity. `delivery_status` carries none
+number, then their BSUID, and made, when there is none, under the key of the
+customer's record on file by that number, else that BSUID -- the key a takeover
+that follows files under, so it does not make a second row -- else under the
+number's filing identity. `delivery_status` carries none
 and reads nothing for it: the CRM ignores it, and it is about a message pushed
 long before. No turn channel, no row: the key is left out. The row is not read
 for an event the Redis breaker is about to drop; a database that fails is a
@@ -49,8 +48,9 @@ neither keeps the event nor sends it again.
 
 `messages_purged` (CHAT-TASK-101, DESIGN_CRM_LINK L-11, 6.5 and section 14)
 breaks the first promise on purpose, and has a function of its own,
-`enqueue_purge`, for the tasks that will delete `chat_messages` -- none does
-yet. It goes by the row's `crm_pushed` alone, not by what the channel is now:
+`enqueue_purge`, for the tasks that delete `chat_messages` -- the daily
+cleanup (workbench/retention.py) deletes them on the production instance but
+skips those of a conversation pushed to the CRM, so nothing calls it yet. It goes by the row's `crm_pushed` alone, not by what the channel is now:
 a row not pushed is "no need", one pushed is queued or raised, never dropped,
 so the caller deletes only once it is queued. No breaker: Redis is tried every
 time, and its 30 seconds are neither read nor set. The visitor is the
@@ -169,14 +169,9 @@ DELIVERY_STATUS = "delivery_status"
 
 
 def _not_the_crms() -> bool:
-    """Whether the turn in progress is on a channel the CRM is not told of: not linked, and handing over elsewhere."""
+    """Whether the turn in progress is on a channel the CRM is not told of: one not linked, however it hands over."""
     channel = resolve.turn_channel()
-    return (
-        channel is not None
-        and not channel.crm_linked
-        and channel.handover is not None
-        and channel.handover != resolve.CRM_INBOX
-    )
+    return channel is not None and not channel.crm_linked
 
 
 def _filing_identities(who: dict) -> list[str]:
@@ -193,7 +188,7 @@ def _filing_identities(who: dict) -> list[str]:
 
 
 def _record_key(who: dict, fallback: str):
-    """What makes the row's key when the conversation has none: the record's, as `crm_send._record_for` finds it.
+    """What makes the row's key when the conversation has none: the `key_id` of the customer's record on file.
 
     By number, then by BSUID; neither on file, or the records not to be read,
     is `fallback`. Never raises.

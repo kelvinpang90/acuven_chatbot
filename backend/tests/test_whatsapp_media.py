@@ -215,6 +215,52 @@ def test_without_a_channel_or_a_turn_channel_send_message_raises_it_as_it_is():
     assert "gave none" in str(refused.value)
 
 
+# -- a web chat channel moves no media (CHAT-TASK-164) ----------------------------
+
+
+WEB = resolve.ResolvedChannel(
+    id=31,
+    phone_number_id="",
+    status="active",
+    tenant_id=1,
+    tenant_slug="acme",
+    tenant_status="active",
+    app_id="",
+    business_token="",
+    app_secret="",
+    kind="webchat",
+    site_key="ws_0123456789abcdef01234567",
+)
+
+MOVES = {
+    "fetch_media": lambda **channel: whatsapp_media.fetch_media(MEDIA_ID, **channel),
+    "upload_media": lambda **channel: whatsapp_media.upload_media(b"%PDF-1.7", "application/pdf", "a.pdf", **channel),
+}
+
+
+@pytest.mark.parametrize("given", [True, False], ids=["given", "the turn's"])
+@pytest.mark.parametrize("move", list(MOVES.values()), ids=list(MOVES))
+def test_a_web_chat_channel_is_a_media_error_and_nothing_is_requested(move, given):
+    with resolve.serving(WEB), \
+            patch.object(whatsapp_media.httpx, "get") as mock_get, \
+            patch.object(whatsapp_media.httpx, "post") as mock_post:
+        with pytest.raises(whatsapp_media.MediaError) as refused:
+            move(**({"channel": WEB} if given else {}))
+
+    mock_get.assert_not_called()
+    mock_post.assert_not_called()
+    assert isinstance(refused.value.__cause__, resolve.ChannelUnavailable)
+
+
+@pytest.mark.parametrize("given", [True, False], ids=["given", "the turn's"])
+def test_send_message_on_a_web_chat_channel_raises_and_requests_nothing(given):
+    with resolve.serving(WEB), patch.object(whatsapp_media.httpx, "post") as mock_post:
+        with pytest.raises(resolve.ChannelUnavailable):
+            whatsapp_media.send_message(PAYLOAD, **({"channel": WEB} if given else {}))
+
+    mock_post.assert_not_called()
+
+
 def test_the_settings_token_is_no_longer_read_here():
     source = Path(whatsapp_media.__file__).read_text(encoding="utf-8")
 

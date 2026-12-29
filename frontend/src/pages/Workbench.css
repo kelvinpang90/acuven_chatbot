@@ -458,7 +458,8 @@
   color: var(--wb-text);
 }
 
-.wb-secondary:disabled {
+.wb-secondary:disabled,
+.wb-secondary[aria-disabled='true'] {
   color: var(--wb-dim);
   cursor: default;
 }
@@ -756,8 +757,25 @@
   white-space: nowrap;
 }
 
+/* What a screen reader says of the messages that come (CHAT-TASK-108): on the
+ * page for it, out of sight. */
+.wb-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.wb-live p {
+  margin: 0;
+}
+
 /* Under the header, across the page: a password changed, a sign-out not
- * confirmed, a session changed in another tab (inbox-lost). */
+ * confirmed, a session changed in another tab, the connection lost (inbox-lost). */
 .wb-notice-strip {
   position: relative;
   flex: none;
@@ -854,10 +872,21 @@
 
 /* -- the inbox (CHAT-TASK-106), after inbox.css ------------------------------ */
 
-/* The window's height: only the list scrolls, inside. */
+/* The window's height: only the list and the messages scroll, inside. Not
+   .wb-page's flex: 1, whose basis would win over the height and let the page grow. */
 .wb-home {
+  flex: none;
   height: 100svh;
   overflow: hidden;
+}
+
+/* The list alone, in a window too short for the header, a notice and the filters:
+   the page itself scrolls, so that some of the list is always there. Not with a
+   chat over it, whose latest message would then be under the window's edge. */
+@media (max-width: 999px) {
+  .wb-home:not(.wb-covered) {
+    min-height: max(100svh, 360px);
+  }
 }
 
 .wb-desk {
@@ -876,6 +905,78 @@
   display: flex;
   flex-direction: column;
   background: var(--wb-panel);
+}
+
+/* Online or away (CHAT-TASK-113), after assign.css: the row at the top of the
+   list, yellow when set to away by someone else, `not_set` under it. */
+.wb-status {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--wb-line);
+}
+
+.wb-status > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.wb-status b {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.wb-status p {
+  margin: 1px 0 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--wb-dim);
+}
+
+.wb-status .wb-primary {
+  flex: none;
+  width: auto;
+  padding: 0 20px;
+  box-shadow: none;
+}
+
+.wb-presence-dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 2px solid var(--wb-dim);
+  background: transparent;
+}
+
+.wb-presence-dot-on {
+  border-color: var(--wb-passed);
+  background: var(--wb-passed);
+}
+
+.wb-status-auto {
+  background: var(--wb-warn-bg);
+  border-color: var(--wb-warn-line);
+}
+
+.wb-status-auto b,
+.wb-status-auto p {
+  color: var(--wb-warn-text);
+}
+
+.wb-status-auto .wb-presence-dot {
+  border-color: currentColor;
+}
+
+.wb-status-bad {
+  flex: none;
+  margin: 10px 16px 0;
 }
 
 .wb-filters {
@@ -972,6 +1073,29 @@
   border-bottom: 1px solid var(--wb-line);
 }
 
+/* A row is a button that opens its conversation (CHAT-TASK-107); the one open is marked. */
+button.wb-row {
+  width: 100%;
+  margin: 0;
+  border: 0;
+  border-bottom: 1px solid var(--wb-line);
+  background: transparent;
+  color: var(--wb-text);
+  font-family: inherit;
+  font-size: 16px;
+  text-align: left;
+}
+
+button.wb-row[aria-current='true'] {
+  background: var(--wb-control-on);
+  box-shadow: inset 4px 0 0 var(--wb-accent);
+}
+
+/* Inside, since the list cuts off anything wider than itself. */
+.wb-page button.wb-row:focus-visible {
+  outline-offset: -3px;
+}
+
 .wb-row-line {
   min-width: 0;
   display: flex;
@@ -1004,6 +1128,12 @@
   white-space: nowrap;
   font-size: 13px;
   color: var(--wb-dim);
+}
+
+/* By when to reply, where the group's name goes (CHAT-TASK-114). */
+.wb-meta.wb-due {
+  color: var(--wb-warn-text);
+  font-weight: 600;
 }
 
 /* A row's tag; a long name in it is cut, never the row widened. */
@@ -1136,7 +1266,7 @@
   }
 }
 
-/* The right of the page, until a conversation opens there (inbox-empty). */
+/* The right of the page, until a conversation opens there (inbox-none). */
 .wb-pane {
   flex: 1;
   min-width: 0;
@@ -1152,6 +1282,668 @@
 .wb-pane-foot {
   flex: none;
   padding: 22px 20px;
+}
+
+/* -- one conversation (CHAT-TASK-107), after inbox.css ------------------------ */
+
+/* Below 1000 pixels first (chat-phone); the desktop's sizes are at the end. */
+.wb-conversation {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--wb-bg);
+}
+
+/* Narrower than 1000 pixels the chat covers the whole page; what is under it
+ * stays where it is, hidden. */
+.wb-covered .wb-desk {
+  position: static;
+}
+
+.wb-covered .wb-conversation {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+
+.wb-covered .wb-phone-bar,
+.wb-covered .wb-notice-strip,
+.wb-covered .wb-list {
+  visibility: hidden;
+}
+
+.wb-chat-head {
+  flex: none;
+  box-sizing: border-box;
+  min-height: 72px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--wb-panel);
+  border-bottom: 1px solid var(--wb-line);
+}
+
+.wb-chat-heads {
+  flex: 1;
+  min-width: 0;
+}
+
+.wb-chat-heads h1 {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: inherit;
+  font-size: 18px;
+  line-height: 1.35;
+  font-weight: 600;
+  color: var(--wb-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-chat-heads p {
+  margin: 1px 0 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  color: var(--wb-dim);
+}
+
+/* By when to reply to a chat assigned to me (CHAT-TASK-114), as the row's. */
+.wb-chat-heads p.wb-due {
+  color: var(--wb-warn-text);
+  font-weight: 600;
+}
+
+.wb-back {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--wb-text);
+}
+
+/* The messages, at the bottom while they are fewer than the room for them. */
+.wb-thread {
+  flex: 1;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 14px;
+}
+
+.wb-thread > :first-child {
+  margin-top: auto;
+}
+
+/* Focused to scroll from the keyboard: the ring inside, where nothing cuts it off. */
+.wb-page .wb-thread:focus-visible {
+  outline-offset: -3px;
+}
+
+.wb-thread .wb-more {
+  padding: 0;
+}
+
+.wb-bone-ours {
+  align-self: flex-end;
+}
+
+.wb-day {
+  align-self: center;
+  padding: 3px 12px;
+  border: 1px solid var(--wb-line);
+  border-radius: 999px;
+  background: var(--wb-panel);
+  font-size: 13px;
+  color: var(--wb-dim);
+}
+
+/* An assignment record among the messages: small grey words, centred; a long name broken anywhere, the time never. */
+.wb-event {
+  align-self: center;
+  min-width: 0;
+  max-width: 92%;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--wb-dim);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.wb-event time {
+  white-space: nowrap;
+}
+
+.wb-msg {
+  min-width: 0;
+  max-width: 84%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* As written: line breaks kept, and a word longer than the line broken anywhere. */
+.wb-bubble {
+  padding: 10px 14px;
+  font-size: 15px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.wb-by {
+  font-size: 13px;
+  color: var(--wb-dim);
+  overflow-wrap: anywhere;
+}
+
+.wb-msg-in {
+  align-self: flex-start;
+}
+
+.wb-msg-in .wb-bubble {
+  border: 1px solid var(--wb-ask-line);
+  border-radius: 4px 16px 16px 16px;
+  background: var(--wb-ask);
+  color: var(--wb-text);
+}
+
+.wb-msg-ai,
+.wb-msg-person {
+  align-self: flex-end;
+  align-items: flex-end;
+}
+
+.wb-msg-ai .wb-bubble,
+.wb-msg-person .wb-bubble {
+  border: 1px solid transparent;
+  border-radius: 16px 16px 4px 16px;
+}
+
+.wb-msg-ai .wb-bubble {
+  background: var(--wb-reply);
+  color: var(--wb-on-accent);
+}
+
+.wb-msg-person .wb-bubble {
+  border-color: var(--wb-ask-line);
+  background: var(--wb-chip);
+  color: var(--wb-text);
+}
+
+/* -- replying (CHAT-TASK-109), after inbox.css ------------------------------- */
+
+/* A reply on its way or not sent: dashed, red when refused (chat-unsent). */
+.wb-msg.wb-unsent .wb-bubble {
+  border: 1px dashed var(--wb-field-line);
+  background: transparent;
+}
+
+.wb-msg.wb-unsent-failed .wb-bubble {
+  border-color: var(--wb-error);
+}
+
+.wb-said {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 4px 10px;
+  font-size: 14px;
+  line-height: 1.5;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.wb-said-bad {
+  color: var(--wb-error);
+}
+
+.wb-said-unsure {
+  color: var(--wb-warn-text);
+}
+
+.wb-link {
+  min-height: 44px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--wb-chip-text);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.wb-link[aria-disabled='true'] {
+  color: var(--wb-dim);
+  cursor: default;
+}
+
+/* Some of the messages always show: in a window too short for both, the reply
+ * box gives way, and scrolls inside. */
+.wb-conversation .wb-thread {
+  min-height: 120px;
+}
+
+.wb-composer {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px 14px;
+  background: var(--wb-panel);
+  border-top: 1px solid var(--wb-line);
+}
+
+.wb-composer .wb-notice {
+  flex: none;
+  padding: 10px 14px;
+  line-height: 1.55;
+}
+
+.wb-compose-note {
+  flex: none;
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--wb-dim);
+  overflow-wrap: anywhere;
+}
+
+.wb-compose-box {
+  box-sizing: border-box;
+  flex: none;
+  width: 100%;
+  height: 76px;
+  padding: 10px 12px;
+  resize: none;
+  border: 1px solid var(--wb-field-line);
+  border-radius: 10px;
+  background: var(--wb-field);
+  color: var(--wb-text);
+  font-family: inherit;
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.wb-compose-box::placeholder {
+  color: var(--wb-dim);
+  opacity: 1;
+}
+
+/* Closed, or read-only once someone else got there first (chat-taken, CHAT-TASK-110). */
+.wb-compose-box:disabled,
+.wb-compose-box[readonly] {
+  background: var(--wb-bg);
+  color: var(--wb-dim);
+  border-color: var(--wb-control-line);
+}
+
+.wb-compose-acts {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 10px;
+}
+
+.wb-compose-until {
+  flex: 1 1 12em;
+  min-width: 0;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--wb-dim);
+}
+
+.wb-send {
+  box-sizing: border-box;
+  flex: none;
+  min-height: 44px;
+  padding: 0 20px;
+  border: 0;
+  border-radius: 10px;
+  white-space: nowrap;
+  font-family: inherit;
+  font-size: 16px;
+  font-weight: 600;
+  background: var(--wb-accent);
+  color: var(--wb-on-accent);
+}
+
+.wb-send[aria-disabled='true'] {
+  background: var(--wb-chip);
+  color: var(--wb-dim);
+  cursor: default;
+}
+
+@media (max-height: 520px) {
+  .wb-compose-box {
+    height: 48px;
+  }
+}
+
+/* Nobody's yet (assign-take, CHAT-TASK-115): what replying does, and Take this
+ * chat beside it, on one line; the words wrap, the button's never do. */
+.wb-offer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.wb-offer .wb-compose-note {
+  flex: 1;
+  min-width: 0;
+}
+
+.wb-offer .wb-secondary {
+  flex: none;
+  margin-left: auto;
+}
+
+/* -- templates (CHAT-TASK-112), after inbox.css ------------------------------ */
+
+/* Narrower than 1000 pixels, until when on a line of its own, and the buttons under it (chat-phone). */
+@media (max-width: 999px) {
+  .wb-compose-until {
+    flex-basis: 100%;
+  }
+}
+
+/* Choosing a template: the account menu's dialog, against the bottom edge
+ * narrower than 1000 pixels and in the middle from there; what does not fit
+ * scrolls inside it. */
+.wb-template {
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.wb-template .wb-sheet {
+  min-width: 0;
+}
+
+.wb-sheet-title {
+  margin: 0;
+  min-width: 0;
+  font-family: inherit;
+  font-size: 20px;
+  line-height: 1.3;
+  font-weight: 600;
+  color: var(--wb-text);
+}
+
+/* As wide as their words, not the sheet's width as in the account menu. */
+.wb-template .wb-secondary {
+  width: auto;
+}
+
+.wb-template .wb-blank {
+  padding: 12px;
+}
+
+.wb-tpl-bones {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.wb-choices {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.wb-choice {
+  box-sizing: border-box;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px;
+  border: 1px solid var(--wb-control-line);
+  border-radius: 10px;
+  font-size: 15px;
+  color: var(--wb-text);
+}
+
+.wb-choice-on {
+  border-color: var(--wb-accent);
+  background: var(--wb-control-on);
+  font-weight: 600;
+}
+
+.wb-choice input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--wb-accent);
+}
+
+.wb-choice-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.wb-choice-lang {
+  flex: none;
+  margin-left: auto;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--wb-dim);
+}
+
+/* Two blanks side by side where they fit; one under another where they do not. */
+.wb-blanks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.wb-blanks > * {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.wb-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid var(--wb-line);
+  border-radius: 12px;
+  background: var(--wb-bg);
+}
+
+.wb-preview-says {
+  font-size: 13px;
+  color: var(--wb-dim);
+}
+
+.wb-preview-bubble {
+  align-self: flex-end;
+  max-width: 92%;
+  padding: 10px 14px;
+  border: 1px solid var(--wb-ask-line);
+  border-radius: 16px 16px 4px 16px;
+  background: var(--wb-chip);
+  color: var(--wb-text);
+  font-size: 15px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.wb-ends {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+/* -- transferring and assigning (CHAT-TASK-116), after assign.css ------------- */
+
+/* Choosing a colleague: as choosing a template, against the bottom edge
+ * narrower than 1000 pixels and in the middle from there; the list scrolls
+ * inside it. A long name breaks anywhere; what is under it is cut. */
+.wb-transfer {
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.wb-transfer .wb-sheet {
+  min-width: 0;
+}
+
+.wb-transfer .wb-secondary {
+  width: auto;
+}
+
+.wb-transfer .wb-blank {
+  padding: 12px;
+}
+
+.wb-transfer .wb-notice {
+  flex: none;
+  overflow-wrap: anywhere;
+}
+
+.wb-picks {
+  min-width: 0;
+  max-height: 296px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.wb-pick {
+  flex: none;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 60px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 14px;
+  border: 1px solid var(--wb-control-line);
+  border-radius: 10px;
+  font-size: 15px;
+  color: var(--wb-text);
+}
+
+.wb-pick-on {
+  border-color: var(--wb-accent);
+  background: var(--wb-control-on);
+}
+
+.wb-pick input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--wb-accent);
+}
+
+.wb-pick-who {
+  flex: 1;
+  min-width: 0;
+}
+
+.wb-pick-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-weight: 600;
+}
+
+.wb-pick-name > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.wb-pick-about {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--wb-dim);
+}
+
+.wb-pick-is {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  white-space: nowrap;
+  color: var(--wb-dim);
+}
+
+/* Acuven's own staff: a name, the same in either language. */
+.wb-staff {
+  flex: none;
+  padding: 1px 8px;
+  border: 1px solid var(--wb-control-line);
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 400;
+  white-space: nowrap;
+  color: var(--wb-dim);
+}
+
+/* People and groups (CHAT-TASK-117): the list's tabs, each half the width; a
+ * long group's name breaks anywhere, as a colleague's does. */
+.wb-transfer .wb-tabs {
+  flex: none;
+}
+
+.wb-transfer .wb-tabs button {
+  flex: 1;
+}
+
+.wb-transfer-note {
+  flex: none;
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--wb-dim);
+  overflow-wrap: anywhere;
+}
+
+/* More actions (assign-actions-phone): the account menu's sheet, the number in its title broken anywhere. */
+.wb-acts .wb-sheet-title {
+  overflow-wrap: anywhere;
 }
 
 /* -- from 1000 pixels: the desktop boards ---------------------------------- */
@@ -1245,4 +2037,1463 @@
     width: 372px;
     border-right: 1px solid var(--wb-line);
   }
+
+  .wb-chat-head {
+    gap: 14px;
+    padding: 12px 22px;
+  }
+
+  .wb-thread {
+    padding: 20px 26px;
+  }
+
+  .wb-msg {
+    max-width: min(74%, 560px);
+  }
+
+  .wb-composer {
+    padding: 14px 22px 16px;
+  }
+
+  .wb-template,
+  .wb-transfer {
+    margin: auto;
+    max-height: calc(100% - 48px);
+  }
+
+  .wb-template .wb-sheet,
+  .wb-transfer .wb-sheet {
+    padding: 24px;
+    border-bottom: 1px solid var(--wb-line);
+    border-radius: 16px;
+  }
+}
+
+/* -- the alerts (CHAT-TASK-119), after assign.css ------------------------------ */
+
+/* Narrow, the bell beside the account button, which gives way first. */
+.wb-tools {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.wb-bell {
+  position: relative;
+  flex: none;
+  box-sizing: border-box;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--wb-control-line);
+  border-radius: 10px;
+  background: var(--wb-control);
+  color: var(--wb-text);
+}
+
+.wb-bell[aria-expanded='true'] {
+  background: var(--wb-control-on);
+}
+
+.wb-count {
+  position: absolute;
+  top: -7px;
+  right: -7px;
+  box-sizing: border-box;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--wb-reply);
+  color: var(--wb-on-accent);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 20px;
+  text-align: center;
+}
+
+/* The browser's modal dialog, which the box fills: from the top right from
+ * 1000 pixels, against the bottom edge narrower, over a veil there only. */
+.wb-alerts {
+  box-sizing: border-box;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--wb-text);
+}
+
+.wb-alerts[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.wb-alerts-pop {
+  width: 400px;
+  max-width: calc(100% - 40px);
+  max-height: calc(100% - 100px);
+  margin: 78px 20px auto auto;
+}
+
+.wb-alerts-pop::backdrop {
+  background: transparent;
+}
+
+.wb-alerts-sheet {
+  width: 100%;
+  max-width: 600px;
+  max-height: 100%;
+  margin: auto auto 0;
+}
+
+.wb-alerts-sheet::backdrop {
+  background: rgba(5, 10, 22, 0.55);
+}
+
+.wb-alerts-box {
+  box-sizing: border-box;
+  flex: 0 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--wb-panel);
+}
+
+.wb-alerts-pop .wb-alerts-box {
+  border: 1px solid var(--wb-control-line);
+  border-radius: 14px;
+  box-shadow: 0 12px 32px rgba(5, 10, 22, 0.22);
+}
+
+.wb-alerts-sheet .wb-alerts-box {
+  border-top: 1px solid var(--wb-line);
+  border-radius: 18px 18px 0 0;
+}
+
+.wb-alerts-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 10px 10px 18px;
+  border-bottom: 1px solid var(--wb-line);
+}
+
+.wb-alerts-head h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-family: inherit;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--wb-text);
+}
+
+.wb-alerts-head .wb-link {
+  flex: none;
+  white-space: nowrap;
+}
+
+.wb-alerts .wb-blank {
+  padding: 34px 28px;
+}
+
+.wb-alert-rows {
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.wb-alert-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Unread: a dot, the ground a shade deeper, the words heavier. */
+.wb-alert {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 64px;
+  padding: 12px 18px;
+  display: flex;
+  gap: 12px;
+  border: 0;
+  border-bottom: 1px solid var(--wb-line);
+  background: transparent;
+  color: var(--wb-text);
+  font-family: inherit;
+  font-size: 15px;
+  line-height: 1.45;
+  text-align: left;
+}
+
+li:last-child > .wb-alert,
+.wb-alert-list > .wb-alert:last-child {
+  border-bottom: 0;
+}
+
+.wb-alert > i {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  margin-top: 7px;
+  border-radius: 50%;
+}
+
+.wb-alert-new {
+  background: var(--wb-control-on);
+  font-weight: 600;
+}
+
+.wb-alert-new > i {
+  background: var(--wb-chip-text);
+}
+
+.wb-alert-words {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.wb-alert-words time {
+  display: block;
+  margin-top: 2px;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--wb-dim);
+}
+
+/* -- the supervisor's settings (CHAT-TASK-120), after settings.css ------------- */
+
+/* The page's name as two buttons, a supervisor's only. */
+.wb-pages {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 12px;
+  border-left: 1px solid var(--wb-control-line);
+}
+
+.wb-pages button {
+  min-height: 44px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--wb-dim);
+  font-family: inherit;
+  font-size: 16px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.wb-pages button[aria-current='page'] {
+  background: var(--wb-control-on);
+  color: var(--wb-text);
+  font-weight: 600;
+}
+
+/* With those two, a narrower desktop has no room for the role. */
+@media (max-width: 1180px) {
+  .wb-pages ~ .wb-who .wb-role {
+    display: none;
+  }
+}
+
+/* What is under the header: the inbox and, over it, the settings. Not with a
+ * chat over the whole page, which is then placed by the page itself. */
+.wb-main {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.wb-covered .wb-main,
+.wb-set-covered .wb-main {
+  position: static;
+}
+
+/* The inbox under the settings: laid out as it was, so it keeps where it was scrolled, and out of sight. */
+.wb-desk-away {
+  visibility: hidden;
+}
+
+/* Narrower than 1000 pixels the settings cover the header too. */
+.wb-set-covered .wb-phone-bar,
+.wb-set-covered .wb-notice-strip {
+  visibility: hidden;
+}
+
+.wb-settings {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  background: var(--wb-bg);
+}
+
+.wb-settings-phone {
+  flex-direction: column;
+}
+
+.wb-set-side {
+  box-sizing: border-box;
+  flex: none;
+  width: 232px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 20px 14px;
+  overflow-y: auto;
+  background: var(--wb-panel);
+  border-right: 1px solid var(--wb-line);
+}
+
+.wb-set-side h1 {
+  margin: 0 0 10px;
+  padding: 0 12px;
+  font-family: inherit;
+  font-size: 20px;
+  line-height: 1.3;
+  font-weight: 600;
+  color: var(--wb-text);
+}
+
+.wb-set-side button {
+  min-height: 44px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--wb-dim);
+  font-family: inherit;
+  font-size: 16px;
+  font-weight: 400;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.wb-set-side button[aria-current='true'] {
+  background: var(--wb-control-on);
+  color: var(--wb-text);
+  font-weight: 600;
+}
+
+.wb-set-parts {
+  flex: none;
+  padding: 10px 14px;
+  background: var(--wb-panel);
+  border-bottom: 1px solid var(--wb-line);
+}
+
+.wb-set-right {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Only this scrolls. */
+.wb-set-pane {
+  flex: 1;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 26px 32px 32px;
+}
+
+.wb-settings-phone .wb-set-pane {
+  padding: 18px 14px 24px;
+}
+
+.wb-set-inner {
+  max-width: 760px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.wb-set-intro {
+  display: flex;
+  align-items: flex-start;
+  gap: 20px;
+}
+
+.wb-set-intro > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.wb-set-intro h2 {
+  margin: 0;
+  font-family: inherit;
+  font-size: 20px;
+  line-height: 1.3;
+  font-weight: 600;
+  color: var(--wb-text);
+}
+
+.wb-set-intro p {
+  margin: 4px 0 0;
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--wb-dim);
+}
+
+/* Narrow, the row above says which part this is. */
+.wb-settings-phone .wb-set-intro {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 14px;
+}
+
+.wb-settings-phone .wb-set-intro h2 {
+  display: none;
+}
+
+.wb-settings-phone .wb-set-intro p {
+  margin: 0;
+}
+
+/* A part being read (settings-loading). */
+.wb-set-bones {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.wb-set-card {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--wb-line);
+  border-radius: 14px;
+  background: var(--wb-panel);
+}
+
+.wb-set-row {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--wb-line);
+}
+
+.wb-set-row:last-child {
+  border-bottom: 0;
+}
+
+.wb-set-row > div:first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.wb-settings-phone .wb-set-row {
+  gap: 14px;
+  padding: 14px;
+}
+
+.wb-set-empty {
+  padding: 40px 20px;
+}
+
+/* The groups: a card each; a long name or username breaks anywhere. */
+.wb-things {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wb-thing {
+  box-sizing: border-box;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 16px;
+  border: 1px solid var(--wb-line);
+  border-radius: 14px;
+  background: var(--wb-panel);
+}
+
+.wb-settings-phone .wb-thing {
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 14px;
+}
+
+.wb-about {
+  flex: 1;
+  min-width: 0;
+}
+
+.wb-thing h3 {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  font-family: inherit;
+  font-size: 16px;
+  line-height: 1.5;
+  font-weight: 600;
+  color: var(--wb-text);
+  overflow-wrap: anywhere;
+}
+
+.wb-thing-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.wb-thing p {
+  margin: 3px 0 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--wb-dim);
+  overflow-wrap: anywhere;
+}
+
+.wb-thing p.wb-thing-none {
+  color: var(--wb-warn-text);
+}
+
+/* -- the settings' assignment (CHAT-TASK-121), after settings.css -------------- */
+
+.wb-set-row b {
+  display: block;
+  font-size: 16px;
+  line-height: 1.5;
+  font-weight: 600;
+  color: var(--wb-text);
+}
+
+.wb-set-row p {
+  margin: 2px 0 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--wb-dim);
+}
+
+/* Under the one written badly, red; no default group yet, yellow. */
+.wb-set-row p.wb-set-wrong {
+  margin-top: 6px;
+  color: var(--wb-error);
+}
+
+.wb-set-row p.wb-set-need {
+  margin-top: 6px;
+  color: var(--wb-warn-text);
+}
+
+.wb-set-row.wb-set-tall {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+}
+
+.wb-settings-phone .wb-set-row.wb-set-stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+
+/* A number and its unit. */
+.wb-much {
+  flex: none;
+  width: 168px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 15px;
+  color: var(--wb-dim);
+}
+
+.wb-much .wb-input {
+  flex: none;
+  width: 84px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-settings-phone .wb-much {
+  width: 134px;
+  gap: 8px;
+  font-size: 14px;
+}
+
+.wb-settings-phone .wb-much .wb-input {
+  width: 68px;
+}
+
+.wb-much .wb-input[aria-invalid='true'],
+.wb-drop select[aria-invalid='true'] {
+  border-color: var(--wb-error);
+  box-shadow: 0 0 0 1px var(--wb-error);
+}
+
+.wb-much .wb-input:disabled,
+.wb-drop select:disabled {
+  color: var(--wb-dim);
+}
+
+/* The two ways, side by side; narrow, one under the other. */
+.wb-ways {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.wb-settings-phone .wb-ways {
+  grid-template-columns: 1fr;
+}
+
+.wb-way {
+  box-sizing: border-box;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--wb-control-line);
+  border-radius: 10px;
+  color: var(--wb-text);
+}
+
+.wb-way-on {
+  border-color: var(--wb-accent);
+  background: var(--wb-control-on);
+}
+
+.wb-way input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 3px 0 0;
+  accent-color: var(--wb-accent);
+}
+
+.wb-way span {
+  min-width: 0;
+}
+
+.wb-way b {
+  font-size: 15px;
+}
+
+.wb-way small {
+  display: block;
+  margin-top: 2px;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--wb-dim);
+}
+
+/* The default group: the browser's own drop-down, as the board's. */
+.wb-drop {
+  flex: none;
+  width: 240px;
+}
+
+.wb-settings-phone .wb-drop {
+  width: 100%;
+}
+
+.wb-drop select {
+  overflow: hidden;
+  border-color: var(--wb-field-line);
+  background: var(--wb-field);
+  font-size: 16px;
+  white-space: nowrap;
+}
+
+/* While something is changed, against the bottom edge, as wide as the cards. */
+.wb-set-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px max(32px, calc(100% - 792px)) 12px 32px;
+  background: var(--wb-panel);
+  border-top: 1px solid var(--wb-line);
+}
+
+.wb-set-bar p {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--wb-dim);
+}
+
+.wb-set-bar p.wb-set-bad {
+  color: var(--wb-error);
+}
+
+.wb-set-bar .wb-notice {
+  flex: 1;
+  min-width: 0;
+}
+
+.wb-set-bar .wb-primary {
+  flex: none;
+  width: auto;
+  padding: 0 20px;
+}
+
+.wb-settings-phone .wb-set-bar {
+  flex-wrap: wrap;
+  padding: 12px 14px 14px;
+}
+
+.wb-settings-phone .wb-set-bar p {
+  flex: 0 0 100%;
+}
+
+.wb-settings-phone .wb-set-bar button {
+  flex: 1;
+}
+
+/* Leaving, and deleting later: the error's colours. */
+.wb-danger {
+  box-sizing: border-box;
+  flex: none;
+  min-height: 44px;
+  padding: 0 20px;
+  border: 1px solid var(--wb-err-line);
+  border-radius: 10px;
+  background: var(--wb-err-bg);
+  color: var(--wb-err-text);
+  font-family: inherit;
+  font-size: 16px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Leave without saving? Against the bottom edge; in the middle from 1000 pixels. */
+.wb-leave .wb-sheet {
+  min-width: 0;
+}
+
+.wb-leave .wb-secondary {
+  width: auto;
+}
+
+.wb-leave-sub {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.6;
+  color: var(--wb-dim);
+}
+
+@media (min-width: 1000px) {
+  .wb-leave {
+    max-width: 480px;
+    margin: auto;
+  }
+
+  .wb-leave .wb-sheet {
+    padding: 24px;
+    border-bottom: 1px solid var(--wb-line);
+    border-radius: 16px;
+  }
+}
+
+/* -- the groups' changes (CHAT-TASK-122), after settings.css ------------------ */
+
+/* New group: beside the words from 1000 pixels, the column's width narrower. */
+.wb-set-intro .wb-primary {
+  flex: none;
+  width: auto;
+  padding: 0 20px;
+}
+
+.wb-settings-phone .wb-set-intro .wb-primary {
+  width: 100%;
+}
+
+/* A card's buttons, on its right; narrow, a row of their own, sharing it. */
+.wb-does {
+  flex: none;
+  display: flex;
+  gap: 8px;
+}
+
+.wb-does button {
+  box-sizing: border-box;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--wb-control-line);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--wb-text);
+  font-family: inherit;
+  font-size: 15px;
+  white-space: nowrap;
+}
+
+.wb-settings-phone .wb-about {
+  flex: 1 1 0;
+}
+
+.wb-settings-phone .wb-does {
+  flex: 0 0 100%;
+}
+
+.wb-settings-phone .wb-does button {
+  flex: 1;
+  min-width: 0;
+}
+
+/* A group's dialog: against the bottom edge; in the middle from 1000 pixels.
+ * A long name breaks anywhere. */
+.wb-group-ask {
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.wb-group-ask .wb-sheet {
+  min-width: 0;
+}
+
+.wb-group-ask .wb-sheet-title {
+  overflow-wrap: anywhere;
+}
+
+.wb-group-ask .wb-secondary {
+  width: auto;
+}
+
+.wb-group-ask .wb-primary {
+  flex: none;
+  width: auto;
+  padding: 0 20px;
+}
+
+.wb-group-ask .wb-notice {
+  overflow-wrap: anywhere;
+}
+
+.wb-group-ask .wb-input[aria-invalid='true'] {
+  box-shadow: 0 0 0 1px var(--wb-error);
+}
+
+.wb-group-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.wb-group-sub {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.6;
+  color: var(--wb-dim);
+  overflow-wrap: anywhere;
+}
+
+/* Who is in a group (CHAT-TASK-123): the colleagues as the transfer lists
+ * them, the list scrolling inside the dialog; not read, as the transfer's. */
+.wb-group-ask .wb-picks {
+  flex: none;
+}
+
+.wb-group-ask .wb-blank {
+  padding: 12px;
+}
+
+@media (min-width: 1000px) {
+  .wb-group-ask {
+    max-width: 480px;
+    max-height: calc(100% - 48px);
+    margin: auto;
+  }
+
+  .wb-group-ask .wb-sheet {
+    padding: 24px;
+    border-bottom: 1px solid var(--wb-line);
+    border-radius: 16px;
+  }
+}
+
+/* -- the topics (CHAT-TASK-124), after settings.css -------------------------- */
+
+/* New topic, ten of them or no group: not to be pressed, the focus kept. */
+.wb-set-intro .wb-primary[aria-disabled='true'] {
+  background: var(--wb-busy);
+  box-shadow: none;
+  cursor: default;
+}
+
+/* The two arrows, one over the other, then the place from 1. */
+.wb-order {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--wb-control-line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.wb-order button {
+  width: 44px;
+  height: 40px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: var(--wb-control);
+  color: var(--wb-text);
+}
+
+.wb-order button + button {
+  border-top: 1px solid var(--wb-control-line);
+}
+
+.wb-order button:disabled {
+  color: var(--wb-control-line);
+  cursor: default;
+}
+
+.wb-order button[aria-disabled='true'] {
+  cursor: default;
+}
+
+.wb-place {
+  flex: none;
+  width: 20px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--wb-dim);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-thing p.wb-topic-to {
+  color: var(--wb-text);
+}
+
+/* A field's label with its count on the right, red past the most. Not the
+ * bell's .wb-count, which sits out past its corner. */
+.wb-over {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.wb-over .wb-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.wb-tally {
+  flex: none;
+  font-size: 13px;
+  color: var(--wb-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-tally-over {
+  color: var(--wb-error);
+}
+
+.wb-group-form .wb-field {
+  min-width: 0;
+}
+
+.wb-words {
+  display: block;
+  max-width: 100%;
+  height: 92px;
+  padding: 10px 12px;
+  resize: none;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* The group: the browser's own drop-down, the dialog's width; a long name cut short.
+ * A block, not a row, so the longest option cannot widen it past the field. */
+.wb-topic-drop {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.wb-topic-drop svg {
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.wb-topic-drop select {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-color: var(--wb-field-line);
+  background: var(--wb-field);
+  font-size: 16px;
+  white-space: nowrap;
+}
+
+.wb-topic-drop select[aria-invalid='true'] {
+  border-color: var(--wb-error);
+  box-shadow: 0 0 0 1px var(--wb-error);
+}
+
+.wb-topic-drop select:disabled {
+  color: var(--wb-dim);
+}
+
+/* No longer a supervisor (settings-not-lead): over the inbox, under a colleague's header. */
+.wb-set-lost {
+  flex-direction: column;
+}
+
+/* -- from the CRM (CHAT-TASK-127): crm-switch-*, crm-link-*, crm-paused-phone - */
+
+/* A username in a sentence breaks anywhere rather than widen the card. */
+.wb-crm-name {
+  overflow-wrap: anywhere;
+}
+
+.wb-crm-acts {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wb-crm-acts .wb-secondary {
+  width: 100%;
+  padding: 8px 16px;
+}
+
+/* Switching: both buttons off, as they were drawn. */
+.wb-crm-acts button:disabled {
+  opacity: 0.6;
+}
+
+.wb-crm-acts .wb-primary:disabled {
+  background: var(--wb-accent);
+  box-shadow: 0 6px 24px var(--wb-glow);
+}
+
+/* Stay signed in as {name}: the one button whose words, a username in them, may wrap. */
+.wb-crm-acts .wb-crm-stay {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* -- a message's original (CHAT-TASK-150), after media.css --------------------- */
+
+.wb-bubble.wb-bubble-media {
+  box-sizing: border-box;
+  max-width: 100%;
+  padding: 5px;
+  white-space: normal;
+}
+
+/* A photo: a fixed 4:3 box, there before it is read, so the chat does not jump. */
+.wb-shot {
+  position: relative;
+  display: block;
+  box-sizing: border-box;
+  width: 264px;
+  max-width: 100%;
+  aspect-ratio: 4 / 3;
+  padding: 0;
+  border: 0;
+  border-radius: 3px 12px 12px 12px;
+  background: var(--wb-line);
+  overflow: hidden;
+}
+
+.wb-msg-ai .wb-shot,
+.wb-msg-person .wb-shot {
+  border-radius: 12px 12px 3px 12px;
+}
+
+.wb-shot img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.wb-caption {
+  max-width: 246px;
+  margin: 0;
+  padding: 8px 9px 5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.wb-sticker {
+  display: block;
+  width: 128px;
+  height: 128px;
+}
+
+.wb-transcript {
+  margin: 4px 8px 6px;
+  padding-top: 9px;
+  border-top: 1px solid var(--wb-line);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.wb-transcript small {
+  display: block;
+  margin-bottom: 2px;
+  font-size: 13px;
+  color: var(--wb-dim);
+}
+
+.wb-msg-ai .wb-transcript small {
+  color: inherit;
+}
+
+/* A file, and the card of an original not to be seen. */
+.wb-file {
+  box-sizing: border-box;
+  width: 300px;
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.wb-msg-ai .wb-file:focus-visible {
+  outline-color: var(--wb-on-accent);
+}
+
+.wb-file > svg {
+  flex: none;
+}
+
+.wb-file-icon {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  background: var(--wb-chip);
+  color: var(--wb-chip-text);
+}
+
+.wb-msg-ai .wb-file-icon {
+  background: var(--wb-on-accent);
+  color: var(--wb-reply);
+}
+
+.wb-file-icon.wb-file-icon-idle,
+.wb-file-icon.wb-file-icon-coming {
+  background: var(--wb-bg);
+  color: var(--wb-dim);
+}
+
+.wb-file-icon-coming {
+  animation: wb-bone 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wb-file-icon-coming {
+    animation: none;
+  }
+}
+
+.wb-facts {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.wb-facts strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.wb-facts span {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--wb-dim);
+  overflow-wrap: anywhere;
+}
+
+.wb-msg-ai .wb-facts span {
+  color: inherit;
+}
+
+.wb-media-note {
+  max-width: 300px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--wb-warn-text);
+  overflow-wrap: anywhere;
+}
+
+.wb-bubble-media .wb-media-link {
+  display: block;
+  margin: -8px 0 0 58px;
+}
+
+.wb-msg-ai .wb-bubble-media .wb-media-link {
+  color: var(--wb-on-accent);
+}
+
+/* The photo whole: the dialog filling a phone, wider than the others from 1000 pixels. */
+.wb-menu.wb-viewer {
+  max-width: 900px;
+  height: 100%;
+  margin: 0 auto;
+  overflow: hidden;
+}
+
+.wb-viewer .wb-sheet {
+  height: 100%;
+  min-width: 0;
+  gap: 14px;
+  padding: 12px;
+  border-width: 0;
+  border-radius: 0;
+}
+
+.wb-viewer .wb-sheet-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 17px;
+}
+
+.wb-viewer-ends {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.wb-viewer .wb-secondary {
+  width: auto;
+}
+
+.wb-viewer img {
+  display: block;
+  flex: 1;
+  width: 100%;
+  min-height: 40%;
+  object-fit: contain;
+  border-radius: 10px;
+  background: var(--wb-bg);
+}
+
+.wb-viewer-caption,
+.wb-viewer-said {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--wb-text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.wb-viewer-said {
+  color: var(--wb-dim);
+}
+
+@media (min-width: 1000px) {
+  .wb-menu.wb-viewer {
+    height: auto;
+    max-height: calc(100% - 48px);
+    margin: auto;
+    overflow-y: auto;
+  }
+
+  .wb-viewer .wb-sheet {
+    height: auto;
+    padding: 16px;
+    border: 1px solid var(--wb-line);
+    border-radius: 16px;
+  }
+
+  .wb-viewer img {
+    flex: none;
+    min-height: 0;
+    max-height: 66vh;
+  }
+}
+
+/* -- playing a voice message or a video (CHAT-TASK-151), after media.css -------- */
+
+.wb-play {
+  box-sizing: border-box;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 50%;
+  background: var(--wb-accent);
+  color: var(--wb-on-accent);
+  cursor: pointer;
+}
+
+.wb-msg-ai .wb-play {
+  background: var(--wb-on-accent);
+  color: var(--wb-reply);
+}
+
+/* A voice message: the bar on top, what was said under a line. */
+.wb-bubble.wb-bubble-voice {
+  width: 300px;
+  padding: 10px 12px;
+}
+
+.wb-player {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+/* The position: a thin line to the eye, 44 pixels high to press. */
+.wb-seek {
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  -webkit-appearance: none;
+  appearance: none;
+  cursor: pointer;
+}
+
+.wb-seek:disabled {
+  cursor: default;
+}
+
+.wb-seek::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 3px;
+  background: linear-gradient(to right, var(--wb-accent) var(--wb-done, 0%), var(--wb-control-line) var(--wb-done, 0%));
+}
+
+.wb-seek::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  margin-top: -5px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--wb-accent);
+}
+
+.wb-seek::-moz-range-track {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--wb-control-line);
+}
+
+.wb-seek::-moz-range-progress {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--wb-accent);
+}
+
+.wb-seek::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--wb-accent);
+}
+
+.wb-clock {
+  flex: none;
+  font-size: 13px;
+  color: var(--wb-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.wb-msg-ai .wb-clock {
+  color: inherit;
+}
+
+.wb-bubble-voice .wb-transcript {
+  margin: 10px 0 0;
+}
+
+.wb-no-words small {
+  margin: 0;
+}
+
+/* A video: the photo's box, its first frame cut to fill it until it plays, then whole. */
+.wb-clip video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.wb-clip.wb-clip-on video {
+  object-fit: contain;
+}
+
+.wb-clip .wb-play {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 56px;
+  height: 56px;
+  margin: -28px 0 0 -28px;
+}
+
+.wb-length {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--wb-panel);
+  color: var(--wb-text);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
 }

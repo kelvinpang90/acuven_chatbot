@@ -9,15 +9,19 @@ the tool as the real one would, inside `local.serving`.
 """
 import dataclasses
 from contextlib import contextmanager
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import anthropic
+import httpx
 import pytest
 
 from app.bots.registry import get_bot
+from app.config import settings
 from app.conversations import store as conversation_store
 from app.routers import whatsapp_webhook
 from app.routers.whatsapp_webhook import dispatch_message
-from app.services import audit, crm_events, handover, llm, outbox, whatsapp
+from app.services import ai_failure, audit, crm_events, handover, llm, outbox, whatsapp
 from app.services.user_store import user_store
 from app.session_store import ToolCall
 from app.tenancy import db as tenancy_db
@@ -644,3 +648,124 @@ def test_the_cart_of_an_order_placed_this_turn_stays_empty_and_what_another_mess
         dispatch_message(_text("place the order please"))
 
     assert _on_file().profile["retail"] == {"cart": [], "last_order": "SO-1", "address": "12 Jalan Ampang"}
+
+
+# --- the AI stopped or failing twice in a row (DESIGN_AI_INTERFACE.md 4.3, CHAT-TASK-177)
+#
+# `llm.get_reply` as it is; only the model's loop stands in, failing or answering.
+
+
+def _hub_error(code: str, status: int) -> anthropic.APIStatusError:
+    body = {"type": "error", "error": {"type": "api_error", "code": code, "message": "no"}, "request_id": "req-1"}
+    request = httpx.Request("POST", "http://ai-hub/anthropic/v1/messages")
+    return anthropic.APIStatusError("no", response=httpx.Response(status, json=body, request=request), body=body)
+
+
+BLOCKED = _hub_error("AI_SERVICE_BLOCKED", 403)
+FAILED = _hub_error("AI_PROVIDER_UNAVAILABLE", 502)
+A_COLLEAGUE_HAS_IT = intake.Answer(intake.GOING_ON, conversation_id=7, round_no=1)
+
+
+def _loop(outcome, before=None):
+    """The model's loop: `before(profile)`, then `outcome` raised if an error, else answered."""
+    def loop(bot, model, system, messages, tools, used):
+        if before is not None:
+            before(local.customer())
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    return patch.object(llm, "_reply_with_tools", Mock(side_effect=loop))
+
+
+def _answering(text: str):
+    return SimpleNamespace(content=[SimpleNamespace(type="text", text=text, citations=None)], stop_reason="end_turn")
+
+
+@pytest.fixture
+def hub():
+    with patch.object(settings, "ai_hub_enabled", "true"):
+        yield
+
+
+def _marked():
+    profile = user_store.get(PHONE)
+    profile.ai_failed_in = profile.conversation_id
+    user_store.save(profile)
+
+
+@pytest.mark.parametrize("second", [ASSIGNED, QUEUED], ids=["to a colleague", "into the queue"])
+def test_stopped_takes_both_steps_and_says_the_handed_line_once(hub, audited, second):
+    with _on(ASSIGNING, answering.NO_ROUND), _asked(STARTED) as ask, _after(second) as after, _loop(BLOCKED):
+        _customer(language="en")
+        sent = dispatch_message(_text("I want a refund, this is broken"))
+
+    assert _said(sent) == [ai_failure.HANDED_LINE.en]
+    assert _history() == [("user", "I want a refund, this is broken"), ("assistant", ai_failure.HANDED_LINE.en)]
+    assert not any("keep asking me" in content for _, content in audited)
+    assert ask.call_args.kwargs["via"] == rounds.VIA_TOOL
+    assert after.call_args.kwargs["reason"] == ai_failure.BLOCKED_REASON
+    assert _on_file().ai_failed_in == "conversation-69"
+
+
+def test_stopped_and_no_category_sends_the_menu_and_the_handed_line_after_it_is_answered(hub):
+    with _on(ASSIGNING, answering.NO_ROUND), _asked(STARTED), _after(MENU), _loop(BLOCKED):
+        _customer(language="zh")
+        menu = dispatch_message(_text("东西坏了"))
+
+    assert menu == [customer_texts.menu_message(PHONE, MENU_ROWS, "zh")]
+
+    with _on(ASSIGNING, answering.MENU_OUT, answering.QUEUED), \
+            patch.object(intake, "answer_menu", Mock(return_value=QUEUED)), \
+            _asked(STILL_QUEUED), _after(NOT_AGAIN), _loop(BLOCKED):
+        sent = dispatch_message(_text("售后"))
+
+    assert _said(sent) == [ai_failure.HANDED_LINE.zh]
+    assert customer_texts.QUEUED.zh not in [content for _, content in _history()]
+
+
+def test_failing_again_in_the_queue_says_it_again_and_back_it_answers_and_clears_the_mark(hub):
+    with _on(ASSIGNING, answering.QUEUED), _asked(STILL_QUEUED), _after(NOT_AGAIN), _loop(FAILED):
+        _customer(language="en")
+        _marked()
+        again = dispatch_message(_text("is anyone there?"))
+
+    assert _said(again) == [ai_failure.HANDED_LINE.en]
+
+    with _on(ASSIGNING, answering.QUEUED), _asked(Mock(side_effect=AssertionError("asked"))), \
+            _loop(_answering(REPLY)):
+        back = dispatch_message(_text("what is the return policy?"))
+
+    assert _said(back) == [REPLY]
+    assert _on_file().ai_failed_in is None
+
+
+def test_menu_while_the_model_thought_and_then_stopped_sends_nothing_and_begins_nothing(hub):
+    with _on(ASSIGNING, answering.NO_ROUND), _asked(Mock(side_effect=AssertionError("asked"))), \
+            _after(NOT_AGAIN), _loop(BLOCKED, before=_menu_sent_meanwhile):
+        _customer(language="en")
+        sent = dispatch_message(_text("please sort out my refund"))
+
+    assert sent == []
+    on_file = _on_file()
+    assert (on_file.bot_id, on_file.history) == (None, [])
+
+
+def test_a_colleague_taking_it_meanwhile_and_failing_again_sends_nothing_and_keeps_both_messages(hub):
+    with _on(ASSIGNING, answering.NO_ROUND), _asked(A_COLLEAGUE_HAS_IT), _after(NOT_AGAIN), \
+            _loop(FAILED, before=_meanwhile("the order is A123")):
+        _customer(language="en")
+        _marked()
+        sent = dispatch_message(_text("please sort out my refund"))
+
+    assert sent == []
+    assert _history() == [("user", "the order is A123"), ("user", "please sort out my refund")]
+
+
+def test_switched_off_a_stopped_model_is_the_apology_and_no_one_is_asked_for():
+    with _on(ASSIGNING, answering.NO_ROUND), _asked(Mock(side_effect=AssertionError("asked"))), _loop(BLOCKED):
+        _customer(language="en")
+        sent = dispatch_message(_text("please sort out my refund"))
+
+    assert _said(sent) == [llm.FALLBACK_REPLY.en]
+    assert _on_file().ai_failed_in is None

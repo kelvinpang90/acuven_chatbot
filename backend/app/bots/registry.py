@@ -11,9 +11,9 @@ app.tenancy.db. A read that fails is raised to the caller: a database that
 cannot be read is not a tenant with no bots.
 
 `get_bot` and `list_bots` keep their signatures for the callers that predate
-tenants, and mean the Demo's industry demo tenant (CHAT-TASK-011). Finding the
-tenant from the channel a message came in on is CHAT-TASK-013's, which will move
-those callers off them.
+tenants, and mean the Demo's industry demo tenant (CHAT-TASK-011). The webhook
+asks `tenant_bot` for the bot of a channel that has one, and these two only
+where the customer picks from the menu.
 """
 from __future__ import annotations
 

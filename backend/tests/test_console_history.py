@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from app.config import settings
 from app.main import app
 from app.routers import console
+from app.services import audit
 from app.services.user_store import UserProfile
 
 TOKEN = "s3cret-console-token"
@@ -187,6 +188,40 @@ def test_the_page_size_is_capped(client, rows):
     assert console.MAX_LIMIT in seen[0]
 
 
+def _asked(client, path, params=None):
+    seen = []
+
+    def query(sql, params=()):
+        seen.append((sql, params))
+        return []
+
+    with patch.object(console.audit_store, "query", side_effect=query):
+        client.get(path, params=params, headers={"X-Console-Token": TOKEN})
+    return seen
+
+
+@pytest.mark.parametrize(
+    "params", [None, {"key": "017-394 8123"}, {"bot_id": "retail"}, {"key": "017-394 8123", "bot_id": "retail"}]
+)
+def test_the_websites_window_is_left_out_before_the_list_is_grouped_and_paged(client, params):
+    """DESIGN_INTEGRATION.md 15.5: in the SQL, or a page comes back short."""
+    ((sql, asked),) = _asked(client, "/console/history", params)
+
+    where = sql.index(" WHERE ")
+    assert where < sql.index(f"m.channel <> '{audit.WEBCHAT}'") < sql.index("GROUP BY") < sql.index("LIMIT")
+    params = params or {}
+    expected = (["60173948123"] if "key" in params else []) + ([params["bot_id"]] if "bot_id" in params else [])
+    assert asked == (*expected, console.DEFAULT_LIMIT, 0), "the channel is no parameter"
+
+
+@pytest.mark.parametrize("params", [None, {"key": "+60 16-862 3902"}])
+def test_the_websites_window_is_left_out_of_the_customers_before_they_are_grouped(client, params):
+    ((sql, asked),) = _asked(client, "/console/history/customers", params)
+
+    assert sql.index(" WHERE ") < sql.index(f"m.channel <> '{audit.WEBCHAT}'") < sql.index("GROUP BY")
+    assert asked == (*(["60168623902"] if params else []), console.DEFAULT_LIMIT, 0)
+
+
 # --- one conversation --------------------------------------------------------
 
 
@@ -276,9 +311,75 @@ def test_a_json_column_already_parsed_by_the_driver_is_left_alone(client, rows):
     assert got["messages"][0]["tool_calls"][0]["input"] == {"already": "parsed"}
 
 
+def test_an_old_reply_from_the_crm_still_reads_back_with_who_sent_it(client, rows):
+    """The CRM no longer sends replies here (CHAT-TASK-153), but the ones it did
+    stay in the log: `crm_agent` on the message, the colleague's name on its
+    `crm.reply` row, which is what the console labels the line by."""
+    rows.append(
+        [
+            {
+                "id": 7,
+                "key_id": "60173948123",
+                "channel": "whatsapp",
+                "bot_id": "retail",
+                "role": "assistant",
+                "content": "Hi, Mei from sales here.",
+                "source": audit.CRM_AGENT,
+                "created_at": _when(),
+            }
+        ]
+    )
+    rows.append(
+        [
+            {
+                "message_id": 7,
+                "tool": "crm.reply",
+                "tool_use_id": "3f2b8c1e-5d4a-4e6f-9a7b-1c2d3e4f5a6b",
+                "input": '{"agent_id": "user-7", "agent_name": "Mei",'
+                         ' "request_id": "3f2b8c1e-5d4a-4e6f-9a7b-1c2d3e4f5a6b"}',
+                "output": "wamid.SENT1",
+                "duration_ms": 12,
+                "status": "ok",
+                "created_at": _when(),
+            }
+        ]
+    )
+    rows.append([])
+
+    got = client.get("/console/history/c-1", headers={"X-Console-Token": TOKEN}).json()
+    (message,) = got["messages"]
+    assert (message["role"], message["content"], message["source"]) == (
+        "assistant", "Hi, Mei from sales here.", "crm_agent"
+    )
+    (tool,) = message["tool_calls"]
+    assert (tool["tool"], tool["output"]) == ("crm.reply", "wamid.SENT1")
+    assert tool["input"]["agent_name"] == "Mei"
+
+
 def test_an_unknown_conversation_is_a_404_not_an_empty_transcript(client, rows):
     rows.append([])
     assert client.get("/console/history/nope", headers={"X-Console-Token": TOKEN}).status_code == 404
+
+
+def test_a_conversation_from_the_websites_window_is_answered_as_one_that_does_not_exist(client):
+    """K-3: the same status and the same words, and its tool calls and usage are not even read."""
+    seen = []
+    webchat = [{"id": 1, "key_id": "m-1", "channel": audit.WEBCHAT, "bot_id": "support", "role": "user",
+                "content": "where is my order?", "source": "text", "created_at": _when()}]
+
+    def query(sql, params=()):
+        seen.append(sql)
+        return webchat if len(seen) == 1 else []
+
+    with patch.object(console.audit_store, "query", side_effect=query):
+        hidden = client.get("/console/history/c-web", headers={"X-Console-Token": TOKEN})
+    assert len(seen) == 1
+
+    with patch.object(console.audit_store, "query", return_value=[]):
+        missing = client.get("/console/history/c-web", headers={"X-Console-Token": TOKEN})
+
+    assert hidden.status_code == missing.status_code == 404
+    assert hidden.content == missing.content
 
 
 def test_a_conversation_reads_back_with_the_log_switched_off(client):

@@ -9,7 +9,10 @@ CHAT-TASK-045's. Every function here is plain and synchronous.
 An account bound to a CRM user has no password (DESIGN_CRM_LINK.md L-8, 6.2
 step 6, CHAT-TASK-096): logging in to it with one is as for a username that
 is not there, and changing its password is `NO_PASSWORD`; it logs in from the
-CRM only (app.workbench.crm_login).
+CRM only (app.workbench.crm_login). A session carries its account's own
+`crm_user_ref`, None for one not bound, read with the account's other
+columns, never in a query of its own (DESIGN_CRM_LINK.md 6.2 and section 15,
+rule 10; CHAT-TASK-126).
 
 Locking out (section 4.1): a failure is a `bad_password`, an `unknown_user`
 or a `disabled`, and a CRM token's `crm_token_invalid`, `crm_token_reused` or
@@ -42,7 +45,8 @@ No password, digest or token, in clear, goes into a log, an exception's
 message, the login record or an object's repr: this module logs nothing, a
 database error is raised as `SessionsUnavailable` naming only what was being
 done, the exception's type and MySQL's error number, and the one object
-holding a token hides it.
+holding a token hides it. Nor does a session's CRM user: `CurrentSession`'s
+repr leaves it out.
 """
 from __future__ import annotations
 
@@ -126,7 +130,7 @@ _RECORD = sa.text(
 _TENANT = sa.text("SELECT id, status FROM tenant WHERE slug = :slug")
 _TENANT_STATUS_LOCKED = sa.text("SELECT status FROM tenant WHERE id = :id FOR SHARE")
 _ACCOUNT_COLUMNS = (
-    "id, tenant_id, username, password_hash, temp_password_expires_at, role, expires_at, disabled_at"
+    "id, tenant_id, username, password_hash, temp_password_expires_at, role, expires_at, disabled_at, crm_user_ref"
 )
 _LOCK_ACCOUNT = sa.text(
     f"SELECT {_ACCOUNT_COLUMNS} FROM workbench_account WHERE tenant_id = :tenant_id AND username = :username"
@@ -139,7 +143,7 @@ _LOCK_SESSION = sa.text(f"SELECT {_SESSION_COLUMNS} FROM workbench_session WHERE
 _CURRENT = sa.text(
     "SELECT s.id, s.tenant_id, s.account_id, s.expires_at, s.revoked_at,"
     " a.username, a.role, a.temp_password_expires_at, a.expires_at AS account_expires_at, a.disabled_at,"
-    " t.status AS tenant_status"
+    " a.crm_user_ref, t.status AS tenant_status"
     " FROM workbench_session s"
     " JOIN workbench_account a ON a.id = s.account_id"
     " JOIN tenant t ON t.id = s.tenant_id"
@@ -182,6 +186,9 @@ class CurrentSession:
     """A session in force, as `current_session` reads it and a successful `login` makes it.
 
     The role is the account row's at the read, so a changed role holds at once.
+    `crm_user_ref` is the account's own, as stored, None when it is bound to
+    no CRM user; it has no default, so no maker can leave it out, and the
+    repr does not name it.
     """
 
     session_id: int
@@ -191,6 +198,7 @@ class CurrentSession:
     role: str
     temporary_password: bool
     expires_at: datetime
+    crm_user_ref: str | None = field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -391,7 +399,9 @@ def record_attempt(
 def open_session(connection: Connection, tenant_id: int, account, now: datetime) -> LoginResult:
     """A new session for the account, whose row the caller has locked: 12 hours from `now`, never longer.
 
-    `account` has the account's id, username, role and temp_password_expires_at.
+    `account` is that locked row, with the account's id, username, role,
+    temp_password_expires_at and crm_user_ref: the session's CRM user is the
+    row's, not read again.
     """
     issued = auth.new_session()
     expires_at = now + SESSION_LIFETIME
@@ -416,6 +426,7 @@ def open_session(connection: Connection, tenant_id: int, account, now: datetime)
             role=account.role,
             temporary_password=account.temp_password_expires_at is not None,
             expires_at=expires_at,
+            crm_user_ref=account.crm_user_ref,
         ),
     )
 
@@ -514,6 +525,7 @@ def current_session(token: object, now: datetime) -> CurrentSession | None:
             role=row.role,
             temporary_password=row.temp_password_expires_at is not None,
             expires_at=row.expires_at,
+            crm_user_ref=row.crm_user_ref,
         )
 
     return transaction("read the session", work)

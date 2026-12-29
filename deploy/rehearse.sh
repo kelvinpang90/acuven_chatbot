@@ -319,6 +319,10 @@ except urllib.error.HTTPError as error:
 message='{"entry":[{"changes":[{"field":"messages","value":{"metadata":{"phone_number_id":"100000000000001"},"messages":[{"from":"60100000000","id":"wamid.rehearsal","type":"text","text":{"body":"hello"}}]}}]}]}'
 [ "$(status /webhook/whatsapp "$message")" = "200" ] || fail "a message for a number with no channel was not taken as nothing to do"
 [ "$(status /webhook/whatsapp)" = "403" ] || fail "the webhook's subscription check did not refuse a call with no token"
+# By its name on proxy_net alone, as the shared nginx reaches it.
+docker run --rm --network proxy_net "$NEW_IMAGE" python -c \
+  "import urllib.request; urllib.request.urlopen('http://$PRODUCTION:8000/health', timeout=5)" ||
+  fail "the production instance cannot be reached on proxy_net"
 for path in /api/bots /console/tools; do
   [ "$(status "$path")" = "404" ] || fail "the production instance serves the Demo's $path"
 done

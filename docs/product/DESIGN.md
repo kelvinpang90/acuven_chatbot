@@ -1,6 +1,6 @@
 # 顾客侧 AI Chatbot：设计
 
-> 版本：0.4｜2026-12-10｜状态：**0.4 为 Kelvin 2026-12-10 批准**（随 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md)）；0.3 为 Kelvin 2026-12-07 批准（随 [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) 一起）。0.2 为 Kelvin 2026-11-26 批准；待决定问题 Q-01～Q-27 同日全部按推荐答复（[OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) §3）。任务登记另行进行。
+> 版本：0.5｜2026-12-27｜状态：**0.5 只改计费与模型调用，照 Kelvin 2026-12-27 的决定改写**；0.4 为 Kelvin 2026-12-10 批准（随 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md)）；0.3 为 Kelvin 2026-12-07 批准（随 [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) 一起）。0.2 为 Kelvin 2026-11-26 批准；待决定问题 Q-01～Q-27 同日全部按推荐答复（[OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) §3）。任务登记另行进行。
 >
 > 需求见 [REQUIREMENTS.md](REQUIREMENTS.md)（R-x.y、N-x），接入契约见 [SUPPORT_CONTRACT_V1.md](SUPPORT_CONTRACT_V1.md)，待决定问题与答复见 [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md)（Q-nn）。文中「现状」都指 2026-11-26 `origin/master`（`af6289f`）与 `acuven_aichat` 当前代码，给出文件与行号的地方按当时核对。
 >
@@ -9,6 +9,14 @@
 > **0.3 改了什么**：自带工作台的对话分配，需求见 [REQUIREMENTS_ASSIGNMENT.md](REQUIREMENTS_ASSIGNMENT.md)，设计见 [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md)（都是 Kelvin 2026-12-07 批准）。本文按那份设计第 13 节改了 §3、§5.1、§5.4、§8.1～§8.4、§11、§12 的阶段 2 一行与 §13 的 CHAT-020、CHAT-021 两行，其余不变；每个渠道选一种接手方式不变。
 >
 > **0.4 改了什么**（随 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) 2026-12-10 批准）：CRM 不再是接手方式，改为渠道上的「关联 CRM」，回复只在工作台（Kelvin 2026-12-09 定）。本文按那份设计第 10 节改了 §2、§4 表里的 CRM 一行、§5.5、§8.1、§8.2、§8.3、§8.4 与 §12 的阶段 2、3 两行，其余不变（§1 的图与 §13 照旧：切换前 CRM 收件箱通道仍在）。
+>
+> **2026-12-24 加了标注**（CHAT-TASK-132，[DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) 第 14 节 W-21）：§8.4 末尾、§12 阶段 2 一行各加一句，标出哪些已经做完、哪些还没做。只加标注，没有改任何决定与原文的意思，也不改版本与批准。
+>
+> **2026-12-25 改准现状**（登记 CHAT-TASK-152～154 时，[DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) 第 10 节）：Demo 的演示号已改成工作台并关联 CRM，§1 的图、§2、§4 表里的 CRM 一行、§5.5、§8.1、§8.3 里「过渡期保留」的说法改成现在的样子。不改任何决定，也不改版本与批准。
+>
+> **2026-12-27 再改准现状**（CHAT-TASK-152～159 上线后）：§2、§4 表里的 CRM 一行、§5.5、§8.1、§8.2、§8.3 里「待删」「由某任务删」的说法改成已经删掉的样子。不改任何决定，也不改版本与批准。
+>
+> **0.5 改了什么**（2026-12-27）：Kelvin 定所有 Acuven 产品都经 `ai_billing_hub` 的标准接口调用 AI，Chatbot 第一个接。依据是 `ai_billing_hub` 的 `docs/design/AI-STANDARD-INTERFACE.md`（设计 v7，2026-12-27 经它的设计闸门由独立审查批准；方向与它第 10 节的 4 项是 Kelvin 定的）与它的 ADR-0023。改了 §1 的图、§2 与 §4 表里的计费一行、§5.1 图里的 `billing_link`、§5.3、§6 的自托管一行、§10、§11 的一条、§12 的阶段 2、3 两行与 §14 的一行。**还没有实现**：现在仍由 Chatbot 直接调用模型。
 
 ---
 
@@ -19,11 +27,11 @@
   顾客 ── WhatsApp ─┤                                                                   │
   顾客 ── 网页窗口 ─┤  入站 → 渠道解析(租户) → 白名单/管理指令 → 接手状态 → 机器人回复   │
                     │                              │                │                  │
-                    │                    人工接手通道(三选)     能力调用(接入契约)       │
+                    │                    人工接手通道(二选)     能力调用(接入契约)       │
                     │                   ├ 手机 App 回音         ├ 本地工具(仅 Demo)      │
-                    │                   ├ CRM 收件箱            └ 业务系统(网店/CRM/…)   │
-                    │                   └ 自带工作台                                     │
-                    │                                    用量 outbox → ai_billing_hub    │
+                    │                   └ 自带工作台            └ 业务系统(网店/CRM/…)   │
+                    │                     (可关联 CRM)                                   │
+                    │                              模型调用 → ai_billing_hub → Anthropic │
                     └───────────────────────────────────────────────────────────────────┘
         Demo 实例：CHATBOT_ENV=demo（chatbot.acuventech.com，行业演示 + 网店样板）
         生产实例：CHATBOT_ENV=production（aicustomer.acuventech.com，Acuven 租户起步）
@@ -55,10 +63,10 @@
 | 管理指令 | 无（导演台是网页） | `ADMIN_PHONES` 发 `#list`/`#hold`/`#bot` | 搬入，按渠道配管理号码 |
 | 白名单 | 无（demo 对所有人开放） | `AI_REPLY_ALLOWLIST`：空=不回，`*`=所有人 | 搬入，按渠道配；Demo 渠道配 `*` |
 | 原始数据落盘 | 无 | `{field}-{日期}.jsonl`，无保留期 | 搬入，加保留期（§11） |
-| CRM 对接 | J-04：签名事件推送、CRM 回复、模板（`crm_events.py`、`internal_crm.py`） | 无 | 过渡期保留，作为「CRM 收件箱」接手通道（§8）；切换后改为「关联 CRM」，CRM 回复与模板的部分删除（[DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md)） |
+| CRM 对接 | J-04：签名事件推送、CRM 回复、模板（`crm_events.py`、`internal_crm.py`） | 无 | Demo 2026-12-25 已切换：改为「关联 CRM」，留下推送、负责人通知与登录令牌；CRM 回复与模板的部分已由 CHAT-TASK-153、154 删除（[DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md)） |
 | 导演台、演示数据重置、行业后台 | 有 | 无 | 只在 Demo 实例（§4） |
 | 网页聊天 | 只给运营者：要导演台令牌、按手机号冒充顾客（`routers/chat.py`） | 无 | 新增可嵌入聊天窗口（契约 §8）；运营者网页聊天只在 Demo |
-| 计费 | 本地按硬编码美元单价估算，不上报 | 无 | 上报 `ai_billing_hub`（§10） |
+| 计费 | 本地按硬编码美元单价估算，不上报 | 无 | 经 `ai_billing_hub` 调用模型，用量由它记（§10） |
 | 部署 | GHCR + SSH，主机锁；健康检查不报 SHA；无 CI 测试；无 `.platform/` | GHCR 私有镜像；健康检查报 `GIT_SHA` | 按模板补齐（§12 阶段 0） |
 
 ## 3. 从 aichat 搬什么、不搬什么
@@ -94,10 +102,10 @@
 | 现有前端：导演台、行业后台 `/admin`、运营者聊天页 | `frontend/src/pages/` | 仅 Demo；生产实例不部署现有前端容器，网页聊天窗口在 1b 另做 |
 | 演示数据种子与每晚重置 | `tasks/seed_*.py`、`tasks/cleanup.py` | 仅 Demo（H-01） |
 | 零售机器人「手机号即身份」查 ERP | `tools/erp.py:363-412` | 仅 Demo，与 B-05 的冲突见 Q-09 |
-| CRM 收件箱（J-04） | `crm_events.py`、`internal_crm.py`、`crm_send.py`、`crm_templates.py` | 两个实例都有：它是接手通道之一（§8），Demo 里接 `acuven_crm_demo`。切换后 `crm_send.py`、`crm_templates.py` 删除，`crm_events.py` 留作「关联 CRM」的推送；阶段 3 前「关联 CRM」只在 Demo 实例（[DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) L-2） |
+| CRM 收件箱（J-04） | `crm_events.py`、`internal_crm.py`（原来还有 `crm_send.py`、`crm_templates.py`） | 两个实例都有，Demo 里接 `acuven_crm_demo`。2026-12-25 切换后不再是接手通道：`crm_send.py`、`crm_templates.py` 已由 CHAT-TASK-153 删除，`crm_events.py` 留作「关联 CRM」的推送，`internal_crm.py` 只留负责人通知；阶段 3 前「关联 CRM」只在 Demo 实例（[DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) L-2） |
 | 企业微信渠道、已停用网关入口 `/internal/whatsapp/inbound` | `routers/wecom_webhook.py`、`routers/internal_whatsapp.py` | 网关入口删除；企业微信代码保留、仅 Demo（Q-18） |
 | Coexistence、回音接管、管理指令、白名单、落盘 | 从 aichat 搬入 | 两个实例都有，按渠道配置 |
-| 网页聊天窗口、接入契约、工作台、计费上报 | 新增 | 两个实例都有 |
+| 网页聊天窗口、接入契约、工作台、经 `ai_billing_hub` 调用模型（§10） | 新增 | 两个实例都有 |
 
 **两个实例的部署**（Q-13、Q-14）：
 
@@ -118,14 +126,15 @@
 tenant ─┬─ meta_app_link ── meta_app（Meta App：app_id、app_secret、verify_token；按实例共用）
         ├─ channel ──────── whatsapp：phone_number_id、waba_id、显示号码、业务 token、coexistence、
         │     │                       reply_allowlist、admin_phones、每日限额、接手方式、核验方式
-        │     │             webchat ：site_key、允许的来源域名、身份令牌密钥（新旧两把）、接手方式
+        │     │             webchat ：site_key、允许的网站、WhatsApp 号码、隐私政策网址、全站每日限额；
+        │     │                       接手方式固定为 WhatsApp 链接；身份令牌密钥（新旧两把）等会员身份时再加
         │     └─ bot（一个渠道接一个；Demo 的 demo 号例外：bot_selection=menu）
         ├─ bot ──────────── 人设、知识（文档/结构化 JSON）、模型、语言、sequential_tools、
         │                   可用能力（引用 integration 的能力名）、本地工具（仅 Demo）
         ├─ integration ──── 业务系统：kind、base_url、两个方向的签名密钥（新旧各一把）、
         │                   缓存的能力清单（含版本）、租户对每项能力的开关与收紧
         ├─ handover_config  默认接手方式（渠道未单独配置时用它，Q-03）、工作台账号（阶段 2）
-        ├─ billing_link ─── billing 租户 id、每个模块的项目 id 与项目凭据（§10）
+        ├─ billing_link ─── billing 租户 id、每个模块的项目 id 与项目 AI 密钥（§10）
         └─ audit_log ────── 配置变更记录（谁、何时、改了什么；R-3.5）
 ```
 
@@ -135,14 +144,14 @@ tenant ─┬─ meta_app_link ── meta_app（Meta App：app_id、app_secret�
 
 - **tenant**：`id`、`name`、`kind`（`internal` / `customer` / `demo`，只影响计费模式与 Demo 校验，R-2.2）、`status`（`active` / `suspended` / `closed`）。`demo` 租户只能存在于 Demo 实例。
 - **meta_app**：Meta App 有一个 App 级的 webhook 回调地址；实例里所有经该 App 接入的号码共用它的 `app_secret` 验签。Meta 另有按 WABA 或按号码覆盖回调地址的做法（`override_callback_uri` 一类），本设计未核实，也不依赖它：专属/自托管实例接客户自己的 App（Q-10）；阶段 0～2 每个实例只用自己的 App 级回调。用 Embedded Signup 接入的号码，业务 token 属于这个 App（Acuven 以 Tech Provider 身份持有）。
-- **channel**：WhatsApp 渠道的 `phone_number_id` 全实例唯一（入站路由键）；网页渠道的 `site_key` 是公开标识，可以写在网页上。**核验方式**：WhatsApp 渠道记下用哪个已接入系统的哪项核验能力（契约 §6.2），租户接了多个系统时由运营者指定，未指定 = 该渠道不能用需要顾客身份的能力；网页渠道的身份来自宿主系统令牌，核验方式固定为「网页令牌」。
+- **channel**：WhatsApp 渠道的 `phone_number_id` 全实例唯一（入站路由键）；网页渠道的 `site_key` 是公开标识，可以写在网页上。**核验方式**：WhatsApp 渠道记下用哪个已接入系统的哪项核验能力（契约 §6.2），租户接了多个系统时由运营者指定，未指定 = 该渠道不能用需要顾客身份的能力；网页渠道的身份来自宿主系统令牌，核验方式固定为「网页令牌」。第一版匿名、不核验，也没有接手，列与约束见 [DESIGN_WEB_CHAT.md](DESIGN_WEB_CHAT.md) 4.1。
 - **bot**：现有 `BotConfig`（`bots/registry.py`）的字段原样保留，加 `tenant_id` 与「可用能力」。
-- **integration**：每个租户接一个业务系统一条；同一个网店系统被两个租户用，就是两条，各有密钥。
+- **integration**：每个租户接一个业务系统一条，同一种系统只接一个（表的样子见 [DESIGN_INTEGRATION.md](DESIGN_INTEGRATION.md) 第 4 节）；同一个网店系统被两个租户用，就是两条，各有密钥。
 
 ### 5.2 运行时解析
 
 1. **WhatsApp 入站**：按 Meta 推送里 `entry[].changes[].value.metadata.phone_number_id` 找渠道 → 用该渠道所属 Meta App 的 secret 验签。实现上先读出原始 body 里的 `phone_number_id` 再验签，验签通过前不做任何写入；同一请求里出现不属于同一 App 的号码时整批拒绝。找不到渠道的号码：回 200（避免 Meta 重投）、不处理、记日志（N-5）。
-2. **网页入站**：按 `site_key` 找渠道 → 校验 `Origin` 在允许列表 → 校验身份令牌（契约 §6.1）。
+2. **网页入站**：按 `site_key` 找渠道 → 校验来源 → 校验身份令牌（契约 §6.1，第一版没有）。来源校验分两层：哪些网站能嵌入由 `frame-ancestors` 挡，接口只收窗口自己同源发来的请求，见 [DESIGN_WEB_CHAT.md](DESIGN_WEB_CHAT.md) 第 3 节。
 3. 渠道 → 租户 → 机器人 → 「可用能力 = 系统声明 ∩ 租户打开 ∩ 机器人配置」（R-3.3）。
 4. **发送**：用渠道自己的 `phone_number_id` 与业务 token，不再读全局 `settings.whatsapp_*`（现状 `services/whatsapp.py:79,85`、`services/whatsapp_media.py:41,45`）。
 5. 所有 Redis 键、对话表、用量记录都带渠道（从而带租户）；同一手机号在两个渠道是两个顾客记录（R-2.3）。
@@ -150,8 +159,8 @@ tenant ─┬─ meta_app_link ── meta_app（Meta App：app_id、app_secret�
 ### 5.3 存储与密钥
 
 - 配置存在实例自己的 MySQL。新表用 **Alembic** 管理（与模板、网店、Stock Core 一致）；`verticals/` 的 `CREATE TABLE IF NOT EXISTS` 不动；审计三张表由 Alembic 基线迁移接管，`audit.py` 的运行时建表在 CHAT-017 去掉（Q-15）。
-- 密钥（业务 token、app secret、签名密钥、计费项目凭据、令牌密钥）在库里加密存放，主密钥来自环境变量 `CHATBOT_SECRETS_KEY`；支持换主密钥（新旧两把并存期间重新加密）。日志与导出不出现明文。
-- 配置读取按请求进行，允许最多几秒的进程内缓存，保证「收紧立即生效」（R-3.5）。
+- 密钥（业务 token、app secret、签名密钥、`ai_billing_hub` 的项目 AI 密钥、令牌密钥）在库里加密存放（项目 AI 密钥从阶段 3 按租户分开时起；在那之前一个实例一把，放环境变量），主密钥来自环境变量 `CHATBOT_SECRETS_KEY`；支持换主密钥（新旧两把并存期间重新加密）。日志与导出不出现明文。
+- 配置读取按请求进行，允许最多几秒的进程内缓存。业务系统的能力开关不用缓存，每次调用之前都从数据库读，保证「收紧立即生效」（R-3.5，[DESIGN_INTEGRATION.md](DESIGN_INTEGRATION.md) I-8）。
 
 ### 5.4 配置方式（首期由 Acuven 人员操作，R-8.1）
 
@@ -160,7 +169,7 @@ tenant ─┬─ meta_app_link ── meta_app（Meta App：app_id、app_secret�
 
 ### 5.5 Demo 租户
 
-Demo 实例迁移时生成：一个 `demo` 租户「行业演示」（demo 号渠道，`bot_selection=menu`，五个行业机器人从 `bots/data/*.json` 导入，白名单 `*`，接手方式 CRM 收件箱 + 导演台；切换到工作台并关联 CRM 后改为工作台 + 导演台，见 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) 第 9 节）；阶段 1b 再加一个 `demo` 租户「网店样板」。Demo 机器人的 JSON 继续留在仓库（本来就公开、是虚构业务）。
+Demo 实例迁移时生成：一个 `demo` 租户「行业演示」（demo 号渠道，`bot_selection=menu`，五个行业机器人从 `bots/data/*.json` 导入，白名单 `*`，接手方式工作台 + 导演台：演示号 2026-12-25 由 CRM 收件箱切换过来并关联 CRM，见 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) 第 9 节；种子新建租户时的默认值已由 CHAT-TASK-152 改成工作台）；阶段 1b 再加一个 `demo` 租户「网店样板」。Demo 机器人的 JSON 继续留在仓库（本来就公开、是虚构业务）。
 
 ## 6. 三种交付形态
 
@@ -168,18 +177,18 @@ Demo 实例迁移时生成：一个 `demo` 租户「行业演示」（demo 号�
 | --- | --- | --- |
 | 多租户 SaaS | 生产实例，多个租户；Acuven 是其中一个 | 默认形态，阶段 1a 起 |
 | Acuven 托管专属 | 同一镜像另起一个实例（独立库、Redis、域名），里面一个租户 | 只是多一份部署配置；WhatsApp 号接客户自己的 Meta App（Q-10） |
-| 客户自托管 | 客户在自己机器上跑同一镜像与同一版本 | 同上；不上报用量，按授权收费、客户自带模型密钥（Q-11）；C-14：客户机器不接成 SaaS 租户 |
+| 客户自托管 | 客户在自己机器上跑同一镜像与同一版本 | 同上；模型也经 `ai_billing_hub` 调用，客户不自带模型密钥（Kelvin 2026-12-27 改，原为 Q-11 ①）；每套安装用预付费租户、单独建项目；C-14：客户机器不接成 SaaS 租户 |
 
 约束：经 Acuven 的 App 接入的号码，默认 webhook 都到这个 App 的回调地址，也就是 Acuven 的多租户生产实例（§5.1）。所以专属与自托管实例接**客户自己的 Meta App**，直连、不经多租户实例转发（Q-10，与 J-01 停用网关后各自直连的方向一致）；客户自己完成 Meta 的 App 与验证手续，Acuven 人员协助（G-02）。
 
 ## 7. 能力、工具与执行
 
-- **两种工具来源**：①本地工具（现有 `tools/*`），只在 Demo；②契约能力，由业务系统的能力清单生成模型工具定义（名称、说明、输入 JSON Schema）。模型看到的工具名就是能力名（契约要求能力名自带系统前缀，如 `shop_order_status`）；同一租户接了两个同类系统、能力名撞车时，Chatbot 在后面加接入记录的短标识区分。
+- **两种工具来源**：①本地工具（现有 `tools/*`），只在 Demo；②契约能力，由业务系统的能力清单生成模型工具定义（名称、说明、输入 JSON Schema）。模型看到的工具名就是能力名（契约要求能力名自带系统前缀，如 `shop_order_status`）；同一租户同一种系统只接一个，所以不会撞名。网页窗口这一侧的详细设计见 [DESIGN_INTEGRATION.md](DESIGN_INTEGRATION.md)（Kelvin 2026-12-27 批准），与本节不同的地方以它为准。
 - **执行**全部在应用层（E-04）：模型提出调用 → 应用按能力的风险级别与身份要求放行或拦截 → 签名调用业务系统 → 结果回给模型。顾客身份、租户、对话 id、幂等键由应用加进请求，不在模型可填的输入里（契约 §4.3）。
 - **风险级别的执行规则**（契约 §5）：
   - 只读：直接执行。
-  - 低风险写入：执行前要顾客在对话里明确同意。由代码强制：发确认按钮，顾客点「确认」才调用（Q-19）；Demo 现有本地工具不变。
-  - 需人确认：只能「提出」，业务系统返回待确认单号，有权人员在业务系统里确认后回调 Chatbot，再通知顾客（Q-07）。
+  - 低风险写入：先出确认卡（内容由业务系统的预览接口写），顾客按「确认」才调用，由代码强制（Q-19）；Demo 现有本地工具不变。
+  - 需人确认：同样先出确认卡、顾客按了才送出；而且只能「提出」，业务系统返回待确认单号，有权人员在业务系统里确认后回调 Chatbot，再通知顾客（Q-07）。
 - **身份要求**：能力 `requires_customer=true` 时，对话没有有效的顾客身份（网页令牌或渠道核验）就不调用，改为引导登录或核验（R-5.2、R-5.3）。
 - **失败**：超时（默认 8 秒）、5xx、签名错误都如实告诉模型「系统暂时不可用」，由机器人告知顾客并可转人工；不重试写入，除非同一幂等键（N-7）。
 - **现有 Demo 工具的过渡**：零售机器人继续用直连 ERP/CRM 的工具，直到阶段 3 ERP、CRM 按契约提供能力后切换，切换后删除 `services/erp_client.py`、`services/crm_client.py`（契约 §10）。
@@ -188,12 +197,12 @@ Demo 实例迁移时生成：一个 `demo` 租户「行业演示」（demo 号�
 
 ### 8.1 一个状态机
 
-同一对话同一时刻只有一个接手状态（R-4.6），字段：`state`（`ai` / `requested` / `human`）、`via`（谁触发：顾客要求、转人工工具、手机 App 回音、CRM 回复、工作台、导演台、管理指令）、`since`、`last_human_at`、`expires_at`、`hold`。
+同一对话同一时刻只有一个接手状态（R-4.6），字段：`state`（`ai` / `requested` / `human`）、`via`（谁触发：顾客要求、转人工工具、手机 App 回音、CRM 回复（只剩历史行，不再写入）、工作台、导演台、管理指令）、`since`、`last_human_at`、`expires_at`、`hold`。
 
-- **进入**：顾客要人工（现有关键词与 `request_human_help` 工具）→ `requested`；同事任何一次回复（App 回音、CRM、工作台、导演台）→ `human`，`last_human_at` 更新。
+- **进入**：顾客要人工（现有关键词与 `request_human_help` 工具）→ `requested`；同事任何一次回复（App 回音、工作台、导演台；CRM 收件箱 2026-12-25 起只读）→ `human`，`last_human_at` 更新。
 - **计时**：`human` 状态下空闲（距最后一次同事动作）超过 24 小时自动回到 `ai`（现状 `HANDOVER_IDLE_SECONDS`，J-04 D2；aichat 也是 24 小时滑动）。`hold`（管理指令 `#hold`）把期限设为 30 天且不被新回音缩短（aichat `HANDOVER_HOLD_TTL_SECONDS`）。`requested` 的超时沿用现有 `services/handover.py` 的规则，阶段 0 不改行为。
-- **退出**：超时；同事交还（CRM handback、工作台「交还」、对话里发 `#bot`、管理指令 `#bot`）；Demo 里访客发 `menu`。
-- 状态从现在的用户档案字段（`handover_since`、`handover_active_at`）与 aichat 的 `aichat:handover:{pnid}:{号}` 合成一份，放在 MySQL 的 `customer_conversation` 表里，一段对话一行（[DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) D-1、第 5.8 节）；读不到这一行时不回答这条消息；每次变化发一个内部事件，各通道按需订阅（CRM 通道转成现有的 `handover_changed` 推送；切换后改由「CRM 订阅者」推，它看渠道是否关联 CRM，不看接手方式，[DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) 6.4）。
+- **退出**：超时；同事交还（工作台「交还」、对话里发 `#bot`、管理指令 `#bot`；CRM 的交还 2026-12-25 起不再用，接口已由 CHAT-TASK-153 删除）；Demo 里访客发 `menu`。
+- 状态从现在的用户档案字段（`handover_since`、`handover_active_at`）与 aichat 的 `aichat:handover:{pnid}:{号}` 合成一份，放在 MySQL 的 `customer_conversation` 表里，一段对话一行（[DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) D-1、第 5.8 节）；读不到这一行时不回答这条消息；每次变化发一个内部事件，各通道按需订阅（给 CRM 的 `handover_changed` 由「CRM 订阅者」推，它看渠道是否关联 CRM，不看接手方式，[DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) 6.4）。
 - **开了分配的工作台渠道**（R-9.x）：排队时 AI 继续回答；要人工后多久没人接按 R-9.27；接手中也识别顾客要人工。见 [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) 第 6、7 节。
 
 ### 8.2 接手通道接口
@@ -202,7 +211,7 @@ Demo 实例迁移时生成：一个 `demo` 租户「行业演示」（demo 号�
 
 | 操作 | 说明 |
 | --- | --- |
-| `on_requested(conv)` | 顾客要人工时通知该通道（CRM：推事件，切换后由与接手方式无关的「CRM 订阅者」推，见 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) 6.4；工作台：列表里置顶，开了分配的渠道是定组、选人（[DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) 第 7 节）；手机 App：可选给管理号码发提醒） |
+| `on_requested(conv)` | 顾客要人工时通知该通道（CRM 不是通道，由与接手方式无关的「CRM 订阅者」推事件，见 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) 6.4；工作台：列表里置顶，开了分配的渠道是定组、选人（[DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) 第 7 节）；手机 App：可选给管理号码发提醒） |
 | `on_customer_message(conv, msg)` | 接手期间顾客的消息送到该通道 |
 | `on_state_changed(conv)` | 状态变化通知 |
 | 入站：同事回复 | 通道把同事的回复交给统一的发送路径（带同事标识与幂等键），发送即进入 `human`（J-04 已是这个语义） |
@@ -212,8 +221,9 @@ Demo 实例迁移时生成：一个 `demo` 租户「行业演示」（demo 号�
 | 通道 | 来源 | 说明 |
 | --- | --- | --- |
 | 手机 App 回音 | aichat | 只对 coexistence 号存在。同事在手机 App 发的消息以回音（`smb_message_echoes`，顾客号码在 `to`）到达，记为同事回复、进入 `human`；自己发出的消息靠 `wamid` 记录排除。回音无条件生效，即使该渠道选的是别的接手方式（Q-27，R-4.3） |
-| CRM 收件箱 | 现有 J-04 | **过渡期保留，切换后删除**：现有签名事件推送与 `/internal/crm/*` 在切换前原样保留；切换后 CRM 不再是接手方式，改为渠道上的「关联 CRM」（只读副本与负责人），回复只在工作台，CRM 发回复的四个接口删除。见 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) |
+| CRM 收件箱 | 现有 J-04 | **已切换，代码已删**：2026-12-25 起 CRM 不再是接手方式，改为渠道上的「关联 CRM」（只读副本与负责人），回复只在工作台；签名事件推送与 `/internal/crm/owner` 留下。CRM 发回复的四个接口与这条通道已由 CHAT-TASK-152～155 删除，`crm_inbox` 这个取值已由 CHAT-TASK-157 的迁移 0014 去掉。见 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) |
 | 自带工作台 | 新增（阶段 2） | 见 §8.4 |
+| 网页：只给 WhatsApp 链接 | 新增（网页聊天窗口第一版） | 渠道的接手方式是 `whatsapp_link`，没有接手状态；顾客按按钮改到 WhatsApp 找真人，见 [DESIGN_WEB_CHAT.md](DESIGN_WEB_CHAT.md) K-2、D-3。等工作台支持网页渠道再换 |
 
 导演台的接管与回复（`/console/handover`、`/console/reply`）在 Demo 实例里保留，实现上改为调用同一状态机与发送路径；对开了分配的渠道，导演台只读（R-9.16）。
 
@@ -225,23 +235,32 @@ Demo 实例迁移时生成：一个 `demo` 租户「行业演示」（demo 号�
 
 工作台的账号与登录（租户同事账号、密码与会话、谁能看哪些渠道）与对话分配的设计见 [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md)（Kelvin 2026-12-07 批准）。
 
+（2026-12-24 标注）工作台与对话分配已在 Demo 实例的代码里做完，配置步骤见 [docs/workbench-setup.md](../workbench-setup.md)。
+
 ## 9. 对话记录
 
 - **权威记录**：MySQL。现有 `chat_messages`、`tool_calls`、`model_usage`（`services/audit.py:58-117`）加 `tenant_id`、`channel_id`、`customer_ref` 列（迁移把历史行归到 Demo 租户），这就是「同一份对话记录」（R-1.3）；工作台、导出、删除都读这里。
-- **模型上下文**：Redis，按渠道分键（`chat:user:{channel_id}:{号或 BSUID}` 一类，具体在阶段 0 的状态层任务里定），保留期沿用现在的 7 天、20 轮。阶段 0 迁移时现有 `chat:user:*` 一次性改名到 Demo 渠道下，避免进行中的 Demo 对话丢失选中的机器人。
+- **模型上下文**：Redis，按渠道分键（`chat:user:{channel_id}:{号或 BSUID}` 一类，具体在阶段 0 的状态层任务里定），保留期沿用现在的 7 天、20 轮；网页渠道是 24 小时（[DESIGN_WEB_CHAT.md](DESIGN_WEB_CHAT.md) D-7）。阶段 0 迁移时现有 `chat:user:*` 一次性改名到 Demo 渠道下，避免进行中的 Demo 对话丢失选中的机器人。
 - **跨渠道归并**（R-1.4）：`customer_link` 记「某渠道顾客在某次对话里核验为某业务系统顾客」及时间；显示时按租户把核验到同一系统顾客的对话放在一起。核验本身的有效期按对话算（契约 §6.3），归并记录不授予后续对话任何访问。
 - **Coexistence 原始数据**：照 aichat 落 JSONL（按实例、渠道、字段、日期分文件），只供排查与将来导入；不进模型上下文。
-- 保留期：按租户配置，默认 12 个月；租户停用后 30 天内删除（Q-16，§11）。
+- 保留期：按租户配置，默认 12 个月；停用本身不触发删除，保留期照常按期删；没到期的留到租户要求删除，提出后 30 天内人工删（Q-16，§11）。只在生产实例上删，`model_usage` 不删，见 [DESIGN_RETENTION.md](DESIGN_RETENTION.md)。网页聊天的对话内容不按保留期删，一直保存（[DESIGN_WEB_CHAT.md](DESIGN_WEB_CHAT.md) K-3）。
 
-## 10. 计费
+## 10. 计费与模型调用
 
-- 模型仍由 Chatbot 直接调用（E-17）；每次模型 API 调用产生一条用量事件，写进本地 outbox（建议 MySQL 表，与对话写入同一事务或紧随其后），后台按 `ai_billing_hub` 的接入规范签名上报；上报失败不影响回复（N-2）。
-- **以 `ai_billing_hub` 文档为准，本设计不另定格式**：签名见其 `docs/api.md`「集成请求签名」，上报见「集成：用量事件摄取」（`POST /api/v1/integration/usage-events`，批量 `/usage-events/batch`），字段与重试语义见 `docs/design/AIH-TASK-029-usage-ingest.md`，接入方 Python 包见 `integration-client/README.md`。要点（核对于 2026-11-26，实施时以该仓库当时版本为准）：每个项目一套凭据，绑定一个租户、一个项目；`event_id` 是幂等键，重复上报安全；是否重试只看响应里的 `retryable`，不可重试的进死信并告警；请求里不能带对话内容或费用。
-- **项目划分**（F-08，`ai_billing_hub` 规格 §141「one project corresponds to one module of one product line」）：产品线 = Chatbot，模块 = 该租户用 Chatbot 服务的那个业务场景。公司客服（不嵌系统）、网店、CRM、ERP、Stock Core 各一个模块；一个租户用了几个就在 billing 里建几个项目、发几套凭据（Q-23）。
-- **Acuven 自己**：内部租户，`INTERNAL_METERED_ONLY`（只计量不扣费；F-02 已定 Acuven 自用租户用这个模式）下的「Chatbot × 公司客服」项目。注意该模式要在发凭据、产生用量之前开通（`ai_billing_hub` `docs/design/INTERNAL-METERED-ONLY-2026-10-08.md`）。
-- **Demo 实例**：F-04，内部租户下单独的 Demo 项目；Demo 实例整体一个「Chatbot × Demo」项目，网店样板不另拆项目，行业演示与网店样板用用量事件的 `feature` 字段区分（Q-23）。
-- 语音转写（OpenAI）的用量 `ai_billing_hub` 是否支持对应的 `provider`/`usage_type`，阶段 2 开工前去该仓库核对；不支持就先只记本地，不自造类型。
-- **服务状态**（F-05）：预付费（`PREPAID`）客户租户余额用完或被停用时，Chatbot 要知道并停止为该租户调模型。F-05 定了「每次调用前实时查 `effective-status`（`GET /api/v1/integration/effective-status`）只是过渡，webhook 推送加周期对账」，Chatbot 照 `ai_billing_hub` 届时的接入文档实现：本地缓存每个项目的状态，按推送与对账更新，模型调用前只读本地缓存。阶段 1a、2 只有内部租户（`INTERNAL_METERED_ONLY` 不因余额停用，F-02），所以这一项排在阶段 3 第一个预付费客户租户之前；停用时回一条固定话术（不调模型）并按该渠道的接手方式转人工（Q-26）。
+> Kelvin 2026-12-27 定，取代原来的「Chatbot 自己调模型、自己上报用量」（E-17 的相应部分、[DESIGN_BILLING_USAGE.md](DESIGN_BILLING_USAGE.md)）。**还没有实现**：现在仍由 Chatbot 直接调用模型，用量只记在本地。
+
+- **怎么调**：模型经 `ai_billing_hub` 的标准接口调用，格式与 Anthropic 官方接口相同；Chatbot 继续用官方 SDK，只换地址与密钥，环境里不再有 Anthropic 密钥。工具仍在 Chatbot 里执行。
+- **怎么计量**：用量由 `ai_billing_hub` 从应答里取，Chatbot 不上报，也不持有签名凭据。每次调用带 `feature`，有对话编号时带上。
+- **以 `ai_billing_hub` 的 `docs/design/AI-STANDARD-INTERFACE.md` 为准**，本仓库怎么实现见 [DESIGN_AI_INTERFACE.md](DESIGN_AI_INTERFACE.md)：Chatbot 要改的在它的第 2.8 节，等待与重试的规则在第 2.0、2.6 节（等得太短又自动重试会重复收费），错误码在第 2.3 节，语音在第 2.9 节。
+- **两种方式互斥**：走标准接口时，已经写好的用量上报必须是关的，否则同一次调用会记两遍；启动前的核对要拒绝两个都开。
+- **`ai_billing_hub` 停，AI 就停**：不自动改回直连。调用失败（按规则重试后仍不成）先回致歉话术，同一个对话连续两次失败才转人工。
+- **余额用完或被停用**：接口直接拒绝，恢复后自动可用，Chatbot 不用另外查询或同步状态（取代 F-05 对 Chatbot 的要求）。这时回固定话术（不调模型）并转人工（Q-26）。网页渠道第一版没有接手，上面两种情况的转人工都改为给「到 WhatsApp 继续」的链接（[DESIGN_WEB_CHAT.md](DESIGN_WEB_CHAT.md) K-2）。只有预付费（`PREPAID`）的客户租户会因余额停用。
+- **项目划分**（F-08，`ai_billing_hub` 规格 §141「one project corresponds to one module of one product line」）：产品线 = Chatbot，模块 = 该租户用 Chatbot 服务的那个业务场景。公司客服（不嵌系统）、网店、CRM、ERP、Stock Core 各一个模块；一个租户用了几个就建几个项目、发几把密钥（Q-23）。找不到某个租户的密钥就不调模型，不许用别的租户的。
+- **Acuven 自己**：内部租户，`INTERNAL_METERED_ONLY`（只计量不扣费，F-02）下的「Chatbot × 公司客服」项目。内部租户的密钥没有余额上限，不许放到客户机器上。
+- **Demo 实例**：内部租户下单独一个「Chatbot × Demo」项目（F-04），网店样板不另拆，用 `feature` 区分（Q-23）。先在 Demo 打开并验收。
+- **语音转写**：以后也经 `ai_billing_hub`，另有设计。在那之前 Demo 照旧直连 OpenAI、不计量；不是 Demo 的实例走标准接口后不许有 OpenAI 密钥，所以生产实例要是在转写接口上线之前就切过去，顾客发来的语音听不懂。现在用的 `whisper-1` 2027-02-26 停用，那之前要换掉。
+- **还没有定**：生产实例什么时候切、切之前先不先用自己的 Anthropic 密钥；自托管另外还收不收授权费。
+- **接第一个付费客户之前**，`ai_billing_hub` 要先完成两件事：部署时 AI 不中断；语音转写经它上线，并在 Demo 验收通过。
 - 本地 `console/cost.py` 的硬编码单价只给导演台显示用，不作为计费依据。
 
 ## 11. 安全与隐私
@@ -249,8 +268,8 @@ Demo 实例迁移时生成：一个 `demo` 租户「行业演示」（demo 号�
 - 本仓库公开：真实租户配置与密钥只在库里加密存放（§5.3），仓库只有 Demo 配置（R-8.3、N-1）。
 - 服务间签名、令牌、身份规则见契约 §2、§6。
 - 生产实例没有导演台，也没有「一把令牌看所有租户」的入口；运营命令需要进容器执行。
-- 生产实例的对话保留期、停用租户的删除、顾客要求删除的处理，在 `docs/data-flow-pdpa.md` 的基础上为生产实例另写一份（阶段 1a 上线前），保留期按租户配置，默认 12 个月（Q-16）。aichat 隐私政策已承诺「停用后 30 天内删除」，合并后必须照做（现在只能手工删）。
-- 发给 Anthropic、OpenAI、Meta 的数据范围不变；业务系统能力返回的个人数据只进本次对话的模型上下文与对话记录。
+- 生产实例的对话保留期、停用租户的删除、顾客要求删除的处理，在 `docs/data-flow-pdpa.md` 的基础上为生产实例另写一份（阶段 1a 上线前），保留期按租户配置，默认 12 个月（Q-16）；按期删除的做法与说明里要写的几句见 [DESIGN_RETENTION.md](DESIGN_RETENTION.md) 第 4、5 节；网页聊天的对话内容例外，永久保存，说明里要写明（[DESIGN_WEB_CHAT.md](DESIGN_WEB_CHAT.md) K-3、第 10 节）。公司官网的隐私政策 2026-12-25 起写的是：企业停用后，接入时共享的聊天记录与联系人保留到它要求删除为止，提出后 30 天内删除（在那之前写的是停用本身就要在 30 天内删）；本系统把同一规则用到该租户的全部对话记录。直接联系 Acuven 的顾客要求删除的，也是 30 天内；其他企业的顾客提出的，先转给该企业（官网第 8 节）。这些删除不做成功能（Kelvin 2026-12-25 定），由人工删。官网那一行没有写保留期：落盘文件到期会先删，比官网说的早，生产实例的数据说明里要写明。
+- 发给 Anthropic、OpenAI、Meta 的数据范围不变；切到标准接口后（§10），发给 Anthropic 的对话、图片与文件会先经过 `ai_billing_hub`：它不存进库、不写日志，但大的请求会短暂落盘、请求结束即删，对话编号会随用量长期保留；切换之前要写进个人资料说明；业务系统能力返回的个人数据只进本次对话的模型上下文与对话记录。
 - 工作台同事账号、登录记录与分配记录的保留与删除见 [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) 第 3 节、第 12 节。
 
 ## 12. 分阶段
@@ -259,12 +278,12 @@ Demo 实例迁移时生成：一个 `demo` 租户「行业演示」（demo 号�
 | --- | --- | --- | --- |
 | **0 合并** | 改名；按模板补 `.platform/`、CI、按 SHA 部署、健康检查报 SHA；OpenClaw 登记；实例开关；租户数据模型；按渠道路由；搬 aichat 五项；统一接手状态机与通道接口（含手机 App 回音、CRM 收件箱两个通道）；生产实例空跑 | 已满足：本组文档 2026-11-26 批准，相关问题（Q-01、Q-03、Q-04、Q-09、Q-12～Q-16、Q-18、Q-21、Q-22、Q-25、Q-27）同日答复 | Demo 实例行为不变（R-7.4）；生产实例在线（阶段 0 无公网入口，只在容器网络内健康检查，见 Q-14）、白名单为空不回任何人（R-6.2）；健康检查报 SHA；`onboard check` 为 ready |
 | **1a Acuven 客服上线** | Acuven 租户与机器人配置（aichat 知识 + 需求里缺的 6 类）；停 aichat 容器、`aicustomer.acuventech.com` 切到生产实例；用 Embedded Signup 接入客服号；回音接管真机验收；白名单从测试号放到 `*`；生产实例隐私文档 | aichat 的 Meta 手续：App Review 结果、Access Verification、设置备用号（以 `acuven_aichat/tasks/todo.md` 为准） | 真机验收通过，客服号对所有人回复 |
-| **1b 网店嵌入样板**（与 1a 并行） | Chatbot：网页渠道、可嵌入聊天窗口、身份令牌、契约客户端（清单校验、调用、签名、核验、需人确认回调）；Demo 实例上建「网店样板」租户。网店侧（在 `acuven-shop` 另登任务）：能力清单与调用接口、身份令牌签发、嵌入脚本、渠道核验能力 | 网店需求文档按本契约修订并经 Kelvin 重新批准（网店规则：改需求即须重批），再登记网店侧任务 | 网店 Demo 上：匿名问商品、会员查自己的订单、申请退款经后台批准（R-3.4、R-5.1） |
-| **2 工作台、计费** | 自带工作台（账号、登录、对话分配，见 [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md)），作为第三个接手通道按 §8.2 接口接入（切换到「关联 CRM」后剩两个接手通道，见 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md)）；用量上报 `ai_billing_hub` | [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) 批准（已满足，2026-12-07）；billing 侧建项目、开通内部计量、发凭据 | 三种接手各自验收（CRM 收件箱一种在切换后改为关联 CRM 的验收）；对话分配需求第 5 节的例 1～11 通过（REQUIREMENTS_ASSIGNMENT.md）；billing 里能看到 Chatbot 各项目用量 |
-| **3 业务系统接入、多租户开户、自托管** | 服务状态同步（F-05，§10）；CRM、ERP 按契约提供能力，Demo 零售机器人切过去并删旧客户端；CRM 关联（[DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md)）迁到契约；客户号码经 Embedded Signup 开户；托管专属与自托管打包。Stock Core 等它深度融合（C-21）后期再接，只作为按契约开放能力的业务系统，不新增平台聊天渠道（Q-24） | 各系统侧任务 | 至少一个外部客户租户上线 |
+| **1b 网店嵌入样板**（与 1a 并行；对接业务系统的部分见 [DESIGN_INTEGRATION.md](DESIGN_INTEGRATION.md)，第一版只有登录会员，不含渠道核验） | Chatbot：网页渠道、可嵌入聊天窗口、身份令牌、契约客户端（清单校验、调用、签名、核验、需人确认回调）；Demo 实例上建「网店样板」租户。网店侧（在 `acuven-shop` 另登任务）：能力清单与调用接口、身份令牌签发、嵌入脚本、渠道核验能力 | 网店需求文档按本契约修订并经 Kelvin 重新批准（网店规则：改需求即须重批），再登记网店侧任务 | 网店 Demo 上：匿名问商品、会员查自己的订单、申请退款经后台批准（R-3.4、R-5.1） |
+| **2 工作台、计费** | 自带工作台（账号、登录、对话分配，见 [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md)），作为第三个接手通道按 §8.2 接口接入（切换到「关联 CRM」后剩两个接手通道，见 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md)）；经 `ai_billing_hub` 调用模型（§10）。（2026-12-24 标注：工作台与对话分配的代码已做完；计费还没接通；三种接手的真机验收、例 1、3、5、6 的浏览器走查与类别判断的人工抽查也还没做。） | [DESIGN_WORKBENCH.md](DESIGN_WORKBENCH.md) 批准（已满足，2026-12-07）；billing 侧标准接口上线，建项目、录价格、发 AI 密钥 | 三种接手各自验收（CRM 收件箱一种在切换后改为关联 CRM 的验收）；对话分配需求第 5 节的例 1～11 通过（REQUIREMENTS_ASSIGNMENT.md）；billing 里能看到 Chatbot 各项目用量 |
+| **3 业务系统接入、多租户开户、自托管** | 每个租户用自己的项目 AI 密钥、余额用完时停用（§10）；CRM、ERP 按契约提供能力，Demo 零售机器人切过去并删旧客户端；CRM 关联（[DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md)）迁到契约；客户号码经 Embedded Signup 开户；托管专属与自托管打包。Stock Core 等它深度融合（C-21）后期再接，只作为按契约开放能力的业务系统，不新增平台聊天渠道（Q-24） | 各系统侧任务；接第一个付费客户之前，`ai_billing_hub` 要先做到部署时 AI 不中断、语音转写经它上线并在 Demo 验收（§10） | 至少一个外部客户租户上线 |
 | **4 客户自助后台** | 客户自己改知识、开关能力、管理工作台账号 | 自助范围另行设计、批准（B-02、G-02） | — |
 
-1a 与 1b 都依赖阶段 0，彼此不依赖（R-6.1）：1a 只用 WhatsApp 渠道与回音接管；1b 只用 Demo 实例。Acuven 官网的网页聊天窗口（匿名、只答知识）在 1b 做出聊天窗口后可以随时加，不算 1a 的出口。
+1a 与 1b 都依赖阶段 0，彼此不依赖（R-6.1）：1a 只用 WhatsApp 渠道与回音接管；1b 只用 Demo 实例。Acuven 官网的网页聊天窗口（匿名、只答知识）在 1b 做出聊天窗口后可以随时加，不算 1a 的出口。详细设计见 [DESIGN_WEB_CHAT.md](DESIGN_WEB_CHAT.md)（Kelvin 2026-12-26 批准）。
 
 ## 13. 阶段 0 任务拆分草案
 
@@ -317,7 +336,7 @@ Demo 实例迁移时生成：一个 `demo` 租户「行业演示」（demo 号�
 | 停 aichat 容器，`aicustomer.acuventech.com` 的 nginx vhost 改指生产实例 | Kelvin / 会话 | 1a |
 | `acuven_aichat` 归档、README 指向新仓库 | Kelvin / aichat 会话 | 1a 跑稳后 |
 | `acuven-shop` 需求文档按契约修订、重新批准，再登记网店侧任务（清单、调用接口、令牌、嵌入、核验） | 网店会话、Kelvin | 1b |
-| `ai_billing_hub` 建项目、开通内部计量、发凭据 | Kelvin（ADMIN） | 阶段 2 |
+| `ai_billing_hub` 在内部租户下建项目、录价格、发 AI 密钥（签名凭据不交给 Chatbot） | Kelvin（ADMIN） | 阶段 2，它的标准接口上线之后 |
 | `acuven_hub/DECISIONS.md` E-21 状态、`E:\projects\CLAUDE.md` 项目表 | 对应会话 | 本文档批准后、改名后 |
 
 ## 15. 风险

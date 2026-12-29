@@ -230,9 +230,10 @@ def test_seeding_from_nothing(engine, migrated):
 
     [tenant] = _rows(migrated, "SELECT * FROM tenant")
     assert (tenant["slug"], tenant["name"], tenant["kind"], tenant["status"], tenant["default_handover"]) == (
-        seed_demo.SLUG, "行业演示", "demo", "active", "crm_inbox"
+        seed_demo.SLUG, "行业演示", "demo", "active", "workbench"
     )
     assert tenant["retention_months"] == service.DEFAULT_RETENTION_MONTHS
+    assert seed_demo.DEFAULT_HANDOVER == service.WORKBENCH
 
     [app] = _rows(migrated, "SELECT * FROM meta_app")
     assert (app["app_id"], app["name"]) == (APP_ID, APP_NAME)
@@ -248,6 +249,8 @@ def test_seeding_from_nothing(engine, migrated):
         "menu", None, None, 0
     )
     assert (channel["daily_limit"], channel["reply_scope"]) == (DAILY_LIMIT, "everyone")
+    # Following the tenant's default, and not linked to the CRM: the seed does not link it.
+    assert (channel["assignment_enabled"], channel["crm_linked"]) == (0, 0)
     assert _opened(channel["business_token_enc"], "channel", "business_token_enc") == TOKEN
 
     bots = _rows(migrated, "SELECT * FROM bot ORDER BY id")

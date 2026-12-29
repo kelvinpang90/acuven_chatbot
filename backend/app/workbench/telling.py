@@ -35,7 +35,7 @@ import logging
 from datetime import datetime
 
 from app.conversations import store
-from app.services import audit, whatsapp, whatsapp_media
+from app.services import ai_failure, audit, whatsapp, whatsapp_media
 from app.services.user_store import user_store
 from app.tenancy import resolve
 from app.workbench import customer_texts
@@ -93,7 +93,10 @@ def _tell(channel: resolve.ResolvedChannel, customer_ref: str, line: str) -> boo
     """In a turn on `channel`: send, then the last message's moment, then the history and the audit log."""
     try:
         profile = user_store.get(customer_ref)
-        text = LINES[line].pick(profile.language if profile is not None else None)
+        # The AI down in this conversation: the line it was handed over with
+        # instead (DESIGN_AI_INTERFACE.md 4.3).
+        said = ai_failure.HANDED_LINE if ai_failure.down(profile) else LINES[line]
+        text = said.pick(profile.language if profile is not None else None)
         whatsapp_media.send_message(whatsapp.build_text_message(customer_ref, text), channel)
     except Exception as error:
         logger.warning(

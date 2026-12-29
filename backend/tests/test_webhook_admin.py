@@ -214,6 +214,27 @@ def test_a_receipt_for_an_answer_to_an_admin_number_is_not_forwarded(channels, s
     assert forwarded == ["wamid.out.3"]
 
 
+@pytest.mark.parametrize(
+    ("errors", "says"),
+    [
+        ([{"code": 131042, "title": f"Payment issue for {ADMIN}"}], "(error 131042)"),
+        (None, "(error unknown)"),
+        ([{"code": f"about {ADMIN}"}, "not an object"], "(error unknown)"),
+    ],
+)
+def test_a_message_to_an_admin_number_that_failed_is_said_without_the_number(channels, seen, caplog, errors, says):
+    failed = {**_status(ADMIN, 41), "status": "failed", "errors": errors}
+
+    with caplog.at_level(logging.INFO, logger=whatsapp_webhook.logger.name):
+        assert _post(_change(EVERYONE, statuses=[failed, _status(ADMIN, 42)])).status_code == 200
+
+    seen.enqueued.assert_not_called()
+    [line] = [record for record in caplog.records if record.name == whatsapp_webhook.logger.name]
+    assert line.levelno == logging.ERROR
+    assert f"channel {EVERYONE.id} " in line.getMessage() and says in line.getMessage()
+    assert ADMIN not in caplog.text and "wamid.out.41" not in caplog.text
+
+
 def test_with_no_admin_numbers_every_receipt_is_forwarded(channels, seen):
     assert _post(_change(NO_ADMINS, statuses=[_status(ADMIN)])).status_code == 200
 

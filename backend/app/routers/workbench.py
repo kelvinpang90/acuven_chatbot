@@ -37,6 +37,14 @@ read alike, the login succeeding all the same. It wants no anti-forgery
 header: there is no session yet. An account bound to a CRM user changing its
 password is 403 password_not_used.
 
+Who is signed in, for a page come from the CRM (CHAT-TASK-126,
+DESIGN_CRM_LINK.md 6.2 and section 15, rule 10): the answers of
+`POST /session`, `POST /session/crm` and `GET /session` carry
+`crm_user_ref`, the signed-in account's own CRM user as stored, null for an
+account bound to none, the key always there. The page compares it with the
+CRM user it came for, to tell whether the one signed in is the same person.
+Only these three answers, the account's own, carry it; nothing here logs it.
+
 A session made with a temporary password may use only these five endpoints:
 every other workbench endpoint takes its session from `password_changed`,
 which refuses one with 403 password_change_required.
@@ -274,6 +282,7 @@ def _described(token: str, session: sessions.CurrentSession) -> dict:
         "must_change_password": session.temporary_password,
         "expires_at": iso_moment(session.expires_at),
         "csrf_token": auth.csrf_token(token),
+        "crm_user_ref": session.crm_user_ref,
     }
 
 
@@ -385,7 +394,10 @@ async def log_in_from_the_crm(request: Request) -> JSONResponse:
 
 @router.get("/session")
 async def current(signed: SignedIn = Depends(signed_in)) -> JSONResponse:
-    """The account signed in: username, role, whether it must change its password, expiry, anti-forgery token."""
+    """The account signed in: username, role, whether it must change its password, expiry, anti-forgery token.
+
+    And its own CRM user, null when bound to none.
+    """
     return JSONResponse(_described(signed.token, signed.session), headers=NO_STORE)
 
 

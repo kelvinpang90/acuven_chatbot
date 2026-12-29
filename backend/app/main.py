@@ -8,11 +8,13 @@ from app.bots import registry as bots_registry
 from app.config import settings
 from app.routers.internal_crm import router as internal_crm_router
 from app.routers.whatsapp_webhook import router as whatsapp_webhook_router
+from app.routers.widget import router as widget_router
+from app.routers.widget_page import router as widget_page_router
 from app.routers.workbench import router as workbench_router
 from app.routers.workbench_actions import router as workbench_actions_router
 from app.routers.workbench_desk import router as workbench_desk_router
 from app.routers.workbench_manage import router as workbench_manage_router
-from app.services import crm_events, handover
+from app.services import ai_client, crm_events, handover, message_media, usage_report
 from app.tenancy import db as tenancy_db
 from app.tools import registry as tool_registry
 
@@ -54,27 +56,49 @@ def create_app() -> FastAPI:
     or a database; serving it does: the lifespan refuses no instance, or
     production with demo-only settings (CHAT-TASK-005), or a database that is
     not recorded as this instance's (CHAT-007), or bots this instance cannot
-    serve (CHAT-TASK-028).
+    serve (CHAT-TASK-028), or the AI hub switched on and set wrongly
+    (CHAT-TASK-175).
     """
     env = settings.chatbot_env
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         # The deploy's check before every switch runs these same
-        # three (app/switch_check.py); a fourth here belongs there too.
+        # four (app/switch_check.py); a fifth here belongs there too.
+        # It also refuses a usage report configured wrongly, which here only
+        # leaves the report off (DESIGN_BILLING_USAGE.md B-7).
         instance.check(env, settings)
         # MYSQL_URL's database has to carry this instance's record, which the
         # deploy's migrations wrote before this container was started.
         tenancy_db.check_database(settings.mysql_url, env)
         check_bots(env)
+        # Unlike the usage report, refused here as well, before anything is
+        # started: a switch written wrong reads as off, and the model would be
+        # called directly, past the billing (DESIGN_AI_INTERFACE.md 3.2, K-2).
+        ai_client.check_configuration(env)
         # Does nothing unless CRM_EVENTS_ENABLED is on (task 40.1).
         crm_events.start()
         # Ends the takeovers that have lapsed, every 5 seconds (CHAT-TASK-034).
         handover.start_expiry_loop()
-        yield
+        # Does nothing unless BILLING_REPORT_ENABLED is on and AI_HUB_ENABLED
+        # off, and never refuses to start: set wrongly, it says so in the log
+        # and reports nothing.
+        usage_report.start()
+        try:
+            # Does nothing unless MEDIA_STORE_ENABLED is on (CHAT-TASK-147):
+            # fetches the originals registered as messages come and go.
+            message_media.start()
+            yield
+        finally:
+            # Either one failing to stop still stops the other.
+            try:
+                usage_report.stop()
+            finally:
+                message_media.stop()
 
     app = FastAPI(title="AI Chatbot Demo", lifespan=lifespan)
-    # Both instances: the WhatsApp channel, and the CRM inbox's way back in.
+    # Both instances: the WhatsApp channel, and the CRM's notice that a
+    # visitor's owner changed.
     app.include_router(whatsapp_webhook_router)
     app.include_router(internal_crm_router)
     # Both instances, only when WORKBENCH_ENABLED is on (CHAT-TASK-045, CHAT-TASK-078, CHAT-TASK-083, CHAT-TASK-086).
@@ -83,6 +107,11 @@ def create_app() -> FastAPI:
         app.include_router(workbench_desk_router)
         app.include_router(workbench_actions_router)
         app.include_router(workbench_manage_router)
+    # Both instances, only when WEB_CHAT_ENABLED is on (CHAT-TASK-168, DESIGN_WEB_CHAT.md W-6),
+    # and the window's page and files with them (CHAT-TASK-170).
+    if settings.web_chat_enabled:
+        app.include_router(widget_router)
+        app.include_router(widget_page_router)
     if instance.mounts_demo_routes(env):
         for router in instance.DEMO_ONLY_ROUTERS:
             app.include_router(router)

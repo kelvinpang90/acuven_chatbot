@@ -7,6 +7,8 @@
 > 同组文档：[REQUIREMENTS.md](REQUIREMENTS.md)、[DESIGN.md](DESIGN.md)、[SUPPORT_CONTRACT_V1.md](SUPPORT_CONTRACT_V1.md)。
 >
 > 2026-12-07（Kelvin 同日批准）：Kelvin 关于自带工作台对话分配的 18 条答复不在本文件，记在 [REQUIREMENTS_ASSIGNMENT.md](REQUIREMENTS_ASSIGNMENT.md) 第 2 节，那份文档补的规则在它的第 8 节。Q-03（接手方式按渠道选一种）不变。
+>
+> 2026-12-27：Kelvin 定所有 Acuven 产品（含装在客户机器上的）都经 `ai_billing_hub` 的标准接口调用 AI，**Q-11 的答复因此改了**，见第 3 节；Q-23、Q-26 不变。
 
 ---
 
@@ -248,7 +250,7 @@ coexistence 号上同事随时可以在手机 App 里直接回顾客。假设某
 | --- | --- | --- |
 | Q-01 | ① | 仓库名 `acuven_chatbot`；OpenClaw `project_id` 为 `chatbot`，任务前缀 `CHAT-TASK-NNN` |
 | Q-02 | ① | 生产实例上 Acuven 客服只答知识 + 转人工 |
-| Q-03 | ② | 接手方式按渠道选，租户给默认值 |
+| Q-03 | ② | 接手方式按渠道选，租户给默认值。网页渠道第一版例外：没有接手，只给 WhatsApp 链接，不跟租户默认（Kelvin 2026-12-26 定，[DESIGN_WEB_CHAT.md](DESIGN_WEB_CHAT.md) K-2） |
 | Q-04 | ① | 存储统一；核验到同一系统顾客后在接手界面显示在一起；机器人上下文不跨渠道 |
 | Q-05 | ① | 渠道核验 v1 先做凭据核验 |
 | Q-06 | ① | 核验在空闲 30 分钟或核验后满 4 小时失效，先到为准 |
@@ -256,17 +258,17 @@ coexistence 号上同事随时可以在手机 App 里直接回顾客。假设某
 | Q-08 | ① | 服务间签名沿用 `ai_billing_hub` 的格式 |
 | Q-09 | ① | Demo 零售机器人的「手机号即身份」在 Demo 里保留，阶段 3 切契约时改 |
 | Q-10 | ① | 专属、自托管实例的 WhatsApp 号接客户自己的 Meta App |
-| Q-11 | ① | 自托管不上报用量，按授权收费、客户自带模型密钥 |
+| Q-11 | 已改 | 原为 ①（自托管不上报用量，按授权收费、客户自带模型密钥）。Kelvin 2026-12-27 改：自托管也经 `ai_billing_hub` 调用模型，客户不自带模型密钥；另外还收不收授权费没有定（[DESIGN.md](DESIGN.md) 第 10 节） |
 | Q-12 | ① | 生产与 Demo 用同一工作流、同一 SHA，Demo 通过后接着部署生产 |
 | Q-13 | ① | 现有 Demo 实例的 VPS 目录、容器、库、Redis db16 都不改；GHCR 镜像名随仓库名变 |
 | Q-14 | ① | 生产实例 `aicustomer.acuventech.com` + Redis db17 + 新库 `acuven_chatbot`；阶段 0 无公网入口，1a 切域名 |
 | Q-15 | ① | 新表用 Alembic；`verticals/` 旧表不动；审计三张表由基线迁移接管 |
-| Q-16 | ① | 对话保留期按租户配，默认 12 个月；租户停用后 30 天内删除 |
+| Q-16 | ① | 对话保留期按租户配，默认 12 个月；停用本身不触发删除，保留期照常按期删，没到期的留到租户要求删除，提出后 30 天内人工删，不做成功能（Kelvin 2026-12-25 改；原为停用后 30 天内删除）。网页聊天的对话内容例外：永久保存，不按保留期删（Kelvin 2026-12-26 定，[DESIGN_WEB_CHAT.md](DESIGN_WEB_CHAT.md) K-3） |
 | Q-17 | ① | 网店样板只放网页聊天窗口 |
 | Q-18 | ① | 删网关入口 `/internal/whatsapp/inbound`；企业微信保留、仅 Demo |
 | Q-19 | ① | `write_low` 新能力由代码强制顾客确认；Demo 旧工具不变 |
 | Q-20 | — | 已撤回（F-02） |
-| Q-21 | ① | 照 Stock Core：master 受保护，独立审查 + CI 绿后实现会话合并。**子问题「碰钱或个人数据的 PR 是否仍由 Kelvin 合并」当时没给推荐，仍未定** |
+| Q-21 | ① | 照 Stock Core：master 受保护，独立审查 + CI 绿后实现会话合并。子问题「碰钱或个人数据的 PR 是否仍由 Kelvin 合并」Kelvin 2026-12-27 定：改变收费或扣款、改变个人数据保存或查看范围的，合并前仍问他；完整清单见 `CLAUDE.md`「角色与流程」 |
 | Q-22 | ① | 生产实例用 aichat 的 `Acuven Customer Service` App |
 | Q-23 | ① | 计费模块按业务场景划分，一租户可多项目；Demo 实例整体一个项目 |
 | Q-24 | ② | 「嵌进 Inventory / Stock Core」只指 Stock Core 按契约开放能力，不新增平台聊天渠道 |

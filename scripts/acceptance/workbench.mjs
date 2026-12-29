@@ -8,13 +8,29 @@
 import process from 'node:process'
 import { Page } from './lib/page.mjs'
 import { StepFailure, fail, finish, parseInput, readInput, reportStep } from './lib/protocol.mjs'
-import { checkFilters, openConversations } from './steps/conversations.mjs'
+import { checkUnassigned, openNotices } from './steps/assignment.mjs'
+import {
+  checkFilters,
+  checkFollows,
+  checkReplyClosed,
+  checkTemplates,
+  openConversation,
+  openConversations,
+} from './steps/conversations.mjs'
 import { login } from './steps/login.mjs'
+import { checkNoSettings } from './steps/settings.mjs'
 
 const STEPS = new Map([
   ['login', login],
   ['open_conversations', openConversations],
   ['check_filters', checkFilters],
+  ['open_conversation', openConversation],
+  ['check_follows', checkFollows],
+  ['check_reply_closed', checkReplyClosed],
+  ['check_templates', checkTemplates],
+  ['check_unassigned', checkUnassigned],
+  ['open_notices', openNotices],
+  ['check_no_settings', checkNoSettings],
 ])
 
 // Under the command's 300 seconds, so a script that hangs still gives a verdict.

@@ -7,10 +7,12 @@ path matches, the method does not), to an unmounted one a 404. The paths come
 from the routers themselves -- an APIRouter still has `path` on its routes -- so
 a route added to one of them later is probed without touching this file.
 """
+import logging
 import os
 import re
 import subprocess
 import sys
+from contextlib import nullcontext, suppress
 from pathlib import Path
 from unittest.mock import patch
 
@@ -22,11 +24,13 @@ from app.config import Settings, settings
 from app.main import BotsError, create_app
 from app.routers.internal_crm import router as internal_crm_router
 from app.routers.whatsapp_webhook import router as whatsapp_webhook_router
-from app.services import crm_events
+from app.routers.widget import router as widget_router
+from app.services import ai_client, crm_events, handover, message_media, usage_report
 from app.tenancy import db as tenancy_db
 from app.tenancy import seed_demo
 from tests.test_migrations import at_head, empty
 from tests.test_seed_demo import ACTOR, APP_ID, APP_NAME, NUMBER, WABA_ID, _configured
+from tests.test_usage_report import billing  # noqa: F401
 
 BACKEND = Path(__file__).resolve().parents[1]
 
@@ -82,6 +86,32 @@ def test_demo_mounts_every_route():
 @pytest.mark.parametrize("env", instance.INSTANCES)
 def test_health_whatsapp_and_the_crm_inbox_are_on_both_instances(env):
     app = _app_for(env)
+    assert [path for path in SHARED_PATHS if not _mounted(app, path)] == []
+
+
+WIDGET_PATHS = _paths(widget_router)
+
+
+def test_the_web_chat_switch_is_off_by_default():
+    assert Settings.model_fields["web_chat_enabled"].default is False
+    assert len(WIDGET_PATHS) == 4
+
+
+@pytest.mark.parametrize("env", instance.INSTANCES)
+def test_switched_off_no_web_chat_path_is_mounted(env):
+    with patch.object(settings, "web_chat_enabled", False):
+        app = _app_for(env)
+    assert [path for path in WIDGET_PATHS if _mounted(app, path)] == []
+    http = TestClient(app)
+    assert http.get("/api/widget/v1/config", params={"site_key": "ws_" + "0" * 24}).status_code == 404
+    assert http.post("/api/widget/v1/messages", json={}).status_code == 404
+
+
+@pytest.mark.parametrize("env", instance.INSTANCES)
+def test_switched_on_every_web_chat_path_is_mounted_on_both_instances(env):
+    with patch.object(settings, "web_chat_enabled", True):
+        app = _app_for(env)
+    assert [path for path in WIDGET_PATHS if not _mounted(app, path)] == []
     assert [path for path in SHARED_PATHS if not _mounted(app, path)] == []
 
 
@@ -178,6 +208,230 @@ def test_an_instance_that_is_not_one_is_refused_before_the_database_is_asked():
             with TestClient(_app_for("staging")):
                 pass
     check.assert_not_called()
+
+
+# --- the usage report (CHAT-TASK-140) ----------------------------------------
+
+
+@pytest.fixture
+def no_usage_run():
+    """No usage report run before the test, and none left after it."""
+    usage_report.reset()
+    yield
+    usage_report.stop()
+    usage_report.reset()
+
+
+def test_the_usage_report_starts_once_after_the_rest_and_stops_once_on_the_way_out():
+    calls = []
+    with patch.object(crm_events, "start", lambda: calls.append("crm events")), \
+            patch.object(handover, "start_expiry_loop", lambda: calls.append("expiry loop")), \
+            patch.object(usage_report, "start", lambda: calls.append("usage start")), \
+            patch.object(usage_report, "stop", lambda: calls.append("usage stop")):
+        with TestClient(_app_for(instance.DEMO)) as http:
+            assert http.get("/health").status_code == 200
+            assert calls == ["crm events", "expiry loop", "usage start"]
+
+    assert calls == ["crm events", "expiry loop", "usage start", "usage stop"]
+
+
+def _refused_database():
+    return patch.object(tenancy_db, "check_database", side_effect=tenancy_db.InstanceError("not this instance's"))
+
+
+def _refused_bots():
+    return patch("app.main.check_bots", side_effect=BotsError("no demo tenant"))
+
+
+@pytest.mark.parametrize(
+    "env, refusal, error",
+    [
+        ("staging", nullcontext, instance.InstanceError),
+        (instance.DEMO, _refused_database, tenancy_db.InstanceError),
+        (instance.DEMO, _refused_bots, BotsError),
+    ],
+)
+def test_a_refused_start_starts_no_usage_report(env, refusal, error):
+    with patch.object(usage_report, "start") as start, patch.object(usage_report, "stop") as stop:
+        with refusal():
+            with pytest.raises(error):
+                with TestClient(_app_for(env)):
+                    pass
+
+    start.assert_not_called()
+    stop.assert_not_called()
+
+
+def _mistyped_switch(monkeypatch):
+    monkeypatch.setattr(settings, "billing_report_enabled", "ture")
+
+
+def _unset_secret(monkeypatch):
+    monkeypatch.setattr(settings, "billing_report_enabled", "true")
+    monkeypatch.delenv("ACUVEN_BILLING_API_SECRET")
+
+
+@pytest.mark.parametrize("wrong, named", [(_mistyped_switch, "BILLING_REPORT_ENABLED"), (_unset_secret, "API_SECRET")])
+def test_a_usage_report_set_wrongly_still_starts_and_logs_why(monkeypatch, caplog, no_usage_run, billing, wrong, named):  # noqa: F811
+    wrong(monkeypatch)
+
+    with caplog.at_level(logging.ERROR, logger=usage_report.logger.name):
+        with TestClient(_app_for(instance.DEMO)) as http:
+            assert http.get("/health").status_code == 200
+
+    assert usage_report._run is None
+    assert list(billing.folder.iterdir()) == []
+    assert any(
+        entry.name == usage_report.logger.name and entry.levelno == logging.ERROR and named in entry.getMessage()
+        for entry in caplog.records
+    )
+
+
+# --- the AI hub's configuration (CHAT-TASK-175) --------------------------------
+
+
+def test_the_ai_hub_is_checked_after_the_bots_and_before_anything_starts():
+    calls = []
+    with patch("app.main.check_bots", lambda env: calls.append("bots")), \
+            patch.object(ai_client, "check_configuration", lambda env: calls.append(f"ai hub {env}")), \
+            patch.object(crm_events, "start", lambda: calls.append("crm events")), \
+            patch.object(handover, "start_expiry_loop", lambda: calls.append("expiry loop")), \
+            patch.object(usage_report, "start", lambda: calls.append("usage start")), \
+            patch.object(usage_report, "stop", lambda: None), \
+            patch.object(message_media, "start", lambda: calls.append("media start")), \
+            patch.object(message_media, "stop", lambda: None):
+        with TestClient(_app_for(instance.DEMO)) as http:
+            assert http.get("/health").status_code == 200
+
+    assert calls == ["bots", "ai hub demo", "crm events", "expiry loop", "usage start", "media start"]
+
+
+def _hub_refused(monkeypatch):
+    return patch.object(ai_client, "check_configuration", side_effect=tenancy_db.InstanceError("AI_HUB_API_KEY"))
+
+
+def _hub_mistyped(monkeypatch):
+    monkeypatch.setattr(settings, "ai_hub_enabled", "ture")
+    return nullcontext()
+
+
+def _hub_on_and_empty(monkeypatch):
+    monkeypatch.setattr(settings, "ai_hub_enabled", "true")
+    for name in ("ai_hub_base_url", "ai_hub_client_id", "ai_hub_api_key", "ai_hub_tenant_slug"):
+        monkeypatch.setattr(settings, name, "")
+    return nullcontext()
+
+
+@pytest.mark.parametrize(
+    "wrong, named",
+    [
+        (_hub_refused, "AI_HUB_API_KEY"),
+        (_hub_mistyped, "AI_HUB_ENABLED"),
+        (_hub_on_and_empty, "AI_HUB_BASE_URL"),
+    ],
+)
+def test_an_ai_hub_set_wrongly_refuses_to_start_and_starts_nothing(monkeypatch, wrong, named):
+    with patch.object(crm_events, "start") as crm, \
+            patch.object(handover, "start_expiry_loop") as expiry, \
+            patch.object(usage_report, "start") as usage, \
+            patch.object(message_media, "start") as media, \
+            wrong(monkeypatch):
+        with pytest.raises(instance.InstanceError, match=named):
+            with TestClient(_app_for(instance.DEMO)):
+                pass
+
+    for started in (crm, expiry, usage, media):
+        started.assert_not_called()
+
+
+def test_switched_off_the_ai_hub_does_not_stop_the_start(monkeypatch):
+    monkeypatch.setattr(settings, "ai_hub_enabled", " false ")
+    monkeypatch.setattr(settings, "ai_hub_base_url", "not a url")
+
+    with TestClient(_app_for(instance.DEMO)) as http:
+        assert http.get("/health").status_code == 200
+
+
+# --- the originals' thread (CHAT-TASK-147) -----------------------------------
+
+
+def _calls_of_both(calls: list, fail: str | None = None):
+    """The usage report's start and stop and the originals', each saying it ran; `fail` raises after saying so."""
+
+    def said(name):
+        def call():
+            calls.append(name)
+            if name == fail:
+                raise RuntimeError(f"{name} failed")
+
+        return call
+
+    return (
+        patch.object(usage_report, "start", said("usage start")),
+        patch.object(usage_report, "stop", said("usage stop")),
+        patch.object(message_media, "start", said("media start")),
+        patch.object(message_media, "stop", said("media stop")),
+    )
+
+
+def test_the_originals_thread_starts_once_after_the_rest_and_stops_once_on_the_way_out():
+    calls = []
+    first, second, third, fourth = _calls_of_both(calls)
+    with patch.object(crm_events, "start", lambda: calls.append("crm events")), \
+            patch.object(handover, "start_expiry_loop", lambda: calls.append("expiry loop")), \
+            first, second, third, fourth:
+        with TestClient(_app_for(instance.DEMO)) as http:
+            assert http.get("/health").status_code == 200
+            assert calls == ["crm events", "expiry loop", "usage start", "media start"]
+
+    assert calls == ["crm events", "expiry loop", "usage start", "media start", "usage stop", "media stop"]
+
+
+@pytest.mark.parametrize(
+    "env, refusal, error",
+    [
+        ("staging", nullcontext, instance.InstanceError),
+        (instance.DEMO, _refused_database, tenancy_db.InstanceError),
+        (instance.DEMO, _refused_bots, BotsError),
+    ],
+)
+def test_a_refused_start_starts_no_originals_thread(env, refusal, error):
+    with patch.object(message_media, "start") as start, patch.object(message_media, "stop") as stop:
+        with refusal():
+            with pytest.raises(error):
+                with TestClient(_app_for(env)):
+                    pass
+
+    start.assert_not_called()
+    stop.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "fail, expected",
+    [
+        ("usage stop", ["usage start", "media start", "usage stop", "media stop"]),
+        ("media stop", ["usage start", "media start", "usage stop", "media stop"]),
+        ("media start", ["usage start", "media start", "usage stop", "media stop"]),
+    ],
+)
+def test_one_failing_leaves_the_other_stopped(fail, expected):
+    calls = []
+    first, second, third, fourth = _calls_of_both(calls, fail)
+    with first, second, third, fourth, suppress(Exception):
+        with TestClient(_app_for(instance.DEMO)):
+            pass
+
+    assert calls == expected
+
+
+def test_switched_off_the_lifespan_starts_no_originals_thread():
+    started = []
+    real = message_media.start
+    with patch.object(message_media, "start", lambda: started.append(real())):
+        with TestClient(_app_for(instance.DEMO)) as http:
+            assert http.get("/health").status_code == 200
+
+    assert started == [None]
 
 
 @pytest.mark.database_check

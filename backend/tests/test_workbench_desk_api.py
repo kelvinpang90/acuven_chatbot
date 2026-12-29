@@ -415,6 +415,16 @@ def test_every_read_and_write_runs_off_the_event_loop_for_the_viewer(client, fak
         assert args["now"].tzinfo is None
 
 
+@pytest.mark.parametrize("name", ENDPOINTS)
+def test_no_answer_but_the_sessions_gives_the_accounts_crm_user(client, fake, fake_sessions, name):
+    # The account's own CRM user is for the session's answers alone (CHAT-TASK-126).
+    crm_user = "0b6a3f7e-2c1d-4e5f-8a9b-1c2d3e4f5a6b"
+    fake_sessions.in_force[TOKEN] = _session(crm_user_ref=crm_user)
+    response = _send(client, name)
+    assert response.status_code in (200, 204)
+    assert crm_user not in response.text and "crm_user_ref" not in response.text
+
+
 # -- the answers ------------------------------------------------------------------------
 
 
@@ -551,9 +561,9 @@ def test_the_detail(client, fake):
         "summary": SUMMARY_JSON,
         "messages": [
             {"id": 11, "role": "user", "body": "Is my order ready?", "source": "whatsapp",
-             "created_at": _iso(MOMENT), "agent": None},
+             "created_at": _iso(MOMENT), "agent": None, "media": None},
             {"id": 12, "role": "assistant", "body": "It is.", "source": "workbench",
-             "created_at": _iso(MOMENT), "agent": {"id": 2, "name": "alice"}},
+             "created_at": _iso(MOMENT), "agent": {"id": 2, "name": "alice"}, "media": None},
         ],
         "has_older": True,
         "events": [

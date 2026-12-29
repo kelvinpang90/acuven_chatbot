@@ -2,7 +2,9 @@
 
 DESIGN.md section 5.5: one `demo` tenant, 行业演示, with the Demo's Meta App,
 the demo number's channel (`bot_selection=menu`, answering everyone) and the
-five industry bots imported from `bots/data/*.json`. An operator runs it in the
+five industry bots imported from `bots/data/*.json`. A new tenant's default
+handover is the workbench, the CRM inbox no longer being one that can be given
+(CHAT-TASK-152); the channel follows it, and is not linked to the CRM. An operator runs it in the
 Demo container as `python -m app.tenancy.cli demo seed`; nothing else in the app
 uses this module, except that CHAT-TASK-028 finds the tenant by `SLUG`.
 
@@ -40,7 +42,7 @@ from app.tenancy import service
 # The Demo's industry demo tenant; CHAT-TASK-028 reads its bots and tools by this slug.
 SLUG = "industry-demo"
 NAME = "行业演示"
-DEFAULT_HANDOVER = "crm_inbox"
+DEFAULT_HANDOVER = service.WORKBENCH
 # DESIGN.md 5.5's reply list `*`.
 REPLY_SCOPE = "everyone"
 

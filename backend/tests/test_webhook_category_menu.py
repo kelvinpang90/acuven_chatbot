@@ -297,7 +297,9 @@ def test_a_form_is_given_no_words_and_its_booking_is_still_kept():
 
 
 def test_the_queue_s_reminders_are_kept_for_after_the_replies(reminded):
-    with _on(ASSIGNING, answering.MENU_OUT, answering.QUEUED), _menu_answered(_grouped(intake.QUEUED)), _model(), \
+    # The first reading is for the typing indicator.
+    with _on(ASSIGNING, answering.MENU_OUT, answering.MENU_OUT, answering.QUEUED), \
+            _menu_answered(_grouped(intake.QUEUED)), _model(), \
             patch.object(whatsapp, "send_typing_indicator"), \
             patch.object(whatsapp, "send_raw", Mock(return_value=Mock(json=Mock(return_value={})))):
         _customer()
