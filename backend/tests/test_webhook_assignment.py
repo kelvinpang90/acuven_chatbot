@@ -313,6 +313,36 @@ def test_the_calls_behind_an_answer_are_merged_in_with_it():
     ]
 
 
+# The two below: without the mark the next turn is not told the picture was
+# seen, and the bot takes its answer back.
+
+
+def test_an_answer_to_a_photo_is_filed_as_one():
+    def get_reply(bot, profile, history, image=None, document=None, used=None):
+        history[-1].photo_read = True
+        return REPLY
+
+    with _on(ASSIGNING, answering.QUEUED), patch.object(llm, "get_reply", Mock(side_effect=get_reply)):
+        _customer()
+        dispatch_message(_text("what is this?"))
+        after = user_store.get(PHONE)
+
+    assert [(m.content, m.photo_read) for m in after.history] == [("what is this?", False), (REPLY, True)]
+
+
+def test_an_answer_to_a_photo_is_filed_as_one_when_the_channel_was_switched_off_meanwhile():
+    sender = whatsapp_webhook.Sender(key=PHONE, phone=PHONE, user_id=None, username=None)
+    with _on(ASSIGNING, answering.QUEUED):
+        profile = _customer()
+        filing = whatsapp_webhook._Filing(profile, dataclasses.replace(profile))
+        filing.add("user", "[photo]")
+        profile.history[-1].photo_read = True
+        whatsapp_webhook._reply_handed_over(sender, filing, REPLY, [])
+        after = user_store.get(PHONE)
+
+    assert [(m.content, m.photo_read) for m in after.history] == [("[photo]", False), (REPLY, True)]
+
+
 def test_what_this_turn_changed_is_its_own_and_the_rest_is_the_record_s():
     def in_hand(profile):
         profile.profile.setdefault("retail", {})["cart"] = [{"sku": "H-1", "qty": 2}]

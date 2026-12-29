@@ -764,7 +764,7 @@ def erp_create_sales_order(
                     "code": line.get("sku_code"),
                     "name": line.get("sku_name"),
                     "qty": line.get("qty_ordered"),
-                    "unit_price": line.get("unit_price_excl_tax"),
+                    "unit_price_excl_tax": line.get("unit_price_excl_tax"),
                     "line_total_incl_tax": line.get("line_total_incl_tax"),
                 }
                 for line in order.get("lines", [])
