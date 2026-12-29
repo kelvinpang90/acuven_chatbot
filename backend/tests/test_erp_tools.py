@@ -1,8 +1,11 @@
+import contextvars
 import io
 import json
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import UTC, date, datetime
 from unittest.mock import Mock, patch
 
 import httpx
@@ -12,7 +15,7 @@ from pypdf import PdfReader
 from app.bots.registry import get_bot
 from app.services import api_client, erp_client, notify, outbox, whatsapp, whatsapp_media
 from app.services.api_client import ApiClientError
-from app.services.user_store import UserProfile, identity
+from app.services.user_store import UserProfile, identity, user_store
 from app.services.whatsapp_media import MediaError
 from app.tools import erp, local
 
@@ -52,6 +55,9 @@ def messaging_from(number: str | None):
         profile = UserProfile(key_id=A_HIDDEN_NUMBER, user_id=A_HIDDEN_NUMBER)
     else:
         profile = UserProfile(key_id=identity(number), phone=identity(number))
+    # The total most order tests book at, told and confirmed: no order goes in without.
+    profile.add_message("assistant", "One comes to RM 94.34. Reply Confirm to order.")
+    profile.add_message("user", "Confirm")
     with local.serving(RETAIL, profile):
         yield
 
@@ -515,7 +521,7 @@ def test_an_order_is_created_then_confirmed_with_prices_from_the_catalogue(_cred
     with patch.object(api_client.httpx, "post", side_effect=posts) as post:
         with patch.object(api_client.httpx, "get", return_value=_response(SKU_DETAIL)) as get:
             payload = json.loads(
-                erp.erp_create_sales_order(3, [{"sku_id": 12, "quantity": 3}], warehouse_id=2)
+                _order_three(warehouse_id=2)
             )
 
     # The line was priced from /api/skus/12, not from anything the caller said.
@@ -805,6 +811,504 @@ def test_a_confirm_that_timed_out_says_the_order_exists_anyway(_credentials):
 
     assert answer == erp._confirmation_unknown("SO-2026-0042")
     assert "Do not create the order again" in answer
+
+
+# -- the total told first, and one order at a time -----------------------------
+
+
+def _placing(quantity: float, sku: dict = SKU_DETAIL, again_after: str = "", posts: list | None = None):
+    """What the tool said, and how many orders it wrote."""
+    erp_client.reset()
+    if posts is None:
+        posts = [_response(DRAFT_ORDER, 201), _response(CONFIRMED_ORDER)]
+    with patch.object(api_client.httpx, "post", side_effect=[_response(_LOGIN), *posts]) as post:
+        with patch.object(api_client.httpx, "get", return_value=_response(sku)):
+            answer = erp.erp_create_sales_order(
+                3, [{"sku_id": 12, "quantity": quantity}], in_addition_to=again_after
+            )
+    written = [call for call in post.call_args_list if call.args[0].endswith("/api/sales-orders")]
+    return answer, len(written)
+
+
+def _bot_said(words: str, reply: str = "Confirm", ask: str = " Reply Confirm to order.") -> None:
+    profile = local.customer()
+    profile.add_message("assistant", words + ask)
+    profile.add_message("user", reply)
+
+
+def _order_three(**details):
+    _bot_said("3 come to RM 283.02.")
+    return erp.erp_create_sales_order(3, [{"sku_id": 12, "quantity": 3}], **details)
+
+
+@pytest.mark.parametrize("reply", [
+    "确认",
+    "確認。",
+    "对，确认下单",
+    "确认，谢谢",
+    "Confirm",
+    "yes, confirm 👍",
+    "I confirm the order, thank you!",
+    "comfirm",
+    "Sahkan",
+    "Ya, saya sahkan pesanan ini",
+    "确认\n谢谢",
+    "我确认",
+    "确认了",
+    "请帮我确认下单",
+    "就这样，确认啦",
+    "確認下單",
+    "對，確認訂單，謝謝",
+    "Confirm lah boss",
+    "Yes I confirm, please proceed",
+    "confirm下单",
+    "Konfirm",
+    "Sahkan, tolong",
+    "[edited] Confirm",
+    "我要确认下单",
+    "確認喔",
+    "yup confirm pls, thx bro",
+    "Saya nak sahkan je",
+])
+def test_an_order_goes_in_once_the_customer_confirms_it(_credentials, reply):
+    _bot_said("One comes to RM 94.34.", reply)
+
+    assert _placing(1)[1] == 1
+
+
+@pytest.mark.parametrize("reply", [
+    "好",
+    "Yes, go ahead",
+    "ya",
+    "👍",
+    "12, Jalan Damai, 50000 Kuala Lumpur",
+    "确认，送到 12, Jalan Damai",
+    "确认，改成两个",
+    "Confirm, 3 units",
+    "先不确认",
+    "don't confirm",
+    "jangan sahkan",
+    "确认一下价格",
+    "Confirm the price please",
+    "确认了吗",
+    "确认 👎",
+    "Confirmed?",
+    "确认？",
+])
+def test_any_other_reply_does_not_place_the_order(_credentials, reply):
+    """An address or a yes to something else was taken for agreement on 2026-12-29."""
+    _bot_said("One comes to RM 94.34.", reply)
+
+    answer, written = _placing(1)
+
+    assert written == 0
+    assert "RM 94.34" in answer and "确认, Confirm or Sahkan" in answer
+
+
+@pytest.mark.parametrize("ask, written", [
+    (" 是否确认下单？请回复「确认」。", 1),
+    (' Balas "Sahkan" untuk teruskan.', 1),
+    (" 是否確認下單？", 1),
+    (" Shall I place the order?", 0),
+    (" Please confirm your address.", 0),
+    (" 请确认地址。", 0),
+    (" 无需确认。", 0),
+    (" Reply with your address. Please confirm your address is right.", 0),
+    (" 请回复：\n确认", 1),
+    (" Reply with one word. Confirm", 1),
+    (" Please confirm by replying with one word: Confirm", 1),
+    (" Reply _Confirm_", 1),
+    (" 是否确认此订单？", 1),
+    (" 确认下单吗？", 1),
+    (" 回个「确认」就行", 1),
+    (" 发送「确认」", 1),
+    (' Hantar "Sahkan"', 1),
+    (" Adakah anda sahkan pesanan ini?", 1),
+    (" Your last order is confirmed.", 0),
+    (" 上一张订单已确认。", 0),
+    (" Pesanan lama anda telah disahkan.", 0),
+])
+def test_the_bot_has_to_have_asked_for_the_confirmation(_credentials, ask, written):
+    _bot_said("One comes to RM 94.34.", ask=ask)
+
+    assert _placing(1)[1] == written
+
+
+def test_a_confirmation_followed_by_something_else_does_not_count(_credentials):
+    _bot_said("One comes to RM 94.34.")
+    local.customer().add_message("user", "wait, make it two")
+
+    assert _placing(1)[1] == 0
+
+
+def test_a_change_the_bot_never_answered_is_not_confirmed(_credentials):
+    _bot_said("One comes to RM 94.34.", "wait, make it two")
+    local.customer().add_message("user", "Confirm")
+
+    assert _placing(1)[1] == 0
+
+
+def test_one_confirmation_places_one_order(_credentials):
+    """The number the refusal gives out must not be all a second order needs."""
+    _bot_said("One comes to RM 94.34.")
+    assert _placing(1)[1] == 1
+
+    answer, written = _placing(1, again_after="SO-2026-0042")
+
+    assert written == 0
+    assert "as well as that order" in answer
+    assert "确认, Confirm or Sahkan" in answer
+
+
+def test_the_same_question_asked_again_can_be_confirmed_again(_credentials):
+    _bot_said("One comes to RM 94.34.")
+    _placing(1)
+    profile = local.customer()
+    profile.add_message("assistant", "Order SO-2026-0042 is placed.")
+    profile.add_message("user", "one more of the same")
+    _bot_said("One comes to RM 94.34.")
+
+    assert _placing(1, again_after="SO-2026-0042")[1] == 1
+
+
+def test_an_order_that_did_not_go_in_can_be_tried_on_the_same_confirmation(_credentials):
+    _bot_said("One comes to RM 94.34.")
+    _placing(1, posts=[_response({}, 400, text='{"detail":"closed"}')])
+
+    assert _placing(1)[1] == 1
+
+
+def test_a_unit_price_is_not_the_total_that_was_confirmed(_credentials):
+    _bot_said("3 units at RM 94.34 each, RM 283.02 in all.")
+
+    assert _placing(1)[1] == 0
+    assert _placing(3)[1] == 1
+
+
+def test_a_weight_in_the_name_is_not_an_amount(_credentials):
+    """Oreo 119.6g at RM 9.90 could never be ordered: 119.6 was the largest amount."""
+    _bot_said("1 x Oreo Biscuit 119.6g, RM 94.34 with tax.")
+
+    assert _placing(1)[1] == 1
+
+
+@pytest.mark.parametrize("words", ["RM 94.34 x 3 = 283.02.", "单价 RM 94.34，3 台共 283.02。"])
+def test_a_total_without_its_currency_still_outweighs_the_unit_price(_credentials, words):
+    _bot_said(words)
+
+    assert _placing(1)[1] == 0
+    assert _placing(3)[1] == 1
+
+
+@pytest.mark.parametrize("size", ["119.6g", "119.6 g", "119.6克", "119.6 ml", "119.6L"])
+def test_a_size_is_not_an_amount_however_it_is_written(size):
+    assert erp._amounts(f"Oreo {size}, RM 9.90") == [erp.Decimal("9.90")]
+
+
+def test_the_question_about_a_second_order_says_to_name_no_larger_amount(_credentials):
+    _placing(1)
+
+    assert "no larger amount" in _placing(1)[0]
+
+
+def test_an_order_as_well_is_confirmed_like_the_first(_credentials):
+    _placing(1)
+    _bot_said("One more comes to RM 94.34, as well as SO-2026-0042.", "yes, as well")
+
+    assert _placing(1, again_after="SO-2026-0042")[1] == 0
+
+    _bot_said("One more comes to RM 94.34, as well as SO-2026-0042.")
+
+    assert _placing(1, again_after="SO-2026-0042")[1] == 1
+
+
+def test_the_console_play_confirms_its_order():
+    from app.console import autoplay
+
+    lines = [step.say for step in autoplay.SCRIPT if step.unless_done == "erp_create_sales_order"]
+    assert lines and all(erp._confirmed(line) for line in lines)
+
+
+def test_an_order_whose_total_was_not_told_is_not_placed(_credentials):
+    """They agreed to one at RM 94.34 and then said two: the new total comes first."""
+    _bot_said("It is RM 94.34, 18 in stock. How many would you like?")
+
+    answer, written = _placing(2)
+
+    assert "RM 188.68" in answer
+    assert written == 0
+
+
+def test_only_the_last_reply_counts_as_telling_the_total(_credentials):
+    _bot_said("Two come to RM 188.68.")
+    _bot_said("Which branch should it ship from?")
+
+    assert _placing(2)[1] == 0
+
+
+@pytest.mark.parametrize(
+    "words",
+    ["Two come to RM 188.68, SST included.", "两个一共 RM188.68，含税", "*RM 188.70* semua sekali"],
+)
+def test_a_total_told_in_the_last_reply_lets_the_order_through(_credentials, words):
+    """The last one is a unit price rounded before it was multiplied."""
+    _bot_said(words)
+
+    assert _placing(2)[1] == 1
+
+
+def test_a_total_in_the_thousands_is_read_with_its_comma(_credentials):
+    _bot_said("That is RM 1,886.80 for twenty.")
+
+    assert _placing(20)[1] == 1
+
+
+def test_the_total_is_the_whole_order_s_not_one_line_s(_credentials):
+    _bot_said("Each is RM 94.34.")
+    items = [{"sku_id": 12, "quantity": 1}, {"sku_id": 12, "quantity": 1}]
+
+    with patch.object(api_client.httpx, "post", side_effect=[_response(_LOGIN)]):
+        with patch.object(api_client.httpx, "get", return_value=_response(SKU_DETAIL)):
+            answer = erp.erp_create_sales_order(3, items)
+
+    assert "RM 188.68" in answer
+
+
+def test_a_product_with_no_price_with_tax_is_a_colleague_s(_credentials):
+    answer, written = _placing(1, sku={**SKU_DETAIL, "unit_price_incl_tax": "0"})
+
+    assert answer == erp.NO_PRICE_TO_TELL
+    assert written == 0
+
+
+def test_a_second_order_in_one_conversation_is_asked_about_first(_credentials):
+    assert _placing(1)[1] == 1
+
+    answer, written = _placing(1)
+
+    assert "SO-2026-0042" in answer and "in_addition_to" in answer
+    assert written == 0
+
+
+def test_a_second_order_the_customer_wants_as_well_goes_in(_credentials):
+    _placing(1)
+    _bot_said("One more comes to RM 94.34.")
+
+    assert _placing(1, again_after="SO-2026-0042")[1] == 1
+    # And the third is asked about like the second was.
+    assert _placing(1)[1] == 0
+
+
+def test_some_other_order_s_number_does_not_let_a_second_one_in(_credentials):
+    _placing(1)
+    _bot_said("One more comes to RM 94.34.")
+
+    assert _placing(1, again_after="SO-2026-0001")[1] == 0
+
+
+def test_an_order_that_may_exist_is_never_joined_by_another(_credentials):
+    answer, _ = _placing(1, posts=[httpx.ReadTimeout("timed out")])
+    assert answer == erp.ORDER_UNKNOWN
+
+    answer, written = _placing(1, again_after="SO-2026-0042")
+
+    assert answer == erp.ORDER_IN_DOUBT
+    assert written == 0
+
+
+def test_an_order_erp_os_refused_does_not_stand_in_the_way_of_the_next(_credentials):
+    answer, _ = _placing(1, posts=[_response({}, 400, text='{"detail":"closed"}')])
+    assert answer == erp.ORDER_FAILED
+
+    assert _placing(1)[1] == 1
+
+
+def test_a_drafted_order_nobody_confirmed_still_counts_as_one(_credentials):
+    _placing(1, posts=[_response(DRAFT_ORDER, 201), _response({}, 400)])
+
+    answer, written = _placing(1)
+
+    assert "SO-2026-0042" in answer
+    assert written == 0
+
+
+def test_the_next_conversation_starts_with_no_order(_credentials):
+    local.customer().conversation_id = "first"
+    _placing(1)
+    local.customer().conversation_id = "second"
+
+    assert _placing(1)[1] == 1
+
+
+def test_two_messages_answered_at_once_place_one_order(_credentials):
+    """Each turn has its own copy of the record, read before either ordered."""
+    mine = local.customer()
+    mine.conversation_id = "c-1"
+    user_store.save(mine)
+    theirs = user_store.get(mine.key_id)
+    try:
+        _placing(1)
+        with local.serving(RETAIL, theirs):
+            assert _placing(1)[1] == 0
+    finally:
+        user_store.delete(mine.key_id)
+
+
+def test_two_messages_answered_in_the_same_moment_place_one_order(_credentials):
+    """"OK" and "go ahead", a tenth of a second apart: both find no order, and
+    both are still reading the price when the first one writes."""
+    mine = local.customer()
+    mine.conversation_id = "c-2"
+    user_store.save(mine)
+    copies = [user_store.get(mine.key_id), user_store.get(mine.key_id)]
+    both_priced = threading.Barrier(2)
+    written = []
+
+    def price(self, sku_id):
+        both_priced.wait(timeout=5)
+        return SKU_DETAIL
+
+    def create(self, **order):
+        written.append(order)
+        return DRAFT_ORDER
+
+    def answer(profile):
+        with local.serving(RETAIL, profile):
+            return erp.erp_create_sales_order(3, [{"sku_id": 12, "quantity": 1}])
+
+    client = erp_client.ErpClient
+    try:
+        with (
+            patch.object(client, "sku", price),
+            patch.object(client, "create_sales_order", create),
+            patch.object(client, "confirm_sales_order", return_value=CONFIRMED_ORDER),
+            ThreadPoolExecutor(2) as pool,
+        ):
+            # A turn runs in its own context, and that is where its channel is.
+            turns = [pool.submit(contextvars.copy_context().run, answer, copy) for copy in copies]
+            answers = [turn.result() for turn in turns]
+    finally:
+        user_store.delete(mine.key_id)
+
+    assert len(written) == 1
+    # Placed a moment ago or going in now, the other turn hands nobody over: that
+    # would drop the reply with the order number in it.
+    (other,) = [said for said in answers if not said.startswith("{")]
+    assert other == erp.ORDER_GOING_IN or "SO-2026-0042" in other
+
+
+@pytest.fixture
+def _on_file():
+    """The caller's record in the store, for the tests about more than one copy of it."""
+    mine = local.customer()
+    mine.conversation_id = "c-3"
+    user_store.save(mine)
+    yield mine
+    user_store.delete(mine.key_id)
+
+
+def test_a_message_that_comes_while_the_order_is_being_written_hands_nobody_over(_credentials, _on_file):
+    said = []
+
+    def create(self, **order):
+        with local.serving(RETAIL, user_store.get(_on_file.key_id)):
+            said.append(erp.erp_create_sales_order(3, [{"sku_id": 12, "quantity": 1}]))
+        return DRAFT_ORDER
+
+    client = erp_client.ErpClient
+    with (
+        patch.object(client, "sku", return_value=SKU_DETAIL),
+        patch.object(client, "create_sales_order", create),
+        patch.object(client, "confirm_sales_order", return_value=CONFIRMED_ORDER),
+    ):
+        erp.erp_create_sales_order(3, [{"sku_id": 12, "quantity": 1}])
+
+    assert said == [erp.ORDER_GOING_IN]
+
+
+def test_the_place_of_an_order_is_claimed_under_the_lock(_credentials):
+    held = []
+    record = erp._record_order
+
+    def recording(profile, order_no):
+        if order_no == erp.IN_DOUBT:
+            held.append(erp._claiming.locked())
+        record(profile, order_no)
+
+    with patch.object(erp, "_record_order", recording):
+        _placing(1)
+
+    assert held == [True]
+
+
+def test_the_record_on_file_is_believed_over_an_older_copy(_credentials, _on_file):
+    """Read while the first order was going in; erp_os then refused that one."""
+    _on_file.ordered_no, _on_file.ordered_in = erp.IN_DOUBT, "c-3"
+
+    assert _placing(1)[1] == 1
+
+
+@pytest.mark.parametrize("price", [httpx.ReadTimeout("timed out"), {**SKU_DETAIL, "unit_price_incl_tax": "0"}])
+def test_an_order_in_doubt_is_said_so_whatever_the_catalogue_answers(_credentials, price):
+    """"Not placed" about an order that may exist is what makes a customer buy twice."""
+    _placing(1, posts=[httpx.ReadTimeout("timed out")])
+
+    answers = {"side_effect": price} if isinstance(price, Exception) else {"return_value": price}
+    with patch.object(erp_client.ErpClient, "sku", **answers):
+        assert erp.erp_create_sales_order(3, [{"sku_id": 12, "quantity": 1}]) == erp.ORDER_IN_DOUBT
+
+
+def test_the_question_about_a_second_order_carries_its_total(_credentials):
+    """Asked without it, the customer says "as well" and is then refused again
+    for a total nobody told them."""
+    _placing(1)
+
+    assert "RM 283.02" in _placing(3)[0]
+
+
+def test_a_refused_second_order_leaves_the_first_on_record(_credentials):
+    _placing(1)
+    _bot_said("One more comes to RM 94.34.")
+    _placing(1, again_after="SO-2026-0042", posts=[_response({}, 400, text='{"detail":"closed"}')])
+
+    answer, written = _placing(1)
+
+    assert "SO-2026-0042" in answer
+    assert written == 0
+
+
+def test_a_product_the_order_cannot_be_written_for_locks_nothing(_credentials):
+    broken = {key: value for key, value in SKU_DETAIL.items() if key != "tax_rate_id"}
+    assert _placing(1, sku=broken) == (erp.ORDER_FAILED, 0)
+
+    assert _placing(1)[1] == 1
+
+
+@pytest.mark.parametrize(
+    "words",
+    ["We have 50 in stock at RM 25.00 each. How many?", "Model 50, RM 25 each.", "Model 50 RM 25 each.", "About RM 51.00 in all."],
+)
+def test_a_number_that_is_not_the_total_is_not_taken_for_it(_credentials, words):
+    _bot_said(words)
+
+    assert _placing(2, sku={**SKU_DETAIL, "unit_price_incl_tax": "25.00"})[1] == 0
+
+
+@pytest.mark.parametrize("words", [
+        "Two come to RM50.",
+        "Total: *RM* 50",
+        "RM: 50",
+        "MYR50 in all",
+        "Two come to 50 RM.",
+        "Two come to 50 ringgit.",
+        "一共 50 令吉",
+        "两个共50元",
+        "2 x RM 25 = RM\u00a050",
+    ])
+def test_a_round_total_is_known_by_its_currency(_credentials, words):
+    _bot_said(words)
+
+    assert _placing(2, sku={**SKU_DETAIL, "unit_price_incl_tax": "25.00"})[1] == 1
 
 
 # -- finding the customer the order is billed to -----------------------------
@@ -1755,6 +2259,17 @@ def test_a_customer_with_no_orders_at_all_is_told_that_not_shown_a_search(_crede
             assert erp.erp_find_order_by_sku(3, "SKU-00012") == erp.NO_ORDERS
 
 
+TODAY = date(2026, 9, 6)
+
+
+def _give_back(*args, **answers) -> str:
+    """A refund asked for on 6 September by a customer who gave every answer
+    the policy wants; `answers` are the ones this test is about."""
+    said = {"received_on": "2026-09-04", "unused": "yes", "original_packaging": "yes", **answers}
+    with patch.object(erp, "_today", return_value=TODAY):
+        return erp.erp_create_credit_note(*args, **said)
+
+
 def test_the_refund_note_is_raised_against_the_invoice_line_not_the_order_line(_credentials):
     """The acceptance criterion, and the thing that made this task bigger than it
     reads: erp_os credits `invoice_line_id`, so order line 501 is not what goes
@@ -1766,7 +2281,7 @@ def test_the_refund_note_is_raised_against_the_invoice_line_not_the_order_line(_
             api_client.httpx, "get", side_effect=_invoice_gets(SO_DETAIL, FINAL_INVOICE)
         ):
             payload = json.loads(
-                erp.erp_create_credit_note("SO-2026-0042", 3, "SKU-00012", "case arrived cracked")
+                _give_back("SO-2026-0042", 3, "SKU-00012", "case arrived cracked")
             )
 
     write = post.call_args_list[1]
@@ -1788,7 +2303,7 @@ def test_only_what_is_coming_back_is_credited_when_the_customer_says_a_number(_c
         with patch.object(
             api_client.httpx, "get", side_effect=_invoice_gets(SO_DETAIL, FINAL_INVOICE)
         ):
-            erp.erp_create_credit_note("SO-2026-0042", 3, "SKU-00012", "one is faulty", quantity=1)
+            _give_back("SO-2026-0042", 3, "SKU-00012", "one is faulty", quantity=1)
 
     assert post.call_args_list[1].kwargs["json"]["lines"] == [
         {"invoice_line_id": 8801, "qty": "1.0"}
@@ -1803,7 +2318,7 @@ def test_more_than_was_invoiced_is_refused_before_anything_is_written(_credentia
         with patch.object(
             api_client.httpx, "get", side_effect=_invoice_gets(SO_DETAIL, FINAL_INVOICE)
         ):
-            answer = erp.erp_create_credit_note("SO-2026-0042", 3, "SKU-00012", "", quantity=5)
+            answer = _give_back("SO-2026-0042", 3, "SKU-00012", "", quantity=5)
 
     assert answer == erp.BAD_RETURN_QUANTITY
     assert len(post.call_args_list) == 1  # the login, and nothing else
@@ -1812,7 +2327,7 @@ def test_more_than_was_invoiced_is_refused_before_anything_is_written(_credentia
 def test_an_order_that_was_never_invoiced_has_nothing_to_credit(_credentials):
     with patch.object(api_client.httpx, "post", return_value=_response(_LOGIN)) as post:
         with patch.object(api_client.httpx, "get", side_effect=_invoice_gets(SO_DETAIL)):
-            answer = erp.erp_create_credit_note("SO-2026-0042", 3, "SKU-00012")
+            answer = _give_back("SO-2026-0042", 3, "SKU-00012")
 
     assert "not been invoiced" in answer
     assert len(post.call_args_list) == 1
@@ -1826,7 +2341,7 @@ def test_an_invoice_still_going_through_lhdn_is_not_credited_yet(_credentials, s
 
     with patch.object(api_client.httpx, "post", return_value=_response(_LOGIN)) as post:
         with patch.object(api_client.httpx, "get", side_effect=_invoice_gets(SO_DETAIL, invoice)):
-            answer = erp.erp_create_credit_note("SO-2026-0042", 3, "SKU-00012")
+            answer = _give_back("SO-2026-0042", 3, "SKU-00012")
 
     assert status in answer and "validated" in answer
     assert len(post.call_args_list) == 1
@@ -1840,7 +2355,7 @@ def test_a_void_invoice_is_not_something_to_refund_against(_credentials, status)
 
     with patch.object(api_client.httpx, "post", return_value=_response(_LOGIN)) as post:
         with patch.object(api_client.httpx, "get", side_effect=_invoice_gets(SO_DETAIL, invoice)):
-            answer = erp.erp_create_credit_note("SO-2026-0042", 3, "SKU-00012")
+            answer = _give_back("SO-2026-0042", 3, "SKU-00012")
 
     assert status.lower() in answer and "colleague" in answer
     assert len(post.call_args_list) == 1
@@ -1851,7 +2366,7 @@ def test_a_product_that_was_not_on_that_invoice_is_refused(_credentials):
         with patch.object(
             api_client.httpx, "get", side_effect=_invoice_gets(SO_DETAIL, FINAL_INVOICE)
         ):
-            answer = erp.erp_create_credit_note("SO-2026-0042", 3, "SKU-00099")
+            answer = _give_back("SO-2026-0042", 3, "SKU-00099")
 
     assert "SKU-00099" in answer
     assert len(post.call_args_list) == 1
@@ -1863,7 +2378,7 @@ def test_an_order_number_that_belongs_to_nobody_here_refunds_nothing(_credential
     invented finds nothing rather than refunding a stranger."""
     with patch.object(api_client.httpx, "post", return_value=_response(_LOGIN)) as post:
         with patch.object(api_client.httpx, "get", return_value=_response({"items": []})):
-            answer = erp.erp_create_credit_note("SO-9999-9999", 3, "SKU-00012")
+            answer = _give_back("SO-9999-9999", 3, "SKU-00012")
 
     assert answer == erp.NO_SUCH_ORDER_TO_CREDIT
     assert len(post.call_args_list) == 1
@@ -1878,7 +2393,7 @@ def test_a_refund_that_may_have_landed_never_tells_the_model_to_try_again(_crede
         with patch.object(
             api_client.httpx, "get", side_effect=_invoice_gets(SO_DETAIL, FINAL_INVOICE)
         ):
-            answer = erp.erp_create_credit_note("SO-2026-0042", 3, "SKU-00012")
+            answer = _give_back("SO-2026-0042", 3, "SKU-00012")
 
     assert answer == erp.CREDIT_UNKNOWN
     assert "Do not try again" in answer
@@ -1892,7 +2407,7 @@ def test_a_refund_erp_os_refused_says_so_without_suggesting_a_smaller_one(_crede
         with patch.object(
             api_client.httpx, "get", side_effect=_invoice_gets(SO_DETAIL, FINAL_INVOICE)
         ):
-            answer = erp.erp_create_credit_note("SO-2026-0042", 3, "SKU-00012")
+            answer = _give_back("SO-2026-0042", 3, "SKU-00012")
 
     assert answer == erp.CREDIT_FAILED
     assert "different quantity" in answer
@@ -1907,7 +2422,7 @@ def test_the_refund_note_is_left_as_a_draft_rather_than_submitted(_credentials):
         with patch.object(
             api_client.httpx, "get", side_effect=_invoice_gets(SO_DETAIL, FINAL_INVOICE)
         ):
-            payload = json.loads(erp.erp_create_credit_note("SO-2026-0042", 3, "SKU-00012"))
+            payload = json.loads(_give_back("SO-2026-0042", 3, "SKU-00012"))
 
     assert len(post.call_args_list) == 2  # the login and the credit note, nothing after
     assert not any("submit" in call.args[0] for call in post.call_args_list)
@@ -1921,7 +2436,7 @@ def test_a_reason_nobody_gave_is_not_invented_into_the_document(_credentials):
         with patch.object(
             api_client.httpx, "get", side_effect=_invoice_gets(SO_DETAIL, FINAL_INVOICE)
         ):
-            erp.erp_create_credit_note("SO-2026-0042", 3, "SKU-00012", reason="   ")
+            _give_back("SO-2026-0042", 3, "SKU-00012", reason="   ")
 
     assert "reason_description" not in post.call_args_list[1].kwargs["json"]
 
@@ -1934,7 +2449,7 @@ def test_a_reason_longer_than_the_column_is_cut_rather_than_losing_the_refund(_c
         with patch.object(
             api_client.httpx, "get", side_effect=_invoice_gets(SO_DETAIL, FINAL_INVOICE)
         ):
-            erp.erp_create_credit_note("SO-2026-0042", 3, "SKU-00012", reason=essay)
+            _give_back("SO-2026-0042", 3, "SKU-00012", reason=essay)
 
     written = post.call_args_list[1].kwargs["json"]["reason_description"]
     assert len(written) == erp_client.MAX_CREDIT_REASON_CHARS
@@ -1950,11 +2465,131 @@ def test_an_invoice_with_no_branch_on_it_says_so_rather_than_already_refunded(_c
 
     with patch.object(api_client.httpx, "post", return_value=_response(_LOGIN)) as post:
         with patch.object(api_client.httpx, "get", side_effect=_invoice_gets(SO_DETAIL, homeless)):
-            answer = erp.erp_create_credit_note("SO-2026-0042", 3, "SKU-00012")
+            answer = _give_back("SO-2026-0042", 3, "SKU-00012")
 
     assert "no branch recorded" in answer
     assert "already" not in answer
     assert len(post.call_args_list) == 1  # the login, and nothing written
+
+
+def _refund_asked(shipped_at: str | None, ordered: str = "2026-08-01", **answers) -> tuple[str, int]:
+    """What the tool said, and how many credit notes it wrote."""
+    erp_client.reset()  # a login of its own, so what is counted is the writes
+    order = {**SHIPPED_SO, "business_date": ordered, "fully_shipped_at": shipped_at}
+    posts = [_response(_LOGIN), _response(CREDIT_NOTE, 201)]
+    with patch.object(api_client.httpx, "post", side_effect=posts) as post:
+        with patch.object(api_client.httpx, "get", side_effect=_invoice_gets(order, FINAL_INVOICE)):
+            answer = _give_back("SO-2026-0042", 3, "SKU-00012", "case cracked", **answers)
+    return answer, len(post.call_args_list) - 1
+
+
+def test_a_return_inside_the_policy_is_refunded(_credentials):
+    answer, written = _refund_asked("2026-08-30T03:00:00", received_on="2026-09-03")
+
+    assert json.loads(answer)["credit_note_no"] == "CN-2026-0003"
+    assert written == 1
+
+
+@pytest.mark.parametrize(
+    ("unsaid", "asked"),
+    [
+        ({"received_on": ""}, "the day it arrived"),
+        ({"unused": "not said"}, "whether it has been used"),
+        ({"original_packaging": "not said"}, "whether they still have the original packaging"),
+    ],
+)
+def test_what_the_customer_has_not_said_is_asked_before_a_refund(_credentials, unsaid, asked):
+    answer, written = _refund_asked("2026-09-01T03:00:00", **unsaid)
+
+    assert asked in answer
+    # Only what is missing: the rest they have answered already.
+    assert sum(q in answer for q in erp.RETURN_QUESTIONS.values()) == 1
+    assert written == 0
+
+
+def test_nothing_said_asks_for_all_three(_credentials):
+    answer, written = _refund_asked(
+        "2026-09-01T03:00:00", received_on="", unused="not said", original_packaging="not said"
+    )
+
+    assert all(question in answer for question in erp.RETURN_QUESTIONS.values())
+    assert written == 0
+
+
+@pytest.mark.parametrize(
+    ("shipped_at", "answers"),
+    [
+        ("2026-08-25T03:00:00", {"received_on": "2026-08-29"}),  # eight days ago
+        ("2026-09-01T03:00:00", {"unused": "no"}),
+        ("2026-09-01T03:00:00", {"original_packaging": "no"}),
+        # Settled already, whatever else they have not said.
+        ("2026-09-01T03:00:00", {"unused": "no", "received_on": ""}),
+        # Nineteen days since it shipped: no delivery takes that long and leaves a week.
+        ("2026-08-18T03:00:00", {"received_on": "2026-09-05"}),
+        ("2026-08-18T03:00:00", {"received_on": ""}),
+    ],
+)
+def test_a_return_outside_the_policy_goes_to_a_colleague(_credentials, shipped_at, answers):
+    answer, written = _refund_asked(shipped_at, **answers)
+
+    assert "request_human_help" in answer
+    # Not ours to refuse: a fault out of the window may still be under warranty.
+    assert "Do not tell them the return is refused" in answer
+    assert written == 0
+
+
+@pytest.mark.parametrize(
+    ("shipped_at", "received_on"),
+    [("2026-08-28T03:00:00", "2026-08-30"), ("2026-08-19T03:00:00", "2026-09-01")],
+    ids=["received-seven-days-ago", "shipped-eighteen-days-ago"],
+)
+def test_the_last_day_of_each_limit_still_counts(_credentials, shipped_at, received_on):
+    assert _refund_asked(shipped_at, received_on=received_on)[1] == 1
+
+
+@pytest.mark.parametrize("received_on", ["2026-08-31", "2026-09-07", "last Friday"])
+def test_a_date_that_cannot_be_right_is_checked_with_the_customer(_credentials, received_on):
+    """Before it shipped, after today, or not a date."""
+    answer, written = _refund_asked("2026-09-01T03:00:00", received_on=received_on)
+
+    assert answer == erp.RETURN_DATE_WRONG
+    assert written == 0
+
+
+def test_the_shipping_moment_is_read_in_the_shop_s_own_timezone(_credentials):
+    """erp_os stores UTC: 23:30 on the 18th there is the morning of the 19th here."""
+    assert _refund_asked("2026-08-18T23:30:00", received_on="2026-09-01")[1] == 1
+    assert _refund_asked("2026-09-01T23:30:00", received_on="2026-09-01")[0] == erp.RETURN_DATE_WRONG
+
+
+def test_today_is_the_shop_s_own_day():
+    clock = Mock(wraps=datetime)
+    clock.now.side_effect = lambda zone=None: datetime(2026, 9, 5, 23, 30, tzinfo=UTC).astimezone(zone)
+    with patch.object(erp, "datetime", clock):
+        assert erp._today() == date(2026, 9, 6)
+
+
+def test_a_date_the_customer_is_sure_of_has_a_way_out():
+    """An order sent in two parts: the first arrived before the last one left."""
+    assert "request_human_help" in erp.RETURN_DATE_WRONG
+
+
+def test_nothing_arrives_before_it_was_ordered(_credentials):
+    answer, written = _refund_asked(None, received_on="2026-08-31", ordered="2026-09-01")
+
+    assert answer == erp.RETURN_DATE_WRONG
+    assert written == 0
+
+
+def test_an_order_with_no_shipping_moment_goes_by_its_invoice(_credentials):
+    """Part shipped: erp_os stamps the moment only once everything has gone, and
+    invoices nothing before some of it has."""
+    assert _refund_asked(None, received_on="2026-09-04")[1] == 1
+    with patch.dict(FINAL_INVOICE, {"business_date": "2026-08-10"}):
+        answer, written = _refund_asked(None, received_on="2026-09-04")
+
+    assert "request_human_help" in answer
+    assert written == 0
 
 
 # -- the phone buzzing afterwards (task 19) ------------------------------------
@@ -1978,7 +2613,7 @@ def test_a_confirmed_order_leaves_the_phone_buzzing_afterwards(_credentials, _pu
     with patch.object(notify, "add", side_effect=queued.append) as add:
         with patch.object(api_client.httpx, "post", side_effect=posts):
             with patch.object(api_client.httpx, "get", return_value=_response(SKU_DETAIL)):
-                erp.erp_create_sales_order(3, [{"sku_id": 12, "quantity": 3}])
+                _order_three()
 
     assert add.call_count == 1
     push = queued[0]
@@ -1998,7 +2633,7 @@ def test_the_order_push_is_in_the_language_the_customer_writes_in(_credentials, 
     with patch.object(notify, "add", side_effect=queued.append):
         with patch.object(api_client.httpx, "post", side_effect=posts):
             with patch.object(api_client.httpx, "get", return_value=_response(SKU_DETAIL)):
-                erp.erp_create_sales_order(3, [{"sku_id": 12, "quantity": 3}])
+                _order_three()
 
     (push,) = queued
     assert "已确认" in push.text and CONFIRMED_ORDER["document_no"] in push.text
@@ -2017,7 +2652,7 @@ def test_the_template_parameters_are_in_the_order_the_document_promised(
     with patch.object(notify, "add", side_effect=queued.append):
         with patch.object(api_client.httpx, "post", side_effect=posts):
             with patch.object(api_client.httpx, "get", return_value=_response(SKU_DETAIL)):
-                erp.erp_create_sales_order(3, [{"sku_id": 12, "quantity": 3}])
+                _order_three()
 
     template = queued[0].template
     assert template.name == notify.ORDER_CONFIRMED
@@ -2039,7 +2674,7 @@ def test_an_order_the_erp_refused_to_confirm_promises_nothing(_credentials, _pus
     with patch.object(notify, "add") as add:
         with patch.object(api_client.httpx, "post", side_effect=posts):
             with patch.object(api_client.httpx, "get", return_value=_response(SKU_DETAIL)):
-                erp.erp_create_sales_order(3, [{"sku_id": 12, "quantity": 3}])
+                _order_three()
 
     add.assert_not_called()
 
@@ -2054,7 +2689,7 @@ def test_the_web_chat_is_never_promised_a_message_it_cannot_receive(_credentials
         with patch.object(api_client.httpx, "post", side_effect=posts):
             with patch.object(api_client.httpx, "get", return_value=_response(SKU_DETAIL)):
                 payload = json.loads(
-                    erp.erp_create_sales_order(3, [{"sku_id": 12, "quantity": 3}])
+                    _order_three()
                 )
 
     # Asked before queuing rather than left to `notify.add` to refuse: the tool
@@ -2075,7 +2710,7 @@ def test_the_push_quotes_a_total_the_way_a_shop_would(_credentials, _push_queue)
     with patch.object(notify, "add", side_effect=queued.append):
         with patch.object(api_client.httpx, "post", side_effect=posts):
             with patch.object(api_client.httpx, "get", return_value=_response(SKU_DETAIL)):
-                erp.erp_create_sales_order(3, [{"sku_id": 12, "quantity": 3}])
+                _order_three()
 
     assert "RM 986.70" in queued[0].text
     assert "MYR" not in queued[0].text

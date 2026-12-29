@@ -140,6 +140,7 @@ def test_the_order_to_stop_is_not_kept_once_a_person_was_asked_for():
 
 @pytest.mark.parametrize("said, kept", [
     (erp.UNAVAILABLE, llm.COULD_NOT_CHECK_EARLIER),
+    (erp.ORDER_GOING_IN, erp.WAS_GOING_IN),
     (food.STATUS_UNAVAILABLE, llm.COULD_NOT_CHECK_EARLIER),
     (food.NO_MENU, llm.COULD_NOT_CHECK_EARLIER),
     (realestate.BACK_OFFICE_DOWN, llm.COULD_NOT_CHECK_EARLIER),
@@ -154,7 +155,7 @@ def test_what_held_only_while_a_system_was_down_is_kept_as_what_happened(said, k
     assert llm._remembered(call, {"tu_1": {"content": said}}).output == kept
 
 
-@pytest.mark.parametrize("said", [erp.ORDER_UNKNOWN, erp.ACCOUNT_UNKNOWN, erp.CREDIT_UNKNOWN, crm.LEAD_UNKNOWN])
+@pytest.mark.parametrize("said", [erp.ORDER_UNKNOWN, erp.ORDER_IN_DOUBT, erp.ACCOUNT_UNKNOWN, erp.CREDIT_UNKNOWN, crm.LEAD_UNKNOWN])
 def test_an_order_not_to_repeat_a_write_is_kept_as_it_was_said(said):
     """It may have landed, and still may have on the next turn."""
     call = BetaToolUseBlock(type="tool_use", id="tu_1", name="erp_create_sales_order", input={})
