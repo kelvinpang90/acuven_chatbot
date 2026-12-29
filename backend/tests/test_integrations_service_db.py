@@ -48,9 +48,10 @@ NOW_SQL = "2026-12-06 12:00:00.000"
 A_DAY_AGO = "2026-12-05 12:00:00.000"
 NOT_QUITE_A_DAY_AGO = "2026-12-05 12:00:00.001"
 EARLIER = "2026-12-06 09:00:00.000"
-# An hour before NOW, exactly, and a millisecond after that.
+# An hour before NOW, exactly, a millisecond after that, and a millisecond before.
 AN_HOUR_AGO = "2026-12-06 11:00:00.000"
 NOT_QUITE_AN_HOUR_AGO = "2026-12-06 11:00:00.001"
+JUST_OVER_AN_HOUR_AGO = "2026-12-06 10:59:59.999"
 SHOP = {
     "kind": "shop",
     "name": "Example shop",
@@ -904,12 +905,13 @@ MISSING = {
         ((OUT, IN), {"check_error": "unsure"}, "failed"),
         # An hour ago exactly: "full is reached".
         ((OUT, IN), {"checked_at": AN_HOUR_AGO}, "old"),
+        ((OUT, IN), {"checked_at": JUST_OVER_AN_HOUR_AGO}, "old"),
         ((OUT, IN), {"checked_at": EARLIER}, "old"),
         ((IN,), {}, OUT),
         ((OUT,), {}, IN),
     ],
     ids=["no manifest", "a manifest that cannot be read", "never checked", "check failed", "an hour ago",
-         "hours ago", "no outbound key", "no inbound key"],
+         "just over an hour ago", "hours ago", "no outbound key", "no inbound key"],
 )
 def test_enabling_is_refused_saying_what_is_missing_and_nothing_is_written(world, directions, overrides, missing):
     _ready(world, directions, **overrides)
