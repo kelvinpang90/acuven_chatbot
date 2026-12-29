@@ -1,8 +1,11 @@
+import contextvars
 import io
 import json
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from unittest.mock import Mock, patch
 
 import httpx
@@ -953,6 +956,91 @@ def test_two_messages_answered_at_once_place_one_order(_credentials):
             assert _placing(1)[1] == 0
     finally:
         user_store.delete(mine.key_id)
+
+
+def test_two_messages_answered_in_the_same_moment_place_one_order(_credentials):
+    """"OK" and "go ahead", a tenth of a second apart: both find no order, and
+    both are still reading the price when the first one writes."""
+    mine = local.customer()
+    mine.conversation_id = "c-2"
+    user_store.save(mine)
+    copies = [user_store.get(mine.key_id), user_store.get(mine.key_id)]
+    both_priced = threading.Barrier(2)
+    written = []
+
+    def price(self, sku_id):
+        both_priced.wait(timeout=5)
+        return SKU_DETAIL
+
+    def create(self, **order):
+        written.append(order)
+        return DRAFT_ORDER
+
+    def answer(profile):
+        with local.serving(RETAIL, profile):
+            return erp.erp_create_sales_order(3, [{"sku_id": 12, "quantity": 1}])
+
+    client = erp_client.ErpClient
+    try:
+        with (
+            patch.object(client, "sku", price),
+            patch.object(client, "create_sales_order", create),
+            patch.object(client, "confirm_sales_order", return_value=CONFIRMED_ORDER),
+            ThreadPoolExecutor(2) as pool,
+        ):
+            # A turn runs in its own context, and that is where its channel is.
+            turns = [pool.submit(contextvars.copy_context().run, answer, copy) for copy in copies]
+            answers = [turn.result() for turn in turns]
+    finally:
+        user_store.delete(mine.key_id)
+
+    assert len(written) == 1
+    # Placed a moment ago or going in now, the other turn hands nobody over: that
+    # would drop the reply with the order number in it.
+    (other,) = [said for said in answers if not said.startswith("{")]
+    assert other == erp.ORDER_GOING_IN or "SO-2026-0042" in other
+
+
+def test_the_question_about_a_second_order_carries_its_total(_credentials):
+    """Asked without it, the customer says "as well" and is then refused again
+    for a total nobody told them."""
+    _placing(1)
+
+    assert "RM 283.02" in _placing(3)[0]
+
+
+def test_a_refused_second_order_leaves_the_first_on_record(_credentials):
+    _placing(1)
+    _placing(1, again_after="SO-2026-0042", posts=[_response({}, 400, text='{"detail":"closed"}')])
+
+    answer, written = _placing(1)
+
+    assert "SO-2026-0042" in answer
+    assert written == 0
+
+
+def test_a_product_the_order_cannot_be_written_for_locks_nothing(_credentials):
+    broken = {key: value for key, value in SKU_DETAIL.items() if key != "tax_rate_id"}
+    assert _placing(1, sku=broken) == (erp.ORDER_FAILED, 0)
+
+    assert _placing(1)[1] == 1
+
+
+@pytest.mark.parametrize(
+    "words",
+    ["We have 50 in stock at RM 25.00 each. How many?", "Model 50, RM 25 each.", "About RM 51.00 in all."],
+)
+def test_a_number_that_is_not_the_total_is_not_taken_for_it(_credentials, words):
+    _bot_said(words)
+
+    assert _placing(2, sku={**SKU_DETAIL, "unit_price_incl_tax": "25.00"})[1] == 0
+
+
+@pytest.mark.parametrize("words", ["Two come to RM50.", "Two come to 50 ringgit.", "一共 50 令吉"])
+def test_a_round_total_is_known_by_its_currency(_credentials, words):
+    _bot_said(words)
+
+    assert _placing(2, sku={**SKU_DETAIL, "unit_price_incl_tax": "25.00"})[1] == 1
 
 
 # -- finding the customer the order is billed to -----------------------------
@@ -2116,10 +2204,10 @@ def test_an_invoice_with_no_branch_on_it_says_so_rather_than_already_refunded(_c
     assert len(post.call_args_list) == 1  # the login, and nothing written
 
 
-def _refund_asked(shipped_at: str | None, **answers) -> tuple[str, int]:
+def _refund_asked(shipped_at: str | None, ordered: str = "2026-08-01", **answers) -> tuple[str, int]:
     """What the tool said, and how many credit notes it wrote."""
     erp_client.reset()  # a login of its own, so what is counted is the writes
-    order = {**SHIPPED_SO, "business_date": "2026-08-01", "fully_shipped_at": shipped_at}
+    order = {**SHIPPED_SO, "business_date": ordered, "fully_shipped_at": shipped_at}
     posts = [_response(_LOGIN), _response(CREDIT_NOTE, 201)]
     with patch.object(api_client.httpx, "post", side_effect=posts) as post:
         with patch.object(api_client.httpx, "get", side_effect=_invoice_gets(order, FINAL_INVOICE)):
@@ -2195,6 +2283,31 @@ def test_the_last_day_of_each_limit_still_counts(_credentials, shipped_at, recei
 def test_a_date_that_cannot_be_right_is_checked_with_the_customer(_credentials, received_on):
     """Before it shipped, after today, or not a date."""
     answer, written = _refund_asked("2026-09-01T03:00:00", received_on=received_on)
+
+    assert answer == erp.RETURN_DATE_WRONG
+    assert written == 0
+
+
+def test_the_shipping_moment_is_read_in_the_shop_s_own_timezone(_credentials):
+    """erp_os stores UTC: 23:30 on the 18th there is the morning of the 19th here."""
+    assert _refund_asked("2026-08-18T23:30:00", received_on="2026-09-01")[1] == 1
+    assert _refund_asked("2026-09-01T23:30:00", received_on="2026-09-01")[0] == erp.RETURN_DATE_WRONG
+
+
+def test_today_is_the_shop_s_own_day():
+    clock = Mock(wraps=datetime)
+    clock.now.side_effect = lambda zone=None: datetime(2026, 9, 5, 23, 30, tzinfo=UTC).astimezone(zone)
+    with patch.object(erp, "datetime", clock):
+        assert erp._today() == date(2026, 9, 6)
+
+
+def test_a_date_the_customer_is_sure_of_has_a_way_out():
+    """An order sent in two parts: the first arrived before the last one left."""
+    assert "request_human_help" in erp.RETURN_DATE_WRONG
+
+
+def test_nothing_arrives_before_it_was_ordered(_credentials):
+    answer, written = _refund_asked(None, received_on="2026-08-31", ordered="2026-09-01")
 
     assert answer == erp.RETURN_DATE_WRONG
     assert written == 0

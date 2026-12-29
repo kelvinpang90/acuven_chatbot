@@ -3,7 +3,8 @@ from __future__ import annotations
 import json
 import logging
 import re
-from datetime import date, datetime, timedelta
+import threading
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Literal, TypedDict
 
@@ -676,12 +677,32 @@ NO_PRICE_TO_TELL = (
     "request_human_help and say a colleague will complete the order."
 )
 ORDER_IN_DOUBT = (
-    "Nothing was booked. An order from this conversation is still going in, or it "
-    "is not known whether it did. Do not place another. If the customer is waiting "
-    "to hear, say their order is being checked and call request_human_help."
+    "Nothing was booked. It is not known whether an earlier order from this "
+    "conversation went in. Do not place another. If the customer is waiting to "
+    "hear, say their order is being checked and call request_human_help."
 )
+# Its own words: handed over here, the conversation is a colleague's by the time
+# the turn that is placing the order answers, and its order number is never sent.
+ORDER_GOING_IN = (
+    "Nothing was booked: another message of this customer's is placing their order "
+    "at this moment. Do not place it again and do not call request_human_help. Say "
+    "the order is going in and its number is on the way."
+)
+# What `UserProfile.ordered_no` holds in place of a number, from before the write
+# until its answer. A process that dies in between leaves the truth behind.
+IN_DOUBT = ""
+# Looking for an order and claiming the place of one is a single step, and whose
+# order is being written now. This process's only, which is all the turns there
+# are: one worker answers them.
+_claiming = threading.Lock()
+_going_in: set[str] = set()
 
-_AMOUNT = re.compile(r"\d[\d,]*(?:\.\d+)?")
+# With sen, or with the currency beside it. A bare whole number is as likely to
+# be the stock, the quantity or a model number.
+_AMOUNT = re.compile(
+    r"\d[\d,]*\.\d+|(?<=RM)\d[\d,]*|(?<=RM )\d[\d,]*|(?<=MYR )\d[\d,]*|\d[\d,]*(?=\s*(?:ringgit|令吉))",
+    re.IGNORECASE,
+)
 
 
 def _last_told(profile: UserProfile | None) -> str:
@@ -690,14 +711,19 @@ def _last_told(profile: UserProfile | None) -> str:
     return next((said.content for said in reversed(history) if said.role == "assistant"), "")
 
 
-def _untold_total(client: erp_client.ErpClient, lines: list[tuple[int, float]], told: str) -> str | None:
-    """Why the order waits for its total to be told, or None when `told` has it."""
+def _total(client: erp_client.ErpClient, lines: list[tuple[int, float]]) -> Decimal | None:
+    """What the lines come to with tax, or None when one has no such price."""
     total = Decimal(0)
     for sku_id, qty in lines:
         price = Decimal(str(client.sku(sku_id).get("unit_price_incl_tax") or 0))
         if price <= 0:
-            return NO_PRICE_TO_TELL
+            return None
         total += price * Decimal(str(qty))
+    return total
+
+
+def _untold(total: Decimal, lines: list[tuple[int, float]], told: str) -> str | None:
+    """Why the order waits for its total to be told, or None when `told` has it."""
     # A sen a unit, for a price rounded before it was multiplied.
     slack = Decimal("0.01") * max(Decimal(1), sum(Decimal(str(qty)) for _, qty in lines))
     amounts = (Decimal(found.replace(",", "")) for found in _AMOUNT.findall(told))
@@ -710,18 +736,20 @@ def _untold_total(client: erp_client.ErpClient, lines: list[tuple[int, float]], 
     )
 
 
-def _ordered_already(order_no: str) -> str:
+def _ordered_already(order_no: str, total: Decimal) -> str:
+    """The total goes into the question, or "as well" would be refused for want of it."""
     return (
         f"Nothing was booked: order {order_no} was placed in this conversation already. Ask "
         "the customer whether they want these items as well as that order, or want that "
-        "order changed. As well: call this again with in_addition_to set to "
+        f"order changed, and say in the same message that these come to {_money('MYR', total)} "
+        "with tax. As well: call this again with in_addition_to set to "
         f'"{order_no}". Changed: orders cannot be changed or cancelled from here, so call '
         "request_human_help."
     )
 
 
 def _order_on_record(profile: UserProfile) -> str | None:
-    """The order this conversation has placed, "" for one in doubt, None for none.
+    """The order this conversation has placed, `IN_DOUBT`, or None for none.
 
     Read off the record on file as well as the one in hand: two messages sent
     together are answered at once, each turn with a copy read before the other
@@ -812,23 +840,28 @@ def erp_create_sales_order(
         return refusal
 
     profile = local.customer()
-    earlier = _order_on_record(profile)
-    if earlier == "":
-        return ORDER_IN_DOUBT
-    if earlier and str(in_addition_to or "").strip().upper() != earlier.upper():
-        return _ordered_already(earlier)
-
     try:
-        untold = _untold_total(client, lines, _last_told(profile))
+        total = _total(client, lines)
     except ApiClientError:
         # A read: whatever became of it, nothing was booked.
         logger.exception("could not price an order for customer %s", customer_id)
         return ORDER_FAILED
-    if untold:
-        return untold
+    if total is None:
+        return NO_PRICE_TO_TELL
 
-    # In doubt from before the write until its answer.
-    _record_order(profile, "")
+    with _claiming:
+        earlier = _order_on_record(profile)
+        as_well = str(in_addition_to or "").strip().upper()
+        if earlier == IN_DOUBT:
+            return ORDER_GOING_IN if profile.key_id in _going_in else ORDER_IN_DOUBT
+        if earlier and as_well != earlier.upper():
+            return _ordered_already(earlier, total)
+        untold = _untold(total, lines, _last_told(profile))
+        if untold:
+            return untold
+        _record_order(profile, IN_DOUBT)
+        _going_in.add(profile.key_id)
+
     try:
         order = client.create_sales_order(
             customer_id=customer_id,
@@ -840,13 +873,20 @@ def erp_create_sales_order(
         logger.exception("erp_create_sales_order failed for customer %s", customer_id)
         # "It failed" and "I do not know" are different instructions to the person
         # on the other end: one of them makes them order again.
-        if exc.may_have_landed:
-            return ORDER_UNKNOWN
+        if not exc.may_have_landed:
+            _record_order(profile, earlier)
+        return ORDER_UNKNOWN if exc.may_have_landed else ORDER_FAILED
+    except KeyError:
+        # A product without the fields a line needs, found before anything was sent.
+        logger.exception("could not write an order line for customer %s", customer_id)
         _record_order(profile, earlier)
         return ORDER_FAILED
+    else:
+        document_no = order.get("document_no", "")
+        _record_order(profile, document_no)
+    finally:
+        _going_in.discard(profile.key_id)
 
-    document_no = order.get("document_no", "")
-    _record_order(profile, document_no)
     try:
         order = client.confirm_sales_order(order["id"])
     except (ApiClientError, KeyError) as exc:
@@ -1148,7 +1188,8 @@ RETURN_QUESTIONS = {
 RETURN_DATE_WRONG = (
     "No refund note was raised: that arrival date cannot be right -- it is before "
     "the order was shipped, after today, or not a date. Check the day it arrived "
-    "with the customer and call this again."
+    "with the customer and call this again. If they are sure of the same day, call "
+    "request_human_help: part of the order may have been sent earlier."
 )
 
 
@@ -1173,6 +1214,17 @@ def _day(value: object) -> date | None:
         return None
 
 
+def _shipped_day(order: dict) -> date | None:
+    """The shop's own day the order left; erp_os keeps the moment in UTC and does not say so."""
+    try:
+        moment = datetime.fromisoformat(str(order.get("fully_shipped_at") or ""))
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return moment.astimezone(erp_client.MALAYSIA_TIME).date()
+
+
 def _not_returnable(
     order: dict, invoice: dict, received_on: str, unused: str, original_packaging: str
 ) -> str | None:
@@ -1182,7 +1234,7 @@ def _not_returnable(
     answers three questions to be handed to a colleague anyway.
     """
     today = _today()
-    shipped = _day(order.get("fully_shipped_at"))
+    shipped = _shipped_day(order)
     # Part shipped: no moment on the order, but erp_os invoices only what has shipped.
     left_by = shipped or _day(invoice.get("business_date"))
     if left_by is None or today - left_by > timedelta(days=LONGEST_DELIVERY_DAYS + RETURN_DAYS):
