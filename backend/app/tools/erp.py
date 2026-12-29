@@ -760,11 +760,20 @@ _CONFIRM = re.compile(r"确认|確認|(?<![a-z])(?:co[nm]firm(?:ed)?|konfirm|sah
 # What may stand beside the word. Anything else -- a quantity, an address, "not"
 # -- is something the bot has to answer first, so the question is put again.
 _BESIDE_IT = re.compile(
-    r"好的?|[对對]的?|是的?|嗯|可以|没问题|沒問題|就这样|就這樣|没错|沒錯|下单|下單|[订訂][单單]"
-    r"|谢谢|謝謝|[请請]|[帮幫]我|我|要|[吧了啦哦啊呀哈喔]"
+    r"好的?|[对對]的?|是的?|嗯|可以的?|行的?|没问题|沒問題|就这样|就這樣|没错|沒錯|下单|下單|[订訂][单單]"
+    r"|谢谢|謝謝|[请請]|[帮幫]我|我|要的?|[吧了啦哦啊呀哈喔]"
     r"|(?<![a-z])(?:yes|yeah|yep|yup|ok|okay|sure|i|it|the|this|my|order|please|pls|proceed|go|ahead"
     r"|thanks|thank|you|tq|thx|boss|bro|lah?|nak|je|ya|baik|betul|boleh|saya|pesanan|ini|tolong|teruskan"
     r"|terima|kasih)(?![a-z])|[\W_]",
+    re.IGNORECASE,
+)
+# A reply asking for the word that also says any of this is about something new, not
+# a reminder: a number, a change, a cancellation, where it ships from. "两个字" is
+# the word itself, and "we ship once you do" is no news.
+_SAYS_MORE = re.compile(
+    r"\d|[两兩二三四五六七八九十]\s?(?:[个個](?!字)|[副台件盒双雙只隻套条條支份对對])"
+    r"|取消|作[废廢]|不要|退[货貨]|再加|改成|改[为為]|[换換]|[仓倉]|分店|[从從][^，。,.\n]{0,12}[发發]"
+    r"|cancel|change|instead|switch|branch|warehouse|ship(?:ped|ping)? from|void|batal|tukar|ubah|cawangan|gudang|hantar dari",
     re.IGNORECASE,
 )
 # The question each conversation's last order was confirmed in answer to. One
@@ -776,10 +785,12 @@ _answered: dict[str | None, int] = {}
 CONFIRM_WORDS = "确认, Confirm or Sahkan"
 
 
+def _only_a_yes(said: str) -> bool:
+    return not re.search(r"[?？👎❌]", said) and not _BESIDE_IT.sub("", said)
+
+
 def _confirmed(said: str) -> bool:
-    if re.search(r"[?？👎❌]", said) or not _CONFIRM.search(said):
-        return False
-    return not _BESIDE_IT.sub("", _CONFIRM.sub(" ", said))
+    return bool(_CONFIRM.search(said)) and _only_a_yes(_CONFIRM.sub(" ", said))
 
 
 def _said_since(profile: UserProfile) -> str:
@@ -801,9 +812,25 @@ def _question(profile: UserProfile) -> int:
 
 
 def _last_told(profile: UserProfile | None) -> str:
-    """The last reply the customer has read; what the model is writing now is not one yet."""
-    history = profile.history if profile is not None else []
-    return next((said.content for said in reversed(history) if said.role == "assistant"), "")
+    """The last reply the customer has read; what the model is writing now is not one yet.
+
+    A reply that only asks for the word again, and says nothing new, stands for the
+    question it repeats, as long as the customer had answered that with a bare yes:
+    nothing has changed since the total. Read by itself it had none, and a customer
+    who then sent the word was asked for it a second time.
+    """
+    history = list(profile.history) if profile is not None else []
+    while history and history[-1].role == "user":
+        history.pop()
+    while history:
+        told = history.pop().content
+        answers = []
+        while history and history[-1].role == "user":
+            answers.append(history.pop().content)
+        reminder = _ASKED_TO_CONFIRM.search(told) and not _SAYS_MORE.search(told)
+        if not (reminder and answers and all(_only_a_yes(answer) for answer in answers)):
+            return told
+    return ""
 
 
 def _total(client: erp_client.ErpClient, lines: list[tuple[int, float]]) -> Decimal | None:
