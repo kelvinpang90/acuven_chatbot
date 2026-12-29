@@ -5,7 +5,8 @@ common to sections 15.7 to 15.14, and 15.7. Six writes -- making an
 integration, changing it, enabling or disabling it, and generating, switching
 and revoking a key -- the reads that give the address, the keys and the stored
 manifest, and `fetch_manifest`, which fetches the manifest at once. The
-capabilities are later tasks'. Nothing but the tests calls this yet.
+capabilities are app.integrations.capabilities'. Nothing but the tests and
+that module calls this yet.
 
 As app.tenancy.service, whose refusals these are (`Refused`, `NotFound`,
 `AlreadyExists`): every write runs on the caller's Connection, in the caller's
@@ -61,7 +62,10 @@ the address or the tenant_ref changed meanwhile. Answered, the text, the
 manifest's time and the check's are stored and the error cleared; otherwise
 only the check's time and its error code, the manifest kept (I-4). An error
 is logged as one when it is not the last check's, and a recovery as info. The
-fetch writes no config_change: what changed is the other side's.
+fetch writes no config_change of the operator's: what changed is the other
+side's. A manifest stored suspends, in the same transaction, each open
+capability it shows looser than it was opened (CHAT-TASK-186, I-3), recorded
+as `system` and logged as an error once committed.
 """
 from __future__ import annotations
 
@@ -238,9 +242,9 @@ class Checked:
     check stored, or would have, and `where` the place 15.3 gives for a
     manifest refused ("" for the whole of it). The count of capabilities, and
     the names added and removed since the last good manifest, are None when
-    nothing was stored: never the old manifest's. `suspended`, the
-    capabilities stopped for loosening (I-3), stays empty until CHAT-TASK-186.
-    `discarded` when the address or the tenant_ref changed while the request
+    nothing was stored: never the old manifest's. `suspended` names the
+    capabilities stopped for loosening (I-3) in the same transaction, by
+    app.integrations.capabilities; empty when nothing was stored. `discarded` when the address or the tenant_ref changed while the request
     was out, and nothing was written.
     """
 
@@ -1011,6 +1015,10 @@ def _store_check(connection: Connection, sent: Outbound, answer: client.Answer) 
             updated_at=at,
         )
     )
+    # Imported here: app.integrations.capabilities is built on this module.
+    from app.integrations import capabilities
+
+    suspended = capabilities.suspend_loosened(connection, row, answer.manifest, at)
     checked = Checked(
         integration_id=row.id,
         public_id=public_id,
@@ -1020,7 +1028,7 @@ def _store_check(connection: Connection, sent: Outbound, answer: client.Answer) 
         capabilities=len(new),
         added=tuple(name for name in new if name not in old),
         removed=tuple(name for name in old if name not in new),
-        suspended=(),
+        suspended=suspended,
         discarded=False,
     )
     return checked, row.check_error
@@ -1061,4 +1069,11 @@ def fetch_manifest(
         )
     elif checked.ok and last_error is not None:
         logger.info("integration %s: the manifest check succeeded again", checked.public_id)
+    for name in checked.suspended:
+        logger.error(
+            "integration %s: the capability %s is looser than when it was opened, and is suspended until it is "
+            "opened again",
+            checked.public_id,
+            name,
+        )
     return checked
