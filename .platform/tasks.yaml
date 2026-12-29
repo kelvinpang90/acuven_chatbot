@@ -6347,7 +6347,7 @@ tasks:
       一、CHAT-TASK-182 契约客户端的 Answer 加一项清单原文，只在拉清单成功时有，repr 不显示；库里存的就是它，不是解析后的内容。
       二、拉清单的函数收 Engine，分三步，发请求时不占事务；可以传入造 httpx transport 的函数给测试用。给回的结果照 15.7 写全，运营命令要用，那边不再读库重算；停了哪些先给空的，变松就停是 CHAT-TASK-186。存清单遇到死锁照第 15 节「各处共同的」重来一次。
       明确不碰：能力、运营命令、定时拉、数据库结构、依赖、文档。含测试预计约 900 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-184
     acceptance_criteria:
