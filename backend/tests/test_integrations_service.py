@@ -258,8 +258,14 @@ PUBLIC_ID = "ig_" + "a" * 24
 MANIFEST_TEXT = (
     '{"contract_version": "1.1", "system": {"kind": "shop", "name": "Example shop"}, "capabilities": [{'
     '"name": "shop_order_status", "description": "One of the customer\'s orders.", "risk": "read", '
-    '"requires_customer": true, "input_schema": {"type": "object", "properties": {}}}]}'
+    '"requires_customer": true, "input_schema": {"type": "object", "properties": {}, '
+    '"additionalProperties": false}}]}'
 )
+
+
+def test_the_manifest_these_tests_store_can_be_read_back():
+    # Else every "cannot be read" below would pass for the wrong reason.
+    assert integrations.read_stored(integrations.stored_value(MANIFEST_TEXT), "shop", PUBLIC_ID) is not None
 
 
 @pytest.mark.parametrize("status", ["enabled", "ACTIVE", "", None])
@@ -324,6 +330,7 @@ def test_a_stored_manifest_is_its_text_read_as_a_fetched_one_is():
     ids=["not json", "refused", "not text", "no text", "parsed", "a list", "a string", "surrogate"],
 )
 def test_a_stored_manifest_that_cannot_be_read_is_none_and_a_warning_naming_the_public_id(value, caplog):
+    assert integrations.read_stored(integrations.stored_value(MANIFEST_TEXT), "shop", PUBLIC_ID) is not None
     caplog.set_level(logging.DEBUG, logger=integrations.logger.name)
 
     assert integrations.read_stored(value, "shop", PUBLIC_ID) is None
@@ -335,6 +342,7 @@ def test_a_stored_manifest_that_cannot_be_read_is_none_and_a_warning_naming_the_
 
 
 def test_a_manifest_of_another_kind_cannot_be_read_back():
+    assert integrations.read_stored(integrations.stored_value(MANIFEST_TEXT), "shop", PUBLIC_ID) is not None
     assert integrations.read_stored(integrations.stored_value(MANIFEST_TEXT), "crm", PUBLIC_ID) is None
 
 
