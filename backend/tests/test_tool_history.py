@@ -21,7 +21,7 @@ from app.routers.whatsapp_webhook import dispatch_message
 from app.services import llm, user_store as user_store_module
 from app.services.user_store import UserProfile, user_store
 from app.session_store import Message, ToolCall
-from app.tools import erp, food, human, local
+from app.tools import crm, erp, food, human, local, realestate
 
 PHONE = "60123450130"
 SEARCHED = ToolCall(id="tu_1", name="search", input={"query": "login"}, output="No known issue.")
@@ -141,6 +141,8 @@ def test_the_order_to_stop_is_not_kept_once_a_person_was_asked_for():
 @pytest.mark.parametrize("said, kept", [
     (erp.UNAVAILABLE, llm.COULD_NOT_CHECK_EARLIER),
     (food.STATUS_UNAVAILABLE, llm.COULD_NOT_CHECK_EARLIER),
+    (food.NO_MENU, llm.COULD_NOT_CHECK_EARLIER),
+    (realestate.BACK_OFFICE_DOWN, llm.COULD_NOT_CHECK_EARLIER),
     (local.BOOKINGS_UNREADABLE, llm.COULD_NOT_CHECK_EARLIER),
     (local.TICKETS_UNREADABLE, llm.COULD_NOT_CHECK_EARLIER),
     (human.NO_ONE_TO_HAND_TO, human.NO_ONE_EARLIER),
@@ -152,7 +154,7 @@ def test_what_held_only_while_a_system_was_down_is_kept_as_what_happened(said, k
     assert llm._remembered(call, {"tu_1": {"content": said}}).output == kept
 
 
-@pytest.mark.parametrize("said", [erp.ORDER_UNKNOWN, erp.ACCOUNT_UNKNOWN, erp.CREDIT_UNKNOWN])
+@pytest.mark.parametrize("said", [erp.ORDER_UNKNOWN, erp.ACCOUNT_UNKNOWN, erp.CREDIT_UNKNOWN, crm.LEAD_UNKNOWN])
 def test_an_order_not_to_repeat_a_write_is_kept_as_it_was_said(said):
     """It may have landed, and still may have on the next turn."""
     call = BetaToolUseBlock(type="tool_use", id="tu_1", name="erp_create_sales_order", input={})

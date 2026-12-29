@@ -19,7 +19,7 @@ from app.services import ai_client, ai_failure, audit, usage_report
 from app.services.language import EN, MS, ZH, Localized, detect
 from app.services.user_store import UserProfile
 from app.session_store import Message, ToolCall
-from app.tools import erp, food, human, local
+from app.tools import erp, food, human, local, realestate
 from app.tools.registry import get_tools
 
 logger = logging.getLogger(__name__)
@@ -109,8 +109,10 @@ KEPT_INSTEAD = {
     human.NO_ONE_TO_HAND_TO: human.NO_ONE_EARLIER,
     erp.UNAVAILABLE: COULD_NOT_CHECK_EARLIER,
     food.STATUS_UNAVAILABLE: COULD_NOT_CHECK_EARLIER,
+    food.NO_MENU: COULD_NOT_CHECK_EARLIER,
     local.BOOKINGS_UNREADABLE: COULD_NOT_CHECK_EARLIER,
     local.TICKETS_UNREADABLE: COULD_NOT_CHECK_EARLIER,
+    realestate.BACK_OFFICE_DOWN: COULD_NOT_CHECK_EARLIER,
 }
 
 # How much of the calls one request carries, all the replies in it together. The
