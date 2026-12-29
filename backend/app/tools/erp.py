@@ -763,10 +763,12 @@ _answered: dict[str | None, int] = {}
 CONFIRM_WORDS = "确认, Confirm or Sahkan"
 
 
+def _only_a_yes(said: str) -> bool:
+    return not re.search(r"[?？👎❌]", said) and not _BESIDE_IT.sub("", said)
+
+
 def _confirmed(said: str) -> bool:
-    if re.search(r"[?？👎❌]", said) or not _CONFIRM.search(said):
-        return False
-    return not _BESIDE_IT.sub("", _CONFIRM.sub(" ", said))
+    return bool(_CONFIRM.search(said)) and _only_a_yes(_CONFIRM.sub(" ", said))
 
 
 def _said_since(profile: UserProfile) -> str:
@@ -788,9 +790,25 @@ def _question(profile: UserProfile) -> int:
 
 
 def _last_told(profile: UserProfile | None) -> str:
-    """The last reply the customer has read; what the model is writing now is not one yet."""
-    history = profile.history if profile is not None else []
-    return next((said.content for said in reversed(history) if said.role == "assistant"), "")
+    """The last reply the customer has read; what the model is writing now is not one yet.
+
+    A reply that only asks for the word again, with no amount in it, stands for the
+    question it repeats, as long as the customer had answered that with a bare yes:
+    nothing has changed since the total. Read by itself it had none, and a customer
+    who then sent the word was asked for it a second time.
+    """
+    history = list(profile.history) if profile is not None else []
+    while history and history[-1].role == "user":
+        history.pop()
+    while history:
+        told = history.pop().content
+        answers = []
+        while history and history[-1].role == "user":
+            answers.append(history.pop().content)
+        reminder = _ASKED_TO_CONFIRM.search(told) and not _amounts(told)
+        if not (reminder and answers and all(_only_a_yes(answer) for answer in answers)):
+            return told
+    return ""
 
 
 def _total(client: erp_client.ErpClient, lines: list[tuple[int, float]]) -> Decimal | None:
