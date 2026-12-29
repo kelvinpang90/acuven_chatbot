@@ -865,6 +865,10 @@ def _order_three(**details):
     "Konfirm",
     "Sahkan, tolong",
     "[edited] Confirm",
+    "我要确认下单",
+    "確認喔",
+    "yup confirm pls, thx bro",
+    "Saya nak sahkan je",
 ])
 def test_an_order_goes_in_once_the_customer_confirms_it(_credentials, reply):
     _bot_said("One comes to RM 94.34.", reply)
@@ -887,6 +891,7 @@ def test_an_order_goes_in_once_the_customer_confirms_it(_credentials, reply):
     "确认一下价格",
     "Confirm the price please",
     "确认了吗",
+    "确认 👎",
     "Confirmed?",
     "确认？",
 ])
@@ -908,6 +913,17 @@ def test_any_other_reply_does_not_place_the_order(_credentials, reply):
     (" Please confirm your address.", 0),
     (" 请确认地址。", 0),
     (" 无需确认。", 0),
+    (" Reply with your address. Please confirm your address is right.", 0),
+    (" 请回复：\n确认", 1),
+    (" Reply with one word. Confirm", 1),
+    (" Please confirm by replying with one word: Confirm", 1),
+    (" Reply _Confirm_", 1),
+    (" 是否确认此订单？", 1),
+    (" 确认下单吗？", 1),
+    (" 回个「确认」就行", 1),
+    (" 发送「确认」", 1),
+    (' Hantar "Sahkan"', 1),
+    (" Adakah anda sahkan pesanan ini?", 1),
     (" Your last order is confirmed.", 0),
     (" 上一张订单已确认。", 0),
     (" Pesanan lama anda telah disahkan.", 0),
@@ -967,6 +983,19 @@ def test_a_unit_price_is_not_the_total_that_was_confirmed(_credentials):
 
     assert _placing(1)[1] == 0
     assert _placing(3)[1] == 1
+
+
+def test_a_weight_in_the_name_is_not_an_amount(_credentials):
+    """Oreo 119.6g at RM 9.90 could never be ordered: 119.6 was the largest amount."""
+    _bot_said("1 x Oreo Biscuit 119.6g, RM 94.34 with tax.")
+
+    assert _placing(1)[1] == 1
+
+
+def test_the_question_about_a_second_order_says_to_name_no_larger_amount(_credentials):
+    _placing(1)
+
+    assert "no larger amount" in _placing(1)[0]
 
 
 def test_an_order_as_well_is_confirmed_like_the_first(_credentials):

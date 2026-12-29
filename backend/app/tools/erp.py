@@ -715,12 +715,16 @@ _CURRENCY_AFTER = re.compile(r"\s*(?:RM|MYR|ringgit|令吉|马币|元|块)(?!\s*
 
 def _amounts(told: str) -> list[Decimal]:
     told = told.replace("*", "")
+    found = list(_NUMBER.finditer(told))
+    priced = [
+        number
+        for number in found
+        if _CURRENCY_BEFORE.search(told, 0, number.start()) or _CURRENCY_AFTER.match(told, number.end())
+    ]
+    # Sen alone count only where nothing has its currency: "119.6g" has them too.
     return [
-        Decimal(found[0].replace(",", ""))
-        for found in _NUMBER.finditer(told)
-        if "." in found[0]
-        or _CURRENCY_BEFORE.search(told, 0, found.start())
-        or _CURRENCY_AFTER.match(told, found.end())
+        Decimal(number[0].replace(",", ""))
+        for number in priced or [number for number in found if "." in number[0]]
     ]
 
 
@@ -728,6 +732,16 @@ def _amounts(told: str) -> list[Decimal]:
 # address or a "yes" to another question was taken for it, and the order went in
 # before they had settled on how many.
 _ASKED_TO_CONFIRM = re.compile(
+    # Asked for the word itself, or whether they confirm the order: "confirm your
+    # address" is another question.
+    r"(?:回[复覆答个個]|回(?=[「“\"])|[输輸]入|[发發]送|打(?=[「“\"])"
+    r"|\b(?:repl(?:y|ying)|respond|answer|type|send|say|write|balas|taip|jawab|hantar|tulis)\b)"
+    r"(?:(?!地址|address|alamat).){0,60}?(?:(?<![已被])(?:确认|確認)(?!地址)|(?<![a-z])(?:confirm|sahkan)(?![a-z]))"
+    r"|(?<![已被])(?:确认|確認|(?<![a-z])(?:confirm|sahkan)(?![a-z]))"
+    r"[^.。!！\n]{0,20}(?:下单|下單|[订訂][单單]|order|pesanan)[^.。!！\n]{0,10}[?？]",
+    re.IGNORECASE | re.DOTALL,
+)
+_CONFIRM = re.compile(
     # Asked for the word itself, or whether they confirm the order: "confirm your
     # address" is another question.
     r"(?:回复|回覆|回答|回(?=[「“\"])|输入|輸入|\b(?:reply|respond|answer|type|send|say|balas|taip|jawab)\b)"
@@ -740,9 +754,9 @@ _CONFIRM = re.compile(r"确认|確認|(?<![a-z])(?:co[nm]firm(?:ed)?|konfirm|sah
 # -- is something the bot has to answer first, so the question is put again.
 _BESIDE_IT = re.compile(
     r"好的?|[对對]的?|是的?|嗯|可以|没问题|沒問題|就这样|就這樣|没错|沒錯|下单|下單|[订訂][单單]"
-    r"|谢谢|謝謝|[请請]|[帮幫]我|我|[吧了啦哦啊]"
-    r"|(?<![a-z])(?:yes|yeah|yep|ok|okay|sure|i|it|the|this|my|order|please|proceed|go|ahead"
-    r"|thanks|thank|you|tq|boss|lah?|ya|baik|betul|boleh|saya|pesanan|ini|tolong|teruskan"
+    r"|谢谢|謝謝|[请請]|[帮幫]我|我|要|[吧了啦哦啊呀哈喔]"
+    r"|(?<![a-z])(?:yes|yeah|yep|yup|ok|okay|sure|i|it|the|this|my|order|please|pls|proceed|go|ahead"
+    r"|thanks|thank|you|tq|thx|boss|bro|lah?|nak|je|ya|baik|betul|boleh|saya|pesanan|ini|tolong|teruskan"
     r"|terima|kasih)(?![a-z])|[\W_]",
     re.IGNORECASE,
 )
@@ -756,7 +770,7 @@ CONFIRM_WORDS = "确认, Confirm or Sahkan"
 
 
 def _confirmed(said: str) -> bool:
-    if re.search(r"[?？]", said) or not _CONFIRM.search(said):
+    if re.search(r"[?？👎❌]", said) or not _CONFIRM.search(said):
         return False
     return not _BESIDE_IT.sub("", _CONFIRM.sub(" ", said))
 
@@ -828,8 +842,8 @@ def _ordered_already(order_no: str, total: Decimal) -> str:
         f"Nothing was booked: order {order_no} was placed in this conversation already. Ask "
         "the customer whether they want these items as well as that order, or want that "
         f"order changed. Say in the same message that these come to {_money('MYR', total)} "
-        f"with tax, and that to order them as well they reply with one word: {CONFIRM_WORDS}, in "
-        "their language. Once they have: call this again with in_addition_to set to "
+        f"with tax, name no larger amount, and say that to order them as well they reply with "
+        f"one word: {CONFIRM_WORDS}, in their language. Once they have: call this again with in_addition_to set to "
         f'"{order_no}". Changed: orders cannot be changed or cancelled from here, so call '
         "request_human_help."
     )
@@ -879,7 +893,8 @@ def erp_create_sales_order(
     taken from the catalogue, never from the conversation.
 
     Your last message to the customer has to have told them what they are
-    ordering and the total of this very order, tax included, and asked them to
+    ordering and the total of this very order, tax included, with no larger
+    amount beside it (an earlier order, a limit), and asked them to
     reply with one word if they confirm it: 确认, Confirm or Sahkan, in their
     language. Their reply has to be that word; nothing is booked otherwise. A
     yes, an address or a changed quantity is not a confirmation: ask again, with
