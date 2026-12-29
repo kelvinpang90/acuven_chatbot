@@ -1001,6 +1001,67 @@ def test_two_messages_answered_in_the_same_moment_place_one_order(_credentials):
     assert other == erp.ORDER_GOING_IN or "SO-2026-0042" in other
 
 
+@pytest.fixture
+def _on_file():
+    """The caller's record in the store, for the tests about more than one copy of it."""
+    mine = local.customer()
+    mine.conversation_id = "c-3"
+    user_store.save(mine)
+    yield mine
+    user_store.delete(mine.key_id)
+
+
+def test_a_message_that_comes_while_the_order_is_being_written_hands_nobody_over(_credentials, _on_file):
+    said = []
+
+    def create(self, **order):
+        with local.serving(RETAIL, user_store.get(_on_file.key_id)):
+            said.append(erp.erp_create_sales_order(3, [{"sku_id": 12, "quantity": 1}]))
+        return DRAFT_ORDER
+
+    client = erp_client.ErpClient
+    with (
+        patch.object(client, "sku", return_value=SKU_DETAIL),
+        patch.object(client, "create_sales_order", create),
+        patch.object(client, "confirm_sales_order", return_value=CONFIRMED_ORDER),
+    ):
+        erp.erp_create_sales_order(3, [{"sku_id": 12, "quantity": 1}])
+
+    assert said == [erp.ORDER_GOING_IN]
+
+
+def test_the_place_of_an_order_is_claimed_under_the_lock(_credentials):
+    held = []
+    record = erp._record_order
+
+    def recording(profile, order_no):
+        if order_no == erp.IN_DOUBT:
+            held.append(erp._claiming.locked())
+        record(profile, order_no)
+
+    with patch.object(erp, "_record_order", recording):
+        _placing(1)
+
+    assert held == [True]
+
+
+def test_the_record_on_file_is_believed_over_an_older_copy(_credentials, _on_file):
+    """Read while the first order was going in; erp_os then refused that one."""
+    _on_file.ordered_no, _on_file.ordered_in = erp.IN_DOUBT, "c-3"
+
+    assert _placing(1)[1] == 1
+
+
+@pytest.mark.parametrize("price", [httpx.ReadTimeout("timed out"), {**SKU_DETAIL, "unit_price_incl_tax": "0"}])
+def test_an_order_in_doubt_is_said_so_whatever_the_catalogue_answers(_credentials, price):
+    """"Not placed" about an order that may exist is what makes a customer buy twice."""
+    _placing(1, posts=[httpx.ReadTimeout("timed out")])
+
+    answers = {"side_effect": price} if isinstance(price, Exception) else {"return_value": price}
+    with patch.object(erp_client.ErpClient, "sku", **answers):
+        assert erp.erp_create_sales_order(3, [{"sku_id": 12, "quantity": 1}]) == erp.ORDER_IN_DOUBT
+
+
 def test_the_question_about_a_second_order_carries_its_total(_credentials):
     """Asked without it, the customer says "as well" and is then refused again
     for a total nobody told them."""
@@ -1028,7 +1089,7 @@ def test_a_product_the_order_cannot_be_written_for_locks_nothing(_credentials):
 
 @pytest.mark.parametrize(
     "words",
-    ["We have 50 in stock at RM 25.00 each. How many?", "Model 50, RM 25 each.", "About RM 51.00 in all."],
+    ["We have 50 in stock at RM 25.00 each. How many?", "Model 50, RM 25 each.", "Model 50 RM 25 each.", "About RM 51.00 in all."],
 )
 def test_a_number_that_is_not_the_total_is_not_taken_for_it(_credentials, words):
     _bot_said(words)
@@ -1036,7 +1097,17 @@ def test_a_number_that_is_not_the_total_is_not_taken_for_it(_credentials, words)
     assert _placing(2, sku={**SKU_DETAIL, "unit_price_incl_tax": "25.00"})[1] == 0
 
 
-@pytest.mark.parametrize("words", ["Two come to RM50.", "Two come to 50 ringgit.", "一共 50 令吉"])
+@pytest.mark.parametrize("words", [
+        "Two come to RM50.",
+        "Total: *RM* 50",
+        "RM: 50",
+        "MYR50 in all",
+        "Two come to 50 RM.",
+        "Two come to 50 ringgit.",
+        "一共 50 令吉",
+        "两个共50元",
+        "2 x RM 25 = RM\u00a050",
+    ])
 def test_a_round_total_is_known_by_its_currency(_credentials, words):
     _bot_said(words)
 

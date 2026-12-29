@@ -691,18 +691,36 @@ ORDER_GOING_IN = (
 # What `UserProfile.ordered_no` holds in place of a number, from before the write
 # until its answer. A process that dies in between leaves the truth behind.
 IN_DOUBT = ""
-# Looking for an order and claiming the place of one is a single step, and whose
-# order is being written now. This process's only, which is all the turns there
+# Looking for an order and claiming the place of one is a single step, and the
+# conversations whose order is being written now. This process's only, which is all the turns there
 # are: one worker answers them.
 _claiming = threading.Lock()
-_going_in: set[str] = set()
+_going_in: set[str | None] = set()
 
-# With sen, or with the currency beside it. A bare whole number is as likely to
-# be the stock, the quantity or a model number.
-_AMOUNT = re.compile(
-    r"\d[\d,]*\.\d+|(?<=RM)\d[\d,]*|(?<=RM )\d[\d,]*|(?<=MYR )\d[\d,]*|\d[\d,]*(?=\s*(?:ringgit|令吉))",
-    re.IGNORECASE,
+# What history keeps in place of it (`llm.KEPT_INSTEAD`): true of one moment only.
+WAS_GOING_IN = (
+    "Nothing was booked by this call: another message of this customer's was "
+    "placing an order at that moment. What became of that one is in the call that "
+    "placed it."
 )
+
+# An amount has sen, or the currency beside it. A bare whole number is as likely
+# to be the stock, the quantity or a model number.
+_NUMBER = re.compile(r"\d+(?:,\d+)*(?:\.\d+)?")
+_CURRENCY_BEFORE = re.compile(r"(?:RM|MYR|马币|令吉)\s*[:：]?\s*$", re.IGNORECASE)
+# Unless it is the next number's: "Model 50 RM 25".
+_CURRENCY_AFTER = re.compile(r"\s*(?:RM|MYR|ringgit|令吉|马币|元|块)(?!\s*[:：]?\s*\d)", re.IGNORECASE)
+
+
+def _amounts(told: str) -> list[Decimal]:
+    told = told.replace("*", "")
+    return [
+        Decimal(found[0].replace(",", ""))
+        for found in _NUMBER.finditer(told)
+        if "." in found[0]
+        or _CURRENCY_BEFORE.search(told, 0, found.start())
+        or _CURRENCY_AFTER.match(told, found.end())
+    ]
 
 
 def _last_told(profile: UserProfile | None) -> str:
@@ -726,14 +744,17 @@ def _untold(total: Decimal, lines: list[tuple[int, float]], told: str) -> str | 
     """Why the order waits for its total to be told, or None when `told` has it."""
     # A sen a unit, for a price rounded before it was multiplied.
     slack = Decimal("0.01") * max(Decimal(1), sum(Decimal(str(qty)) for _, qty in lines))
-    amounts = (Decimal(found.replace(",", "")) for found in _AMOUNT.findall(told))
-    if any(abs(amount - total) <= slack for amount in amounts):
+    if any(abs(amount - total) <= slack for amount in _amounts(told)):
         return None
     return (
         f"Nothing was booked. These items come to {_money('MYR', total)} with tax, and your "
         "last message to the customer did not say so. Tell them what they are ordering and "
         "that total, ask whether to go ahead, and call this again once they say yes."
     )
+
+
+def _doubt(profile: UserProfile) -> str:
+    return ORDER_GOING_IN if profile.conversation_id in _going_in else ORDER_IN_DOUBT
 
 
 def _ordered_already(order_no: str, total: Decimal) -> str:
@@ -751,14 +772,12 @@ def _ordered_already(order_no: str, total: Decimal) -> str:
 def _order_on_record(profile: UserProfile) -> str | None:
     """The order this conversation has placed, `IN_DOUBT`, or None for none.
 
-    Read off the record on file as well as the one in hand: two messages sent
-    together are answered at once, each turn with a copy read before the other
-    had ordered.
+    Read off the record on file rather than the copy in hand, when there is one:
+    two messages sent together are answered at once, each turn with a copy read
+    before the other's order went in, or was refused.
     """
-    for record in (user_store.get(profile.key_id), profile):
-        if record is not None and record.ordered_no is not None and record.ordered_in == profile.conversation_id:
-            return record.ordered_no
-    return None
+    record = user_store.get(profile.key_id) or profile
+    return record.ordered_no if record.ordered_in == profile.conversation_id else None
 
 
 def _record_order(profile: UserProfile, order_no: str | None) -> None:
@@ -840,6 +859,10 @@ def erp_create_sales_order(
         return refusal
 
     profile = local.customer()
+    # Ahead of the prices: a catalogue that cannot be read must not have this say
+    # "not placed" of an order that may be.
+    if _order_on_record(profile) == IN_DOUBT:
+        return _doubt(profile)
     try:
         total = _total(client, lines)
     except ApiClientError:
@@ -853,14 +876,14 @@ def erp_create_sales_order(
         earlier = _order_on_record(profile)
         as_well = str(in_addition_to or "").strip().upper()
         if earlier == IN_DOUBT:
-            return ORDER_GOING_IN if profile.key_id in _going_in else ORDER_IN_DOUBT
+            return _doubt(profile)
         if earlier and as_well != earlier.upper():
             return _ordered_already(earlier, total)
         untold = _untold(total, lines, _last_told(profile))
         if untold:
             return untold
         _record_order(profile, IN_DOUBT)
-        _going_in.add(profile.key_id)
+        _going_in.add(profile.conversation_id)
 
     try:
         order = client.create_sales_order(
@@ -885,7 +908,7 @@ def erp_create_sales_order(
         document_no = order.get("document_no", "")
         _record_order(profile, document_no)
     finally:
-        _going_in.discard(profile.key_id)
+        _going_in.discard(profile.conversation_id)
 
     try:
         order = client.confirm_sales_order(order["id"])
