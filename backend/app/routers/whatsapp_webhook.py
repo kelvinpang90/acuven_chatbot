@@ -1816,7 +1816,7 @@ def _reply(
         # What the model wrote, without the page footnote rendered under it --
         # see `llm.without_sources`. The audit log below keeps the whole
         # thing, because that is what the customer was sent.
-        filing.add("assistant", llm.without_sources(reply), used)
+        filing.add("assistant", llm.without_sources(reply), used, profile.history[-1].photo_read)
         # Saved after the reply, so the exchange survives a restart and is still
         # there when they write again days later - this is what "the bot remembers
         # me" is actually made of.
@@ -1872,13 +1872,15 @@ class _Filing:
     def __init__(self, profile: UserProfile, base: UserProfile) -> None:
         self.profile = profile
         self.base = base
-        self._unsaved: list[tuple[str, str, list[ToolCall]]] = []
+        self._unsaved: list[tuple[str, str, list[ToolCall], bool]] = []
         self._conversation = (base.bot_id, base.conversation_id)
 
-    def add(self, role: str, content: str, tools: list[ToolCall] | None = None) -> None:
+    def add(
+        self, role: str, content: str, tools: list[ToolCall] | None = None, photo_read: bool = False
+    ) -> None:
         """Something this turn said: on the copy in hand now, on the record at the next `save`."""
-        self.profile.add_message(role, content, tools)
-        self._unsaved.append((role, content, list(tools or ())))
+        self.profile.add_message(role, content, tools, photo_read)
+        self._unsaved.append((role, content, list(tools or ()), photo_read))
 
     def save(self) -> UserProfile | None:
         """The record as saved, merged; None when it is another conversation by now."""
@@ -1891,8 +1893,8 @@ class _Filing:
         # A conversation the turn found with no id yet may be given one by another message: the same one.
         if on_file.bot_id != bot_id or (conversation_id and on_file.conversation_id != conversation_id):
             return None
-        for role, content, tools in self._unsaved:
-            on_file.add_message(role, content, tools)
+        for role, content, tools, photo_read in self._unsaved:
+            on_file.add_message(role, content, tools, photo_read)
         for name in _MERGED_FIELDS:
             mine = getattr(self.profile, name)
             if mine != getattr(self.base, name):
@@ -1996,7 +1998,7 @@ def _reply_assigning(
             filing.save()
             return [], False
         payloads = [whatsapp.build_text_message(sender.key, reply), *outbox.drain(sender.key)]
-        filing.add("assistant", llm.without_sources(reply), used)
+        filing.add("assistant", llm.without_sources(reply), used, profile.history[-1].photo_read)
         if filing.save() is None:
             logger.info("on channel %s: another conversation by now; the bot's answer not sent", channel.id)
             return [], False
@@ -2024,7 +2026,7 @@ def _reply_handed_over(
         filing.save()
         return [], True
     payloads = [whatsapp.build_text_message(sender.key, reply), *outbox.drain(sender.key)]
-    filing.add("assistant", llm.without_sources(reply), used)
+    filing.add("assistant", llm.without_sources(reply), used, profile.history[-1].photo_read)
     if filing.save() is None:
         logger.info("another conversation with %s by now; the bot's answer not sent", sender.key)
         return [], False

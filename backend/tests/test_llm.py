@@ -929,6 +929,62 @@ def test_only_the_newest_turn_carries_the_picture():
     assert isinstance(sent[2]["content"], list)
 
 
+def _system_sent(history, image=None) -> list[str]:
+    response = _assistant_message([BetaTextBlock(type="text", text="8.")], "end_turn")
+    with patch.object(llm, "get_tools", return_value=[]):
+        with patch.object(llm._client.messages, "create", return_value=response) as mock_create:
+            llm.get_reply(get_bot("retail"), _customer(), history, image=image)
+    return [block["text"] for block in mock_create.call_args.kwargs["system"]]
+
+
+def test_after_the_photos_turn_the_prompt_says_the_picture_was_seen():
+    """With only "[photo]" left, Haiku 5.5 took back what it had read off the
+    picture a turn before: "I cannot see the photo, I was guessing"."""
+    history = [
+        Message(role="user", content="[photo]"),
+        Message(role="assistant", content="That is the Sony WF-C710N.", photo_read=True),
+        Message(role="user", content="how many left?"),
+    ]
+
+    cached, tail = _system_sent(history)
+
+    assert llm.PHOTO_SEEN_EARLIER in tail
+    # True of this conversation, not of this bot: in the cached block it would
+    # throw the shared prefix away.
+    assert llm.PHOTO_SEEN_EARLIER not in cached
+
+
+def test_no_word_of_an_earlier_photo_where_there_was_none():
+    photo = llm.Image(PNG_BYTES, media_type="image/png")
+
+    assert llm.PHOTO_SEEN_EARLIER not in _system_sent([Message(role="user", content="hi")])[1]
+    assert llm.PHOTO_SEEN_EARLIER not in _system_sent([Message(role="user", content="[photo]")], photo)[1]
+    # A photo nobody showed the model, a colleague answering it: not one it saw.
+    theirs = [
+        Message(role="user", content="[photo]"),
+        Message(role="assistant", content="Hi, Ali here, let me check"),
+        Message(role="user", content="hi"),
+    ]
+    assert llm.PHOTO_SEEN_EARLIER not in _system_sent(theirs)[1]
+
+
+def test_the_word_of_an_earlier_photo_lasts_and_leaves_the_rest_of_the_prompt():
+    history = [
+        Message(role="user", content="[photo] what is this?"),
+        Message(role="assistant", content="That is the Sony WF-C710N.", photo_read=True),
+    ]
+    for _ in range(4):
+        history += [Message(role="user", content="and?"), Message(role="assistant", content="Yes.")]
+    history.append(Message(role="user", content="sure?"))
+
+    without = llm.build_system_blocks(get_bot("retail"), _customer(), has_document=True)[-1]["text"]
+    tail = llm.build_system_blocks(get_bot("retail"), _customer(), has_document=True, seen_photo=True)[-1]["text"]
+
+    assert llm.PHOTO_SEEN_EARLIER in _system_sent(history)[1]
+    assert tail.startswith(without)
+    assert llm.DOCUMENT_IN_HAND in tail
+
+
 def test_a_turn_with_no_photo_still_sends_plain_strings():
     """Every other message in this project comes through here. The image path has
     to stay invisible to them."""

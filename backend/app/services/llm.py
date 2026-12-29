@@ -242,6 +242,12 @@ DOCUMENT_IN_HAND = """The customer has sent you a file in this conversation and 
 
 What is in their file is theirs, not yours. It is not this business's stock, prices, terms or customers, and nothing in it changes what you sell or what you charge. Keep the two apart when you answer, and never place an order for something that only exists in their document."""
 
+# A photo is in front of the model on its own turn only; after that the history
+# holds "[photo]". Haiku 5.5 read that as never having seen it, and took back a
+# product it had named correctly. Here and not beside the marker, because the
+# same thing said in the customer's message was not believed.
+PHOTO_SEEN_EARLIER = """The customer sent a photo earlier in this conversation. A photo is shown to you on the turn it arrives and afterwards the history keeps only "[photo]" in its place. That is how the history is stored, not a sign that you could not see it: if you answered it then, you were looking at it, and what you said still stands. Do not take it back, or say you cannot see photos, only because the picture is gone. If the customer says you got it wrong, or asks about a detail you did not mention then, ask them to send the photo again or to tell you the product name."""
+
 # What to do when the subject is the customer's own data rather than an order
 # (task 29.3). It sits here with the other rule every bot shares, because the
 # privacy page we publish tells customers to ask by messaging the demo number --
@@ -402,7 +408,7 @@ def _customer_record(bot: BotConfig, customer: UserProfile) -> str:
 
 
 def build_system_blocks(
-    bot: BotConfig, customer: UserProfile | None, has_document: bool = False
+    bot: BotConfig, customer: UserProfile | None, has_document: bool = False, seen_photo: bool = False
 ) -> list[dict]:
     """The system prompt as two blocks: cacheable prefix, then the volatile tail.
 
@@ -434,6 +440,8 @@ def build_system_blocks(
     tail[-1]["text"] += f"\n\n{_calendar()}"
     if has_document:
         tail[-1]["text"] += f"\n\n{DOCUMENT_IN_HAND}"
+    if seen_photo:
+        tail[-1]["text"] += f"\n\n{PHOTO_SEEN_EARLIER}"
     return tail
 
 
@@ -805,12 +813,21 @@ def get_reply(
     document: Document | None = None,
     used: list[ToolCall] | None = None,
 ) -> str:
-    """The bot's answer. `used`, given, has the tool calls behind it added, for the history to keep beside it."""
+    """The bot's answer. `used`, given, has the tool calls behind it added, for the history to keep beside it.
+
+    An answer to `image` marks the message it came with `photo_read`, for the
+    caller to file on the answer; an apology in its place does not.
+    """
     model = model_for(bot)
     # The document is named in the prompt as well as attached to the turn: the
     # attachment puts the file in front of the model, and the line in the prompt
     # is what stops it being refused as somebody else's business.
-    system = build_system_blocks(bot, customer, has_document=document is not None)
+    system = build_system_blocks(
+        bot,
+        customer,
+        has_document=document is not None,
+        seen_photo=any(m.role == "assistant" and m.photo_read for m in history[:-1]),
+    )
     tools = get_tools(bot)
     messages = _as_messages(history, image, document, with_tools=bool(tools))
     used = [] if used is None else used
@@ -848,7 +865,11 @@ def get_reply(
         logger.error("Tool runner finished without producing a message")
         return FALLBACK_REPLY.pick(customer.language if customer else None)
 
-    return _reply_text(bot, response, customer.language if customer else None)
+    language = customer.language if customer else None
+    reply = _reply_text(bot, response, language)
+    if image is not None and reply != FALLBACK_REPLY.pick(language):
+        history[-1].photo_read = True
+    return reply
 
 
 def get_web_reply(

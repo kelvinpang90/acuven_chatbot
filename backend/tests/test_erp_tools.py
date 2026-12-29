@@ -540,6 +540,10 @@ def test_an_order_is_created_then_confirmed_with_prices_from_the_catalogue(_cred
     assert payload["status"] == "CONFIRMED"
     assert payload["customer"] == "Tan Ah Kau"
     assert payload["lines"][0]["qty"] == "3.0"
+    # Named for what it is, as the catalogue names it: called `unit_price`, a price
+    # before tax beside a total with tax is a sum the bot cannot make add up.
+    assert payload["lines"][0]["unit_price_excl_tax"] == "89.0000"
+    assert "unit_price" not in payload["lines"][0]
 
 
 def test_the_order_is_dated_in_the_shop_s_own_timezone(_credentials):
