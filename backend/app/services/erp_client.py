@@ -19,6 +19,12 @@ MALAYSIA_TIME = timezone(timedelta(hours=8))
 # A customer asking about stock wants the two or three products they mean, not a
 # catalogue page. Keeping the result small also keeps the console readable.
 DEFAULT_RESULT_LIMIT = 5
+# The most erp_os gives on one page of products.
+MAX_PAGE_SIZE = 100
+# And of stock rows.
+MAX_MATRIX_PAGE_SIZE = 200
+# A search of more words than this is a sentence, and each word is a request.
+MAX_SEARCH_WORDS = 6
 
 # Orders taken over WhatsApp ship from the main branch unless the caller names
 # another warehouse -- erp_get_inventory hands the model real warehouse ids, so
@@ -59,16 +65,31 @@ CREDIT_NOTE_REASON = "RETURN"
 MAX_CREDIT_REASON_CHARS = 500
 
 
+def _words(phrase: str) -> list[str]:
+    """What to look for one at a time once the phrase itself found nothing; none for one word or a sentence."""
+    words = list(dict.fromkeys(str(phrase).lower().split()))
+    return words if 1 < len(words) <= MAX_SEARCH_WORDS else []
+
+
+def _has_all(words: list[str], *fields: object) -> bool:
+    text = " ".join(str(field or "") for field in fields).lower()
+    return all(word in text for word in words)
+
+
 class SkuMatches(NamedTuple):
     """One page of matching products, and how many the ERP found in all.
 
     `total` is the ERP's own count over the whole catalogue, so it can be
     larger than `items` -- that gap is the thing worth carrying: it is the
     difference between "we stock these five" and "here are five of eight".
+
+    `searched` is the one word the ERP was asked for them by, when the phrase as
+    it stood found nothing: its stock can be read by that word in one request.
     """
 
     items: list[dict]
     total: int
+    searched: str = ""
 
 
 def _is_the_same_document(found: str, wanted: str) -> bool:
@@ -162,7 +183,24 @@ class ErpClient(JsonApiClient):
         exactly like a shop that stocks five, so the bot told customers it had
         shown them everything.
         """
-        payload = self.get("/api/skus", params={"search": keyword, "page_size": limit})
+        found = self._skus_with(keyword, limit)
+        words = _words(keyword)
+        if found.items or not words:
+            return found
+        # erp_os looks for the phrase as it stands, so "Dutch Lady milk" misses
+        # "Dutch Lady UHT Full Cream Milk 1L". The rarest word's products, less those
+        # without the others.
+        pages = {word: self._skus_with(word, MAX_PAGE_SIZE) for word in words}
+        rarest = min(pages, key=lambda word: pages[word].total)
+        items = [
+            sku
+            for sku in pages[rarest].items
+            if _has_all(words, sku.get("code"), sku.get("name"), sku.get("barcode"))
+        ]
+        return SkuMatches(items=items[:limit], total=len(items), searched=rarest)
+
+    def _skus_with(self, phrase: str, limit: int) -> SkuMatches:
+        payload = self.get("/api/skus", params={"search": phrase, "page_size": limit})
         items = payload.get("items", [])
         # A missing count falls back to what did arrive rather than to zero:
         # claiming "0 matches" while holding five of them is the one answer that
@@ -184,7 +222,21 @@ class ErpClient(JsonApiClient):
             "/api/inventory/branch-matrix",
             params={"sku_query": sku_query, "page_size": limit},
         )
-        return payload.get("rows", [])
+        rows = payload.get("rows", [])
+        words = _words(sku_query)
+        if rows or not words:
+            return rows
+        # The same phrase rule as the catalogue's.
+        pages = [
+            self.get(
+                "/api/inventory/branch-matrix", params={"sku_query": word, "page_size": MAX_MATRIX_PAGE_SIZE}
+            ).get("rows", [])
+            for word in words
+        ]
+        rows = [
+            row for row in min(pages, key=len) if _has_all(words, row.get("sku_code"), row.get("sku_name"))
+        ]
+        return rows[:limit]
 
     def sku(self, sku_id: int) -> dict:
         """One product, including the fields an order line needs."""

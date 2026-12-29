@@ -954,6 +954,15 @@ def test_after_the_photos_turn_the_prompt_says_the_picture_was_seen():
     assert llm.PHOTO_SEEN_EARLIER not in cached
 
 
+def test_what_was_read_off_the_photo_needs_no_back_office_to_stand():
+    """Haiku 5.5 took back "noise cancelling", printed on the box, because the ERP's name lacks it."""
+    assert "read off it" in llm.PHOTO_SEEN_EARLIER
+    # A photo of an old price tag is not the price.
+    assert "price" in llm.PHOTO_SEEN_EARLIER
+    # Every industry's bot is told this one; a bank has no product name to ask for.
+    assert "product name" not in llm.PHOTO_SEEN_EARLIER
+
+
 def test_no_word_of_an_earlier_photo_where_there_was_none():
     photo = llm.Image(PNG_BYTES, media_type="image/png")
 

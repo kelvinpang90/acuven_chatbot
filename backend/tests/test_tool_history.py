@@ -141,6 +141,7 @@ def test_the_order_to_stop_is_not_kept_once_a_person_was_asked_for():
 @pytest.mark.parametrize("said, kept", [
     (erp.UNAVAILABLE, llm.COULD_NOT_CHECK_EARLIER),
     (erp.ORDER_GOING_IN, erp.WAS_GOING_IN),
+    (erp.NOT_FOUND, erp.WAS_NOT_FOUND),
     (food.STATUS_UNAVAILABLE, llm.COULD_NOT_CHECK_EARLIER),
     (food.NO_MENU, llm.COULD_NOT_CHECK_EARLIER),
     (realestate.BACK_OFFICE_DOWN, llm.COULD_NOT_CHECK_EARLIER),

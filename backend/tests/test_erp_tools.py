@@ -206,6 +206,92 @@ def test_an_empty_result_says_so_rather_than_returning_nothing():
         assert erp.erp_get_inventory("no-such-thing") == erp.NOT_FOUND
 
 
+_COOKER = {**SKU_ROW, "id": 31, "code": "SKU-HOM-0003", "name": "Pensonic 1.8L Rice Cooker"}
+_OTHER_COOKER = {**SKU_ROW, "id": 32, "code": "SKU-HOM-0004", "name": "Philips HD3132 Rice Cooker 2L"}
+_KETTLE = {**SKU_ROW, "id": 33, "code": "SKU-HOM-0005", "name": "Philips 1.8L Kettle"}
+_SECOND_PENSONIC = {**SKU_ROW, "id": 34, "code": "SKU-HOM-0006", "name": "Pensonic Slow Cooker"}
+_CATALOGUE = (_COOKER, _OTHER_COOKER, _KETTLE, _SECOND_PENSONIC)
+
+
+def _contiguous(path, params=None):
+    """erp_os's own rule: the whole phrase, as it is, inside a code or a name."""
+    words = (params.get("search") or params.get("sku_query")).lower()
+    found = [sku for sku in _CATALOGUE if words in sku["name"].lower() or words in sku["code"].lower()]
+    if path == "/api/skus":
+        return {"items": found[: params["page_size"]], "total": len(found)}
+    return {
+        "rows": [
+            {"sku_id": sku["id"], "sku_code": sku["code"], "sku_name": sku["name"], "warehouses": []} for sku in found
+        ]
+    }
+
+
+@pytest.mark.parametrize("words", ["Pensonic rice cooker", "rice cooker  Pensonic", "Pensonic 1.8L cooker"])
+def test_a_product_is_found_by_words_that_do_not_stand_together(words):
+    """In a scripted conversation Sonnet 5 said the shop had no Pensonic rice cooker, with one in its catalogue."""
+    with patch.object(erp_client.ErpClient, "get", side_effect=_contiguous):
+        found = json.loads(erp.erp_search_sku(words))
+        stock = json.loads(erp.erp_get_inventory(words))
+
+    assert [product["sku_id"] for product in found["products"]] == [31]
+    assert found["total_matches"] == 1
+    assert [row["sku_id"] for row in stock] == [31]
+
+
+def test_a_phrase_that_matches_as_it_stands_is_asked_once():
+    with patch.object(erp_client.ErpClient, "get", side_effect=_contiguous) as get:
+        assert json.loads(erp.erp_search_sku("rice cooker"))["total_matches"] == 2
+
+    assert [call.kwargs["params"]["search"] for call in get.call_args_list if call.args[0] == "/api/skus"] == [
+        "rice cooker"
+    ]
+
+
+# In the second, every word has products of its own and none has all three.
+@pytest.mark.parametrize("words", ["Panasonic rice cooker", "Philips 1.8L cooker"])
+def test_a_product_missing_one_of_the_words_is_not_passed_off_as_it(words):
+    with patch.object(erp_client.ErpClient, "get", side_effect=_contiguous):
+        assert erp.erp_search_sku(words) == erp.NOT_FOUND
+        assert erp.erp_get_inventory(words) == erp.NOT_FOUND
+
+
+def test_the_count_of_scattered_words_is_of_the_products_with_all_of_them():
+    many = [{**SKU_ROW, "id": n, "code": f"C{n}", "name": f"Dutch Lady UHT Milk {n}"} for n in range(12)]
+    lone = [{**SKU_ROW, "id": 90, "code": "C90", "name": "Dutch Lady Yogurt"}]
+
+    def get(path, params=None):
+        words = params["search"].lower()
+        found = [sku for sku in many + lone if words in sku["name"].lower()]
+        return {"items": found[: params["page_size"]], "total": len(found)}
+
+    with patch.object(erp_client.ErpClient, "get", side_effect=get):
+        found = erp_client.client().search_skus("Dutch Lady milk", limit=5)
+
+    assert (len(found.items), found.total) == (5, 12)
+
+
+def test_a_sentence_is_not_searched_word_by_word():
+    with patch.object(erp_client.ErpClient, "get", side_effect=_contiguous) as get:
+        assert erp.erp_search_sku("do you have a rice cooker by Pensonic") == erp.NOT_FOUND
+
+    assert get.call_count == 1
+
+
+def test_the_stock_beside_products_found_by_word_is_read_once():
+    """Searched all over again it was fifteen requests for "Dutch Lady milk", one after another."""
+    with messaging_from(CALLER), patch.object(outbox, "available", return_value=True), patch.object(outbox, "add"):
+        with patch.object(erp_client.ErpClient, "get", side_effect=_contiguous) as get:
+            assert json.loads(erp.erp_search_sku("cooker Pensonic"))["total_matches"] == 2
+
+    assert [call.args[0] for call in get.call_args_list].count("/api/inventory/branch-matrix") == 1
+    assert get.call_count == 4
+
+
+def test_nothing_found_does_not_say_every_name_is_english():
+    """"kipas" finds neither fan, but "cili boh" is the paste's own name."""
+    assert "Malay" in erp.NOT_FOUND
+
+
 # -- the tappable product list --------------------------------------------------
 #
 # A search that finds several things ends with the customer typing a product name
@@ -2307,7 +2393,19 @@ def test_a_name_that_only_half_matches_is_not_that_product(_credentials):
         with patch.object(api_client.httpx, "get", side_effect=_sku_search_gets(SO_DETAIL)):
             answer = erp.erp_find_order_by_sku(3, "sony earbuds")
 
-    assert answer == erp.NO_ORDER_WITH_THAT_SKU
+    assert answer.startswith(erp.NO_ORDER_WITH_THAT_SKU)
+
+
+def test_a_product_not_found_comes_with_what_they_did_order(_credentials):
+    """"风扇" and "kipas" match no English name. Told only "none", the bot asked a
+    customer for the model of a fan that was on the order it had just read."""
+    with patch.object(api_client.httpx, "post", return_value=_response(_LOGIN)):
+        with patch.object(api_client.httpx, "get", side_effect=_sku_search_gets(SO_DETAIL, OTHER_SO_DETAIL)):
+            answer = erp.erp_find_order_by_sku(3, "无线耳机")
+
+    for order in (SO_DETAIL, OTHER_SO_DETAIL):
+        assert order["document_no"] in answer
+        assert all(line["sku_name"] in answer for line in order["lines"])
 
 
 def test_a_query_too_short_to_mean_anything_matches_nothing(_credentials):
@@ -2317,7 +2415,7 @@ def test_a_query_too_short_to_mean_anything_matches_nothing(_credentials):
         with patch.object(api_client.httpx, "get", side_effect=_sku_search_gets(SO_DETAIL)):
             answer = erp.erp_find_order_by_sku(3, "e")
 
-    assert answer == erp.NO_ORDER_WITH_THAT_SKU
+    assert answer.startswith(erp.NO_ORDER_WITH_THAT_SKU)
 
 
 def test_the_search_stops_once_it_has_enough_orders_to_offer(_credentials):

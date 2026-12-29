@@ -8,6 +8,7 @@ import type {
   HistoryPage,
   ToolSwitch,
 } from '../src/api'
+import { describe, type Call } from '../src/consoleCards'
 import { CONVERSATION, CUSTOMER, CUSTOMER_ROW, DETAIL } from './data'
 import { expect, test, TOKEN, type FakeBackend } from './fixtures'
 
@@ -95,4 +96,15 @@ test('a reply the backend refuses stays in the box', async ({ page, backend }) =
   await box.press('Enter')
   await expect(page.getByText('Not sent: the window is closed')).toBeVisible()
   await expect(box).toHaveValue('I can help.')
+})
+
+test('a product no order names is not shown as a customer with no orders', () => {
+  const card = (output: string) =>
+    describe({ tool: 'erp_find_order_by_sku', input: { sku: 'kipas' }, output, status: 'ok', durationMs: 1 } satisfies Call)
+
+  // The bot goes on to find the fan in the orders under the sentence, so a card
+  // saying there are none would contradict its next message.
+  const read = card("None of this customer's recent orders contain a product by that name.\n[]")
+  expect(read).toMatchObject({ kind: 'lookup', detail: 'No product by that name -- read their recent orders' })
+  expect(card('This customer has no orders in the ERP system.')).toMatchObject({ kind: 'refused', detail: 'No orders found' })
 })

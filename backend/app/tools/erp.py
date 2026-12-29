@@ -35,7 +35,15 @@ UNAVAILABLE = (
     "say both things: that the system cannot be checked right now, and that a "
     "colleague will take it from here."
 )
-NOT_FOUND = "No matching product found in the ERP system."
+NOT_FOUND = (
+    "No matching product found in the ERP system. Product names there are mostly "
+    "English, some Malay, none Chinese. If you have not yet, search again for "
+    "less: the kind of product alone, without what it is like, in English and in "
+    "Malay, or the brand alone, before you tell the customer there is none."
+)
+# What history keeps in place of it (`llm.KEPT_INSTEAD`): an order to search again
+# is for that turn, not for every one after the customer has had their answer.
+WAS_NOT_FOUND = "No matching product found in the ERP system."
 
 # A write needs its own vocabulary. "Could not be checked" is the wrong thing to
 # tell someone who is waiting to hear whether their order went in, and the two
@@ -172,7 +180,7 @@ PRODUCT_LIST_BODY = "Tap the one you want and I'll take it from there."
 PRODUCT_SEARCH_LIMIT = whatsapp.MAX_LIST_ROWS
 
 
-def _stock_by_sku(keyword: str) -> dict[int, float]:
+def _stock_by_sku(keyword: str, searched: str = "") -> dict[int, float]:
     """How many of each matching product can actually be sold, across branches.
 
     A second call to the ERP, for a line of text on a list nobody has tapped
@@ -187,7 +195,10 @@ def _stock_by_sku(keyword: str) -> dict[int, float]:
     try:
         # The same reach as the search itself: asked for fewer, the products at
         # the bottom of the list would be the only ones with no stock line.
-        rows = erp_client.client().branch_inventory(keyword, limit=PRODUCT_SEARCH_LIMIT)
+        # Found word by word, they are all on the page of the word they came by.
+        rows = erp_client.client().branch_inventory(
+            searched or keyword, limit=erp_client.MAX_MATRIX_PAGE_SIZE if searched else PRODUCT_SEARCH_LIMIT
+        )
     except ApiClientError:
         logger.warning("no stock line on the product list for %r", keyword, exc_info=True)
         return {}
@@ -241,7 +252,7 @@ def _offer_products(keyword: str, matches: erp_client.SkuMatches) -> None:
     if len(orderable) < 2 or not outbox.available():
         return
 
-    stock = _stock_by_sku(keyword)
+    stock = _stock_by_sku(keyword, matches.searched)
     shown = orderable[: whatsapp.MAX_LIST_ROWS]
     rows = [
         whatsapp.list_row(
@@ -288,7 +299,9 @@ def erp_search_sku(keyword: str) -> str:
     of one page.
 
     Args:
-        keyword: Part of a product name or code, e.g. "earbuds" or "SKU-00012".
+        keyword: The brand, the kind of product or both, in the customer's own words
+            when those are English or Malay, in English when they are Chinese, e.g.
+            "earbuds" or "Sony earbuds", or a code, e.g. "SKU-00012".
     """
     try:
         matches = erp_client.client().search_skus(keyword, limit=PRODUCT_SEARCH_LIMIT)
@@ -1273,10 +1286,13 @@ MAX_SKU_ORDER_MATCHES = 3
 MIN_SKU_QUERY_CHARS = 2
 
 NO_ORDER_WITH_THAT_SKU = (
-    "None of this customer's recent orders contain that product. Only their "
-    "most recent orders were searched, so check the product name with them, or "
-    "ask roughly when they bought it and tell them a colleague will dig further "
-    "back. Do not tell them they never bought it."
+    "None of this customer's recent orders contain a product by that name. What "
+    "they do contain is below, by the catalogue's names: if the customer means one "
+    "of these in other words or another language, that is the one, so go on with "
+    "it. A different brand or model from the one they named is not it: ask. If it "
+    "could be more than one, ask which. If it is none of them, ask "
+    "roughly when they bought it and tell them a colleague will dig further back. "
+    "Do not tell them they never bought it."
 )
 NO_SUCH_ORDER_TO_CREDIT = (
     "No order with that number belongs to this customer, so nothing was "
@@ -1485,9 +1501,11 @@ def erp_find_order_by_sku(customer_id: int, sku: str) -> str:
     erp_search_sku where you have one, otherwise the product name in the
     customer's own words.
 
-    Only this customer's most recent orders are searched, newest first. Nothing
-    found means nothing found recently, which is not the same as never bought --
-    say so that way.
+    Only this customer's most recent orders are searched, newest first. When no
+    product goes by that name you are given what those orders do contain: look
+    there for what the customer means before you say anything is missing. Nothing
+    there means nothing recently, which is not the same as never bought -- say so
+    that way.
 
     The customer_id must come from erp_find_customer. Never guess one: every
     integer is somebody's real account, and a guessed id reads a stranger's
@@ -1514,6 +1532,7 @@ def erp_find_order_by_sku(customer_id: int, sku: str) -> str:
         return NO_ORDERS
 
     matches = []
+    contents = []
     for order in orders:
         try:
             detail = client.sales_order(order["id"])
@@ -1526,6 +1545,17 @@ def erp_find_order_by_sku(customer_id: int, sku: str) -> str:
 
         line = next((row for row in detail.get("lines", []) if _matches_sku(row, sku)), None)
         if line is None:
+            contents.append(
+                {
+                    "order_no": detail.get("document_no"),
+                    "status": detail.get("status"),
+                    "ordered_on": detail.get("business_date"),
+                    "items": [
+                        {"code": row.get("sku_code"), "name": row.get("sku_name"), "qty": row.get("qty_ordered")}
+                        for row in detail.get("lines", [])
+                    ],
+                }
+            )
             continue
         matches.append(
             {
@@ -1544,7 +1574,7 @@ def erp_find_order_by_sku(customer_id: int, sku: str) -> str:
         if len(matches) >= MAX_SKU_ORDER_MATCHES:
             break
 
-    return _as_json(matches) if matches else NO_ORDER_WITH_THAT_SKU
+    return _as_json(matches) if matches else f"{NO_ORDER_WITH_THAT_SKU}\n{_as_json(contents)}"
 
 
 @beta_tool
