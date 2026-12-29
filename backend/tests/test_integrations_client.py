@@ -801,6 +801,43 @@ def test_a_manifest_status_is_not_a_manifest_error(status, outcome):
     assert (result.outcome, result.manifest_error) == (outcome, None)
 
 
+# Spaced and ordered as no encoder would, with a whole number no float holds, Chinese and escapes.
+MANIFEST_AS_WRITTEN = (
+    '{ "system": {"name": "Shop Demo", "kind": "shop"},\n  "contract_version": "1.1",\n'
+    '  "x_build": 123456789012345678901234567890123456789,\n  "capabilities": [ {\n'
+    '    "name": "shop_order_status", "title": {"zh": "订单状态"},\n'
+    '    "description": "查订单 \\"quoted\\" \\\\ \\/ \\u84dd\\n next line", "risk": "read",\n'
+    '    "requires_customer": true,\n'
+    '    "input_schema": {"type": "object", "properties": {}, "additionalProperties": false} } ] }\n'
+).encode("utf-8")
+
+
+@pytest.mark.parametrize("answer", [reply(raw=MANIFEST_AS_WRITTEN), streamed(reply(raw=MANIFEST_AS_WRITTEN))],
+                         ids=["whole", "in pieces"])
+def test_a_manifest_answered_carries_its_text_as_written(answer):
+    result, _ = manifest(answer)
+
+    assert result.outcome == client.ANSWERED
+    assert result.manifest_text.encode("utf-8") == MANIFEST_AS_WRITTEN
+    assert result.manifest.capabilities[0].title.zh == "订单状态"
+    assert "订单状态" not in repr(result) and "x_build" not in repr(result)
+
+
+@pytest.mark.parametrize("answer", [reply(401), reply(404), reply(500), httpx.ConnectError("refused"),
+                                    reply(body={**MANIFEST, "system": {"kind": "crm", "name": "CRM"}}), TOO_LARGE],
+                         ids=["401", "404", "500", "not sent", "refused", "too large"])
+def test_a_manifest_not_answered_carries_no_text(answer):
+    result, _ = manifest(answer)
+
+    assert result.outcome != client.ANSWERED
+    assert result.manifest_text is None
+
+
+def test_nothing_but_a_manifest_carries_a_text():
+    assert invoke(OK)[0].manifest_text is None
+    assert preview(READY)[0].manifest_text is None
+
+
 # -- nothing in clear --------------------------------------------------------------
 
 

@@ -1,11 +1,13 @@
-"""Integrations and their keys, against a database (CHAT-TASK-184).
+"""Integrations, their keys and their manifest, against a database (CHAT-TASK-184, 185).
 
-DESIGN_INTEGRATION.md 3.2 (I-1, I-5 to I-7) and 15.7, and the rules common to
+DESIGN_INTEGRATION.md 3.2 (I-1, I-4 to I-7) and 15.7, and the rules common to
 15.7 to 15.14. Every test here is marked `integration` and starts from a
 database migrated to head as the demo instance, unless it says otherwise, with
 a tenant, its web chat channel and bot written straight in. The operations are
 called in a transaction of the test's, as the commands will call them, and the
-clock is held at `NOW`. Names, addresses and keys are plainly examples.
+clock is held at `NOW`. Names, addresses and keys are plainly examples. The
+manifest is fetched from the client tests' stand-in transport, which answers
+from a list and touches no network.
 
 The integration tests run in CI's integration job (see conftest's `mysql_url`).
 """
@@ -19,6 +21,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from unittest.mock import patch
 
+import httpx
 import pymysql
 import pytest
 import sqlalchemy as sa
@@ -28,6 +31,7 @@ from app.integrations import service as integrations
 from app.tenancy import db as tenancy_db
 from app.tenancy import service, vault
 from tests.test_business_systems_migration import action_row
+from tests.test_integrations_client import MANIFEST, MANIFEST_AS_WRITTEN, MANIFEST_OK, Recorder, reply
 from tests.test_migrations import at_head, bot_row, insert, raw, tenant_row
 from tests.test_webchat_channel_migration import webchat_row
 
@@ -44,6 +48,10 @@ NOW_SQL = "2026-12-06 12:00:00.000"
 A_DAY_AGO = "2026-12-05 12:00:00.000"
 NOT_QUITE_A_DAY_AGO = "2026-12-05 12:00:00.001"
 EARLIER = "2026-12-06 09:00:00.000"
+# An hour before NOW, exactly, a millisecond after that, and a millisecond before.
+AN_HOUR_AGO = "2026-12-06 11:00:00.000"
+NOT_QUITE_AN_HOUR_AGO = "2026-12-06 11:00:00.001"
+JUST_OVER_AN_HOUR_AGO = "2026-12-06 10:59:59.999"
 SHOP = {
     "kind": "shop",
     "name": "Example shop",
@@ -832,3 +840,421 @@ def test_two_generating_at_once_leave_one_current_key_and_neither_deadlocks(worl
     expected = {1: "current", 2: "next"} if direction == OUT else {1: "previous", 2: "current"}
     assert _statuses(world.url, made.id, direction) == expected
     assert len(_records(world.url)) == 3
+
+
+# --- enabling and disabling (CHAT-TASK-185)
+
+
+READABLE = json.dumps({"text": MANIFEST_AS_WRITTEN.decode("utf-8")})
+
+
+def _set_status(world, status):
+    return _run(world, integrations.set_integration_status, slug=SLUG, kind="shop", status=status)
+
+
+def _ready(world, directions=(OUT, IN), **overrides) -> integrations.Created:
+    """An integration that may be enabled, but for what `directions` and `overrides` take away."""
+    made = _create(world)
+    for direction in directions:
+        _generate(world, direction)
+    values = {
+        "manifest": READABLE,
+        "manifest_at": EARLIER,
+        "checked_at": NOT_QUITE_AN_HOUR_AGO,
+        "check_error": None,
+        **overrides,
+    }
+    _execute(
+        world.url,
+        "UPDATE integration SET manifest = %s, manifest_at = %s, checked_at = %s, check_error = %s WHERE id = %s",
+        (values["manifest"], values["manifest_at"], values["checked_at"], values["check_error"], made.id),
+    )
+    return made
+
+
+def test_an_integration_ready_is_enabled_and_recorded(world):
+    """A check a millisecond short of an hour old is within the hour."""
+    made = _ready(world)
+
+    assert _set_status(world, "active") == service.Outcome(made.id, True)
+
+    [row] = _rows(world.url, "SELECT status, updated_at FROM integration")
+    assert row == {"status": "active", "updated_at": NOW}
+    record = _records(world.url)[-1]
+    assert (record["action"], record["actor"], record["target_id"]) == ("integration.set_status", ACTOR, made.id)
+    assert record["changes"] == {"status": {"from": "disabled", "to": "active"}}
+
+
+# What each refusal says, so a test can tell that it says only its own.
+MISSING = {
+    "manifest": "no manifest that can be read",
+    "checked": "has not been checked",
+    "failed": "last check failed (unsure)",
+    "old": "1 hour(s) ago or more",
+    OUT: "no current outbound key",
+    IN: "no current inbound key",
+}
+
+
+@pytest.mark.parametrize(
+    ("directions", "overrides", "missing"),
+    [
+        ((OUT, IN), {"manifest": None, "manifest_at": None}, "manifest"),
+        ((OUT, IN), {"manifest": json.dumps({"text": '{"contract_version": "1.1"}'})}, "manifest"),
+        ((OUT, IN), {"checked_at": None}, "checked"),
+        ((OUT, IN), {"check_error": "unsure"}, "failed"),
+        # An hour ago exactly: "full is reached".
+        ((OUT, IN), {"checked_at": AN_HOUR_AGO}, "old"),
+        ((OUT, IN), {"checked_at": JUST_OVER_AN_HOUR_AGO}, "old"),
+        ((OUT, IN), {"checked_at": EARLIER}, "old"),
+        ((IN,), {}, OUT),
+        ((OUT,), {}, IN),
+    ],
+    ids=["no manifest", "a manifest that cannot be read", "never checked", "check failed", "an hour ago",
+         "just over an hour ago", "hours ago", "no outbound key", "no inbound key"],
+)
+def test_enabling_is_refused_saying_what_is_missing_and_nothing_is_written(world, directions, overrides, missing):
+    _ready(world, directions, **overrides)
+    before = _everything(world.url)
+
+    with pytest.raises(service.Refused, match="cannot be enabled") as refused:
+        _set_status(world, "active")
+
+    message = str(refused.value)
+    assert MISSING[missing] in message
+    assert [fragment for fragment in MISSING.values() if fragment in message] == [MISSING[missing]]
+    assert _everything(world.url) == before
+
+
+def test_every_thing_missing_is_said_at_once(world):
+    _create(world)
+
+    with pytest.raises(service.Refused) as refused:
+        _set_status(world, "active")
+
+    for fragment in ("manifest", "checked", OUT, IN):
+        assert MISSING[fragment] in str(refused.value)
+
+
+def test_a_revoked_key_is_no_current_key(world):
+    made = _ready(world, (OUT, IN, IN))
+    _revoke(world, IN, 2)
+
+    assert _set_status(world, "active") == service.Outcome(made.id, True)
+    assert _statuses(world.url, made.id, IN) == {1: "current", 2: "revoked"}
+
+
+def test_disabling_is_never_refused_and_the_same_status_is_no_change(world):
+    made = _create(world)
+    _enable(world, made.id)
+    records = len(_records(world.url))
+
+    assert _set_status(world, "disabled") == service.Outcome(made.id, True)
+    assert _set_status(world, "disabled") == service.Outcome(made.id, False)
+
+    assert _rows(world.url, "SELECT status FROM integration") == [{"status": "disabled"}]
+    assert len(_records(world.url)) == records + 1
+    assert _records(world.url)[-1]["changes"] == {"status": {"from": "active", "to": "disabled"}}
+
+
+def test_enabling_one_enabled_already_is_no_change_and_asks_nothing(world):
+    made = _create(world)
+    _enable(world, made.id)
+    before = _everything(world.url)
+
+    assert _set_status(world, "active") == service.Outcome(made.id, False)
+    assert _everything(world.url) == before
+
+
+# --- the manifest stored and read back (CHAT-TASK-185)
+
+
+def _fetch(world, integration_id, *answers):
+    recorder = Recorder(*answers)
+    return integrations.fetch_manifest(world.engine, integration_id, transport_factory=recorder), recorder
+
+
+def _manifest_of(*names) -> bytes:
+    capability = MANIFEST["capabilities"][0]
+    return json.dumps({**MANIFEST, "capabilities": [{**capability, "name": name} for name in names]}).encode()
+
+
+def _ours(caplog) -> list[tuple[str, str]]:
+    found = [(record.levelname, record.getMessage()) for record in caplog.records
+             if record.name == integrations.logger.name]
+    caplog.clear()
+    return found
+
+
+def test_a_manifest_fetched_is_stored_as_written_and_read_back_to_the_byte(world):
+    """A whole number no float holds, Chinese, escapes, odd spacing and key order all come back the same."""
+    made = _create(world)
+    _generate(world, OUT)
+    records = len(_records(world.url))
+
+    checked, recorder = _fetch(world, made.id, reply(raw=MANIFEST_AS_WRITTEN))
+
+    assert checked == integrations.Checked(
+        integration_id=made.id, public_id=made.public_id, ok=True, error_code=None, where=None, capabilities=1,
+        added=("shop_order_status",), removed=(), suspended=(), discarded=False,
+    )
+    assert len(recorder.requests) == 1
+    [row] = _rows(world.url, "SELECT * FROM integration")
+    assert json.loads(row["manifest"])["text"].encode("utf-8") == MANIFEST_AS_WRITTEN
+    assert (row["manifest_at"], row["checked_at"], row["check_error"]) == (NOW, NOW, None)
+    for lock in (False, True):
+        stored = _read(world, integrations.stored_manifest, made.id, lock=lock)
+        assert stored.text.encode("utf-8") == MANIFEST_AS_WRITTEN
+        assert stored.at == NOW
+        assert stored.manifest.capabilities[0].title.zh == "订单状态"
+        assert "123456789012345678901234567890123456789" in stored.text
+    # Fetching is not the operator's change.
+    assert len(_records(world.url)) == records
+
+
+def test_once_fetched_and_with_both_keys_it_is_enabled(world):
+    made = _create(world)
+    _generate(world, OUT)
+    _generate(world, IN)
+    _fetch(world, made.id, reply(raw=MANIFEST_AS_WRITTEN))
+
+    assert _set_status(world, "active") == service.Outcome(made.id, True)
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [{"text": "orange-river"}, {"text": 7}, {"capabilities": ["orange-river"]}, json.loads(MANIFEST_AS_WRITTEN)],
+    ids=["not json", "not text", "no text", "the manifest itself"],
+)
+def test_a_stored_manifest_that_cannot_be_read_is_none_and_logged_by_its_public_id(world, stored, caplog):
+    made = _create(world)
+    _execute(world.url, "UPDATE integration SET manifest = %s, manifest_at = %s", (json.dumps(stored), EARLIER))
+    caplog.set_level(logging.DEBUG, logger=integrations.logger.name)
+    caplog.clear()
+
+    assert _read(world, integrations.stored_manifest, made.id) is None
+
+    [(level, message)] = _ours(caplog)
+    assert level == "WARNING" and made.public_id in message
+    assert "orange-river" not in message and "shop_order_status" not in message
+
+
+def test_no_manifest_stored_is_none_and_no_integration_is_not_found(world):
+    made = _create(world)
+
+    assert _read(world, integrations.stored_manifest, made.id) is None
+    with pytest.raises(service.NotFound):
+        _read(world, integrations.stored_manifest, 999999)
+
+
+# --- fetching it (CHAT-TASK-185)
+
+
+def test_no_transaction_is_open_while_the_request_is_out(world):
+    made = _create(world)
+    _generate(world, OUT)
+    events, connections, seen = [], [], []
+    for name in ("begin", "commit", "rollback"):
+        sa.event.listen(world.engine, name, lambda *args, name=name: events.append(name))
+    sa.event.listen(world.engine, "checkout", lambda *args: connections.append(1))
+    sa.event.listen(world.engine, "checkin", lambda *args: connections.append(-1))
+
+    def watching(request):
+        seen.append({
+            "begun": events.count("begin"),
+            "open": events.count("begin") - events.count("commit") - events.count("rollback"),
+            "connections": sum(connections),
+        })
+        return MANIFEST_OK(request)
+
+    checked, _ = _fetch(world, made.id, watching)
+
+    assert checked.ok
+    # The first transaction had come and gone; no connection was held.
+    assert seen == [{"begun": 1, "open": 0, "connections": 0}]
+    assert events == ["begin", "commit", "begin", "commit"]
+
+
+FAILURES = [
+    (httpx.ConnectError("refused"), "not_sent", None),
+    (reply(401), "signature_refused", None),
+    (reply(404), "no_manifest", None),
+    (reply(500), "unsure", None),
+    (reply(body={**MANIFEST, "system": {"kind": "crm", "name": "CRM"}}), "manifest_kind", "system.kind"),
+    (reply(raw=b" " * (300 * 1024)), "manifest_too_large", ""),
+]
+
+
+@pytest.mark.parametrize(("answer", "code", "where"), FAILURES,
+                         ids=["not sent", "401", "404", "500", "refused", "too large"])
+def test_a_check_that_fails_writes_its_code_and_time_and_keeps_the_manifest(world, answer, code, where):
+    made = _create(world)
+    _generate(world, OUT)
+    with patch.object(integrations, "_now", return_value=datetime.fromisoformat(EARLIER)):
+        _fetch(world, made.id, reply(raw=MANIFEST_AS_WRITTEN))
+    [before] = _rows(world.url, "SELECT manifest, manifest_at FROM integration")
+
+    checked, recorder = _fetch(world, made.id, answer)
+
+    assert checked == integrations.Checked(
+        integration_id=made.id, public_id=made.public_id, ok=False, error_code=code, where=where,
+        capabilities=None, added=None, removed=None, suspended=(), discarded=False,
+    )
+    assert len(recorder.requests) == 1
+    [row] = _rows(world.url, "SELECT manifest, manifest_at, checked_at, check_error FROM integration")
+    assert (row["manifest"], row["manifest_at"]) == (before["manifest"], before["manifest_at"])
+    assert row["manifest_at"] == datetime.fromisoformat(EARLIER)
+    assert (row["checked_at"], row["check_error"]) == (NOW, code)
+    assert _read(world, integrations.stored_manifest, made.id).text.encode("utf-8") == MANIFEST_AS_WRITTEN
+
+
+def test_a_check_that_fails_with_no_manifest_before_stores_none(world):
+    made = _create(world)
+    _generate(world, OUT)
+
+    checked, _ = _fetch(world, made.id, reply(500))
+
+    assert (checked.ok, checked.error_code) == (False, "unsure")
+    [row] = _rows(world.url, "SELECT manifest, manifest_at, checked_at, check_error FROM integration")
+    assert row == {"manifest": None, "manifest_at": None, "checked_at": NOW, "check_error": "unsure"}
+
+
+@pytest.mark.parametrize("directions", [(), (IN,)], ids=["no key", "inbound only"])
+def test_without_a_current_outbound_key_it_is_refused_and_nothing_is_sent_or_written(world, directions):
+    made = _create(world)
+    for direction in directions:
+        _generate(world, direction)
+    before = _everything(world.url)
+
+    with pytest.raises(service.Refused, match="no current outbound key"):
+        _fetch(world, made.id, MANIFEST_OK)
+
+    assert _everything(world.url) == before
+    recorder = Recorder(MANIFEST_OK)
+    with pytest.raises(service.Refused):
+        integrations.fetch_manifest(world.engine, made.id, transport_factory=recorder)
+    assert recorder.made == 0
+
+
+def test_an_integration_not_there_is_not_found(world):
+    with pytest.raises(service.NotFound):
+        _fetch(world, 999999, MANIFEST_OK)
+
+
+def test_a_disabled_or_enabled_integration_is_fetched_alike(world):
+    made = _create(world)
+    _generate(world, OUT)
+
+    assert _fetch(world, made.id, MANIFEST_OK)[0].ok
+    _enable(world, made.id)
+    assert _fetch(world, made.id, MANIFEST_OK)[0].ok
+
+
+def test_the_same_error_again_is_not_logged_as_one_and_a_change_or_recovery_is(world, caplog):
+    made = _create(world)
+    _generate(world, OUT)
+    caplog.set_level(logging.DEBUG, logger=integrations.logger.name)
+    caplog.clear()
+    failed = f"integration {made.public_id}: the manifest check failed: "
+
+    _fetch(world, made.id, reply(500))
+    assert _ours(caplog) == [("ERROR", failed + "unsure")]
+    _fetch(world, made.id, reply(500))
+    assert _ours(caplog) == []
+    _fetch(world, made.id, reply(401))
+    assert _ours(caplog) == [("ERROR", failed + "signature_refused")]
+    _fetch(world, made.id, MANIFEST_OK)
+    assert _ours(caplog) == [("INFO", f"integration {made.public_id}: the manifest check succeeded again")]
+    _fetch(world, made.id, MANIFEST_OK)
+    assert _ours(caplog) == []
+    _fetch(world, made.id, reply(body={**MANIFEST, "system": {"kind": "crm", "name": "CRM"}}))
+    assert _ours(caplog) == [("ERROR", failed + "manifest_kind at system.kind")]
+    _fetch(world, made.id, reply(body={**MANIFEST, "system": {"kind": "crm", "name": "CRM"}}))
+    assert _ours(caplog) == []
+
+
+def test_the_result_says_which_capabilities_came_and_went(world):
+    made = _create(world)
+    _generate(world, OUT)
+
+    first, _ = _fetch(world, made.id, reply(raw=_manifest_of("shop_alpha", "shop_beta")))
+    second, _ = _fetch(world, made.id, reply(raw=_manifest_of("shop_gamma", "shop_beta")))
+    failed, _ = _fetch(world, made.id, reply(500))
+    third, _ = _fetch(world, made.id, reply(raw=_manifest_of()))
+
+    assert (first.capabilities, first.added, first.removed) == (2, ("shop_alpha", "shop_beta"), ())
+    assert (second.capabilities, second.added, second.removed) == (2, ("shop_gamma",), ("shop_alpha",))
+    # A failed check is no manifest: the next is compared with the last good one.
+    assert (failed.capabilities, failed.added, failed.removed) == (None, None, None)
+    assert (third.capabilities, third.added, third.removed) == (0, (), ("shop_gamma", "shop_beta"))
+    assert all(checked.suspended == () for checked in (first, second, failed, third))
+
+
+@pytest.mark.parametrize(("column", "value"), [("base_url", "https://new-shop.example.com"),
+                                               ("tenant_ref", "tenant-pear")])
+@pytest.mark.parametrize("answer", [MANIFEST_OK, reply(500)], ids=["answered", "failed"])
+def test_a_manifest_fetched_while_the_address_or_tenant_ref_changed_is_dropped(world, column, value, answer, caplog):
+    made = _create(world)
+    _generate(world, OUT)
+    caplog.set_level(logging.DEBUG, logger=integrations.logger.name)
+    caplog.clear()
+
+    def moving(request):
+        # Nothing holds the row while the request is out, so this does not wait.
+        _execute(world.url, f"UPDATE integration SET {column} = %s WHERE id = %s", (value, made.id))
+        return answer(request)
+
+    checked, _ = _fetch(world, made.id, moving)
+
+    assert checked.discarded and not checked.ok
+    assert (checked.capabilities, checked.added, checked.removed, checked.suspended) == (None, None, None, ())
+    [row] = _rows(world.url, f"SELECT {column}, manifest, manifest_at, checked_at, check_error FROM integration")
+    assert row == {column: value, "manifest": None, "manifest_at": None, "checked_at": None, "check_error": None}
+    [(level, message)] = _ours(caplog)
+    assert level == "WARNING" and made.public_id in message and "dropped" in message
+    assert "new-shop" not in message and "tenant-pear" not in message
+
+
+def _deadlock() -> sa.exc.OperationalError:
+    return sa.exc.OperationalError("UPDATE integration", {}, pymysql.err.OperationalError(1213, "Deadlock found"))
+
+
+def _deadlocking(times):
+    """`_store_check` doing its work and then deadlocking, `times` times, as MySQL rolls one back."""
+    real = integrations._store_check
+    calls = []
+
+    def store(connection, sent, answer):
+        calls.append(1)
+        result = real(connection, sent, answer)
+        if len(calls) <= times:
+            raise _deadlock()
+        return result
+
+    return store, calls
+
+
+def test_storing_that_deadlocks_is_run_once_more_without_sending_again(world):
+    made = _create(world)
+    _generate(world, OUT)
+    store, calls = _deadlocking(1)
+
+    with patch.object(integrations, "_store_check", store):
+        checked, recorder = _fetch(world, made.id, reply(raw=MANIFEST_AS_WRITTEN))
+
+    assert checked.ok and checked.added == ("shop_order_status",)
+    assert (len(calls), len(recorder.requests)) == (2, 1)
+    assert _read(world, integrations.stored_manifest, made.id).text.encode("utf-8") == MANIFEST_AS_WRITTEN
+
+
+def test_storing_that_deadlocks_twice_is_raised_with_nothing_written(world):
+    made = _create(world)
+    _generate(world, OUT)
+    before = _everything(world.url)
+    store, calls = _deadlocking(2)
+
+    with patch.object(integrations, "_store_check", store), pytest.raises(sa.exc.OperationalError):
+        _fetch(world, made.id, MANIFEST_OK)
+
+    assert len(calls) == 2
+    assert _everything(world.url) == before
