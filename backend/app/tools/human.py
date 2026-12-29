@@ -47,6 +47,12 @@ NO_ONE_TO_HAND_TO = (
     "with you. Do not tell the customer you are transferring them. Say what you "
     "can and cannot do, and offer to take their details so somebody can call back."
 )
+# What the history keeps of that: a database that did not answer says it too, and
+# it may answer the next time a person is asked for.
+NO_ONE_EARLIER = (
+    "Nobody could be brought in at that moment, and the conversation stayed with "
+    "you. That may have changed: if the customer asks for a person again, try again."
+)
 
 
 # -- on a channel that assigns (CHAT-TASK-069) -----------------------------------

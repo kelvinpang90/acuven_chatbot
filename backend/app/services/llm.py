@@ -19,7 +19,7 @@ from app.services import ai_client, ai_failure, audit, usage_report
 from app.services.language import EN, MS, ZH, Localized, detect
 from app.services.user_store import UserProfile
 from app.session_store import Message, ToolCall
-from app.tools import human, local
+from app.tools import erp, food, human, local
 from app.tools.registry import get_tools
 
 logger = logging.getLogger(__name__)
@@ -96,9 +96,29 @@ MAX_CONSOLE_OUTPUT_CHARS = 2000
 MAX_REMEMBERED_OUTPUT_CHARS = 2000
 OUTPUT_CUT = "\n[shortened when filed; the result was complete at the time]"
 
+# What a tool says that holds for its own turn only, and what the history keeps
+# instead (CHAT-130): replayed as it was said, an order given while the ERP was
+# down is still being followed once it is back. Only failures to read are here. A
+# write that may have landed keeps its order not to be repeated.
+COULD_NOT_CHECK_EARLIER = (
+    "The system could not be reached at that moment, so nothing was checked. That "
+    "may have changed: if it matters now, check again."
+)
+KEPT_INSTEAD = {
+    human.HANDED_OVER: human.HANDED_OVER_EARLIER,
+    human.NO_ONE_TO_HAND_TO: human.NO_ONE_EARLIER,
+    erp.UNAVAILABLE: COULD_NOT_CHECK_EARLIER,
+    food.STATUS_UNAVAILABLE: COULD_NOT_CHECK_EARLIER,
+    local.BOOKINGS_UNREADABLE: COULD_NOT_CHECK_EARLIER,
+    local.TICKETS_UNREADABLE: COULD_NOT_CHECK_EARLIER,
+}
+
 # How much of the calls one request carries, all the replies in it together. The
-# newest are kept: those are what the customer is still talking about.
+# newest are kept: those are what the customer is still talking about. The count
+# is for the AI interface, which takes 200 messages (DESIGN_AI_INTERFACE.md,
+# appendix A): two a call, beside the history's forty and this turn's own calls.
 MAX_REPLAYED_CHARS = 20_000
+MAX_REPLAYED_CALLS = 60
 
 # What the Messages API will accept inside an image block. Anything else is a 400
 # that arrives after the customer has already waited for the download, so the
@@ -507,8 +527,7 @@ def _remembered(call, results: dict[str, dict]) -> ToolCall:
     """A finished call as the history keeps it."""
     result = results.get(call.id)
     output = "" if result is None else str(result.get("content", ""))
-    if output == human.HANDED_OVER:
-        output = human.HANDED_OVER_EARLIER
+    output = KEPT_INSTEAD.get(output, output)
     if len(output) > MAX_REMEMBERED_OUTPUT_CHARS:
         output = output[:MAX_REMEMBERED_OUTPUT_CHARS] + OUTPUT_CUT
     return ToolCall(
@@ -642,12 +661,17 @@ def _record_usage(bot: BotConfig, model: str, response, console: bool = True) ->
 
 
 def _within_budget(history: list[Message]) -> list[Message]:
-    """The history, the calls of its oldest replies left out once the newer ones fill `MAX_REPLAYED_CHARS`."""
-    left = MAX_REPLAYED_CHARS
+    """The history with its newest calls, those before the first that would pass either limit left out."""
+    chars, calls = MAX_REPLAYED_CHARS, MAX_REPLAYED_CALLS
     kept = []
     for message in reversed(history):
-        left -= sum(len(call.output) + len(json.dumps(call.input, ensure_ascii=False)) for call in message.tools)
-        kept.append(message if left >= 0 else Message(message.role, message.content))
+        tools = []
+        for call in reversed(message.tools):
+            chars -= len(call.output) + len(json.dumps(call.input, ensure_ascii=False))
+            calls -= 1
+            if chars >= 0 and calls >= 0:
+                tools.append(call)
+        kept.append(Message(message.role, message.content, tools[::-1]))
     return kept[::-1]
 
 

@@ -21,7 +21,7 @@ from app.routers.whatsapp_webhook import dispatch_message
 from app.services import llm, user_store as user_store_module
 from app.services.user_store import UserProfile, user_store
 from app.session_store import Message, ToolCall
-from app.tools import human
+from app.tools import erp, food, human, local
 
 PHONE = "60123450130"
 SEARCHED = ToolCall(id="tu_1", name="search", input={"query": "login"}, output="No known issue.")
@@ -138,6 +138,28 @@ def test_the_order_to_stop_is_not_kept_once_a_person_was_asked_for():
     assert not kept.is_error
 
 
+@pytest.mark.parametrize("said, kept", [
+    (erp.UNAVAILABLE, llm.COULD_NOT_CHECK_EARLIER),
+    (food.STATUS_UNAVAILABLE, llm.COULD_NOT_CHECK_EARLIER),
+    (local.BOOKINGS_UNREADABLE, llm.COULD_NOT_CHECK_EARLIER),
+    (local.TICKETS_UNREADABLE, llm.COULD_NOT_CHECK_EARLIER),
+    (human.NO_ONE_TO_HAND_TO, human.NO_ONE_EARLIER),
+])
+def test_what_held_only_while_a_system_was_down_is_kept_as_what_happened(said, kept):
+    """The ERP is back a minute later, and "do not try again" would be read for seven days."""
+    call = BetaToolUseBlock(type="tool_use", id="tu_1", name="erp_get_inventory", input={"sku_id": 1})
+
+    assert llm._remembered(call, {"tu_1": {"content": said}}).output == kept
+
+
+@pytest.mark.parametrize("said", [erp.ORDER_UNKNOWN, erp.ACCOUNT_UNKNOWN, erp.CREDIT_UNKNOWN])
+def test_an_order_not_to_repeat_a_write_is_kept_as_it_was_said(said):
+    """It may have landed, and still may have on the next turn."""
+    call = BetaToolUseBlock(type="tool_use", id="tu_1", name="erp_create_sales_order", input={})
+
+    assert llm._remembered(call, {"tu_1": {"content": said}}).output == said
+
+
 # -- what the next turn is shown ----------------------------------------------
 
 
@@ -192,6 +214,37 @@ def test_the_oldest_calls_are_left_out_when_there_are_too_many_and_the_words_sta
     assert [m["content"] for m in messages if isinstance(m["content"], str)] == [
         *(m.content for m in history), "thanks",
     ]
+
+
+def _shown(history) -> list[str]:
+    """The ids of the calls the next request carries, in order."""
+    _, _, sent = _ask(_says("Hi"), history=[*history, Message("user", "thanks")])
+    return [
+        m["content"][0]["id"] for m in sent.call_args.kwargs["messages"]
+        if m["role"] == "assistant" and isinstance(m["content"], list)
+    ]
+
+
+def test_a_newest_reply_over_the_limit_by_itself_keeps_its_last_calls():
+    calls = [ToolCall(id=f"tu_{n}", name="search", input={"query": "q"}, output="x" * 2000) for n in range(11)]
+    earlier = [Message("user", "hi"), Message("assistant", "Hello", [SEARCHED])]
+
+    assert _shown([*earlier, Message("user", "all of it"), Message("assistant", "Here.", calls)]) == [
+        f"tu_{n}" for n in range(2, 11)
+    ]
+
+
+def test_many_short_calls_stay_under_the_messages_the_interface_takes():
+    """200 at most (DESIGN_AI_INTERFACE.md, appendix A), this turn's own calls among them."""
+    history = []
+    for n in range(20):
+        calls = [ToolCall(id=f"tu_{n}_{k}", name="search", input={}, output="none") for k in range(6)]
+        history += [Message("user", f"question {n}"), Message("assistant", f"answer {n}", calls)]
+
+    shown = _shown(history)
+
+    assert shown == [f"tu_{n}_{k}" for n in range(10, 20) for k in range(6)]
+    assert len(history) + 2 * len(shown) + 2 * llm.MAX_TOOL_ITERATIONS < 200
 
 
 def test_the_files_go_where_they_came_in_with_calls_in_between():

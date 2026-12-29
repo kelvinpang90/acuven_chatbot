@@ -142,7 +142,7 @@ const COPY: Record<Lang, Copy> = {
         title: '存多久',
         items: [
           {
-            term: '当前对话记忆（号码、称呼、语言、最近 20 轮）',
+            term: '当前对话记忆（号码、称呼、语言、最近 20 轮，以及 AI 为这些回复查询后台的输入与结果）',
             text: '最后一次对话后 7 天自动删除。',
           },
           {
@@ -303,7 +303,7 @@ const COPY: Record<Lang, Copy> = {
         title: 'How long we keep it',
         items: [
           {
-            term: 'Current conversation memory (number, name, language, last 20 exchanges)',
+            term: 'Current conversation memory (number, name, language, last 20 exchanges, and the input and results of the back-office calls behind those replies)',
             text: 'Deleted automatically 7 days after your last message.',
           },
           {
