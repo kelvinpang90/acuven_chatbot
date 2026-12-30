@@ -341,7 +341,7 @@
 | `catalog.item` | `item` | 文字 |
 | `orders.list` | `page` | 整数 |
 | `orders.status` | `order` | 文字 |
-| `refunds.request` | `order`、`lines`、`reason` | 文字、对象的列表（每个有 `line` 文字、`quantity` 整数）、文字 |
+| `refunds.request` | `order`、`lines`、`reason` | 文字、对象的列表（每个有 `line` 文字、`quantity` 整数或数字都收）、文字 |
 | `refunds.status` | `refund` | 文字 |
 
 - 第 4 节「可以不填」的，格式里也要有这一项，但**不能列为必填**。必须收的那几项没有列为必填的，照样合格。`lines` 里面只看那两项在不在、类型对不对。另有别的输入可以，必填的不行：AI 不知道要填什么。
@@ -368,7 +368,7 @@
 - **多余的字段丢掉**，少必填的、类型不对的、超过长度的都算不合格式，整份不要。布尔值不算整数。
 - 文字里有不成对的代理字符、控制字符，算不合格式。
 - `ref` 照契约 12.4，字母与数字、`.` `_` `:` `-` 都收；字母与数字只认 ASCII。
-- 控制字符只指 Unicode 的 `Cc` 类；`description` 可以有 `\n`、`\r`、`\t`。名字去掉空白后不能是空的。
+- 控制字符只指 Unicode 的 `Cc` 类；`description` 可以有 `\n`、`\r`、`\t`。名字的 `en` 去掉空白后不能是空的；`zh`、`ms` 是 `null`、空的或只有空白，当作没给。
 - 所有的个数、页数都是 0 以上的整数。库存的件数可以是 0；除了 `bookable` 不能带件数，任何 `stock` 都行；订单行的 `quantity` 必填，大于 0，可以有小数（按重量卖的）；`item` 必填，可以是 `null`（商品已经不在了）。订单行的必填就是契约 12.6 例子里的每一个字段。`total` 是 0 的，`pages` 可以是 0 或 1，`items` 是空的。`category` 是 `null` 或空的文字，当作没带。价钱照数值比，`12.9` 与 `12.90` 一样，币种不同算不同。商品写一个价钱的，每个不是 `out` 的规格都要等于它，否则不合格式（`out` 的不比，免得误判卖完的）；写 `from`、`to` 的不与规格比（缺货的规格算不算在内，契约没有规定）。下层多写了 `children` 的，当作多余的字段丢掉。`restricted` 不是 `null`、也不是 1～50 字单行文字的，不合格式；是文字而不认识的，照没认得的类别只拿掉那一个。
 - 订单里每条 `lines` 的必填照契约 12.6；订单里的退款，它的 `order` 要等于这张单的 `ref`。
 - 钱：`amount` 是文字，整数部分 1～12 位、没有多余的 0 开头，可以有 1～2 位小数，没有正负号；`currency` 是 3 个大写 ASCII 字母。`from` 可以等于 `to`，不能大于，币种要一样。两个钱的写法列表与单个商品都能用，规格里不行。
@@ -376,7 +376,7 @@
 - 看分类与看商品分得开：当时的输入没有 `category`，要 `categories`；有，或是搜索，要 `products`。
 - `suggestions` 每个有 `ref`、`name`、`available_items`，最多 5 个。`items` 与 `suggestions` 都空的，合格。商品那一页的 `suggestions`、大类的 `children` 必填，没有就给空的；下层不再有 `children`。
 - `catalog.item`、`orders.status`、`refunds.status` 直接答那一个对象，没有 `kind`。`orders.list` 答 `items`、`total`、`page`、`pages`；写了 `kind` 的当作多余的字段。
-- `shipped_on`、`carrier`、`tracking`、`delivered_on`、`offer`、`quantity`、`description` 没给与 `null` 一样。`bookable` 的 `quantity` 要没有。
+- `shipped_on`、`carrier`、`tracking`、`delivered_on`、`offer`、`quantity`、`description` 没给与 `null` 一样；其中 `carrier`、`tracking`、`offer`、`description` 是空的或只有空白，也当作 `null`，因为对方没填的栏位常常给空文字。`bookable` 的 `quantity` 要没有。
 - 日期是真的存在的 `YYYY-MM-DD`。`carrier`、`tracking` 最长 200 字。退款的 `pending_id` 要守 `ref` 的规则，另给一个函数查；`refunds.request` 没有别的答案要查，交给这个入口的答「不是这里管的角色」。订单包与退款包三个查询角色的 `null` 与 `{}` 当作「没有」；验收里该有而答「没有」的，照查不到算。
 
 **限制类别**照契约 12.5 的表处理，是**另一个函数**：收检查过的答案与打开的类别，给回拿掉之后的。验收只用前一个，不用这一个。
@@ -411,7 +411,8 @@
 | 入口 | 只收角色与答案，分类与商品哪一种都收 | 多收当时带的 `category`，答反了不合格式 |
 | 一页 | 要刚好 10 条一页，否则不合格式；最后一页之后不合格式 | 照上面「一页的」那条：一页给 5 条、最后一页之后的空页都合格 |
 | 文字 | 控制字符、不成对的代理字符放得过；`description` 也是 | 不合格式 |
-| 名字 | 只有空白的放得过 | 不合格式 |
+| 名字 | `en` 只有空白的放得过；`zh`、`ms` 是 `null` 或空的，整份不合格式 | `en` 不合格式；`zh`、`ms` 当作没给 |
+| 可以不给的文字 | `carrier`、`tracking`、`offer` 是空的，整份不合格式 | 空的或只有空白，当作 `null`；`description` 也一样 |
 | 钱 | 收 0 开头、最多 15 位、4 位小数 | 照上面「钱」那条 |
 | 两个钱 | 不比大小与币种；不与规格比 | `from` 不大于 `to`、币种一样；写一个价钱而有规格不等于它的（`out` 的不比），不合格式 |
 | 订单 | `shipped_on`、`delivered_on`、`carrier`、`tracking` 没写就不合格式 | 没写当作 `null` |
@@ -485,6 +486,7 @@
 - 第 2a 条：任何一次答案里看到 `tobacco`、`prescription`（分类、建议、商品都算），就是 `failed`。最后才定，没看到，而第 2 条**该读的**没有读到（问不到、问满了、答错误或不合格式），写 `unverified`、代码 `incomplete`；大店照规则只抽几页的，算读到了。整个验收都用拿掉之前的答案。
 - 第 6～8 条要两个测试会员的编号与各一张订单的 `ref`，由运行的人给。验退款包时，乙的那张还要已经有一张退款申请（第 6.1 节的表没有，登记时加的）。没给就是 `unverified`。预览答 `NOT_ALLOWED` 或 `CONFLICT`（过了期限、已经有申请），第 8 条是 `unverified`，代码 `preview_refused`，参数写它；答别的错误是 `failed`。
 - 第 6～8 条开始前：甲乙的会员编号一样、或两张单一样的，命令直接拒绝。先用乙的身份读乙的单，读不到的，第 7 条是 `unverified`、代码 `other_order_missing`，否则单号打错也会算过。
+- 该答 `NOT_FOUND` 的地方，对方答 `ok` 而内容是空的（`null` 或 `{}`），算 `wrong_error`，`found` 写固定的 `empty`；第 6 条不带身份而答空的，算 `identity_not_asked`。
 - 第 6 条：包里**每个角色**都不带身份问一次，都要答 `CUSTOMER_REQUIRED`。订单包是 `orders.list`、`orders.status`；退款包的 `refunds.status` 用「读」、`refunds.request` 用「预览」。输入用甲的单，查申请用固定的不存在编号 `ACCEPTANCE-NONE`，因为不带身份时怎样都不该往下查。
 - 第 7 条：甲的单查得到、列表的前 5 页里有；读过的那几页里出现乙的单，就是 `failed`、代码 `other_order_seen`；用甲的身份查乙的单，要答 `NOT_FOUND`，答 `NOT_ALLOWED` 算 `failed`。
 - **退款包要靠 `orders.status` 才验得了**：清单里订单包不合格的，退款包第 6 条照跑，第 7、8 条写 `unverified`、代码 `needs_orders`。退款包的第 7 条这样查：用乙的身份读乙的单，拿里面的第一张退款申请；乙查得到它，甲查它与查 `ACCEPTANCE-NONE` 都要答 `NOT_FOUND`。乙查不到它的，写 `unverified`、代码 `other_order_missing`。乙的单没有申请的，写 `unverified`、代码 `needs_refund`，所以业务系统要替乙先准备一张。
