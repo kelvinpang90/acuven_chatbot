@@ -1,6 +1,6 @@
 # Production Instance: Data Flow and Personal Data Notice (PDPA)
 
-> Applies to: Acuven's own WhatsApp AI customer service (the production instance, `CHATBOT_ENV=production`) · Updated: 2026-12-29 · [中文](data-flow-production.md) · For the Demo instance see [data-flow-pdpa.en.md](data-flow-pdpa.en.md)
+> Applies to: Acuven's own WhatsApp AI customer service (the production instance, `CHATBOT_ENV=production`) · Updated: 2026-12-30 · [中文](data-flow-production.md) · For the Demo instance see [data-flow-pdpa.en.md](data-flow-pdpa.en.md)
 
 ## Where things stand
 
@@ -67,6 +67,38 @@ None of these providers' servers are part of our system, and they may be located
 - After a business stops using the service, the chat history and contacts shared on connecting are kept until it asks for deletion, and deleted within 30 days of the request (section 8 of the website's privacy policy); this system applies the same rule to all of that tenant's conversation records. Stopping does not itself trigger deletion, and the retention period keeps running, so records past it are deleted earlier than the website says.
 - Identity: **whoever is using that WhatsApp number is treated as that customer**, with no second check.
 
+## Material a business uploads itself (self-service content, not switched on)
+
+Once the workbench's "AI content" page is switched on, a supervisor at a subscribing business fills in or uploads the company's information, and the AI answers customers from it. The feature is still being built and is off on both instances (design, in Chinese: [DESIGN_SELF_SERVICE_CONTENT.md](product/DESIGN_SELF_SERVICE_CONTENT.md)). Once on:
+
+**Only put in what customers may know.** After publishing, the AI may tell any of it to any customer. Leave out customer lists, costs, passwords and identity document numbers. Before including a staff member's name or phone number, let that person know.
+
+| Data | Where | Retention |
+|---|---|---|
+| The uploaded files themselves (Excel, PDF, Word) | **Not stored** by this system; held in memory while being processed | Discarded once processed |
+| What was read from an Excel file (including columns not used) or drawn out of a PDF or Word file by the AI, waiting for the supervisor to check | Our server (MySQL) | Deleted at once when added to the draft or discarded, otherwise after **7 days** |
+| Upload records: file name, who uploaded it, whether it worked | Our server (MySQL) | **Deleted automatically after 30 days**; an item added to the draft keeps the file and page it came from, for as long as the draft and versions hold it |
+| The draft and the last 20 published versions, with who edited and who published | Our server (MySQL) | Kept while the business uses the service; versions older than the last 20 are deleted at the next publish (never the one in use) |
+| Conflicts the AI found, with the sentences concerned | Our server (MySQL) | Replaced when the next check finishes; deleted with the items they concern |
+| Licence type and number for selling alcohol or over-the-counter medicine, and who switched it on and when | Our server (MySQL) | The latest is kept with the content; earlier ones stay only in the configuration change records, deleted automatically at the end of the retention period |
+| A supervisor's test chats | Our server (Redis) | **Deleted automatically 2 hours** after the last message |
+
+**What Anthropic receives** (passing through `ai_billing_hub` first where calling models through it is switched on, handled as the table in the next section says; sent directly where it is not):
+
+- The contents of uploaded PDF and Word files, to turn them into items. Excel files are read by our own program and are not sent.
+- **The whole draft after every save**, and the items waiting to be checked, to look for conflicts. This **does not wait for publishing**, and includes what came from Excel or was typed in.
+- What the supervisor says in a test chat, with the draft at that moment.
+- After publishing, the company's information, sent along with the conversation each time a customer asks something.
+- Not sent: which file an item came from, who entered it, licence numbers.
+
+**Who can see it:** the business's supervisors; Acuven's operations staff and server administrators. Other colleagues at the business cannot see this page. On the page, a test chat is visible only to the supervisor having it. Customers cannot see the material itself, but the AI tells them what has been published.
+
+**Changing and deleting:**
+
+- After a supervisor changes or deletes an item, the AI stops saying it only once they **publish again**. The old text remains in earlier versions (up to 20), in conversations the AI has already answered, and in backups that have not expired; in a conversation still going on, the AI can see what it said earlier and may repeat it.
+- Removing something from the earlier versions too (personal data put in by mistake, for example) cannot be done on the page; contact Acuven and we delete it by hand.
+- After a business stops using the service, its material follows the same rule as its conversation records: kept until it asks for deletion, then deleted by hand within 30 days of the request.
+
 ## What changes once switched on (this notice is updated first)
 
 | Switch | What it adds |
@@ -76,6 +108,7 @@ None of these providers' servers are part of our system, and they may be located
 | Calling models through `ai_billing_hub` | The conversations, photos and files sent to Anthropic pass through it first: it does not store them in a database or log them, but large requests are briefly written to disk and deleted when the request ends, and conversation IDs are kept long-term with the usage. After the switch nothing goes to OpenAI directly: until speech to text is offered through it, customers' voice messages cannot be understood |
 | Workbench | Colleague accounts, sign-in records, assignment records, in-page notices and drafts, on the same rules as the matching rows of [data-flow-pdpa.en.md](data-flow-pdpa.en.md) |
 | Members and business systems in the website window | Accepted on the Demo first; connecting a real business system needs its own approval. Once on: the member ID the website gives is kept in the conversation record in Redis and deleted with it, 24 hours after the last message; what the business system returns for a message (which may include orders, names and addresses) is sent to Anthropic to write the answer, without the member ID or sign-in token; the raw response is not stored separately - a lookup records only the capability name, input, outcome and size - but whatever the AI writes in its answer stays in the website conversation, which is kept indefinitely; every action taken for a customer (with the member ID, what was done and the outcome) is deleted at the end of the retention period, like tool calls |
+| Self-service content | See the section above, "Material a business uploads itself" |
 | CRM link | Not before phase 3; a separate design comes first |
 
 ## Sources for provider policies
