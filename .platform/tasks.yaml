@@ -7274,7 +7274,7 @@ tasks:
       - 会员的身份到期或说不清：发话、同一句重发、取回旧对话都没有给出内容，也没有计数；总开关关着也一样；占到锁之后才到期的也一样；有测试
       - 50 秒从占到锁那一刻算；对话锁与名额在每一种结果之后都还回去；有测试
       - 出了卡的那一句再发一次，不再问模型，拿到同一张卡现在的样子；卡读不到时答有挡着的；旧的档案与少了两项的档案都读得出；有测试
-      - 开会员的对话：令牌不过、当天满了、Redis 用不了、总开关关着各有各的答复，都没有留下对话；通过的有还有几秒到期；有测试
+      - 开会员的对话：令牌不过、当天满了、Redis 用不了、总开关关着（与令牌不过同一个答复），都没有留下对话；通过的有还有几秒到期；有测试
       - 续期的五种结果答复分得开；别人的令牌不换有效期；没有登录的匿名对话照样通过；有测试
       - 用真库与假的业务系统走一遍：会员问订单、出卡；对话记录里有回答，tool_calls 里没有订单内容；标 integration
       - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署工作流、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
@@ -7359,8 +7359,8 @@ tasks:
     acceptance_criteria:
       - 15.20 打开时那张表的每一格各有一条测试；没有核对过之前，旧对话不在页面上、读屏也读不到；三张画板的文案三种语言与 COPY.md 相同
       - 会员换成另一个人、没人登录、网站登出：旧对话与打到一半的字都没了，不写任何说明；登出前要的令牌之后才回来，不用；有测试
-      - 窗口一直开着、匿名聊到一半登录了：下一次发话就发现，另开一段，写明是新的对话，那一句在新的一段里、只发一次；没登录的照旧发，不多问服务端；令牌不被接受的当作没登录，照样发得出去；有测试
-      - 发话时身份到期：换令牌后用同一个编号再发，只一次；取令牌抛错、5 秒没有结果、旧的 loader.js 不答，都照设计，不会一直转圈；有测试
+      - 窗口一直开着、匿名聊到一半登录了：下一次发话就发现，另开一段，写明是新的对话，那一句在新的一段里、只发一次；没登录的照旧发，不多问服务端；令牌不被接受的当作没登录，连发几句都发得出去，只试过一次开会员的；有测试
+      - 发话时身份到期：换令牌后用同一个编号再发，只一次；取令牌抛错、5 秒没有结果、旧的 loader.js 不答，都照设计，不会一直转圈；手上是匿名对话的，令牌被拒或旧的 loader.js 不答都照常显示；有测试
       - 关上那一刻就遮住，再打开时没有一刻看得到旧内容，网站上是旧的 loader.js 也一样；另一个标签页换了人，这一页清屏、重新核对；两页同时收到换人的答复，新的凭据还在；有测试
       - 别的来源、别的 iframe、编号对不上的消息都不理；令牌只发往 Chatbot 域名，不在存储、地址与控制台里；有测试
       - 渠道不认会员时，不向网站要令牌，画面与请求和现在一样；浏览器里还留着会员凭据的，没有取回旧对话，直接回到开场白；桌面与手机外观照画板；有测试
@@ -7377,20 +7377,19 @@ tasks:
     creates_branch: true
     creates_pull_request: true
   - id: CHAT-TASK-220
-    title: 对接业务系统第二十五步：窗口的确认卡与三个按钮
+    title: 对接业务系统第二十五步：窗口的确认卡：各种状态与三个按钮
     purpose: >-
-      照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）第 7、9 节与 15.21，改 backend/app/widget/ 的 chat.js、chat.css，画确认卡，做确认、取消、再查一次。外观、画板与文案照 docs/design/web-chat/ 的 README.md、COPY.md「确认卡与会员身份」一节（Kelvin 2026-12-27 已确认），action- 开头的画板，除了 action-news。
-      一、一张卡从头用到尾。只有后端说没有送出，才能写没有提交；不知道就写不知道。二、按了没有正常答复，照 README 那张表。三、业务系统的字都当纯文字。
-      自己定时更新、报看到了、再打开时的结果留给 CHAT-TASK-221。按之前的续期与到期后再送，用 CHAT-TASK-219 写好的函数，不改它的规则。明确不碰：打开时的核对、loader.js、后端、依赖、文档。含测试预计约 1100 行。
+      照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）第 7、9 节与 15.21，改 backend/app/widget/ 的 chat.js、chat.css，画确认卡的各种状态，做确认、取消、再查一次有正常答复的那一半。外观、画板与文案照 docs/design/web-chat/ 的 README.md、COPY.md「确认卡与会员身份」一节（Kelvin 2026-12-27 已确认），action- 开头的画板，除了 action-news、action-notsent、action-offline、action-first。
+      一、一张卡从头用到尾。二、业务系统的字都当纯文字。三、没有正常答复的，这一条先一律当作不知道：画 action-unsure、不写没有提交，留给 CHAT-TASK-221。总开关关着，两条之间没有顾客看得到。
+      定时更新、报看到了、再打开时的结果留给 CHAT-TASK-222。明确不碰：打开时的核对、loader.js、后端、依赖、文档。含测试预计约 800 行。
     status: ready
     depends_on:
       - CHAT-TASK-219
     acceptance_criteria:
-      - README「哪种状态画哪张」的每一行各有一条测试（正在提交那一行只核对画法，定时问归 CHAT-TASK-221），三种语言的文案与 COPY.md 相同；桌面与手机两种宽度，外观照画板
-      - README「按了没有正常答复」的每一格各有一条测试；匿名的卡按之前不要令牌；断网、不带代码的 5xx、后端说不知道，页面上都没有出现没有提交
+      - README「哪种状态画哪张」的每一行各有一条测试（正在提交那一行只核对画法），三种语言的文案与 COPY.md 相同；桌面与手机两种宽度，外观照画板
       - 连按两次确认只送一次；一张卡在办时，别的卡的按钮与发送键是灰的；平时等按的时候可以打字问别的；有测试
+      - 没有正常答复时，页面上没有出现没有提交；有测试
       - 卡上的 HTML、网址与星号都照字面显示，换行照留，很长的全文看得到；有测试
-      - 有挡着的那一句：原来的卡移到最下面，没有第二张；再查一次没查成，写的是还不确定；有测试
       - 出卡不抢焦点；按钮不见了焦点在那张卡上；只用键盘能按完；有测试
       - 没有卡的对话与渠道没有 actions 的，画面与现在一样；现有页面测试的断言不改
       - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署工作流、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 frontend 与 unit 执行并通过
@@ -7404,14 +7403,40 @@ tasks:
     creates_branch: true
     creates_pull_request: true
   - id: CHAT-TASK-221
-    title: 对接业务系统第二十六步：窗口自己更新卡，再打开时告诉结果
+    title: 对接业务系统第二十六步：确认卡：按了没有正常答复时怎么办
+    purpose: >-
+      照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）第 9 节与 15.21，改 backend/app/widget/ 的 chat.js、chat.css，照 docs/design/web-chat/README.md「按了没有正常答复」那张表做完每一格，并处理有挡着的那一句。外观、画板与文案照 docs/design/web-chat/ 的 README.md、COPY.md「确认卡与会员身份」一节（Kelvin 2026-12-27 已确认），画板 action-notsent、action-offline、action-first、action-late。
+      一、只有后端说没有送出，才能写没有提交；不知道就写不知道。二、按之前的续期与到期后再送，用 CHAT-TASK-219 写好的函数，不改它的规则。
+      定时更新、报看到了留给 CHAT-TASK-222。明确不碰：正常答复的画法、打开时的核对、loader.js、后端、依赖、文档。含测试预计约 800 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-220
+    acceptance_criteria:
+      - README 那张表的每一格各有一条测试，三种语言的文案与 COPY.md 相同
+      - 断网、不带代码的 5xx、后端说不知道，页面上都没有出现没有提交；有测试
+      - 身份到期：按钮灰着，换到令牌后自动再送同一下，只一次；换不到就遮住；匿名的卡按之前不要令牌；有测试
+      - 有挡着的那一句：原来的卡移到最下面，没有第二张；再查一次没查成，写的是还不确定；有测试
+      - 断网后问清单，等按的、已送出的、已取消的、里面没有这张的，各照设计；问不到时照设计再问，最多 4 次；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署工作流、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 frontend 与 unit 执行并通过
+    allowed_change_paths:
+      - backend/app/widget/chat.js
+      - backend/app/widget/chat.css
+      - frontend/tests/widget.ts
+      - frontend/tests/widgetActions.spec.ts
+      - frontend/tests/widgetActionTrouble.spec.ts
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-222
+    title: 对接业务系统第二十七步：窗口自己更新卡，再打开时告诉结果
     purpose: >-
       照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）第 8 节与 15.21，改 backend/app/widget/ 的 chat.js：打开时取回卡，等结果时定时问，报看到了，10 分钟到期。外观、画板与文案照 docs/design/web-chat/ 的 README.md、COPY.md「确认卡与会员身份」一节（Kelvin 2026-12-27 已确认），画板 action-news、action-expired。
       问得多密、什么时候停照 15.21。只问 GET /actions 与报看到了，不送出任何申请。明确不碰：loader.js、后端、三个按钮的规则、依赖、文档。含测试预计约 800 行。
     status: ready
     depends_on:
       - CHAT-TASK-218
-      - CHAT-TASK-220
+      - CHAT-TASK-221
     acceptance_criteria:
       - 后台批准之后，开着的窗口在下一次问的时候换成已批准，不写那句有结果了；会员下次打开，没告诉过的结果写那一句并画出来；有测试
       - 正在提交的每 3 秒、等结果的每 15 秒，30 分钟后不再问；没有等着的卡就不问；用假的时钟测
