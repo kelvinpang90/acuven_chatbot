@@ -6569,7 +6569,7 @@ tasks:
       二、密钥用 CHAT-TASK-188 的函数现读，时刻由调用者给。核对与记 jti 是两个函数，因为续期时要先看是不是同一个人才记。
       三、jti 用过没有只认 Redis，不退回进程内存。
       明确不碰：访客档案、接口与状态码、窗口、CRM 登录的规则与登录记录、数据库、依赖、文档。含测试预计约 700 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-188
     acceptance_criteria:
