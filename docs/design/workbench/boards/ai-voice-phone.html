@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en" data-wb-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>手机：说话方式</title>
+<link rel="stylesheet" href="../colors.css">
+<link rel="stylesheet" href="../inbox.css">
+<link rel="stylesheet" href="../assign.css">
+<link rel="stylesheet" href="../settings.css">
+<link rel="stylesheet" href="../ai.css">
+<script>
+const names = { light: 'Switch to dark mode', dark: 'Switch to light mode' }
+function flip(button) {
+  const root = document.documentElement.dataset
+  root.wbTheme = root.wbTheme === 'light' ? 'dark' : 'light'
+  button.title = names[root.wbTheme]
+  button.setAttribute('aria-label', button.title)
+}
+if (location.hash === '#dark') document.documentElement.dataset.wbTheme = 'dark'
+addEventListener('load', () => { for (const el of document.querySelectorAll('.thread')) el.scrollTop = el.scrollHeight; for (const el of document.querySelectorAll('[data-at]')) el.scrollTop = el.dataset.at })
+</script>
+</head>
+<body>
+<div class="page phone"><header class="chathead"><button type="button" class="back" aria-label="Back"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"></path></svg></button><div class="heads"><h1>How AI talks</h1></div></header><main class="right"><div class="pane"><div class="inner"><div class="intro"><div><h2>How AI talks</h2><p>AI answers in whatever language the customer writes in.</p></div></div><section class="card"><div class="form"><label class="label"><span class="over">AI’s name</span><p class="hint">Customers are still told it’s an AI.</p><input class="input" value="Milo"></label></div><div class="set tall"><div><b>Tone</b></div><fieldset class="ways three"><label class="way on"><input type="radio" name="tone" checked><span><b>Friendly</b><small>Warm and chatty</small></span></label><label class="way"><input type="radio" name="tone"><span><b>Professional</b><small>Polite and precise</small></span></label><label class="way"><input type="radio" name="tone"><span><b>Brief</b><small>Straight to the point</small></span></label></fieldset></div><div class="set tall"><div><b>Always pass to a person</b><p>AI won’t try to answer these.</p></div><div class="chips"><span class="chipx">Refunds<button type="button" aria-label="Remove Refunds"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18"></path></svg></button></span><span class="chipx">Injured pets<button type="button" aria-label="Remove Injured pets"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18"></path></svg></button></span><span class="chipx">Bulk orders<button type="button" aria-label="Remove Bulk orders"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18"></path></svg></button></span></div><div class="bartop"><input class="input" placeholder="Add a topic" aria-label="Add a topic"><button type="button" class="second">Add</button></div></div></section></div></div></main></div>
+</body>
+</html>
