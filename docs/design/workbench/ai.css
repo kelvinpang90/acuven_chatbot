@@ -135,3 +135,12 @@ button.tag { min-height: 44px; }
 .sideof mark, .checkprice, .diff ins, .diff del { white-space: nowrap; }
 .blank p { text-wrap: balance; }
 .sheet .sides .sideof { background: var(--wb-bg); }
+/* 限制类别 */
+.confirm { display: flex; align-items: center; gap: 10px 16px; padding: 10px 10px 10px 16px; border: 1px solid var(--wb-line); border-radius: 12px; background: var(--wb-panel); }
+.confirm p { flex: 1; min-width: 0; margin: 0; font-size: 15px; line-height: 1.5; }
+.confirm > button { flex: none; }
+.confirm.warn { border-color: var(--wb-warn-line); background: var(--wb-warn-bg); color: var(--wb-warn-text); }
+.confirm .acts { flex: none; display: flex; align-items: center; gap: 12px; }
+.phone .confirm { flex-direction: column; align-items: stretch; padding: 14px; }
+.phone .confirm .acts { flex-direction: column; align-items: stretch; gap: 4px; }
+.flag { display: block; font-weight: 600; color: var(--wb-warn-text); }
