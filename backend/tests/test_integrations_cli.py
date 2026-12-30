@@ -1,0 +1,467 @@
+"""The `integration` operator commands (CHAT-TASK-189), without a database.
+
+DESIGN_INTEGRATION.md 3.1 and 15.10. Which commands there are and which
+service operation each one is, the help, `generate-key`'s terminal and when it
+prints, what `check` prints, the hint `update` gives, and `transcribed`. The
+service is replaced where a command calls it, and the engine by one that only
+records when it begins and commits; the flow against a database is
+test_integrations_cli_db.py's. Keys and names are plainly examples. The
+characters that are not seen are given by code point, so that none of them is
+in this file itself.
+"""
+import inspect
+import io
+import sys
+from contextlib import contextmanager
+from datetime import datetime
+from unittest.mock import patch
+
+import pytest
+
+from app.integrations import service as integrations
+from app.tenancy import cli, db, service
+
+ACTOR = "kelvin"
+SLUG = "acuven"
+PUBLIC_ID = "ig_" + "a" * 24
+# Stands in for a key generated; no output but the one that shows it may carry it.
+SECRET = "example-key-orange-river-paper-window"
+URL = "mysql://ops:demo-password@db:3306/acuven_chatbot"
+NAMED = ("--slug", SLUG, "--kind", "shop")
+
+INTEGRATION_COMMANDS = [command for command in cli.COMMANDS if command.group == cli.INTEGRATION]
+
+
+class Terminal(io.StringIO):
+    def isatty(self):
+        return True
+
+
+class Engine:
+    """Stands in for the Engine: records each transaction begun and committed, and can fail the commit."""
+
+    def __init__(self, fail_commit: Exception | None = None):
+        self.events: list[str] = []
+        self.fail_commit = fail_commit
+
+    @contextmanager
+    def begin(self):
+        self.events.append("begin")
+        yield object()
+        if self.fail_commit is not None:
+            raise self.fail_commit
+        self.events.append("commit")
+
+    def dispose(self):
+        pass
+
+
+class Watched(Terminal):
+    """A terminal that notes, for each write, whether the engine had committed by then."""
+
+    def __init__(self, engine: Engine):
+        super().__init__()
+        self.engine = engine
+        self.before_commit = False
+
+    def write(self, text):
+        if "commit" not in self.engine.events:
+            self.before_commit = True
+        return super().write(text)
+
+
+def _cli(monkeypatch, *argv, stdout=None):
+    """`main` run in-process: its exit code, standard output and standard error."""
+    out = Terminal() if stdout is None else stdout
+    err = io.StringIO()
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setattr(sys, "stderr", err)
+    code = cli.main(list(argv))
+    return code, out.getvalue(), err.getvalue()
+
+
+def _joined(*parts) -> str:
+    """Text with each int given as the character of that code point."""
+    return "".join(chr(part) if isinstance(part, int) else part for part in parts)
+
+
+@pytest.fixture
+def engine(monkeypatch):
+    """The instance checked and the database reached only through an `Engine` stand-in."""
+    monkeypatch.setenv("CHATBOT_ENV", "demo")
+    monkeypatch.setenv("MYSQL_URL", URL)
+    made = Engine()
+    with patch.object(db, "engine_from_url", return_value=made), patch.object(cli, "_check_instance"):
+        yield made
+
+
+def _generated(direction="outbound", status="current", version=1):
+    return integrations.GeneratedKey(7, PUBLIC_ID, direction, version, status, SECRET)
+
+
+def _checked(**overrides):
+    values = dict(
+        integration_id=7, public_id=PUBLIC_ID, ok=True, error_code=None, where=None, capabilities=3,
+        added=("shop_order_status",), removed=("shop_old",), suspended=("shop_request_refund",), discarded=False,
+    )
+    return integrations.Checked(**{**values, **overrides})
+
+
+def _view(kind="shop", id=7):
+    moment = datetime(2026, 12, 6, 12, 0, 0)
+    return integrations.IntegrationView(
+        id=id, public_id=PUBLIC_ID, kind=kind, name="Example shop", base_url="https://shop.example.com",
+        tenant_ref="tenant-apple", status="disabled", manifest_at=None, checked_at=None, check_error=None,
+        created_at=moment, updated_at=moment, keys=(),
+    )
+
+
+# --- the commands
+
+
+def test_the_integration_commands_are_those_of_section_15_10():
+    assert [command.name for command in INTEGRATION_COMMANDS] == [
+        "create", "update", "set-status", "generate-key", "switch-key", "revoke-key", "check", "list",
+    ]
+
+
+def test_every_write_of_the_integration_service_is_exactly_one_command():
+    operations = {
+        function
+        for name, function in inspect.getmembers(integrations, inspect.isfunction)
+        if function.__module__ == integrations.__name__
+        and not name.startswith("_")
+        and {"connection", "actor"} <= set(inspect.signature(function).parameters)
+    }
+    commands = [
+        command.operation for command in cli.COMMANDS
+        if command.operation is not None and command.operation.__module__ == integrations.__name__
+    ]
+
+    assert len(commands) == len(set(commands)) == 6
+    assert set(commands) == operations
+    assert all(command.group == cli.INTEGRATION for command in cli.COMMANDS if command.operation in operations)
+    # Fetching the manifest writes no config_change of the operator's (15.7): it takes no --actor.
+    check = next(command for command in INTEGRATION_COMMANDS if command.name == "check")
+    assert check.operation is None and check.own_transactions
+
+
+def test_only_generate_key_shows_a_secret():
+    assert [command.name for command in cli.COMMANDS if command.shows_secret] == ["generate-key"]
+
+
+@pytest.mark.parametrize("name", [command.name for command in INTEGRATION_COMMANDS])
+def test_each_command_has_its_help(monkeypatch, name):
+    with patch.object(db, "engine_from_url") as engine:
+        code, out, err = _cli(monkeypatch, cli.INTEGRATION, name, "--help")
+
+    assert code == cli.OK
+    assert "usage:" in out and "--slug" in out
+    engine.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("name", "says"),
+    [
+        ("create", ["--kind", "--name", "--base-url", "--tenant-ref", "--actor"]),
+        ("update", ["--same-system", "new tenant", "only while disabled"]),
+        ("set-status", ["active or disabled"]),
+        ("generate-key", ["outbound", "inbound", "terminal", "once"]),
+        ("revoke-key", ["--key-version", "--direction"]),
+        ("check", ["exits 1", "config_change"]),
+    ],
+)
+def test_the_help_says_what_each_argument_is(monkeypatch, name, says):
+    code, out, err = _cli(monkeypatch, cli.INTEGRATION, name, "--help")
+
+    said = " ".join(out.split())
+    for words in says:
+        assert words in said
+
+
+def test_the_group_lists_its_commands(monkeypatch):
+    code, out, err = _cli(monkeypatch, cli.INTEGRATION, "--help")
+
+    assert code == cli.OK
+    for command in INTEGRATION_COMMANDS:
+        assert command.name in out
+
+
+def test_same_system_is_said_only_by_its_argument():
+    parser = cli.build_parser()
+    common = [cli.INTEGRATION, "update", "--actor", ACTOR, *NAMED, "--base-url", "https://new.example.com"]
+
+    assert parser.parse_args(common).same_system is False
+    assert parser.parse_args([*common, "--same-system"]).same_system is True
+
+
+# --- generate-key
+
+
+def test_generating_a_key_without_a_terminal_is_refused_before_the_database(monkeypatch):
+    monkeypatch.setenv("CHATBOT_ENV", "demo")
+    monkeypatch.setenv("MYSQL_URL", URL)
+
+    with patch.object(db, "engine_from_url") as engine, \
+            patch.object(integrations, "generate_key") as generate, \
+            patch.object(integrations.secrets, "token_urlsafe") as token:
+        code, out, err = _cli(
+            monkeypatch, cli.INTEGRATION, "generate-key", "--actor", ACTOR, *NAMED, "--direction", "outbound",
+            stdout=io.StringIO(),
+        )
+
+    assert code == cli.FAILED
+    assert "standard output is not a terminal" in err and "nothing was generated" in err
+    assert out == ""
+    engine.assert_not_called()
+    generate.assert_not_called()
+    token.assert_not_called()
+
+
+def test_the_key_is_shown_once_after_the_commit_with_its_public_id_and_version(monkeypatch, engine):
+    stdout = Watched(engine)
+
+    with patch.object(integrations, "generate_key", return_value=_generated()) as generate:
+        code, out, err = _cli(
+            monkeypatch, cli.INTEGRATION, "generate-key", "--actor", ACTOR, *NAMED, "--direction", "outbound",
+            stdout=stdout,
+        )
+
+    assert (code, err) == (cli.OK, "")
+    assert engine.events == ["begin", "commit"]
+    assert not stdout.before_commit
+    assert out.count(SECRET) == 1
+    lines = out.splitlines()
+    assert f"key: {SECRET}" in lines
+    assert f"public id: {PUBLIC_ID}" in lines and "key version: 1" in lines
+    assert "shown this once only" in out
+    generate.assert_called_once()
+    assert generate.call_args.kwargs == {"actor": ACTOR, "slug": SLUG, "kind": "shop", "direction": "outbound"}
+
+
+@pytest.mark.parametrize(
+    ("generated", "says"),
+    [
+        (_generated("outbound", "next", 2), "switch-key"),
+        (_generated("inbound", "current", 2), "revoke-key"),
+        (_generated("outbound", "current", 1), "signed with it from now"),
+    ],
+)
+def test_the_key_shown_says_what_to_do_next(monkeypatch, engine, generated, says):
+    with patch.object(integrations, "generate_key", return_value=generated):
+        code, out, err = _cli(
+            monkeypatch, cli.INTEGRATION, "generate-key", "--actor", ACTOR, *NAMED,
+            "--direction", generated.direction,
+        )
+
+    assert code == cli.OK
+    assert says in out and f"key version: {generated.key_version}" in out
+
+
+def test_a_commit_that_fails_shows_no_key(monkeypatch, engine):
+    engine.fail_commit = RuntimeError(f"(2013, 'Lost connection') while sending {SECRET}")
+
+    with patch.object(integrations, "generate_key", return_value=_generated()):
+        code, out, err = _cli(
+            monkeypatch, cli.INTEGRATION, "generate-key", "--actor", ACTOR, *NAMED, "--direction", "outbound",
+        )
+
+    assert code == cli.FAILED
+    assert SECRET not in out and SECRET not in err
+    assert out == ""
+    assert "RuntimeError" in err and "Lost connection" not in err and "Traceback" not in err
+
+
+def test_an_unexpected_error_is_named_by_its_type_alone(monkeypatch, engine):
+    with patch.object(integrations, "generate_key", side_effect=ValueError(f"the key {SECRET} at {URL}")):
+        code, out, err = _cli(
+            monkeypatch, cli.INTEGRATION, "generate-key", "--actor", ACTOR, *NAMED, "--direction", "inbound",
+        )
+
+    assert code == cli.FAILED
+    assert "ValueError" in err
+    assert SECRET not in err and "demo-password" not in err and out == ""
+
+
+def test_a_refusal_shows_its_reason_and_no_key(monkeypatch, engine):
+    refused = service.Refused("the shop integration of the tenant 'acuven' has a next outbound key already")
+
+    with patch.object(integrations, "generate_key", side_effect=refused):
+        code, out, err = _cli(
+            monkeypatch, cli.INTEGRATION, "generate-key", "--actor", ACTOR, *NAMED, "--direction", "outbound",
+        )
+
+    assert code == cli.FAILED
+    assert "has a next outbound key already" in err and out == ""
+    assert engine.events == ["begin"]
+
+
+# --- update
+
+
+def test_a_new_address_after_a_members_write_says_which_argument_and_when_not_to_give_it(monkeypatch, engine):
+    refused = integrations.SameSystemUnsaid(
+        "members have written through the shop integration of the tenant 'acuven': say that it is still the "
+        "same system with the same member numbers (same_system)"
+    )
+
+    with patch.object(integrations, "update_integration", side_effect=refused) as update:
+        code, out, err = _cli(
+            monkeypatch, cli.INTEGRATION, "update", "--actor", ACTOR, *NAMED, "--base-url", "https://new.example.com",
+        )
+
+    assert code == cli.FAILED
+    said = " ".join(err.split())
+    assert "run the command again with --same-system" in said
+    assert "never add it for another system" in said and "new tenant" in said
+    assert "nothing was written" in said
+    assert update.call_args.kwargs["same_system"] is False
+
+
+def test_any_other_refusal_of_update_gives_no_such_hint(monkeypatch, engine):
+    refused = service.Refused("the shop integration of the tenant 'acuven' is active: disable it first")
+
+    with patch.object(integrations, "update_integration", side_effect=refused):
+        code, out, err = _cli(
+            monkeypatch, cli.INTEGRATION, "update", "--actor", ACTOR, *NAMED, "--tenant-ref", "tenant-pear",
+        )
+
+    assert code == cli.FAILED
+    assert "disable it first" in err and "--same-system" not in err
+
+
+# --- check
+
+
+def _check(monkeypatch, checked=None, views=None, **fetch):
+    with patch.object(integrations, "list_integrations", return_value=[_view()] if views is None else views), \
+            patch.object(integrations, "fetch_manifest", return_value=checked, **fetch) as fetched:
+        code, out, err = _cli(monkeypatch, cli.INTEGRATION, "check", *NAMED)
+    return code, out, err, fetched
+
+
+def test_a_check_that_succeeds_says_the_count_what_came_and_went_and_what_stopped(monkeypatch, engine):
+    code, out, err, fetched = _check(monkeypatch, _checked())
+
+    assert (code, err) == (cli.OK, "")
+    fetched.assert_called_once_with(engine, 7)
+    lines = out.splitlines()
+    assert "capabilities 3" in lines
+    assert "added shop_order_status" in lines
+    assert "removed shop_old" in lines
+    assert any(line.endswith(": shop_request_refund") and "suspended" in line for line in lines)
+    assert PUBLIC_ID in out
+
+
+def test_a_check_with_nothing_added_removed_or_stopped_says_none(monkeypatch, engine):
+    code, out, err, _ = _check(monkeypatch, _checked(capabilities=0, added=(), removed=(), suspended=()))
+
+    assert code == cli.OK
+    lines = out.splitlines()
+    assert "capabilities 0" in lines and "added none" in lines and "removed none" in lines
+
+
+@pytest.mark.parametrize(
+    ("code", "where", "says"),
+    [
+        ("manifest_kind", "system.kind", "where system.kind"),
+        ("manifest_input_schema", "capabilities[3].input_schema", "where capabilities[3].input_schema"),
+        ("manifest_too_large", "", "where the whole of it"),
+        ("not_sent", None, "where -"),
+        ("signature_refused", None, "where -"),
+        ("no_manifest", None, "where -"),
+        ("unsure", None, "where -"),
+    ],
+)
+def test_a_check_that_fails_says_its_code_and_where_and_exits_1(monkeypatch, engine, code, where, says):
+    checked = _checked(ok=False, error_code=code, where=where, capabilities=None, added=None, removed=None,
+                       suspended=())
+
+    exit_code, out, err, _ = _check(monkeypatch, checked)
+
+    assert exit_code == cli.FAILED
+    lines = out.splitlines()
+    assert f"error {code}" in lines and says in lines
+    # Never the old manifest's count or names.
+    assert not any(line.startswith(("capabilities ", "added ", "removed ")) for line in lines)
+
+
+def test_a_check_dropped_for_a_changed_address_says_so_and_exits_1(monkeypatch, engine):
+    checked = _checked(ok=False, capabilities=None, added=None, removed=None, suspended=(), discarded=True)
+
+    code, out, err, _ = _check(monkeypatch, checked)
+
+    assert code == cli.FAILED
+    assert "dropped" in out and "run the command again" in out
+
+
+def test_a_kind_the_tenant_has_not_is_not_found_and_nothing_is_fetched(monkeypatch, engine):
+    code, out, err, fetched = _check(monkeypatch, _checked(), views=[_view(kind="crm")])
+
+    assert code == cli.FAILED
+    assert "has no shop integration" in err
+    fetched.assert_not_called()
+
+
+def test_a_key_that_cannot_be_opened_is_said_by_its_message(monkeypatch, engine):
+    unreadable = integrations.KeyUnreadable(
+        f"the outbound key 1 of the integration {PUBLIC_ID} cannot be opened (InvalidTag): check the configured keys"
+    )
+
+    code, out, err, _ = _check(monkeypatch, side_effect=unreadable)
+
+    assert code == cli.FAILED
+    assert "cannot be opened" in err and "Traceback" not in err
+
+
+def test_the_names_the_business_system_wrote_are_printed_transcribed(monkeypatch, engine):
+    checked = _checked(
+        added=("shop_\x1b[2Jcleared\nline",), removed=(_joined("shop_", 0x202E, "evil"),), suspended=(),
+    )
+
+    code, out, err, _ = _check(monkeypatch, checked)
+
+    assert "\x1b" not in out and chr(0x202E) not in out
+    assert "added shop_\\u001b[2Jcleared\\u000aline" in out.splitlines()
+    assert "removed shop_\\u202eevil" in out.splitlines()
+
+
+# --- what the business system wrote
+
+
+@pytest.mark.parametrize(
+    ("text", "printed"),
+    [
+        ("Order status", "Order status"),
+        ("订单状态：查一张单", "订单状态：查一张单"),
+        ("a\nb\r\nc\td", "a\\u000ab\\u000d\\u000ac\\u0009d"),
+        ("\x1b[31mred\x1b[0m", "\\u001b[31mred\\u001b[0m"),
+        ("\x07\x00\x7f\x9b", "\\u0007\\u0000\\u007f\\u009b"),
+        # Zero-width, bidirectional and byte order marks.
+        (_joined("a", 0x200B, "b", 0x200D, "c", 0x202E, "d", 0x2066, "e", 0xFEFF, "f"),
+         "a\\u200bb\\u200dc\\u202ed\\u2066e\\ufefff"),
+        # Line and paragraph separators, and spaces other than U+0020.
+        (_joined("a", 0x2028, "b", 0x2029, "c", 0x00A0, "d", 0x3000, "e"), "a\\u2028b\\u2029c\\u00a0d\\u3000e"),
+        # Letters that print as nothing, and a soft hyphen.
+        (_joined("a", 0x3164, "b", 0x115F, "c", 0x00AD, "d"), "a\\u3164b\\u115fc\\u00add"),
+        # A tag character, beyond the first plane, as a surrogate pair; a lone surrogate as itself.
+        (_joined("a", 0xE0041, "b"), "a\\udb40\\udc41b"),
+        (_joined("a", 0xD800, "b"), "a\\ud800b"),
+        # Private use and unassigned.
+        (_joined("a", 0xE000, "b", 0x0378, "c"), "a\\ue000b\\u0378c"),
+        # Characters that are seen, beyond the first plane too, are kept.
+        (_joined("ok ", 0x1F600), _joined("ok ", 0x1F600)),
+    ],
+)
+def test_what_the_business_system_wrote_is_transcribed(text, printed):
+    assert cli.transcribed(text) == printed
+
+
+def test_nothing_transcribed_is_left_that_a_terminal_acts_on():
+    every = "".join(chr(point) for point in range(0x20)) + "\x7f" + "".join(chr(point) for point in range(0x80, 0xA0))
+
+    printed = cli.transcribed(every)
+
+    assert printed.isascii() and printed.isprintable()
+    assert printed.count("\\u") == len(every)

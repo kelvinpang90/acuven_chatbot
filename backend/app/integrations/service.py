@@ -5,8 +5,9 @@ common to sections 15.7 to 15.14, and 15.7. Six writes -- making an
 integration, changing it, enabling or disabling it, and generating, switching
 and revoking a key -- the reads that give the address, the keys and the stored
 manifest, and `fetch_manifest`, which fetches the manifest at once. The
-capabilities are app.integrations.capabilities'. Nothing but the tests and
-that module calls this yet.
+capabilities are app.integrations.capabilities'. The `integration` operator
+commands (CHAT-TASK-189, app.tenancy.cli) are these writes, the list and the
+fetch, one command each.
 
 As app.tenancy.service, whose refusals these are (`Refused`, `NotFound`,
 `AlreadyExists`): every write runs on the caller's Connection, in the caller's
@@ -25,7 +26,8 @@ allowed origin (I-5), the instance read from the database's own record. The
 address and `tenant_ref` change only while it is disabled, with no card
 waiting and nothing sent within `UNSETTLED_HOURS` still unsettled, and, once a
 member has written through it, only when the operator says it is still the
-same system; the last check is cleared then, the manifest kept.
+same system (`SameSystemUnsaid` otherwise); the last check is cleared then,
+the manifest kept.
 
 A key is `secrets.token_urlsafe(32)`, sealed by the vault (I-6), its version
 counted up from 1 in each direction and never used again. Its plaintext is in
@@ -154,6 +156,13 @@ TENANT_REF = re.compile(rf"[\x21-\x7e]{{1,{TENANT_REF_CHARS}}}")
 
 class KeyUnreadable(Exception):
     """A key is there and the vault cannot open it; the message names the integration and the key, never a value."""
+
+
+class SameSystemUnsaid(service.Refused):
+    """A new address or tenant_ref after a member's write, the operator not having said it is the same system.
+
+    Its own kind only so that the operator commands can say which argument says so (15.10); refused as any other.
+    """
 
 
 @dataclass(frozen=True)
@@ -474,7 +483,7 @@ def _refuse_moving(connection: Connection, row: sa.Row, whose: str, same_system:
         sa.select(ACTION.c.id).where(mine, ACTION.c.subject.is_not(None)).limit(1).with_for_update(read=True)
     ).first()
     if member is not None:
-        raise service.Refused(
+        raise SameSystemUnsaid(
             f"members have written through {whose}: say that it is still the same system with the same member "
             "numbers (same_system), or a new member could see an old member's requests; a system that is not the "
             "same is connected under a new tenant"
