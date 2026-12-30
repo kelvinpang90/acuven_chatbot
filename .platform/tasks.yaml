@@ -6741,3 +6741,22 @@ tasks:
       - lint.check
     creates_branch: true
     creates_pull_request: true
+  - id: CHAT-TASK-199
+    title: 能力包：检查商品、订单、退款答案的格式
+    purpose: 照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md 第 4 节与契约 docs/product/SUPPORT_CONTRACT_V1.md 第 12.4 到 12.6 节，新增纯规则模块 backend/app/integrations/answers.py，检查有角色的能力的答案格式，合格才可以交给 AI。 检查：编号 ref 为 1 到 100 个字符且只用字母、数字和点、下划线、冒号、连字符；名字一定有 en，每个最长 200 字且单行；钱的 amount 是文字；一页最多 10 条，total、page、pages 对得上；商品包的分类答案有 uncategorised，商品答案有 suggestions，找不到时的 suggestions 至多 5 个；订单状态、退款状态取值在契约列出的范围内。 多余的字段不算错，由模块丢掉；缺的或不合格式的整份当作暂时查不到，只答原因，不带残缺的内容。 纯规则：不碰数据库、网络、时钟，没有接口调用它。明确不碰：清单读取与包的判断、导演台与历史的减法、问模型的循环、验收命令、文档、依赖。
+    status: ready
+    depends_on:
+    - CHAT-TASK-196
+    acceptance_criteria:
+    - 分类、商品、单个商品、订单列表、单张订单、退款申请的合格答案各有测试，多余字段被丢掉、有用的字段留下
+    - ref、名字、钱、页数、total 的每一条规则各有一个不合格的例子，答案被判成暂时查不到
+    - 商品包没找到时 items 为空并带 suggestions，suggestions 超过 5 个或缺失被判不合格；分类答案缺 uncategorised 被判不合格
+    - 订单与退款的状态取值不在范围内被判不合格；订单与退款的空答案是合法的没有
+    - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 执行并通过
+    allowed_change_paths:
+    - backend/app/integrations/answers.py
+    - backend/tests/test_integrations_answers.py
+    allowed_commands:
+    - lint.check
+    creates_branch: true
+    creates_pull_request: true
