@@ -1,6 +1,6 @@
 # 客服接入契约 v1
 
-> 版本：0.5（契约 `1.2`）｜2026-12-30｜状态：**0.5 为 Kelvin 2026-12-30 批准**（随 [DESIGN_CAPABILITY_PACKS.md](DESIGN_CAPABILITY_PACKS.md)：新增第 12 节能力包；不是本人的订单改答 `NOT_FOUND`；接入要先过验收。Chatbot 仍收 `1.1` 的清单。**Chatbot 这一侧还没有实现 1.2**：做好之前发出的版本仍是 `1.1`，不判断包、不检查答案格式，也还没有验收命令；进度看 `docs/TODO.md`）；0.4 为 Kelvin 2026-12-27 批准（随 [DESIGN_INTEGRATION.md](DESIGN_INTEGRATION.md) 第 10 节：新增预览接口、写入一律先由顾客按确认、补上限；没有系统实现过 `1.0`，所以 Chatbot 只认 `1.1` 起的 `1.x`）；0.3 为 Kelvin 2026-12-10 批准（只改 §10 末段，随 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md)）；0.2 为 Kelvin 2026-11-26 批准，相关待决定问题同日全部按推荐答复。
+> 版本：0.6（契约 `1.2`）｜2026-12-30｜状态：**0.6 在 12.5 加 `restricted` 与 `bookable`**（随 [DESIGN_INDUSTRIES.md](DESIGN_INDUSTRIES.md) 1.0，Kelvin 同日批准做法；没有系统实现过 1.2，所以不升契约版本）；**0.5 为 Kelvin 2026-12-30 批准**（随 [DESIGN_CAPABILITY_PACKS.md](DESIGN_CAPABILITY_PACKS.md)：新增第 12 节能力包；不是本人的订单改答 `NOT_FOUND`；接入要先过验收。Chatbot 仍收 `1.1` 的清单。**Chatbot 这一侧还没有实现 1.2**：做好之前发出的版本仍是 `1.1`，不判断包、不检查答案格式，也还没有验收命令；进度看 `docs/TODO.md`）；0.4 为 Kelvin 2026-12-27 批准（随 [DESIGN_INTEGRATION.md](DESIGN_INTEGRATION.md) 第 10 节：新增预览接口、写入一律先由顾客按确认、补上限；没有系统实现过 `1.0`，所以 Chatbot 只认 `1.1` 起的 `1.x`）；0.3 为 Kelvin 2026-12-10 批准（只改 §10 末段，随 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md)）；0.2 为 Kelvin 2026-11-26 批准，相关待决定问题同日全部按推荐答复。
 >
 > 这是业务系统（网店、CRM、ERP、Stock Core 及以后的项目）把能力开放给顾客侧 AI Chatbot 的约定。E-21 建议「客服侧不为单个系统写专门代码」，本契约就是那条唯一的接法。需求见 [REQUIREMENTS.md](REQUIREMENTS.md) R-3、R-5，设计见 [DESIGN.md](DESIGN.md) §7，待决定问题与答复见 [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md)。
 >
@@ -482,7 +482,7 @@ Stock Core（含原 Inventory 的平台渠道能力）的接法等它深度融�
   "items": [
     { "ref": "301", "name": {"en": "Colgate Total 150g"},
       "price": {"amount": "12.90", "currency": "MYR"}, "tax": "included",
-      "stock": "in", "quantity": 40, "offer": "Buy 2 save RM 3" }
+      "stock": "in", "quantity": 40, "restricted": null, "offer": "Buy 2 save RM 3" }
   ],
   "suggestions": [] }
 ```
@@ -499,9 +499,28 @@ Stock Core（含原 Inventory 的平台渠道能力）的接法等它深度融�
 | `price` 是**现在买一件的单价**，不含运费、整单优惠、优惠券。有活动就写进 `offer`（100 字内） | 网店有满减与优惠券，结账的总额不一定等于单价相加；机器人要说「以结账为准」 |
 | 规格价钱不同时，`price` 改给 `from` 与 `to` 两个钱 | 一件衣服几个尺码 |
 | `tax` 是 `included`、`excluded` 或 `none`（这家不算税） | 网店不算税，写「含税」是假的 |
-| `stock` 是 `in`、`low`、`out`；`quantity` 可以不给 | 有的商家不想让人知道还剩几件 |
+| `stock` 是 `in`、`low`、`out` 或 `bookable`；`quantity` 可以不给 | 有的商家不想让人知道还剩几件 |
+| `bookable` 给没有库存的服务用（剪发、课程、检修），意思是「现在接受预订」，**不表示有空档**；不给 `quantity`。暂时不接的写 `out`。算进 `available_items` | 服务没有「有没有货」；说成有空档，顾客会白跑一趟 |
+| `restricted` 必填，不受限制的写 `null`。其他值：`alcohol`、`otc_medicine`、`health`（奶粉、保健品）、`tobacco`（含电子烟）、`prescription` | 漏写与「不受限制」要分得开；依据见 [DESIGN_INDUSTRIES.md](DESIGN_INDUSTRIES.md) 6.1 |
+| 分类可以写 `restricted`：整个分类（含下层）都是同一种才写。`suggestions` 里的分类也一样 | 没有打开的，聊天这边连分类也不提 |
+| `tobacco` 与 `prescription` 的商品，业务系统**一律不给**，也不算进 `available_items`、`total`、`uncategorised` | 不能在聊天里卖。规则放在源头，数目才对得上 |
 | 搜索要认英文名、对方有的其他语言名与编号；几个字分开写也要搜得到 | 顾客不会照着品名打 |
 | 停售、不给顾客看的一律不出现 | 聊天这边不知道哪些不能说 |
+
+聊天这边另外挡一次，不靠业务系统写对：
+
+| 收到的 `restricted` | 怎么办 |
+| --- | --- |
+| `tobacco`、`prescription` | 拿掉，不给 AI，记告警 |
+| `alcohol`、`otc_medicine` | 这个租户没有打开的，拿掉；打开的照给。默认没有打开 |
+| `health` | 照给，去掉 `description` 与 `offer` |
+| 不认识的值 | 当作没有打开，拿掉 |
+| 没有这个字段 | 这份答案不合格式 |
+
+- 上面的表对商品、有写 `restricted` 的分类与 `suggestions` 都用；分类没写的照给，因为它不是必填。
+- 拿掉了的，另外告诉 AI 少了几个，免得它照 `total` 说「都在这里」；不说是什么商品。整页都被拿掉时，AI 说「有些商品不能在这里介绍，请问店家」，不说「没有」。问单个商品时被拿掉的，当作查不到。
+- 次序：先查格式，再拿掉，最后才为导演台与历史减到 2,000 字；少了几个在那两份里也留着。
+- **验收看拿掉之前的答案**，否则卖酒的店条数一定对不上。验收时看到 `tobacco` 或 `prescription`，商品包不过。
 
 分类超过两层时，第三层起不列，款数算进第二层。
 
