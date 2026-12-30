@@ -112,7 +112,7 @@ Kelvin 2026-12-27 确认。流程、状态与安全规则以 [DESIGN_INTEGRATION
 | 429 当天上限 | 卡不变，下面放 `limit` 那一块 | 不会有 | 不会有 |
 | 403 `identity_expired` | 卡不变、按钮灰着，换到令牌后自动再送同一下；换不到就遮住（`member-noid`） | 同左 | 同左 |
 | 401（对话已结束） | 照现有的 `fresh` 另开一段；会员的再问一次 `GET /actions`，还没有结果的接着画 | 同左 | 同左 |
-| 404 `no_such_action` | 问 `GET /actions` 重画；里面没有这张就是 `action-late` | 同左 | 同左 |
+| 404 `no_such_action` | 问 `GET /actions` 重画；里面没有这张就是 `action-late` | 同左 | 问 `GET /actions` 重画；里面没有这张就把卡拿掉 |
 | 404 其余 | 渠道停用，照现有的 `stopped` | 同左 | 同左 |
 
 - 卡下面的红字，下一次按任何按钮就拿掉。
