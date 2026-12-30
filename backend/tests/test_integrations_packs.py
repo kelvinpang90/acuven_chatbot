@@ -1,0 +1,407 @@
+"""Capability packs and roles, and whether a pack is ready (CHAT-TASK-198).
+
+DESIGN_CAPABILITY_PACKS.md 3.1 and 13.1. `READY` has the three packs, every
+role right; each problem changes it in one place only, and the other packs
+stay ready.
+"""
+import copy
+import hashlib
+import json
+
+import pytest
+
+from app.integrations import answers, manifest, packs
+from app.integrations.packs import Problem
+
+TEXT = {"type": "string", "maxLength": 100}
+PAGE = {"type": "integer", "minimum": 1}
+
+
+def schema(properties, required=()):
+    return {"type": "object", "properties": properties, "required": list(required), "additionalProperties": False}
+
+
+def lines(quantity=None, **more):
+    return {
+        "type": "array", "maxItems": 20,
+        "items": schema({"line": TEXT, "quantity": quantity or {"type": "integer", "minimum": 1}, **more},
+                        ["line", "quantity"]),
+    }
+
+
+def capability(name, role, risk="read", requires_customer=False, input_schema=None, **more):
+    """One capability; a role of None is not written."""
+    return {
+        "name": name,
+        **({"role": role} if role is not None else {}),
+        "title": {"en": "A title"},
+        "description": "Something.",
+        "risk": risk,
+        "requires_customer": requires_customer,
+        "input_schema": input_schema or schema({}),
+        **more,
+    }
+
+
+READY = {
+    "contract_version": "1.2",
+    "system": {"kind": "shop", "name": "Shop"},
+    "identity": {"webchat_token": True, "verify": ["shop_verify"]},
+    "packs": ["catalog", "orders", "refunds"],
+    "capabilities": [
+        capability("shop_verify", None, input_schema=schema({"order_no": TEXT}, ["order_no"])),
+        capability("shop_browse", "catalog.browse", input_schema=schema({"category": TEXT, "page": PAGE})),
+        capability("shop_search", "catalog.search", input_schema=schema({"query": TEXT, "page": PAGE}, ["query"])),
+        capability("shop_item", "catalog.item", input_schema=schema({"item": TEXT}, ["item"])),
+        capability("shop_orders", "orders.list", requires_customer=True, input_schema=schema({"page": PAGE})),
+        capability("shop_order", "orders.status", requires_customer=True,
+                   input_schema=schema({"order": TEXT}, ["order"])),
+        capability("shop_refund", "refunds.request", "write_confirm", True,
+                   schema({"order": TEXT, "lines": lines(), "reason": {"type": "string", "maxLength": 500}},
+                          ["order"])),
+        capability("shop_refund_status", "refunds.status", requires_customer=True,
+                   input_schema=schema({"refund": TEXT}, ["refund"])),
+    ],
+}
+INDEX = {written["name"]: index for index, written in enumerate(READY["capabilities"])}
+
+
+def encode(data) -> bytes:
+    return json.dumps(data).encode("utf-8")
+
+
+def read(data) -> manifest.Manifest:
+    result = manifest.read_manifest(encode(data), "shop")
+    assert isinstance(result, manifest.Manifest), result
+    return result
+
+
+def as_written(data):
+    return {written["name"]: written for written in json.loads(encode(data))["capabilities"]}
+
+
+def changed(change):
+    data = copy.deepcopy(READY)
+    change(data)
+    return data
+
+
+def of(name):
+    """A change to one capability of READY, by its name."""
+    def change(fields):
+        def apply(data):
+            data["capabilities"][INDEX[name]].update(fields)
+        return apply
+    return change
+
+
+def judged(data):
+    return {result.pack: result for result in packs.judge(read(data))}
+
+
+def problems(data):
+    return {pack: list(result.problems) for pack, result in judged(data).items()}
+
+
+READY_PROBLEMS = {"catalog": [], "orders": [], "refunds": []}
+
+
+# -- the table ---------------------------------------------------------------------
+
+
+def test_the_role_table_uses_the_answers_names_and_adds_only_refunds_request():
+    assert list(packs.ROLES) == [
+        answers.CATALOG_BROWSE, answers.CATALOG_SEARCH, answers.CATALOG_ITEM,
+        answers.ORDERS_LIST, answers.ORDERS_STATUS, "refunds.request", answers.REFUNDS_STATUS]
+    assert packs.REFUNDS_REQUEST == "refunds.request"
+    assert {name: (role.pack, role.risk, role.requires_customer) for name, role in packs.ROLES.items()} == {
+        "catalog.browse": ("catalog", "read", False),
+        "catalog.search": ("catalog", "read", False),
+        "catalog.item": ("catalog", "read", False),
+        "orders.list": ("orders", "read", True),
+        "orders.status": ("orders", "read", True),
+        "refunds.request": ("refunds", "write_confirm", True),
+        "refunds.status": ("refunds", "read", True),
+    }
+    assert all(role.name == name for name, role in packs.ROLES.items())
+    assert packs.PACKS == ("catalog", "orders", "refunds")
+
+
+# -- ready, and each problem alone -------------------------------------------------
+
+
+def test_the_three_packs_written_right_are_ready():
+    results = packs.judge(read(READY))
+    assert [(r.pack, r.ready, r.problems) for r in results] == [
+        ("catalog", True, ()), ("orders", True, ()), ("refunds", True, ())]
+
+
+def _drop(name):
+    def change(data):
+        del data["capabilities"][INDEX[name]]
+    return change
+
+
+def _add(*capabilities):
+    def change(data):
+        data["capabilities"].extend(capabilities)
+    return change
+
+
+ONE_PROBLEM = [
+    ("a role missing", _drop("shop_item"), "catalog", Problem("role_missing", "catalog.item", "")),
+    ("a role twice", _add(capability("shop_browse_too", "catalog.browse",
+                                     input_schema=schema({"category": TEXT, "page": PAGE}))),
+     "catalog", Problem("role_twice", "catalog.browse", "shop_browse_too")),
+    ("a wrong level", of("shop_order")({"risk": "write_low"}), "orders",
+     Problem("wrong_level", "orders.status", "shop_order")),
+    ("a read refund request", of("shop_refund")({"risk": "read"}), "refunds",
+     Problem("wrong_level", "refunds.request", "shop_refund")),
+    ("a customer not needed", of("shop_orders")({"requires_customer": False}), "orders",
+     Problem("wrong_customer", "orders.list", "shop_orders")),
+    ("a customer needed", of("shop_item")({"requires_customer": True}), "catalog",
+     Problem("wrong_customer", "catalog.item", "shop_item")),
+    ("a needed input missing", of("shop_order")({"input_schema": schema({"order_no": TEXT})}), "orders",
+     Problem("input_missing", "orders.status", "shop_order")),
+    ("an optional input missing", of("shop_browse")({"input_schema": schema({"page": PAGE})}), "catalog",
+     Problem("input_missing", "catalog.browse", "shop_browse")),
+    ("an input of the wrong type", of("shop_item")({"input_schema": schema({"item": PAGE}, ["item"])}),
+     "catalog", Problem("input_missing", "catalog.item", "shop_item")),
+    ("a page as a number", of("shop_orders")({"input_schema": schema({"page": {"type": "number"}})}), "orders",
+     Problem("input_missing", "orders.list", "shop_orders")),
+    ("an optional input required", of("shop_search")({
+        "input_schema": schema({"query": TEXT, "page": PAGE}, ["query", "page"])}),
+     "catalog", Problem("input_extra", "catalog.search", "shop_search")),
+    ("a required input outside the contract", of("shop_item")({
+        "input_schema": schema({"item": TEXT, "store": TEXT}, ["item", "store"])}),
+     "catalog", Problem("input_extra", "catalog.item", "shop_item")),
+    ("lines not a list", of("shop_refund")({"input_schema": schema(
+        {"order": TEXT, "lines": TEXT, "reason": TEXT}, ["order"])}),
+     "refunds", Problem("input_missing", "refunds.request", "shop_refund")),
+    ("lines without a line", of("shop_refund")({"input_schema": schema(
+        {"order": TEXT, "lines": {"type": "array", "maxItems": 5, "items": schema({"quantity": PAGE})},
+         "reason": TEXT}, ["order"])}),
+     "refunds", Problem("input_missing", "refunds.request", "shop_refund")),
+    ("a quantity as text", of("shop_refund")({"input_schema": schema(
+        {"order": TEXT, "lines": lines(TEXT), "reason": TEXT}, ["order"])}),
+     "refunds", Problem("input_missing", "refunds.request", "shop_refund")),
+    ("lines required", of("shop_refund")({"input_schema": schema(
+        {"order": TEXT, "lines": lines(), "reason": TEXT}, ["order", "lines"])}),
+     "refunds", Problem("input_extra", "refunds.request", "shop_refund")),
+]
+
+
+@pytest.mark.parametrize("change, pack, problem", [r[1:] for r in ONE_PROBLEM], ids=[r[0] for r in ONE_PROBLEM])
+def test_one_thing_wrong_makes_only_its_pack_not_ready(change, pack, problem):
+    results = judged(changed(change))
+    assert list(results) == ["catalog", "orders", "refunds"]
+    assert results[pack].ready is False
+    assert results[pack].problems == (problem,)
+    assert all(result.ready for other, result in results.items() if other != pack)
+
+
+def test_a_pack_not_ready_does_not_refuse_the_manifest():
+    result = read(changed(_drop("shop_item")))
+    assert [c.name for c in result.capabilities] == [c["name"] for c in READY["capabilities"]
+                                                     if c["name"] != "shop_item"]
+
+
+def test_a_second_holder_is_told_once_and_nothing_else_of_that_role_is_looked_at():
+    third = capability("shop_browse_three", "catalog.browse", "write_low", True)
+    data = changed(_add(capability("shop_browse_too", "catalog.browse", "write_low"), third))
+    assert problems(data)["catalog"] == [Problem("role_twice", "catalog.browse", "shop_browse_too")]
+
+
+def test_two_inputs_missing_are_one_problem():
+    data = changed(of("shop_search")({"input_schema": schema({})}))
+    assert problems(data)["catalog"] == [Problem("input_missing", "catalog.search", "shop_search")]
+
+
+def test_problems_follow_the_table_role_by_role_and_code_by_code():
+    def change(data):
+        of("shop_refund")({"risk": "read", "requires_customer": False,
+                           "input_schema": schema({"note": TEXT}, ["note"])})(data)
+        _drop("shop_refund_status")(data)
+        of("shop_browse")({"risk": "write_low"})(data)
+        _drop("shop_search")(data)
+    found = problems(changed(change))
+    assert found["catalog"] == [Problem("wrong_level", "catalog.browse", "shop_browse"),
+                                Problem("role_missing", "catalog.search", "")]
+    assert found["refunds"] == [
+        Problem("wrong_level", "refunds.request", "shop_refund"),
+        Problem("wrong_customer", "refunds.request", "shop_refund"),
+        Problem("input_missing", "refunds.request", "shop_refund"),
+        Problem("input_extra", "refunds.request", "shop_refund"),
+        Problem("role_missing", "refunds.status", ""),
+    ]
+    assert found["orders"] == []
+
+
+# -- what is still ready -----------------------------------------------------------
+
+
+READY_STILL = [
+    ("an optional input more", of("shop_item")({"input_schema": schema({"item": TEXT, "store": TEXT}, ["item"])})),
+    ("a needed input not required", of("shop_search")({"input_schema": schema({"query": TEXT, "page": PAGE})})),
+    ("a quantity as a number", of("shop_refund")({"input_schema": schema(
+        {"order": TEXT, "lines": lines({"type": "number", "minimum": 0}), "reason": TEXT}, ["order"])})),
+    ("a line with a field more, required", of("shop_refund")({"input_schema": schema(
+        {"order": TEXT, "lines": {"type": "array", "maxItems": 5, "items": schema(
+            {"line": TEXT, "quantity": PAGE, "note": TEXT}, ["line", "quantity", "note"])}, "reason": TEXT},
+        ["order"])})),
+    ("a text input as an enum", of("shop_item")({"input_schema": schema(
+        {"item": {"enum": ["a", "b"]}}, ["item"])})),
+    ("a tightenable write_low elsewhere", _add(capability("shop_note", None, "write_low", True, confirmable=True))),
+    ("a capability with no role", _add(capability("shop_special", None))),
+]
+
+
+@pytest.mark.parametrize("change", [r[1] for r in READY_STILL], ids=[r[0] for r in READY_STILL])
+def test_still_ready(change):
+    assert problems(changed(change)) == READY_PROBLEMS
+
+
+# -- which packs are judged --------------------------------------------------------
+
+
+def test_a_role_whose_pack_is_not_declared_is_judged_all_the_same():
+    data = changed(lambda data: data.update(packs=[]))
+    assert problems(data) == READY_PROBLEMS
+    data = changed(lambda data: (data.update(packs=["catalog"]), _drop("shop_order")(data)))
+    assert problems(data)["orders"] == [Problem("role_missing", "orders.status", "")]
+
+
+def test_a_declared_pack_with_no_roles_is_judged_and_others_do_not_show():
+    data = {**READY, "packs": ["orders"], "capabilities": READY["capabilities"][:1]}
+    assert problems(data) == {"orders": [Problem("role_missing", "orders.list", ""),
+                                         Problem("role_missing", "orders.status", "")]}
+
+
+def test_unknown_packs_and_roles_are_as_not_written():
+    def change(data):
+        data["packs"] = ["booking", "ordering", "enquiry", "loyalty"]
+        data["capabilities"] = READY["capabilities"][:1] + [capability("shop_list", "catalog.list"),
+                                                            capability("shop_book", "booking.slots")]
+    result = read(changed(change))
+    assert result.packs == ()
+    assert [c.role for c in result.capabilities] == [None, None, None]
+    assert packs.judge(result) == ()
+
+
+def test_packs_and_role_of_the_wrong_type_are_as_not_written():
+    def change(data):
+        data["packs"] = "catalog"
+        data["capabilities"][INDEX["shop_order"]]["role"] = ["orders.status"]
+    result = read(changed(change))
+    assert result.ignored == ("packs", f"capabilities[{INDEX['shop_order']}].role")
+    assert "orders.status" not in repr(result.ignored)
+    found = {r.pack: list(r.problems) for r in packs.judge(result)}
+    assert found["orders"] == [Problem("role_missing", "orders.status", "")]
+    assert found["catalog"] == [] and found["refunds"] == []
+
+
+def test_a_manifest_without_packs_or_roles_judges_no_pack():
+    data = {"contract_version": "1.1", "system": {"kind": "shop", "name": "Shop"},
+            "capabilities": [capability("shop_search", None)]}
+    assert packs.judge(read(data)) == ()
+
+
+# -- a verifying capability takes no role ------------------------------------------
+
+
+def test_a_verifier_does_not_fill_a_role():
+    def change(data):
+        _drop("shop_item")(data)
+        data["capabilities"][INDEX["shop_verify"]]["role"] = "catalog.item"
+    result = read(changed(change))
+    assert result.capabilities[0].role == "catalog.item"
+    assert problems(changed(change))["catalog"] == [Problem("role_missing", "catalog.item", "")]
+
+
+def test_a_verifier_is_no_second_holder():
+    data = changed(lambda data: data["capabilities"][INDEX["shop_verify"]].update(role="catalog.item"))
+    assert problems(data) == READY_PROBLEMS
+
+
+def test_a_verifier_brings_in_no_pack():
+    data = {**READY, "packs": [], "capabilities": [{**READY["capabilities"][0], "role": "catalog.item"}]}
+    assert packs.judge(read(data)) == ()
+
+
+# -- the definition ----------------------------------------------------------------
+
+
+def definition(data, pack="catalog"):
+    return packs.definition(read(data), as_written(data), pack)
+
+
+def test_a_ready_pack_has_a_definition_of_64_hexadecimal_digits():
+    for pack in packs.PACKS:
+        found = definition(READY, pack)
+        assert isinstance(found, str) and len(found) == 64
+        assert set(found) <= set("0123456789abcdef")
+    assert len({definition(READY, pack) for pack in packs.PACKS}) == 3
+
+
+def test_the_definition_is_the_sha256_of_the_roles_as_written_by_role_name():
+    written = {c["name"]: c for c in READY["capabilities"]}
+    fields = [{"role": role, "name": name, "risk": written[name]["risk"],
+               "requires_customer": written[name]["requires_customer"],
+               "input_schema": written[name]["input_schema"]}
+              for role, name in sorted([("orders.list", "shop_orders"), ("orders.status", "shop_order")])]
+    encoded = json.dumps(fields, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    assert definition(READY, "orders") == hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def test_a_pack_not_ready_or_not_judged_has_no_definition():
+    assert definition(changed(_drop("shop_item"))) is None
+    assert definition({**READY, "packs": [], "capabilities": READY["capabilities"][:1]}) is None
+
+
+SAME_DEFINITION = [
+    ("a new description", of("shop_item")({"description": "Another text."})),
+    ("a new title", of("shop_item")({"title": {"en": "Another", "zh": "另一个"}})),
+    ("no title", lambda data: data["capabilities"][INDEX["shop_item"]].pop("title")),
+    ("another order", lambda data: data["capabilities"].reverse()),
+    ("a field not known", of("shop_item")({"examples": [1, 2]})),
+    ("another pack changed", of("shop_order")({"input_schema": schema({"order": TEXT, "note": TEXT}, ["order"])})),
+]
+
+
+@pytest.mark.parametrize("change", [r[1] for r in SAME_DEFINITION], ids=[r[0] for r in SAME_DEFINITION])
+def test_the_definition_stays(change):
+    assert definition(changed(change)) == definition(READY)
+
+
+OTHER_DEFINITION = [
+    ("a capability renamed", lambda data: data["capabilities"][INDEX["shop_item"]].update(name="shop_product")),
+    ("an input more", of("shop_item")({"input_schema": schema({"item": TEXT, "store": TEXT}, ["item"])})),
+    ("a longer input", of("shop_item")({"input_schema": schema({"item": {"type": "string", "maxLength": 9}},
+                                                               ["item"])})),
+    ("an input's description", of("shop_item")({"input_schema": schema(
+        {"item": {**TEXT, "description": "The product's ref."}}, ["item"])})),
+    ("a needed input no longer required", of("shop_item")({"input_schema": schema({"item": TEXT})})),
+]
+
+
+@pytest.mark.parametrize("change", [r[1] for r in OTHER_DEFINITION], ids=[r[0] for r in OTHER_DEFINITION])
+def test_the_definition_changes(change):
+    found = definition(changed(change))
+    assert found is not None
+    assert found != definition(READY)
+
+
+@pytest.mark.parametrize("fields", [{"risk": "write_low"}, {"requires_customer": True}])
+def test_a_new_level_or_customer_changes_the_definition(fields):
+    # In the manifest it makes the pack not ready; as written alone, it is in the fingerprint.
+    assert definition(changed(of("shop_item")(fields))) is None
+    written = as_written(READY)
+    written["shop_item"] = {**written["shop_item"], **fields}
+    found = packs.definition(read(READY), written, "catalog")
+    assert found is not None and found != definition(READY)
+
+
+def test_a_lone_surrogate_in_a_description_is_replaced_not_raised():
+    lone = of("shop_item")({"input_schema": schema({"item": {**TEXT, "description": "a\ud800"}}, ["item"])})
+    replaced = of("shop_item")({"input_schema": schema({"item": {**TEXT, "description": "a�"}}, ["item"])})
+    assert definition(changed(lone)) == definition(changed(replaced))
