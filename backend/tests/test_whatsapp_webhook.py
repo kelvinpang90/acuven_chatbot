@@ -253,6 +253,21 @@ def test_tapping_a_product_reaches_the_model_as_the_order_it_is():
     assert [m.role for m in user_store.get(phone).history] == ["user", "assistant"]
 
 
+def test_tapping_a_category_asks_what_is_in_it():
+    phone = "60129991011"
+    _in_conversation(phone)
+    seen = {}
+
+    def capture(bot, customer, history, image=None, document=None, used=None):
+        seen["said"] = history[-1].content
+        return "These are in stock."
+
+    with patch.object(llm, "get_reply", side_effect=capture):
+        dispatch_message(_list_reply(phone, "category:16", title="Oral Care"))
+
+    assert seen["said"] == "What do you have in the category Oral Care (number 16)?"
+
+
 def test_choosing_a_demo_goes_straight_to_the_greeting():
     """No "who would you like to be" in between, and no identity list to answer."""
     phone = "60129991001"

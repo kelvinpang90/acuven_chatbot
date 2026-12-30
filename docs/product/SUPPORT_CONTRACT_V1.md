@@ -1,6 +1,6 @@
 # 客服接入契约 v1
 
-> 版本：0.4（契约 `1.1`）｜2026-12-27｜状态：**0.4 为 Kelvin 2026-12-27 批准**（随 [DESIGN_INTEGRATION.md](DESIGN_INTEGRATION.md) 第 10 节：新增预览接口、写入一律先由顾客按确认、补上限；没有系统实现过 `1.0`，所以 Chatbot 只认 `1.1` 起的 `1.x`）；0.3 为 Kelvin 2026-12-10 批准（只改 §10 末段，随 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md)）；0.2 为 Kelvin 2026-11-26 批准，相关待决定问题同日全部按推荐答复。
+> 版本：0.5（契约 `1.2`）｜2026-12-30｜状态：**0.5 为 Kelvin 2026-12-30 批准**（随 [DESIGN_CAPABILITY_PACKS.md](DESIGN_CAPABILITY_PACKS.md)：新增第 12 节能力包；不是本人的订单改答 `NOT_FOUND`；接入要先过验收。Chatbot 仍收 `1.1` 的清单。**Chatbot 这一侧还没有实现 1.2**：做好之前发出的版本仍是 `1.1`，不判断包、不检查答案格式，也还没有验收命令；进度看 `docs/TODO.md`）；0.4 为 Kelvin 2026-12-27 批准（随 [DESIGN_INTEGRATION.md](DESIGN_INTEGRATION.md) 第 10 节：新增预览接口、写入一律先由顾客按确认、补上限；没有系统实现过 `1.0`，所以 Chatbot 只认 `1.1` 起的 `1.x`）；0.3 为 Kelvin 2026-12-10 批准（只改 §10 末段，随 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md)）；0.2 为 Kelvin 2026-11-26 批准，相关待决定问题同日全部按推荐答复。
 >
 > 这是业务系统（网店、CRM、ERP、Stock Core 及以后的项目）把能力开放给顾客侧 AI Chatbot 的约定。E-21 建议「客服侧不为单个系统写专门代码」，本契约就是那条唯一的接法。需求见 [REQUIREMENTS.md](REQUIREMENTS.md) R-3、R-5，设计见 [DESIGN.md](DESIGN.md) §7，待决定问题与答复见 [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md)。
 >
@@ -39,7 +39,8 @@
 
 ```json
 {
-  "contract_version": "1.1",
+  "contract_version": "1.2",
+  "packs": ["catalog"],
   "system": { "kind": "shop", "name": "Acuven Shop Demo", "version": "<提交 SHA 或版本号>" },
   "identity": {
     "webchat_token": true,
@@ -62,15 +63,48 @@
       }
     },
     {
-      "name": "shop_search_products",
-      "title": { "en": "Search products", "zh": "搜索商品" },
-      "description": "Search the catalogue by keyword. Returns up to 5 products with price and availability.",
+      "name": "shop_browse",
+      "role": "catalog.browse",
+      "title": { "en": "Browse products", "zh": "按分类看商品" },
+      "description": "Without category: the categories with something in stock, and how many products in each. With category: the products in stock in it, a page at a time.",
       "risk": "read",
       "requires_customer": false,
       "input_schema": {
         "type": "object",
-        "properties": { "query": { "type": "string", "maxLength": 100 } },
+        "properties": {
+          "category": { "type": "string", "maxLength": 100 },
+          "page": { "type": "integer", "minimum": 1 }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "shop_search_products",
+      "role": "catalog.search",
+      "title": { "en": "Search products", "zh": "搜索商品" },
+      "description": "Search the catalogue by product name or code, a page at a time, with price and availability.",
+      "risk": "read",
+      "requires_customer": false,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string", "maxLength": 100 },
+          "page": { "type": "integer", "minimum": 1 }
+        },
         "required": ["query"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "shop_product",
+      "role": "catalog.item",
+      "description": "One product: description, variants, price and stock.",
+      "risk": "read",
+      "requires_customer": false,
+      "input_schema": {
+        "type": "object",
+        "properties": { "item": { "type": "string", "maxLength": 100 } },
+        "required": ["item"],
         "additionalProperties": false
       }
     },
@@ -117,11 +151,14 @@
 }
 ```
 
+上面查订单与退款两项没有写 `role`，只用来示范格式；要做订单包、退款包的，输入照 §12.6。
+
 字段：
 
 | 字段 | 规则 |
 | --- | --- |
 | `contract_version` | 本契约版本，`1.x`，从 `1.1` 起；Chatbot 不认识主版本时拒绝整份清单 |
+| `packs`、`capabilities[].role` | 可选，`1.2` 起。做了哪些能力包、这项能力担任哪个角色，见 §12。写错了只当没写 |
 | `system.kind` | 系统的种类，`^[a-z][a-z0-9]{1,15}$`，不含下划线，例如 `shop`；要与接入时登记的种类相同 |
 | `system.name` | 必填，1～100 字；`system.version` 可选 |
 | `capabilities[].name` | `^[a-z][a-z0-9_]{2,47}$`，以 `system.kind` 加下划线开头（`shop_`、`crm_`…），一个系统内唯一；名字一旦用过不改含义（改含义就换名） |
@@ -135,7 +172,7 @@
 
 **上限**（超出的整份清单不收）：清单 256 KB；能力 50 项；`description` 1,000 字。
 
-除了 `title`，清单里有任何一处不合规则，整份不收，Chatbot 继续用上一份好的。
+除了 `title`、`packs` 与 `role`，清单里有任何一处不合规则，整份不收，Chatbot 继续用上一份好的。
 
 ## 4. 调用
 
@@ -154,7 +191,7 @@
 
 ```json
 {
-  "contract_version": "1.1",
+  "contract_version": "1.2",
   "invocation_id": "0193b1f2-....",
   "tenant_ref": "acuven-shop-demo",
   "source": { "service": "acuven-chatbot", "instance": "demo" },
@@ -170,7 +207,7 @@
 
 - `invocation_id`：UUIDv7，Chatbot 生成，是幂等键。
 - `source`：调用来源（E-04「写操作带来源」）：`service` 固定为 `acuven-chatbot`，`instance` 为 `demo` 或 `production`。业务系统应把它与 `invocation_id`、`conversation.id` 一起写进自己的审计记录。
-- `customer`：没有有效身份时为 `null`。`subject` 是业务系统自己的顾客标识（由令牌或核验得来，§6），Chatbot 原样回传，不解释；1～128 个可见的 ASCII 字符，不含空格。
+- `customer`：没有有效身份时为 `null`。`verified_via` 是 `webchat_token`、核验能力的名字，或 `acceptance`（只有验收命令用；业务系统只对事先准备的测试会员认它）。`subject` 是业务系统自己的顾客标识（由令牌或核验得来，§6），Chatbot 原样回传，不解释；1～128 个可见的 ASCII 字符，不含空格。
 - `input`：模型给出的参数，已按 `input_schema` 校验。
 
 ### 4.2 响应
@@ -185,7 +222,11 @@
 | `link_issued` | 已生成登录链接（只对登录链接核验能力） | `url`（一次性）、`expires_at`；结果经 §7.2 回调 |
 | `error` | 业务上不成 | `error.code`、`error.message`（可给顾客看，500 字内）、`error.retryable` |
 
-`error.code` 取值：`INVALID_INPUT`、`NOT_FOUND`、`NOT_ALLOWED`（例如订单不属于这个顾客）、`CUSTOMER_REQUIRED`、`VERIFY_FAILED`、`CONFLICT`、`UNAVAILABLE`。以后增加的代码也只用 1～32 个大写字母或下划线。
+`error.code` 取值：`INVALID_INPUT`、`NOT_FOUND`、`NOT_ALLOWED`（例如过了退款期限）、`CUSTOMER_REQUIRED`、`VERIFY_FAILED`、`CONFLICT`、`UNAVAILABLE`。以后增加的代码也只用 1～32 个大写字母或下划线。
+
+- 不是这个顾客的订单或申请，答 `NOT_FOUND`，与真的没有一样，免得让人猜出它存不存在（`1.1` 写的是 `NOT_ALLOWED`）。
+- `requires_customer` 的能力收到没有身份的调用，答 `CUSTOMER_REQUIRED`。
+- 担任角色的能力，`data` 照 §12 写；不合格式的，Chatbot 当作暂时查不到。
 
 格式的限制（§4.0 与本节都一样）：整个应答不超过 20 KB，不压缩，不跳转；`pending_id` 1～128 字。超出的，写入会被当成「不知道办成没有」。
 
@@ -310,7 +351,7 @@ Chatbot 检查 `invocation_id` 属于一次未过期、未用过的登录链接�
 
 ## 9. 版本
 
-- `contract_version` 为 `主.次`。次版本只加可选字段、新错误码、新能力形态；双方都必须忽略不认识的字段。主版本变化要两边同时升级。
+- `contract_version` 为 `主.次`。次版本只加可选字段、新错误码、新能力形态；双方都必须忽略不认识的字段。主版本变化要两边同时升级。例外：`1.2` 把「不是本人的订单」由 `NOT_ALLOWED` 改成 `NOT_FOUND`，因为还没有系统实现过 `1.1`，直接改。
 - 每次契约修订在本文件头部记版本与批准情况；已登记的系统侧任务引用它当时依据的版本。
 
 ## 10. 现有 CRM、ERP 客户端怎么逐步改成按契约对接
@@ -319,8 +360,8 @@ Chatbot 检查 `invocation_id` 属于一次未过期、未用过的登录链接�
 
 迁移按「对方先提供、我方再切换、最后删除」三步走，每个系统单独进行（阶段 3）：
 
-1. **对方提供契约端点**（在 `erp_os`、`acuven_crm_demo` 仓库登记任务）：把现在零售机器人用到的 11 个工具（9 个 `erp_*`、`crm_lookup_customer`、`crm_create_lead`）按本契约声明成能力，定好风险级别（例如开单、开电子发票、开红字发票按 E-05 判断是否 `write_confirm`），实现调用接口与核验能力；不再需要给 Chatbot 一个管理员账号。
-2. **Chatbot 切换**：Demo 租户为零售机器人接上这两个系统的 integration，机器人配置从本地工具名换成契约能力名；跑完零售剧本的真机演示。Demo 的「手机号即身份」在这一步改为核验后才能查（Q-09）。
+1. **对方提供契约端点**（在 `erp_os`、`acuven_crm_demo` 仓库登记任务）：把现在零售机器人用到的 12 个工具（10 个 `erp_*`、`crm_lookup_customer`、`crm_create_lead`）按本契约声明成能力，定好风险级别（例如开单、开电子发票、开红字发票按 E-05 判断是否 `write_confirm`），实现调用接口与核验能力；不再需要给 Chatbot 一个管理员账号。
+2. **Chatbot 切换**：Demo 租户为零售机器人接上这两个系统的 integration，机器人配置从本地工具名换成契约能力名；跑完零售剧本的真机演示。零售分两次换：先换看商品的几个（商品包，`requires_customer: false`，WhatsApp 可用），下单、查单、退款等 WhatsApp 上的身份核验另行设计后再换；这之间 ERP 给的商品 `ref` 就是它的商品编号，旧的下单工具才接得上。Demo 的「手机号即身份」在这一步改为核验后才能查（Q-09）。
 3. **删除**：删掉 `tools/erp.py`、`tools/crm.py`、`services/erp_client.py`、`services/crm_client.py` 及其配置项与测试。
 
 CRM 关联（原 CRM 收件箱，J-04；按 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) 切换后 CRM 只收只读副本、提供负责人与登录令牌，不再发回复）：在第 1 步之后改为按本契约 §2 的签名格式、挂在 `/acuven-support/v1/` 下的「CRM 关联」扩展（契约 `1.x` 增加），范围以那份设计第 7 节为准，两边同时切换；切换前现有 `/internal/crm/owner` 与 `/internal/chatbot/events` 原样保留（CRM 发回复的四个接口不等到阶段 3，由 CHAT-TASK-153 删除）。
@@ -337,3 +378,174 @@ Stock Core（含原 Inventory 的平台渠道能力）的接法等它深度融�
 - [ ] 网页聊天：签发令牌的后端接口、嵌入脚本、CSP
 - [ ] 渠道核验：至少一种核验能力，带失败限流
 - [ ] 在自己的仓库登记以上任务；Chatbot 侧只需运营命令接入，不改代码
+- [ ] 声明做了哪些能力包，每个角色照 §12 的输入与答案
+- [ ] 做订单包、退款包的：准备两个测试会员，各一张已知订单，其中一张还能退款
+- [ ] 跑过 Chatbot 的验收命令并通过（DESIGN_CAPABILITY_PACKS 第 6 节；命令做好之后才能跑）；没通过的包打不开
+
+## 12. 能力包（1.2 起）
+
+起因与取舍见 [DESIGN_CAPABILITY_PACKS.md](DESIGN_CAPABILITY_PACKS.md)。1.1 只管怎么连，这一节管连上以后至少要能做什么。
+
+### 12.1 包与角色
+
+一个包是一组**角色**。能力照旧用业务系统自己的名字（`shop_…`），另外写明担任哪个角色：
+
+```json
+{
+  "contract_version": "1.2",
+  "packs": ["catalog", "orders", "refunds"],
+  "capabilities": [
+    { "name": "shop_browse", "role": "catalog.browse", "risk": "read", "requires_customer": false, "…": "…" }
+  ]
+}
+```
+
+| 包 | 角色 | 级别 | 要身份 | 做什么 |
+| --- | --- | --- | --- | --- |
+| `catalog` | `catalog.browse` | 只读 | 否 | 不带分类：列分类。带分类：列这一类有货的商品 |
+| | `catalog.search` | 只读 | 否 | 按字搜商品 |
+| | `catalog.item` | 只读 | 否 | 一个商品的规格、价格、库存 |
+| `orders` | `orders.list` | 只读 | 是 | 顾客本人最近的订单 |
+| | `orders.status` | 只读 | 是 | 一张单的内容与状态 |
+| `refunds` | `refunds.request` | 需人确认 | 是 | 申请退款 |
+| | `refunds.status` | 只读 | 是 | 申请办到哪了 |
+| `ordering`、`booking`、`enquiry` | 只留名字 | | | 下单；预约；登记需求。这次声明了当作不认识，忽略 |
+
+表里的角色都是必须的。
+
+### 12.2 怎么判断一个包合不合格
+
+**按包判，不拖累整份清单。** 包不合格时，清单照收，别的能力照用；缺的只是这个包。
+
+| 情况 | 怎么办 |
+| --- | --- |
+| 缺角色；一个角色两项能力担任；级别或身份与表里不同；缺必须的输入 | 这个包不合格 |
+| 有 `role`，但没有声明它的包 | 当作声明了，照样判 |
+| 不认识的包、不认识的角色 | 忽略，当作没写 |
+| `packs`、`role` 写成别的类型 | 当作没写，记进检查结果 |
+
+包不合格，**只挡新的打开**。已经打开的能力继续用，并提醒运营者；它自己变松才照 DESIGN_INTEGRATION 的 I-3 暂停。
+
+原因：存着的清单每次读都会用当时的规则再判一次。整份不收的话，规则一上线，正在用的能力会全部停掉。
+
+### 12.3 不能绕过
+
+- 接入时，运营者写明这个系统**应该有哪些包**。清单里没有的，检查结果里一直标着缺。
+- 没有角色的能力照 1.1 用，但打开时运营者要另外确认「这是包以外的功能」，记下谁、何时。
+- 已经打开的能力，后来丢了 `role` 或换成另一个，当作**变松**，照 DESIGN_INTEGRATION 的 I-3 暂停，等运营者再看。原来没有、后来加上的，不暂停。为此要记下打开时的角色，并把 `role` 放进核对码。
+- Chatbot 仍收 1.1 的清单。它没有角色，所以每一项都走上面第二条。
+
+有角色的能力照下面写。可以多收可选的输入，可以多给字段；多给的字段聊天这边丢掉，不给 AI。
+
+### 12.4 共同的规则
+
+| 规则 | 为什么 |
+| --- | --- |
+| 编号 `ref`：1～100 个字符，只用字母、数字和 `.` `_` `:` `-` | 它会放进选项里，不能夹带句子。网店的编号最长 100 |
+| 名字 `name`：一定有 `en`；对方有 `zh`、`ms` 的名字就都给。每个最长 200 字，单行 | 顾客会中途换语言，网站的语言也不等于顾客打字的语言。没有的语言由 AI 照英文说，不另编品名 |
+| 钱：`{"amount": "18.90", "currency": "MYR"}`，`amount` 是文字 | 免得小数走样 |
+| 一页最多 10 条，次序固定。`total` 是全部有几条，`page`、`pages` 说在哪一页 | 只看到 10 个就说「只有 10 个」，以前真的发生过 |
+| 整份答案照旧不超过 16 KB | 契约 1.1 已有 |
+
+**当轮给 AI 的是完整的一页，不减。** 导演台与历史各只留 2,000 字，超过时只减那两份：
+
+- 一页的：从最后整条地去掉，写明「还有几条没留下」。第 2 页照样从第 11 条起，不会跳过。
+- 单个商品或订单的：先去掉说明，再从最后去掉规格或订单行，写明少了几条。
+- 都不从中间切断，也不显示成「没有」。业务系统不用管这个数。
+
+**商品包的「没找到」。** `status` 仍是 `ok`，`items` 是空的，并给 `suggestions`：最多 5 个分类，先给相近的，没有相近的就给有货的大类。店里只要有一款有货，`suggestions` 就不能空。订单与退款没有这一条，空的就是没有。
+
+**不是本人的订单**，答 `NOT_FOUND`，与真的查不到一样。1.1 写的是 `NOT_ALLOWED`，两种答复让人猜得出订单存不存在；查订单、查申请时，聊天这边收到 `NOT_ALLOWED` 也说同一句话；预览退款时它可能是「过了期限」，照对方给的原因说。
+
+### 12.5 商品包
+
+| 角色 | 必须收的输入 | 可以不填 |
+| --- | --- | --- |
+| `catalog.browse` | | `category`（分类的 `ref`）、`page`（从 1 起） |
+| `catalog.search` | `query`（1～100 字） | `page` |
+| `catalog.item` | `item`（商品的 `ref`） | |
+
+不带 `category`，答分类，**连同下一层**：
+
+```json
+{ "kind": "categories", "uncategorised": 0, "total": 5, "page": 1, "pages": 1,
+  "items": [
+    { "ref": "15", "name": {"en": "Personal Care"}, "available_items": 38,
+      "children": [ {"ref": "16", "name": {"en": "Oral Care"}, "available_items": 8} ] }
+  ] }
+```
+
+带 `category`，或搜索，答商品（这两个例子都只列一条示意，真的要列满）：
+
+```json
+{ "kind": "products", "total": 8, "page": 1, "pages": 1,
+  "items": [
+    { "ref": "301", "name": {"en": "Colgate Total 150g"},
+      "price": {"amount": "12.90", "currency": "MYR"}, "tax": "included",
+      "stock": "in", "quantity": 40, "offer": "Buy 2 save RM 3" }
+  ],
+  "suggestions": [] }
+```
+
+`catalog.item` 答一个商品：上面的字段，加上 `description`（500 字内）与 `variants`。每个规格有自己的 `ref`、`name`、`price`、`stock`、`quantity`；没有规格就是空的。
+
+| 规则 | 为什么 |
+| --- | --- |
+| `available_items` 是**有货的商品有几款**，含所有下层。不是件数 | 「30」会被读成 30 件 |
+| 看某一类，**只列有货的**，含所有下层；`total` 就等于那一类的 `available_items` | 两个数不同，机器人两个都可能说 |
+| 看大类时，直接挂在大类下的商品也在里面 | 不然会漏 |
+| 搜索可以列缺货的，标明 `out` | 顾客问某一款，要能答「卖完了」 |
+| 没有归类的商品，有货的有几款，放在分类那份答案的 `uncategorised`。必填，没有就写 0 | 免得悄悄漏掉 |
+| `price` 是**现在买一件的单价**，不含运费、整单优惠、优惠券。有活动就写进 `offer`（100 字内） | 网店有满减与优惠券，结账的总额不一定等于单价相加；机器人要说「以结账为准」 |
+| 规格价钱不同时，`price` 改给 `from` 与 `to` 两个钱 | 一件衣服几个尺码 |
+| `tax` 是 `included`、`excluded` 或 `none`（这家不算税） | 网店不算税，写「含税」是假的 |
+| `stock` 是 `in`、`low`、`out`；`quantity` 可以不给 | 有的商家不想让人知道还剩几件 |
+| 搜索要认英文名、对方有的其他语言名与编号；几个字分开写也要搜得到 | 顾客不会照着品名打 |
+| 停售、不给顾客看的一律不出现 | 聊天这边不知道哪些不能说 |
+
+分类超过两层时，第三层起不列，款数算进第二层。
+
+### 12.6 订单包与退款包
+
+| 角色 | 必须收的输入 | 可以不填 |
+| --- | --- | --- |
+| `orders.list` | | `page` |
+| `orders.status` | `order`（订单的 `ref`） | |
+| `refunds.request` | `order` | `lines`：要退的几行，每行 `line` 与 `quantity`，不填是整单；`reason`（500 字内） |
+| `refunds.status` | `refund`（申请的 `ref`） | |
+
+`orders.list` 答一页订单，每张有 `ref`、`ordered_on`、`status`、`total`（钱）。`orders.status` 再加：
+
+```json
+{ "ref": "SO-1024", "ordered_on": "2026-12-28", "status": "shipped",
+  "lines": [ {"ref": "9001", "item": "301", "name": {"en": "Colgate Total 150g"}, "quantity": 2,
+              "amount": {"amount": "25.80", "currency": "MYR"}} ],
+  "total": {"amount": "25.80", "currency": "MYR"},
+  "refunded": {"amount": "0.00", "currency": "MYR"},
+  "refunds": [], "shipped_on": "2026-12-29", "carrier": null, "tracking": null, "delivered_on": null }
+```
+
+| 订单 `status` | 网店 | ERP |
+| --- | --- | --- |
+| `pending_payment` | 等付款 | 没有对应 |
+| `preparing` | 已付款、未发货 | 草稿、已确认，一件都没发 |
+| `partly_shipped` | 没有对应 | 发了一部分 |
+| `shipped` | 已发货 | 全部发了 |
+| `completed` | 已完成 | 没有对应 |
+| `cancelled` | 已取消 | 已取消 |
+
+- ERP 照**实际发货数量**判断，不照「已开票」：只发了一部分的单也能开票。
+- **退款不放进订单状态**，另给已退多少（`refunded`）与各张申请（`refunds`）。合在一起，部分退款说不清，也会丢掉「已发货」。
+- **`completed` 不等于送到了**。网店发货满 7 天会自动完成。真的知道送达日才给 `delivered_on`；机器人把下单日说成送达日，发生过一次。
+- 退款申请这样答，订单里的 `refunds` 是一组同样的内容：
+
+```json
+{ "ref": "RF-88", "order": "SO-1024", "status": "submitted",
+  "amount": {"amount": "12.90", "currency": "MYR"}, "submitted_on": "2026-12-30" }
+```
+
+- `status` 是 `submitted`、`approved`、`rejected` 或 `expired`；`amount` 是申请退多少。
+- 提交申请时答的 `pending_id` **就是这张申请的 `ref`**，所以也守 `ref` 的规则。顾客接着问「办到哪了」才接得上。
+- 能不能退、退多少，由业务系统在预览时判断，不写进机器人的提示词。
+
+答案不合格式：聊天这边当作暂时查不到，记 error，不把残缺的给 AI。只有多余的字段不算错。

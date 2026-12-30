@@ -69,6 +69,7 @@ def test_retail_is_wired_to_the_erp_and_crm_it_demonstrates():
     retail = registry.get_bot("retail")
     assert retail is not None
     assert set(retail.tools) == {
+        "erp_browse_products",
         "erp_search_sku",
         "erp_get_inventory",
         "erp_find_customer",

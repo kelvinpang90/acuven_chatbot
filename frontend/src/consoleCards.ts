@@ -106,6 +106,7 @@ const NAMES: Record<string, string> = {
   food_update_cart: 'Update cart',
   food_place_order: 'Place order',
   food_order_status: 'Check order',
+  erp_browse_products: 'Browse products',
   erp_search_sku: 'Search products',
   erp_get_inventory: 'Check stock',
   erp_find_customer: 'Find ERP customer',
@@ -155,6 +156,8 @@ const FORM_SENT = 'A booking form is being sent'
 const NO_FORM = 'There is no form available'
 const VIEWING_SAVED = 'IS ALREADY SAVED'
 const OUTAGE = 'could not be reached'
+const NO_SUCH_PRODUCT = 'No matching product found'
+const EMPTY_SHELVES = 'The ERP system shows no category'
 // Followed by what the customer's recent orders do hold (erp.py).
 const NO_SUCH_NAME = "None of this customer's recent orders contain"
 const CONSOLE_TAKEOVER = 'taken over from the console'
@@ -289,7 +292,8 @@ export function describe(call: Call): Card | null {
       )
     }
     case 'erp_search_sku': {
-      if (!obj) return refused('No such product')
+      if (str(output).startsWith(NO_SUCH_PRODUCT)) return refused('No such product')
+      if (!obj) return card('lookup', '?', `Searched products for "${str(input?.keyword)}"`)
       const products = list(obj.products)
       return card(
         'lookup',
@@ -300,6 +304,18 @@ export function describe(call: Call): Card | null {
           products.slice(0, 3).map((p) => `${str(p.name)} ${rm(p.unit_price_incl_tax)}`).join(', '),
         ]),
       )
+    }
+    case 'erp_browse_products': {
+      if (str(output).startsWith(EMPTY_SHELVES)) return refused('Nothing in stock')
+      if (!obj) return card('lookup', '?', name, 'Read what is in stock')
+      if (obj.products) {
+        const found = `${str(obj.in_stock)} in stock`
+        const some = list(obj.products).slice(0, 3).map((p) => `${str(p.name)} ${rm(p.unit_price_incl_tax)}`)
+        return card('lookup', '?', `Browsed ${str(obj.category)}`, joined([found, some.join(', ')]))
+      }
+      const kinds = list(obj.categories ?? obj.kinds)
+      const where = obj.category ? `Browsed ${str(obj.category)}` : 'Browsed the categories'
+      return card('lookup', '?', where, kinds.map((k) => `${str(k.category)} ${str(k.in_stock)}`).join(', '))
     }
     case 'erp_get_inventory': {
       const sku = rows?.[0]
