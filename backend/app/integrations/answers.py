@@ -1,27 +1,35 @@
-"""Checking a capability pack's answer before it goes to the model (CHAT-TASK-199).
+"""Checking a capability pack's answer before it goes to the model (CHAT-TASK-199, CHAT-TASK-200).
 
-DESIGN_CAPABILITY_PACKS.md 4 and SUPPORT_CONTRACT_V1.md 12.4 to 12.6. Pure: no
-database, no network, no clock; nothing calls this yet.
+DESIGN_CAPABILITY_PACKS.md 4 and 13.2, SUPPORT_CONTRACT_V1.md 12.4 to 12.6. Pure:
+no database, no network, no clock; nothing calls this yet.
 
-`check_answer` takes a role and the `data` of an `ok` answer and gives a
-`Checked`: the answer with only the fields the contract names, or a problem.
-Fields more are not wrong and are dropped; a field missing or of the wrong
-form makes the whole answer a problem, so the caller says "cannot look it up
-now" and gives the model none of it. A problem names a place and a rule, never
-a value; the place holds the contract's field names and indexes counted from 0.
+`check_answer` takes a role, the `data` of an `ok` answer and the inputs sent,
+and gives a `Checked`: the answer with only the fields the contract names, or a
+problem. Fields more are not wrong and are dropped; a field missing or of the
+wrong form makes the whole answer a problem, so the caller says "cannot look it
+up now" and gives the model none of it. A problem names a place and a rule,
+never a value; the place holds the contract's field names and indexes counted
+from 0.
 
 An order or a refund that is not there is not a problem: for the orders and
 refunds roles an empty answer (`None` or `{}`) is a good "none", and so is a
 page with no orders. A catalog page with no items still has `suggestions`.
-What is done with `restricted` (SUPPORT_CONTRACT_V1.md 12.5) is not done here:
-the field must be there, and its value is kept as it came.
+
+`withhold_restricted` is the second step (SUPPORT_CONTRACT_V1.md 12.5): it takes
+a checked answer and the restricted kinds the tenant opened, and gives the
+answer without what cannot be sold in the chat, with counts of what was taken
+out. The acceptance run looks at the answer before this step, never after.
 """
 from __future__ import annotations
 
+import copy
 import math
 import re
+import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal
 
 # The roles answered here; `refunds.request` answers a `pending_id`, see `valid_ref`.
 CATALOG_BROWSE = "catalog.browse"
@@ -45,8 +53,13 @@ STOCK = frozenset({"in", "low", "out", "bookable"})
 ORDER_STATUS = frozenset({"pending_payment", "preparing", "partly_shipped", "shipped", "completed", "cancelled"})
 REFUND_STATUS = frozenset({"submitted", "approved", "rejected", "expired"})
 
+# SUPPORT_CONTRACT_V1.md 12.5: never sold in the chat; only these two may be opened; kept without its sales words.
+FORBIDDEN = frozenset({"tobacco", "prescription"})
+OPENABLE = frozenset({"alcohol", "otc_medicine"})
+HEALTH = "health"
+
 _REF = re.compile(r"[A-Za-z0-9._:\-]{1,100}")
-_AMOUNT = re.compile(r"[0-9]{1,15}(\.[0-9]{1,4})?")
+_AMOUNT = re.compile(r"(0|[1-9][0-9]{0,11})(\.[0-9]{1,2})?")
 _CURRENCY = re.compile(r"[A-Z]{3}")
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
@@ -63,6 +76,18 @@ class Checked:
         return self.problem is None
 
 
+@dataclass(frozen=True)
+class Withheld:
+    """A checked answer without what is not sold here; `data` is None for one product taken out.
+
+    `forbidden_seen` is whether `tobacco` or `prescription` was anywhere in the
+    answer before anything was taken out, for the caller to raise an alert.
+    """
+
+    data: dict | None = None
+    forbidden_seen: bool = False
+
+
 class _Bad(Exception):
     def __init__(self, place: str, rule: str) -> None:
         super().__init__(f"{place}: {rule}")
@@ -73,18 +98,27 @@ def valid_ref(value: object) -> bool:
     return isinstance(value, str) and _REF.fullmatch(value) is not None
 
 
-def check_answer(role: str, data: object) -> Checked:
-    """The answer with only the contract's fields, or a problem. Never raises."""
+def check_answer(role: str, data: object, inputs: object = None) -> Checked:
+    """The answer with only the contract's fields, or a problem. Never raises.
+
+    `inputs` are the inputs sent with the call; a `catalog.browse` with a
+    `category` (not `None` nor empty) is answered with products, one without
+    with categories.
+    """
     try:
         if role in (ORDERS_LIST, ORDERS_STATUS, REFUNDS_STATUS) and (data is None or data == {}):
             return Checked()
         if role == CATALOG_BROWSE:
             kind = data.get("kind") if isinstance(data, dict) else None
-            if kind == "categories":
-                return Checked(_categories(data))
-            if kind == "products":
+            if kind not in ("categories", "products"):
+                raise _Bad("answer.kind", "is not categories or products")
+            if _has_category(inputs):
+                if kind != "products":
+                    raise _Bad("answer.kind", "is not products when a category is given")
                 return Checked(_products(data))
-            raise _Bad("answer.kind", "is not categories or products")
+            if kind != "categories":
+                raise _Bad("answer.kind", "is not categories when no category is given")
+            return Checked(_categories(data))
         if role == CATALOG_SEARCH:
             if not isinstance(data, dict) or data.get("kind") != "products":
                 raise _Bad("answer.kind", "is not products")
@@ -100,6 +134,10 @@ def check_answer(role: str, data: object) -> Checked:
         return Checked(problem="role: is not one answered here")
     except _Bad as bad:
         return Checked(problem=str(bad))
+
+
+def _has_category(inputs: object) -> bool:
+    return isinstance(inputs, dict) and inputs.get("category") not in (None, "")
 
 
 # -- the common rules --------------------------------------------------------------
@@ -135,6 +173,20 @@ def _ref(value: object, where: str) -> str:
     return value
 
 
+def _blank(value: object) -> bool:
+    return isinstance(value, str) and not value.strip()
+
+
+def _clean(value: str, where: str, allowed: str = "") -> str:
+    """No lone surrogate and no control character (Unicode `Cc`) but those `allowed`."""
+    for char in value:
+        if 0xD800 <= ord(char) <= 0xDFFF:
+            raise _Bad(where, "has a lone surrogate")
+        if unicodedata.category(char) == "Cc" and char not in allowed:
+            raise _Bad(where, "has a control character")
+    return value
+
+
 def _line(value: object, where: str, limit: int) -> str:
     if not isinstance(value, str) or not value:
         raise _Bad(where, "is not text")
@@ -142,20 +194,26 @@ def _line(value: object, where: str, limit: int) -> str:
         raise _Bad(where, f"is longer than {limit} characters")
     if value.splitlines() != [value]:
         raise _Bad(where, "is more than one line")
-    return value
+    return _clean(value, where)
 
 
 def _optional_line(data: dict, key: str, where: str, limit: int) -> str | None:
+    # A field left empty is often sent as empty text, so blank is the same as not given.
     value = data.get(key)
-    return None if value is None else _line(value, f"{where}.{key}", limit)
+    return None if value is None or _blank(value) else _line(value, f"{where}.{key}", limit)
 
 
 def _name(value: object, where: str) -> dict:
     name = _object(value, where)
-    if "en" not in name:
-        raise _Bad(f"{where}.en", "is missing")
-    return {language: _line(name[language], f"{where}.{language}", NAME_CHARS)
-            for language in LANGUAGES if language in name}
+    en = _line(_field(name, "en", where), f"{where}.en", NAME_CHARS)
+    if not en.strip():
+        raise _Bad(f"{where}.en", "is blank")
+    kept = {"en": en}
+    for language in LANGUAGES[1:]:
+        text = _optional_line(name, language, where, NAME_CHARS)
+        if text is not None:
+            kept[language] = text
+    return kept
 
 
 def _money(value: object, where: str) -> dict:
@@ -169,6 +227,11 @@ def _money(value: object, where: str) -> dict:
     return {"amount": amount, "currency": currency}
 
 
+def _same_money(one: dict, other: dict) -> bool:
+    # By value: "12.9" is "12.90"; another currency is another price.
+    return one["currency"] == other["currency"] and Decimal(one["amount"]) == Decimal(other["amount"])
+
+
 def _date(value: object, where: str) -> str:
     if isinstance(value, str) and _DATE.fullmatch(value) is not None:
         try:
@@ -180,7 +243,7 @@ def _date(value: object, where: str) -> str:
 
 
 def _optional_date(data: dict, key: str, where: str) -> str | None:
-    value = _field(data, key, where)
+    value = data.get(key)
     return None if value is None else _date(value, f"{where}.{key}")
 
 
@@ -191,7 +254,15 @@ def _one_of(value: object, allowed: frozenset[str], where: str) -> str:
 
 
 def _page(data: object, where: str, check_item) -> dict:
-    """`total`, `page`, `pages` and at most ten `items` that agree with them; the items checked one by one."""
+    """`total`, `page`, `pages` and at most ten `items` that agree with them; the items checked one by one.
+
+    A page may hold fewer than ten with more after it, and a page past the
+    last is empty; a page up to the last of a `total` above 0 is not. Ten to a
+    page, `pages` is never fewer than `total` needs; each page before the last
+    holds at least one, so the last holds no more than is left after them.
+    The last is not held to a floor: the contract 12.5 examples, which must
+    pass as written, show one item on page 1 of 1 of a `total` of 5 and of 8.
+    """
     data = _object(data, where)
     total = _count(_field(data, "total", where), f"{where}.total")
     page = _count(_field(data, "page", where), f"{where}.page")
@@ -201,17 +272,14 @@ def _page(data: object, where: str, check_item) -> dict:
         raise _Bad(f"{where}.items", f"has more than {PAGE_SIZE} items")
     if page < 1:
         raise _Bad(f"{where}.page", "is less than 1")
-    if total == 0:
-        if pages > 1:
-            raise _Bad(f"{where}.pages", "does not agree with total")
-        if page != 1:
+    if len(items) > total:
+        raise _Bad(f"{where}.total", "does not agree with the items on the page")
+    if (total == 0 and pages > 1) or pages < -(-total // PAGE_SIZE):
+        raise _Bad(f"{where}.pages", "does not agree with total")
+    if page > pages:
+        if items:
             raise _Bad(f"{where}.page", "is past pages")
-    else:
-        if pages != -(-total // PAGE_SIZE):
-            raise _Bad(f"{where}.pages", "does not agree with total")
-        if page > pages:
-            raise _Bad(f"{where}.page", "is past pages")
-    if len(items) != min(PAGE_SIZE, max(total - PAGE_SIZE * (page - 1), 0)):
+    elif (total > 0 and not items) or (page == pages and len(items) > total - (page - 1)):
         raise _Bad(f"{where}.total", "does not agree with the items on the page")
     return {"total": total, "page": page, "pages": pages,
             "items": [check_item(item, f"{where}.items[{index}]") for index, item in enumerate(items)]}
@@ -257,8 +325,13 @@ def _products(data: dict) -> dict:
 def _price(value: object, where: str) -> dict:
     data = _object(value, where)
     if "from" in data or "to" in data:
-        return {"from": _money(_field(data, "from", where), f"{where}.from"),
-                "to": _money(_field(data, "to", where), f"{where}.to")}
+        low = _money(_field(data, "from", where), f"{where}.from")
+        high = _money(_field(data, "to", where), f"{where}.to")
+        if high["currency"] != low["currency"]:
+            raise _Bad(f"{where}.to.currency", "is not the currency of from")
+        if Decimal(low["amount"]) > Decimal(high["amount"]):
+            raise _Bad(f"{where}.from", "is more than to")
+        return {"from": low, "to": high}
     return _money(data, where)
 
 
@@ -300,14 +373,19 @@ def _item(value: object, where: str) -> dict:
     data = _object(value, where)
     item = _product(data, where)
     description = data.get("description")
-    if description is not None:
+    if description is not None and not _blank(description):
         if not isinstance(description, str):
             raise _Bad(f"{where}.description", "is not text")
         if len(description) > DESCRIPTION_CHARS:
             raise _Bad(f"{where}.description", f"is longer than {DESCRIPTION_CHARS} characters")
-        item["description"] = description
+        item["description"] = _clean(description, f"{where}.description", allowed="\n\r\t")
     variants = _list(_field(data, "variants", where), f"{where}.variants")
     item["variants"] = [_variant(variant, f"{where}.variants[{index}]") for index, variant in enumerate(variants)]
+    if "amount" in item["price"]:
+        # One price is every variant's price; a variant sold out is not compared, it may be an old price.
+        for index, variant in enumerate(item["variants"]):
+            if variant["stock"] != "out" and not _same_money(variant["price"], item["price"]):
+                raise _Bad(f"{where}.variants[{index}].price", "is not the item's price")
     return item
 
 
@@ -354,14 +432,88 @@ def _order_detail(value: object, where: str) -> dict:
     data = _object(value, where)
     order = _order(data, where)
     lines = _list(_field(data, "lines", where), f"{where}.lines")
-    refunds = _list(_field(data, "refunds", where), f"{where}.refunds")
-    _field(data, "carrier", where)
-    _field(data, "tracking", where)
+    refunds = [_refund(refund, f"{where}.refunds[{index}]")
+               for index, refund in enumerate(_list(_field(data, "refunds", where), f"{where}.refunds"))]
+    for index, refund in enumerate(refunds):
+        if refund["order"] != order["ref"]:
+            raise _Bad(f"{where}.refunds[{index}].order", "is not this order")
     return {**order,
             "lines": [_order_line(line, f"{where}.lines[{index}]") for index, line in enumerate(lines)],
             "refunded": _money(_field(data, "refunded", where), f"{where}.refunded"),
-            "refunds": [_refund(refund, f"{where}.refunds[{index}]") for index, refund in enumerate(refunds)],
+            "refunds": refunds,
             "shipped_on": _optional_date(data, "shipped_on", where),
             "carrier": _optional_line(data, "carrier", where, TEXT_CHARS),
             "tracking": _optional_line(data, "tracking", where, TEXT_CHARS),
             "delivered_on": _optional_date(data, "delivered_on", where)}
+
+
+# -- restricted kinds (SUPPORT_CONTRACT_V1.md 12.5) --------------------------------
+
+
+def withhold_restricted(role: str, data: dict | None, opened: Iterable[str]) -> Withheld:
+    """A checked answer without the products and categories not sold here; `data` itself is left as it was.
+
+    Each product, category, next level and suggestion is judged by its own
+    `restricted`, never its parent's; a category taken out takes its next level
+    with it. `withheld` counts the `items` taken out, `suggestions_withheld` the
+    suggestions; a category that keeps but loses some of its next level says
+    `children_withheld`, and the answer says the sum in its own
+    `children_withheld`, which trimming the kept copy never drops. `total` and
+    `available_items` stay, so the two sides still agree. A count is written
+    only when something was taken out. Roles other than the catalog's come back
+    as they were.
+    """
+    opened = frozenset(opened) & OPENABLE
+    if not isinstance(data, dict) or role not in (CATALOG_BROWSE, CATALOG_SEARCH, CATALOG_ITEM):
+        return Withheld(data)
+    data = copy.deepcopy(data)
+    if role == CATALOG_ITEM:
+        forbidden = data.get("restricted") in FORBIDDEN
+        return Withheld(_plain(data) if _shown(data, opened) else None, forbidden)
+    entries = data.get("items", []) + data.get("suggestions", [])
+    forbidden = any(entry.get("restricted") in FORBIDDEN
+                    or any(child.get("restricted") in FORBIDDEN for child in entry.get("children", []))
+                    for entry in entries)
+    if data.get("kind") == "categories":
+        _withhold_categories(data, opened)
+    else:
+        items = [_plain(product) for product in data["items"] if _shown(product, opened)]
+        suggestions = [suggestion for suggestion in data["suggestions"] if _shown(suggestion, opened)]
+        _note(data, "withheld", len(data["items"]) - len(items))
+        _note(data, "suggestions_withheld", len(data["suggestions"]) - len(suggestions))
+        data["items"], data["suggestions"] = items, suggestions
+    return Withheld(data, forbidden)
+
+
+def _shown(entry: dict, opened: frozenset[str]) -> bool:
+    # Not written, `health`, or opened; anything else, a kind not known too, is taken out.
+    restricted = entry.get("restricted")
+    return restricted is None or restricted == HEALTH or restricted in opened
+
+
+def _plain(product: dict) -> dict:
+    if product.get("restricted") == HEALTH:
+        product.pop("description", None)
+        product.pop("offer", None)
+    return product
+
+
+def _note(holder: dict, key: str, count: int) -> None:
+    if count:
+        holder[key] = count
+
+
+def _withhold_categories(data: dict, opened: frozenset[str]) -> None:
+    items = []
+    children_withheld = 0
+    for category in data["items"]:
+        if not _shown(category, opened):
+            continue
+        children = [child for child in category["children"] if _shown(child, opened)]
+        _note(category, "children_withheld", len(category["children"]) - len(children))
+        children_withheld += len(category["children"]) - len(children)
+        category["children"] = children
+        items.append(category)
+    _note(data, "withheld", len(data["items"]) - len(items))
+    _note(data, "children_withheld", children_withheld)
+    data["items"] = items
