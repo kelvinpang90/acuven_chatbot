@@ -122,6 +122,10 @@ test('browsing by category says what was on the shelves', () => {
   expect(read?.detail).toContain('10 in stock')
   expect(read?.detail).toContain('Kettle')
   expect(card('The ERP system shows no category with anything in stock right now.')).toMatchObject({ kind: 'refused' })
+  const search = (output: string) =>
+    describe({ tool: 'erp_search_sku', input: { keyword: 'milk' }, output, status: 'ok', durationMs: 1 } satisfies Call)
+  expect(search('{"total_matches": 12, "products": [{"name": "Dut')).toMatchObject({ kind: 'lookup' })
+  expect(search('No matching product found in the ERP system.')).toMatchObject({ kind: 'refused', detail: 'No such product' })
   // Cut short on its way here, it is still a shelf with things on it.
   expect(card('{"category": "Snacks", "products": [{"name": "Ket')).toMatchObject({ kind: 'lookup' })
 })

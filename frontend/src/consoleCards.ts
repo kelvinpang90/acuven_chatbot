@@ -156,9 +156,9 @@ const FORM_SENT = 'A booking form is being sent'
 const NO_FORM = 'There is no form available'
 const VIEWING_SAVED = 'IS ALREADY SAVED'
 const OUTAGE = 'could not be reached'
-// Followed by what the customer's recent orders do hold (erp.py).
 const NO_SUCH_PRODUCT = 'No matching product found'
 const EMPTY_SHELVES = 'The ERP system shows no category'
+// Followed by what the customer's recent orders do hold (erp.py).
 const NO_SUCH_NAME = "None of this customer's recent orders contain"
 const CONSOLE_TAKEOVER = 'taken over from the console'
 // The demo summary goes out through the same push as everything else; its text
