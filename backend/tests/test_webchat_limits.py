@@ -220,6 +220,32 @@ def test_a_site_without_a_limit_of_its_own_has_a_thousand(backend):
     assert limits.count_message(channel, _visitor(1000), _source(1000)) == DAY
 
 
+def test_check_again_counts_the_sources_minute_alone_shared_with_sentences(backend, clock):
+    """CHAT-TASK-197: ten a minute in all, sentences and "check again" together; no day is counted."""
+    limits, fake = backend
+    channel = _channel()
+
+    assert [limits.count_message(channel, _visitor(n), SOURCE) for n in range(6)] == [OK] * 6
+    assert [limits.count_minute(channel, SOURCE) for _ in range(5)] == [OK] * 4 + [MINUTE]
+    assert limits.count_message(channel, _visitor(6), SOURCE) == MINUTE
+    assert limits.count_minute(channel, "198.51.100.8") == OK
+
+    assert _counted(limits, fake, wl.SOURCE_MINUTE_PREFIX) == 11
+    assert _counted(limits, fake, wl.SOURCE_DAY_PREFIX) == 6
+    assert _counted(limits, fake, wl.CONVERSATION_PREFIX) == 7
+    clock.advance(60)
+    assert limits.count_minute(channel, SOURCE) == OK
+
+
+def test_check_again_is_let_through_with_the_day_used_up(backend, clock):
+    limits, _ = backend
+    channel = _channel(site_daily_limit=1)
+    assert limits.count_message(channel, VISITOR, SOURCE) == OK
+    assert limits.count_message(channel, OTHER_VISITOR, "198.51.100.8") == DAY
+
+    assert limits.count_minute(channel, "198.51.100.8") == OK
+
+
 def test_a_source_opens_fifty_conversations_a_day(backend, clock):
     limits, _ = backend
     channel = _channel()

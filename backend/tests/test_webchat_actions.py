@@ -18,7 +18,7 @@ import pytest
 import sqlalchemy as sa
 
 from app.config import settings
-from app.integrations import actions
+from app.integrations import actions, capabilities, client
 from app.integrations import service as integrations
 from app.services import audit, llm
 from app.services import webchat_action_text as text
@@ -87,6 +87,11 @@ def world(monkeypatch):
             patch.object(actions, "report_seen", side_effect=AssertionError("seen")), \
             patch.object(actions, "read_card", side_effect=AssertionError("read")), \
             patch.object(actions, "window_cards", side_effect=AssertionError("listed")), \
+            patch.object(actions, "confirm", side_effect=AssertionError("confirmed")), \
+            patch.object(actions, "record_answer", side_effect=AssertionError("answered")), \
+            patch.object(actions, "holding_back", side_effect=AssertionError("held")), \
+            patch.object(actions, "make_card", side_effect=AssertionError("made")), \
+            patch.object(client, "preview", side_effect=AssertionError("previewed")), \
             resolve.serving(None):
         yield SimpleNamespace(store=store, member_redis=member_redis, limits=limits, conn=conn, calls=calls)
     identity.reset()
@@ -148,6 +153,10 @@ def _cancel(credential, invocation_id=INVOCATION) -> flow.Pressed:
 
 def _seen(credential, invocation_id=INVOCATION) -> flow.Pressed:
     return flow.seen(CHANNEL, credential, invocation_id)
+
+
+def _confirm(credential, invocation_id=INVOCATION) -> flow.Pressed:
+    return flow.confirm(CHANNEL, credential, "198.51.100.7", invocation_id)
 
 
 def _hold(world, credential, message_id="m-1"):
@@ -295,6 +304,7 @@ def test_an_identity_not_good_now_changes_nothing_in_any_of_the_three(world, mak
 
     # The rules' stand-ins raise when called: nothing is read or written.
     assert _cancel(credential) == flow.Pressed(outcome)
+    assert _confirm(credential) == flow.Pressed(outcome)
     assert _seen(credential) == flow.Pressed(outcome)
     assert flow.window_cards(CHANNEL, credential) == flow.Listed(outcome)
     assert _lines(world) == []
@@ -480,3 +490,96 @@ def test_an_invocation_id_from_the_window_is_not_logged_when_no_card_has_it(worl
         _cancel(credential, "made-up <script>")
 
     assert "made-up" not in caplog.text
+
+
+# --- making a card and confirming, with the rules' stand-ins (CHAT-TASK-197)
+
+ENDPOINT = client.Endpoint("https://shop.example.com", "ig_" + "0" * 24, 1, "the-shops-secret-key")
+USABLE = capabilities.Usable(
+    integration_id=5, public_id=ENDPOINT.public_id, kind="shop", base_url=ENDPOINT.base_url,
+    tenant_ref="tenant-apple", name="shop_request_refund", capability=None, effective_risk="write_low",
+    requires_customer=False, sends_customer=True,
+)
+INPUT = {"order_number": "A-1", "reason": "颜色不对"}
+TOKEN = "preview-token-apple"
+
+
+def _send(again=False) -> actions.Send:
+    return actions.Send(capabilities.Ready(USABLE, ENDPOINT), INVOCATION, "write_low", INPUT, TOKEN, again)
+
+
+def test_making_a_card_for_a_member_whose_identity_ran_out_asks_nothing(world):
+    credential = _open(world, valid=False)
+
+    # The rules' and the client's stand-ins raise when called.
+    made = flow.make_card(CHANNEL, _profile(credential), USABLE.name, INPUT, seconds_left=40.0)
+
+    assert made == flow.Made(flow.UNAVAILABLE)
+
+
+def test_a_made_cards_words_and_the_business_systems_message_are_not_in_its_repr():
+    made = flow.Made(flow.REFUSED, words=text.ask("en"), error_code="NOT_ALLOWED", message=SUMMARY)
+
+    assert "NOT_ALLOWED" in repr(made)
+    assert SUMMARY not in repr(made) and text.ask("en") not in repr(made)
+
+
+@pytest.mark.parametrize(("raised", "outcome"), [
+    (ValueError("refused before sending"), client.NOT_SENT), (RuntimeError("half way"), client.UNSURE),
+], ids=["before sending", "not known"])
+def test_a_request_the_client_raises_for_is_written_as_what_is_known_of_it(world, raised, outcome):
+    credential = _open(world)
+    sending = _card("sending", sent_at=NOW)
+    written = _card("failed" if outcome == client.NOT_SENT else "unknown", sent_at=NOW)
+    with _answers(world, "read_card", _card("draft")), \
+            _answers(world, "confirm", actions.Confirmed(_card("draft"), sending, _send())), \
+            _answers(world, "record_answer", written), \
+            patch.object(client, "invoke", side_effect=raised):
+        pressed = _confirm(credential)
+
+    [answer] = [arguments["answer"] for name, arguments in world.calls if name == "record_answer"]
+    assert answer.outcome == outcome
+    assert (pressed.outcome, pressed.card.status) == (flow.OK, written.status)
+
+
+def test_the_customer_sent_on_checking_again_is_the_cards_own_with_this_conversations_moment(world):
+    credential = _open(world, language="zh")
+    unknown = _card("unknown", sent_at=NOW - timedelta(minutes=5), can_recheck=True, conversation_id="c-elsewhere")
+    with _answers(world, "read_card", unknown), \
+            _answers(world, "confirm", actions.Confirmed(unknown, unknown, _send(again=True))), \
+            _answers(world, "record_answer", _card("done", sent_at=NOW, conversation_id="c-elsewhere")), \
+            patch.object(client, "invoke", return_value=client.Answer(client.ANSWERED, status="ok")) as invoke:
+        assert _confirm(credential).card.status == "done"
+
+    sent = invoke.call_args.kwargs
+    assert (sent["invocation_id"], sent["risk"], sent["input"], sent["preview_token"]) == (
+        INVOCATION, "write_low", INPUT, TOKEN
+    )
+    assert sent["conversation"] == client.Conversation("c-elsewhere", "webchat", "zh")
+    customer = sent["customer"]
+    assert (customer.subject, customer.verified_via, customer.verified_at.timestamp()) == (
+        MEMBER, "webchat_token", UNIX - 10
+    )
+    assert sent["seconds_left"] == flow.SEND_SECONDS
+
+
+def test_an_answer_not_written_and_a_card_not_read_back_is_answered_sending(world):
+    credential = _open(world)
+    unknown = _card("unknown", sent_at=NOW - timedelta(minutes=5), can_recheck=True)
+    reads = iter([unknown])
+
+    def read(connection, **arguments):
+        for card in reads:
+            return card
+        raise sa.exc.OperationalError("SELECT", {}, Exception())
+
+    with patch.object(actions, "read_card", side_effect=read), \
+            _answers(world, "confirm", actions.Confirmed(unknown, unknown, _send(again=True))), \
+            _answers(world, "record_answer", sa.exc.OperationalError("UPDATE", {}, Exception())), \
+            patch.object(client, "invoke", return_value=client.Answer(client.ANSWERED, status="ok")):
+        pressed = _confirm(credential)
+
+    assert (pressed.outcome, pressed.card.status, pressed.card.can_recheck, pressed.not_through) == (
+        flow.OK, "sending", False, None
+    )
+    assert _lines(world) == []

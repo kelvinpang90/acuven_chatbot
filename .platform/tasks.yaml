@@ -6717,7 +6717,7 @@ tasks:
       二、再查一次与第一次确认是同一个流程，不计当天的额度，每分钟的照计；限流模块为此加一个只计每分钟的函数，与现有的共用那个计数。
       三、顾客标识只在 CHAT-TASK-187 说这个接入收得到时才带。带错了，一个系统的会员号会发给另一个系统。
       状态规则模块在允许路径里，只为补流程要读而它没给的字段，规则不改。明确不碰：接口与状态码、问模型的循环、给模型的说明、一句话的流程、窗口、状态规则本身、依赖、文档。含测试预计约 1000 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-196
     acceptance_criteria:
@@ -6741,12 +6741,31 @@ tasks:
       - lint.check
     creates_branch: true
     creates_pull_request: true
+  - id: CHAT-TASK-199
+    title: 能力包：检查商品、订单、退款答案的格式
+    purpose: 照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md 第 4 节与契约 docs/product/SUPPORT_CONTRACT_V1.md 第 12.4 到 12.6 节，新增纯规则模块 backend/app/integrations/answers.py，检查有角色的能力的答案格式，合格才可以交给 AI。 检查：编号 ref 为 1 到 100 个字符且只用字母、数字和点、下划线、冒号、连字符；名字一定有 en，每个最长 200 字且单行；钱的 amount 是文字；一页最多 10 条，total、page、pages 对得上；商品包的分类答案有 uncategorised，商品答案有 suggestions，找不到时的 suggestions 至多 5 个；订单状态、退款状态取值在契约列出的范围内。 多余的字段不算错，由模块丢掉；缺的或不合格式的整份当作暂时查不到，只答原因，不带残缺的内容。 纯规则：不碰数据库、网络、时钟，没有接口调用它。明确不碰：清单读取与包的判断、导演台与历史的减法、问模型的循环、验收命令、文档、依赖。
+    status: done
+    depends_on:
+    - CHAT-TASK-196
+    acceptance_criteria:
+    - 分类、商品、单个商品、订单列表、单张订单、退款申请的合格答案各有测试，多余字段被丢掉、有用的字段留下
+    - ref、名字、钱、页数、total 的每一条规则各有一个不合格的例子，答案被判成暂时查不到
+    - 商品包没找到时 items 为空并带 suggestions，suggestions 超过 5 个或缺失被判不合格；分类答案缺 uncategorised 被判不合格
+    - 订单与退款的状态取值不在范围内被判不合格；订单与退款的空答案是合法的没有
+    - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 执行并通过
+    allowed_change_paths:
+    - backend/app/integrations/answers.py
+    - backend/tests/test_integrations_answers.py
+    allowed_commands:
+    - lint.check
+    creates_branch: true
+    creates_pull_request: true
   - id: CHAT-TASK-198
     title: 能力包第一步：认得包与角色，判断一个包合不合格
     purpose: >-
       照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md（下称设计）第 3.1 节与 13.1，新建 backend/app/integrations/packs.py，并在 manifest.py 加角色、包与没认得的位置三个字段。只有规则，不连库、不连网、不看时钟。没有别的代码调用新模块。
       一、包不合格不拖累整份清单：以前收得下的清单，现在一样收得下，结果里别的字段不变。
-      二、角色表是一份常量，后面的任务都用它。
+      二、角色表是一份常量，后面的任务都用它；角色名用 backend/app/integrations/answers.py 已有的，那里没有的才新加。
       新字段都有默认值，别处构造能力与清单的代码与测试不用改。明确不碰：打开能力的条件、变松的判断、看过码、答案、数据库、文档。含测试预计约 700 行。
     status: ready
     depends_on: []
@@ -6766,46 +6785,23 @@ tasks:
       - lint.check
     creates_branch: true
     creates_pull_request: true
-  - id: CHAT-TASK-199
-    title: 能力包第二步：检查商品的答案，拿掉不能在聊天里卖的
-    purpose: >-
-      照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md（下称设计）13.2 与 docs/product/SUPPORT_CONTRACT_V1.md（下称契约）12.4、12.5，新建 backend/app/integrations/answers.py，做商品包三个角色的两个函数：检查并整理答案；照限制类别拿掉。只有规则，没有别的代码调用它。
-      一、检查与拿掉是两个函数：验收要看拿掉之前的答案。
-      二、共用的几样（编号、名字、钱、分页、日期）写成小函数，CHAT-TASK-200 的订单与退款直接用。
-      订单与退款、减到 2,000 字都在 CHAT-TASK-200。明确不碰：问模型的循环、契约客户端、数据库、文档。含测试预计约 900 行。
-    status: ready
-    depends_on:
-      - CHAT-TASK-198
-    acceptance_criteria:
-      - 契约 12.5 的分类与商品两个例子原样合格；每条必填各有一个缺了就不合格的例子，位置对而且不含对方写的内容；多余的字段丢掉；有测试
-      - 钱、编号、名字、分页的每条规则各有放得进与不合格的边界例子；布尔值不算整数；不成对的代理字符、控制字符、很深或很大的内容只算不合格式，不抛异常；有测试
-      - 当时没有带分类的要分类，带了的与搜索要商品，答反了不合格式；最后一页之后的空页合格；有测试
-      - 规格价钱不同时给的两个钱、可以预订的服务不能带件数、没有写限制类别的不合格式；有测试
-      - 拿掉照契约那张表，每一行各有测试：没打开的酒与非处方药、不认识的类别、烟与处方药都拿掉；保健品去掉说明与优惠；大类、下层与建议各照自己写的判，烟在保健品大类下面也拿掉；拿掉几个写对，分类与商品两边的数字仍一样，整页拿光时分得出不是没有货；收到烟与处方药时另外标出来
-      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 执行并通过
-    allowed_change_paths:
-      - backend/app/integrations/answers.py
-      - backend/tests/test_integrations_answers.py
-    allowed_commands:
-      - lint.check
-    creates_branch: true
-    creates_pull_request: true
   - id: CHAT-TASK-200
-    title: 能力包第三步：检查订单与退款的答案，太长时整条减少
+    title: 能力包第二步：补齐答案的检查，拿掉不能在聊天里卖的
     purpose: >-
-      照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md（下称设计）13.2 与 docs/product/SUPPORT_CONTRACT_V1.md（下称契约）12.4、12.6，在 backend/app/integrations/answers.py 加订单包与退款包的检查、查待办编号的函数，与给导演台和历史用的减字数函数。没有别的代码调用它。
-      一、减字数只减整条，永远是完整的 JSON，不从中间切断。
-      二、上限由调用方给；现有回答顾客的程序不改，接上它是以后的任务。
-      明确不碰：商品包的检查规则、问模型的循环、契约客户端、数据库、文档。含测试预计约 800 行。
+      照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md（下称设计）13.2 与 docs/product/SUPPORT_CONTRACT_V1.md（下称契约）12.4 到 12.6，改 CHAT-TASK-199 做好的 backend/app/integrations/answers.py：照 13.2「CHAT-TASK-199 做好的与要补的」那张表逐条补齐检查，再加照限制类别拿掉的函数。只有规则，没有别的代码调用它。
+      一、检查与拿掉是两个函数：验收要看拿掉之前的答案。
+      二、表里没有列的检查照现在的写法，不重写；现有的测试除了与那张表相冲突的，断言不动。
+      减到 2,000 字在 CHAT-TASK-207。明确不碰：问模型的循环、契约客户端、数据库、文档。含测试预计约 700 行。
     status: ready
     depends_on:
       - CHAT-TASK-199
     acceptance_criteria:
-      - 契约 12.6 的订单与退款例子原样合格；每条必填各有一个缺了就不合格的例子；不在清单里的订单状态与退款状态不合格式；有测试
-      - 送达日没给与空的一样，不拿别的日期补；不存在的日期不合格式；待办编号照编号的规则查；有测试
-      - 一页 10 个长名字的商品减到上限以内时，从最后整条去掉，写明少几条，留下的每条完整；只剩一个很长的分类时从最后去掉下层；有测试
-      - 一个商品先去掉说明再去掉规格，一张订单先去掉订单行再去掉退款，各写明少了几条；拿掉限制商品的个数在减完之后还在，连一条都放不下时也在；有测试
-      - 本来就不超过上限的一个字不少；减完连同写少了几个的字段也不超过上限，而且读得回来；名字全是要转义的字也一样；有测试
+      - 契约 12.5 与 12.6 的例子原样合格；那张表的每一行各有放得进与不合格的边界例子，位置对而且不含对方写的内容；有测试
+      - 看商品的入口收当时带的分类：没有带的要分类，带了的与搜索要商品，答反了不合格式；有测试
+      - 一页不满 10 条而后面还有的、最后一页之后的空页都合格；这一页该有而是空的不合格式；有测试
+      - 不成对的代理字符、控制字符、很深或很大的内容只算不合格式，不抛异常；有测试
+      - 拿掉照契约那张表，每一行各有测试：没打开的酒与非处方药、不认识的类别、烟与处方药都拿掉；保健品去掉说明与优惠；大类、下层与建议各照自己写的判，烟在保健品大类下面也拿掉
+      - 拿掉几个写对，分类与商品两边的数字仍一样，整页拿光时分得出不是没有货；单个商品被拿掉的给回没有；收到烟与处方药时另外标出来；有测试
       - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 执行并通过
     allowed_change_paths:
       - backend/app/integrations/answers.py
@@ -6815,7 +6811,7 @@ tasks:
     creates_branch: true
     creates_pull_request: true
   - id: CHAT-TASK-201
-    title: 能力包第四步：数据库放得下应有的包、验收结果与打开时的角色
+    title: 能力包第三步：数据库放得下应有的包、验收结果与打开时的角色
     purpose: >-
       照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md（下称设计）13.3，只做数据库与模型。表、列、类型、CHECK 与唯一全部照 13.3，一个不多一个不少（外键自动建的索引不算）。
       一、新迁移 0017，接在 0016 之后，写法照 0016：每一步失败只说是哪一步、异常类型与 MySQL 错误号；部署日志是公开的，不写租户信息、地址与 SQL。重跑安全。约束的名字照现有的写法。
@@ -6844,7 +6840,7 @@ tasks:
     creates_branch: true
     creates_pull_request: true
   - id: CHAT-TASK-202
-    title: 能力包第五步：打开能力的新条件，角色变了就暂停
+    title: 能力包第四步：打开能力的新条件，角色变了就暂停
     purpose: >-
       照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md（下称设计）第 3.2 节与 13.4，改 backend/app/integrations/capabilities.py 与 manifest.py 里变松的判断，并在打开能力的命令加一个确认是包以外功能的参数。
       一、验收算不算数是一条纯规则，放在 packs.py，照 13.4 的四个原因；算数之后才另看结果是通过、没过还是没验。CHAT-TASK-203 的现况也用它。test_integrations_actions_db.py 借用能力测试里打开能力的函数，所以参数加在那个函数里，那个文件不用改。
@@ -6880,7 +6876,7 @@ tasks:
     creates_branch: true
     creates_pull_request: true
   - id: CHAT-TASK-203
-    title: 能力包第六步：写明应有的包，看还缺什么
+    title: 能力包第五步：写明应有的包，看还缺什么
     purpose: >-
       照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md（下称设计）13.5，新建 backend/app/integrations/pack_service.py 与三条命令。以后的自助页面与命令调用同一组函数，所以判断与说明都在模块里，命令只负责显示。
       一、三个函数：写应有的包、写打开哪些限制类别、看现况。存验收结果的函数在 CHAT-TASK-206，这里不做。pack_service.py 的写操作与命令一一对应的测试放在 test_integrations_cli.py，CHAT-TASK-206 要跟着改它。
@@ -6911,11 +6907,11 @@ tasks:
     creates_branch: true
     creates_pull_request: true
   - id: CHAT-TASK-204
-    title: 能力包第七步：验收商品包的规则
+    title: 能力包第六步：验收商品包的规则
     purpose: >-
       照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md（下称设计）第 6.1 节第 2 到 5、9 条与 13.6（含 2a、2b），新建 backend/app/integrations/acceptance.py：收读与预览两个函数，给回商品包每一条的结果。不连网、不碰数据库。没有别的代码调用它。
       一、测试用一个放在内存里的假网店，数目可以调：几个分类、几款商品、故意犯哪一种错。放在新的测试辅助文件里，CHAT-TASK-205、206 也用它。
-      二、每次问到的答案先用 CHAT-TASK-199 的检查，看的是拿掉限制商品之前的答案。
+      二、每次问到的答案先用 CHAT-TASK-199 与 200 的检查，看的是拿掉限制商品之前的答案。
       明确不碰：订单与退款（CHAT-TASK-205）、命令与存结果（CHAT-TASK-206）、文档。含测试预计约 900 行。
     status: ready
     depends_on:
@@ -6937,7 +6933,7 @@ tasks:
     creates_branch: true
     creates_pull_request: true
   - id: CHAT-TASK-205
-    title: 能力包第八步：验收订单包与退款包的规则
+    title: 能力包第七步：验收订单包与退款包的规则
     purpose: >-
       照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md（下称设计）第 6.1 节第 6 到 9 条与 13.6，在 backend/app/integrations/acceptance.py 加订单包与退款包。
       一、退款永远只预览。收到的只有读与预览两个函数，测试核对假的业务系统没有收到过送出。
@@ -6962,7 +6958,7 @@ tasks:
     creates_branch: true
     creates_pull_request: true
   - id: CHAT-TASK-206
-    title: 能力包第九步：验收命令，对着一个系统从头跑到能打开
+    title: 能力包第八步：验收命令，对着一个系统从头跑到能打开
     purpose: >-
       照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md（下称设计）13.6 最后一段，在 backend/app/integrations/ 加跑一次验收的函数与命令，把契约客户端、CHAT-TASK-204 与 205 的规则串起来，并在 pack_service.py 加存结果的函数（设计 13.5），它就是这条命令对应的操作。存结果的测试放在 test_integrations_acceptance_run_db.py，一一对应的测试在 test_integrations_cli.py。
       一、去问的时候不占着数据库的事务与连接；问完另开事务存。
@@ -6994,6 +6990,28 @@ tasks:
       - backend/tests/test_tenancy_cli.py
       - backend/tests/test_tenancy_service.py
       - backend/tests/test_workbench_account_cli.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-207
+    title: 能力包第九步：答案太长时整条减少
+    purpose: >-
+      照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md（下称设计）13.2 的「导演台与历史那一份」，在 backend/app/integrations/answers.py 加给导演台和历史用的减字数函数。没有别的代码调用它。
+      一、减字数只减整条，永远是完整的 JSON，不从中间切断。
+      二、上限由调用方给；现有回答顾客的程序不改，接上它是以后的任务。
+      明确不碰：检查与拿掉的规则、问模型的循环、契约客户端、数据库、文档。含测试预计约 450 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-200
+    acceptance_criteria:
+      - 一页 10 个长名字的商品减到上限以内时，从最后整条去掉，写明少几条，留下的每条完整；只剩一个很长的分类时从最后去掉下层；有测试
+      - 一个商品先去掉说明再去掉规格，一张订单先去掉订单行再去掉退款，各写明少了几条；拿掉限制商品的个数在减完之后还在，连一条都放不下时也在；有测试
+      - 本来就不超过上限的一个字不少；减完连同写少了几个的字段也不超过上限，而且读得回来；名字全是要转义的字也一样；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 执行并通过
+    allowed_change_paths:
+      - backend/app/integrations/answers.py
+      - backend/tests/test_integrations_answers.py
     allowed_commands:
       - lint.check
     creates_branch: true
