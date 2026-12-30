@@ -1,6 +1,6 @@
 # 客服接入契约 v1
 
-> 版本：0.6（契约 `1.2`）｜2026-12-30｜状态：**0.6 在 12.5 加 `restricted` 与 `bookable`**（随 [DESIGN_INDUSTRIES.md](DESIGN_INDUSTRIES.md) 1.0，Kelvin 同日批准做法；没有系统实现过 1.2，所以不升契约版本）；**0.5 为 Kelvin 2026-12-30 批准**（随 [DESIGN_CAPABILITY_PACKS.md](DESIGN_CAPABILITY_PACKS.md)：新增第 12 节能力包；不是本人的订单改答 `NOT_FOUND`；接入要先过验收。Chatbot 仍收 `1.1` 的清单。**Chatbot 这一侧还没有实现 1.2**：做好之前发出的版本仍是 `1.1`，不判断包、不检查答案格式，也还没有验收命令；进度看 `docs/TODO.md`）；0.4 为 Kelvin 2026-12-27 批准（随 [DESIGN_INTEGRATION.md](DESIGN_INTEGRATION.md) 第 10 节：新增预览接口、写入一律先由顾客按确认、补上限；没有系统实现过 `1.0`，所以 Chatbot 只认 `1.1` 起的 `1.x`）；0.3 为 Kelvin 2026-12-10 批准（只改 §10 末段，随 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md)）；0.2 为 Kelvin 2026-11-26 批准，相关待决定问题同日全部按推荐答复。
+> 版本：0.7（契约 `1.3`）｜2026-12-30｜状态：**0.7 加运费包与下单链接包**（12.7、12.8，付款回调 7.3），随 [DESIGN_MORE_PACKS.md](DESIGN_MORE_PACKS.md) 第一批，Kelvin 同日批准做法；其余的包各自开工前再加。Chatbot 这一侧还没有实现。**0.6 在 12.5 加 `restricted` 与 `bookable`**（随 [DESIGN_INDUSTRIES.md](DESIGN_INDUSTRIES.md) 1.0，Kelvin 同日批准做法；没有系统实现过 1.2，所以不升契约版本）；**0.5 为 Kelvin 2026-12-30 批准**（随 [DESIGN_CAPABILITY_PACKS.md](DESIGN_CAPABILITY_PACKS.md)：新增第 12 节能力包；不是本人的订单改答 `NOT_FOUND`；接入要先过验收。Chatbot 仍收 `1.1` 的清单。**Chatbot 这一侧还没有实现 1.2**：做好之前发出的版本仍是 `1.1`，不判断包、不检查答案格式，也还没有验收命令；进度看 `docs/TODO.md`）；0.4 为 Kelvin 2026-12-27 批准（随 [DESIGN_INTEGRATION.md](DESIGN_INTEGRATION.md) 第 10 节：新增预览接口、写入一律先由顾客按确认、补上限；没有系统实现过 `1.0`，所以 Chatbot 只认 `1.1` 起的 `1.x`）；0.3 为 Kelvin 2026-12-10 批准（只改 §10 末段，随 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md)）；0.2 为 Kelvin 2026-11-26 批准，相关待决定问题同日全部按推荐答复。
 >
 > 这是业务系统（网店、CRM、ERP、Stock Core 及以后的项目）把能力开放给顾客侧 AI Chatbot 的约定。E-21 建议「客服侧不为单个系统写专门代码」，本契约就是那条唯一的接法。需求见 [REQUIREMENTS.md](REQUIREMENTS.md) R-3、R-5，设计见 [DESIGN.md](DESIGN.md) §7，待决定问题与答复见 [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md)。
 >
@@ -323,6 +323,18 @@ HTTP 层：`401` 签名失败；`404` 能力不存在；`5xx` 或超时 = 系统
 
 Chatbot 检查 `invocation_id` 属于一次未过期、未用过的登录链接核验，然后把身份绑到那次对话。
 
+### 7.3 购物车已付款（`1.3`）
+
+`POST .../callbacks/order-paid`
+
+```json
+{ "callback_id": "…", "link": "c_5f0c9b7e2a4d4c1f8e3b6a9d7c2e1f40", "order": "SO-1024", "paid_at": "2026-12-30T08:15:00Z" }
+```
+
+- 只给经 §12.8 的链接下的单用。`link` 是当时答的编号，`order` 是订单的 `ref`；收款公司通知到账以后才发，不带金额、姓名与地址。
+- Chatbot 只在原来那段对话里说「这张单已付款」。**一条链接只说一次**，说的是最先付款的那张单：链接可能被转给别人，别人的单不该一直报给原来的顾客。之后再来的照记、不说，答 `200`。成绩单要的金额与退款不靠这个回调，做成绩单时另定。
+- 找不到这个 `link`（包括过了 7 天已经删掉的），或它不属于签名的这个接入：`404`，不用重试。其余照 §7.1。
+
 ## 8. 网页聊天窗口嵌入
 
 ```html
@@ -380,6 +392,8 @@ Stock Core（含原 Inventory 的平台渠道能力）的接法等它深度融�
 - [ ] 在自己的仓库登记以上任务；Chatbot 侧只需运营命令接入，不改代码
 - [ ] 声明做了哪些能力包，每个角色照 §12 的输入与答案
 - [ ] 做订单包、退款包的：准备两个测试会员，各一张已知订单：第一位的那张还能退款，第二位的那张已经有一张退款申请（只做订单包的不用申请）
+- [ ] 做运费包的：告诉运营者一个送得到、一个送不到的地方（全国都送的说明一声）
+- [ ] 做下单链接包的：同时要有商品包；把链接会用到的域名告诉运营者登记；网站要让 Chatbot 的验收程序打得开（`User-Agent` 是 `AcuvenSupport-LinkCheck`）；付款后照 §7.3 回调
 - [ ] 跑过 Chatbot 的验收命令并通过（DESIGN_CAPABILITY_PACKS 第 6 节；命令做好之后才能跑）；没通过的包打不开
 
 ## 12. 能力包（1.2 起）
@@ -409,7 +423,9 @@ Stock Core（含原 Inventory 的平台渠道能力）的接法等它深度融�
 | | `orders.status` | 只读 | 是 | 一张单的内容与状态 |
 | `refunds` | `refunds.request` | 需人确认 | 是 | 申请退款 |
 | | `refunds.status` | 只读 | 是 | 申请办到哪了 |
-| `ordering`、`booking`、`enquiry` | 只留名字 | | | 下单；预约；登记需求。这次声明了当作不认识，忽略 |
+| `delivery`（`1.3`） | `delivery.quote` | 只读 | 否 | 送到某地多少钱、几天 |
+| `ordering`（`1.3`） | `ordering.link` | 只读 | 否 | 给商品与数量，拿购物车链接 |
+| `booking`、`enquiry` | 只留名字 | | | 预约；登记需求。这次声明了当作不认识，忽略 |
 
 表里的角色都是必须的。
 
@@ -568,3 +584,76 @@ Stock Core（含原 Inventory 的平台渠道能力）的接法等它深度融�
 - 能不能退、退多少，由业务系统在预览时判断，不写进机器人的提示词。
 
 答案不合格式：聊天这边当作暂时查不到，记 error，不把残缺的给 AI。只有多余的字段不算错。
+
+### 12.7 运费包（`1.3`）
+
+`delivery.quote` 的输入，都列为可以不填：
+
+| 输入 | |
+| --- | --- |
+| `state` | 马来西亚的州属，ISO 3166-2 代码 `MY-01`～`MY-16`。`description` 里要写出代码与州名的对照，AI 才填得对 |
+| `postcode` | 文字，照顾客说的，**不核对真假**（Kelvin 2026-12-30 定） |
+| `country` | 两个大写字母（ISO 3166-1），不填是 `MY`。清单里可以没有这一项：只送国内的不用做 |
+| `lines` | 1～20 行，每行 `item`、`variant`、`quantity`，照 12.8。清单里可以没有这一项：运费不看商品的不用做 |
+
+- 送马来西亚的，`state` 与 `postcode` 至少一个，两个都没有答 `INVALID_INPUT`；有州属的照州属算，不拿邮编去比对；离岛等地方运费不同的店，可以用邮编算得更准，认不得那个邮编就只看州属。只有邮编的由业务系统换算；换算不出是哪一州的，答 `INVALID_INPUT`，机器人改问是哪一州，不说邮编错了。`delivers: false` 只给真的不送的地方。别的国家只要 `country`。
+- 清单里没有 `country` 的，外国地址聊天这边不去问，直接说只查得到国内的。
+- 不收完整地址。
+
+```json
+{ "delivers": true, "pickup": false,
+  "options": [
+    { "ref": "standard", "name": {"en": "Standard delivery"},
+      "fee": {"amount": "8.00", "currency": "MYR"}, "free_from": {"amount": "150.00", "currency": "MYR"},
+      "estimated_days_min": 2, "estimated_days_max": 5 }
+  ] }
+```
+
+| 规则 | 为什么 |
+| --- | --- |
+| 送不到：`delivers` 是 `false`，`options` 是空的。送得到的 `options` 不能空，最多 5 种 | 答空的，分不出「不送」与「出错了」 |
+| `fee` 是顾客要付的运费，免运费写 `0.00`；算不出写 `null`，机器人说「结账时算」 | 猜一个数字，结账时对不上 |
+| **没有 `lines` 时**，`fee` 是还没到免运费门槛的运费。运费要看重量、件数或买什么的，一律写 `null`，不能给首重价 | 顾客只问「送槟城多少」时，首重价会被当成全部 |
+| **有 `lines` 时**，`fee` 照这批商品算好，已经算进免运费 | |
+| `free_from` 是商品小计满多少免这种运费；没有这种优惠写 `null`。没有 `lines` 而 `fee` 是 `0.00` 的，一定写 `null` | 一直免运费，就没有门槛 |
+| 天数从付款那天起算，日历天。不知道写 `null`，两个要么都有要么都 `null` | 工作天与日历天混着说，顾客会算错 |
+| `pickup` 是能不能到店自取，与送不送得到无关 | |
+
+`delivers`、`pickup`、`options` 都要写；`ref`、`name`、`fee`、`free_from` 与两个天数，每种送法都要写。
+
+### 12.8 下单链接包（`1.3`）
+
+`ordering.link` 必须收 `lines`：1～20 行，每行 `item`（商品的 `ref`）、`quantity`（1～9,999 的整数，超过的答 `INVALID_INPUT` 或 `too_many`）与可以不填的 `variant`（规格的 `ref`）。
+
+```json
+{ "link": "c_5f0c9b7e2a4d4c1f8e3b6a9d7c2e1f40",
+  "url": "https://shop.example.com/cart?c=c_5f0c9b7e2a4d4c1f8e3b6a9d7c2e1f40",
+  "expires_at": "2027-01-06T08:00:00Z", "pay_within_minutes": 15,
+  "subtotal": {"amount": "25.80", "currency": "MYR"}, "problems": [] }
+```
+
+有一行不行，就整份不给链接：
+
+```json
+{ "link": null, "url": null, "expires_at": null, "pay_within_minutes": null, "subtotal": null,
+  "problems": [ {"line": 2, "reason": "too_many", "available": 3} ] }
+```
+
+| 规则 | 为什么 |
+| --- | --- |
+| `problems` 空的，其余五项都要有（只有 `pay_within_minutes` 可以是 `null`）；不空的，五项都是 `null` | 不能一边说有问题，一边又给链接 |
+| `line` 从 1 起，照送来的次序；一行只写一个问题 | |
+| 同一款（同一个 `item`，不分规格）分成两行的，限购合起来算；同一个规格的，库存也合起来算 | 分开看都够，合起来不够 |
+| `pay_within_minutes`：下单后几分钟没付就取消；没有这种限制写 `null` | 机器人给链接时要说清楚，否则顾客以为 7 天内慢慢付都行 |
+| `reason`：`out_of_stock`、`too_many`（可以加 `available`：这一款**合起来**最多能买几个，1 起，比这次各行加起来要的少）、`unknown_item`、`variant_needed`、`wrong_variant`、`not_sold_here`（不能在网上买） | 顾客才知道要改哪一行 |
+| `url` 是 `https`、500 字内；域名是接入时登记过的，一个字都不能差；不带账号密码与端口 | 错的链接会把顾客送到别处 |
+| 网址里只有商品、数量与随机编号；没有价钱与顾客资料。`link` 守 `ref` 的规则，至少有 128 位随机 | 改了网址就能改价；猜得出就看得到别人的购物车 |
+| 拿链接与打开链接都**不建订单、不留货**，可以打开很多次 | 聊天软件会先偷偷打开做预览 |
+| 打开时重新算价钱、查库存；变了在页面上说明 | 过了一晚可能涨价或没货 |
+| `subtotal` 只是商品小计，不含运费与整单优惠 | 机器人要说「以结账为准」 |
+| `expires_at` 是 UTC，写成 `YYYY-MM-DDTHH:MM:SSZ`，从给出起最长 7 天 | 聊天这边只记 7 天，之后付款就对不上是哪段对话 |
+| 烟、电子烟、处方药的商品一律答 `not_sold_here` | 旧订单里的编号可能绕过商品包的过滤 |
+
+- **要与商品包在同一个接入**：编号都来自这段对话里商品包答过的，别的系统的编号不通用。没有合格而且验过的商品包，这个包打不开。
+- 网址由程序做成按钮发给顾客。AI 只知道链接好了没有、小计、几时到期、多久内要付款与哪几行有问题，看不到网址。
+- 这个角色的 `display` 与 `error.message` 聊天这边一律不用，只看 `data` 与错误代码；业务系统不要把网址写在那里。
