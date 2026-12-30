@@ -2210,7 +2210,12 @@ def _resolve_product_choice(row_id: str, title: str) -> str | None:
     words do not -- it saves a second search, and more importantly it names the
     exact row, where two products can easily share the first 24 characters of
     their name. The title is echoed back to us by WhatsApp from the row we sent.
+
+    A tapped category is the question it stands for, the same way.
     """
+    if row_id.startswith(erp.CATEGORY_ROW_PREFIX):
+        category_id = row_id.removeprefix(erp.CATEGORY_ROW_PREFIX)
+        return f"What do you have in the category {title or category_id} (number {category_id})?"
     if not row_id.startswith(erp.PRODUCT_ROW_PREFIX):
         return None
     sku_id = row_id.removeprefix(erp.PRODUCT_ROW_PREFIX)
