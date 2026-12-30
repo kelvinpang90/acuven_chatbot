@@ -396,7 +396,7 @@ RECORD_FIELDS = (
 # The tool asks about a second one before it books it, and a customer who had by
 # then confirmed the total was asked for the word twice (2026-12-30, on a real
 # phone). Told up front, the model puts both questions in the one message.
-ORDERED_ALREADY = """This conversation has placed order {order_no} already. If the customer now wants to buy something more, make it one question, not two: the message that tells them the items and the total with tax, and asks them to reply with the word that confirms the order, also says that this is a new order as well as {order_no}. Say so again if you have to ask again. Once they reply with that word, call erp_create_sales_order with in_addition_to set to "{order_no}". If they want {order_no} itself changed or cancelled, that cannot be done from here: call request_human_help. If their words leave open which of the two they mean, ask that before anything else."""
+ORDERED_ALREADY = """This conversation has placed order {order_no} already. If the customer now wants to buy something more, make it one question, not two: the message that tells them the items and the total with tax, and asks them to reply with the word that confirms the order, also says that this is a new order as well as {order_no}. Name no larger amount in it, and not what {order_no} came to. Whenever you ask for that word again, for example after answering a question about delivery, say all of it again: the items, the total, and that it is as well as {order_no}. Once they reply with that word, call erp_create_sales_order with in_addition_to set to "{order_no}". If they want {order_no} itself changed or cancelled, that cannot be done from here: call request_human_help. If their words leave open which of the two they mean, ask that before anything else."""
 
 
 def _customer_record(bot: BotConfig, customer: UserProfile) -> str:
@@ -449,7 +449,12 @@ def build_system_blocks(
     tail[-1]["text"] += f"\n\n{_calendar()}"
     # Not one that may or may not have gone in ("", `erp.IN_DOUBT`): nothing is
     # ordered on top of that.
-    if customer is not None and customer.ordered_no and customer.ordered_in == customer.conversation_id:
+    if (
+        customer is not None
+        and customer.ordered_no
+        and customer.ordered_in == customer.conversation_id
+        and "erp_create_sales_order" in bot.tools
+    ):
         tail[-1]["text"] += f"\n\n{ORDERED_ALREADY.format(order_no=customer.ordered_no)}"
     if has_document:
         tail[-1]["text"] += f"\n\n{DOCUMENT_IN_HAND}"

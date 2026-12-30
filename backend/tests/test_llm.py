@@ -116,6 +116,12 @@ def test_no_order_is_told_of_when_this_conversation_has_none(order):
     assert "has placed order" not in volatile["text"]
 
 
+def test_a_bot_that_takes_no_orders_is_not_told_of_one():
+    ordered = _customer(conversation_id="c-1", ordered_no="SO-2026-0042", ordered_in="c-1")
+
+    assert "SO-2026-0042" not in llm.build_system_blocks(get_bot("hotel"), ordered)[1]["text"]
+
+
 def test_one_bot_cannot_read_the_notes_another_bot_took():
     """The free-form slot is keyed by bot: a budget confided to the property demo
     is not the retail assistant's to bring up."""
