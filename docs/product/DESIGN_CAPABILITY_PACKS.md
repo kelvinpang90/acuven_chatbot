@@ -382,9 +382,10 @@
 **限制类别**照契约 12.5 的表处理，是**另一个函数**：收检查过的答案与打开的类别，给回拿掉之后的。验收只用前一个，不用这一个。
 
 - 商品、大类、下层、建议，每一个都**照它自己写的**判，不看上一层。大类拿掉时，下层跟着没有了。
-- `withheld` 是 `items` 里拿掉了几个；没有拿掉就不写。整页拿光时 `items` 是空的而 `withheld` 大于 0，就分得出不是没有货。拿掉建议不算在内。
+- `withheld` 是 `items` 里拿掉了几个；没有拿掉就不写。整页拿光时 `items` 是空的而 `withheld` 大于 0，就分得出不是没有货。拿掉的建议另写 `suggestions_withheld`（几个），没有拿掉就不写：搜不到而建议全被拿掉时，才不会看起来像整间店没货。
 - 只拿掉大类里某个下层的，大类的 `available_items` **不改**，加 `children_withheld`（拿掉了几个下层）；商品那一页的 `total` 也不改。两边的数字才一样，AI 看到这两个字段就知道有些不能在这里介绍。
-- 单个商品被拿掉的，给回「没有」（`None`）。规格不另写 `restricted`，跟着商品。
+- 给回一个小的结果对象：拿掉之后的答案，与有没有看到烟、处方药。单个商品被拿掉的，答案是「没有」（`None`），那个标记照样在。
+- 整个大类被拿掉的只算进 `withheld`，它的下层不另外算；标记照拿掉之前全部看到的判，下层也算。规格不另写 `restricted`，跟着商品。
 - 任何一处看到 `tobacco`、`prescription`，结果另外标出来，由调用方记告警。
 
 **导演台与历史那一份**：CHAT-TASK-202 另由 OpenClaw 自动登记并做成 `backend/app/integrations/trim.py`，以它的写法为准：给回减过的一份，字数照 `ensure_ascii=False`、分隔符没有空格的 JSON 数；从最后整条去掉，写 `items_not_kept`、`children_not_kept`、`suggestions_not_kept`、`variants_not_kept`、`lines_not_kept`、`refunds_not_kept`，说明去掉写 `description_not_kept: true`；不从中间切断，传进来的不改。接上它是「对接业务系统最后一批」的事。
