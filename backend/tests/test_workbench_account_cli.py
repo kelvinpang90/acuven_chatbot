@@ -18,6 +18,7 @@ from unittest.mock import patch
 import pymysql
 import pytest
 
+from app.integrations import service as integrations
 from app.tenancy import cli, db, service
 from app.workbench import accounts, auth, crm_link, switch, templates
 from tests.test_migrations import (
@@ -107,8 +108,11 @@ def test_every_operation_of_the_account_services_is_exactly_one_command():
     assert not NOT_COMMANDS & set(commands)
     assert {command.name for command in ACCOUNT_COMMANDS} == set(SPECIFIC)
     # Every command that changes something is an operation of the tenant services, of these, of the switch,
-    # of the channel templates, or of the CRM link.
-    modules = (service.__name__, accounts.__name__, switch.__name__, templates.__name__, crm_link.__name__)
+    # of the channel templates, of the CRM link, or of the integrations with business systems.
+    modules = (
+        service.__name__, accounts.__name__, switch.__name__, templates.__name__, crm_link.__name__,
+        integrations.__name__,
+    )
     assert all(command.operation.__module__ in modules for command in cli.COMMANDS if command.operation is not None)
 
 
