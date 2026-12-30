@@ -257,7 +257,9 @@ def _page(data: object, where: str, check_item) -> dict:
     """`total`, `page`, `pages` and at most ten `items` that agree with them; the items checked one by one.
 
     A page may hold fewer than ten with more after it, and a page past the
-    last is empty; a page up to the last of a `total` above 0 is not.
+    last is empty; a page up to the last of a `total` above 0 is not. Ten to a
+    page, `pages` is never fewer than `total` needs; each page before the last
+    holds at least one, so the last holds no more than is left after them.
     """
     data = _object(data, where)
     total = _count(_field(data, "total", where), f"{where}.total")
@@ -270,12 +272,12 @@ def _page(data: object, where: str, check_item) -> dict:
         raise _Bad(f"{where}.page", "is less than 1")
     if len(items) > total:
         raise _Bad(f"{where}.total", "does not agree with the items on the page")
-    if (total == 0 and pages > 1) or (total > 0 and pages < 1):
+    if (total == 0 and pages > 1) or pages < -(-total // PAGE_SIZE):
         raise _Bad(f"{where}.pages", "does not agree with total")
     if page > pages:
         if items:
             raise _Bad(f"{where}.page", "is past pages")
-    elif total > 0 and not items:
+    elif (total > 0 and not items) or (page == pages and len(items) > total - (page - 1)):
         raise _Bad(f"{where}.total", "does not agree with the items on the page")
     return {"total": total, "page": page, "pages": pages,
             "items": [check_item(item, f"{where}.items[{index}]") for index, item in enumerate(items)]}

@@ -281,7 +281,7 @@ def test_a_total_that_is_not_a_count(total):
 
 
 def test_pages_that_do_not_agree_with_total():
-    assert bad(answers.CATALOG_SEARCH, products(10, total=15, pages=0)) == \
+    assert bad(answers.CATALOG_SEARCH, products(10, total=15, pages=1)) == \
         "answer.pages: does not agree with total"
 
 
@@ -579,6 +579,27 @@ def test_an_empty_page_that_should_have_some(page, pages):
 
 def test_no_items_on_more_than_one_page():
     assert bad(answers.CATALOG_SEARCH, products(0, pages=2)) == "answer.pages: does not agree with total"
+
+
+@pytest.mark.parametrize("total, pages", [(15, 0), (15, 1), (21, 2), (1, 0)])
+def test_fewer_pages_than_total_needs(total, pages):
+    assert bad(answers.ORDERS_LIST, orders(1) | {"total": total, "pages": pages}) == \
+        "answer.pages: does not agree with total"
+
+
+def test_as_many_pages_as_total_needs():
+    assert ok(answers.ORDERS_LIST, orders(10) | {"total": 20, "pages": 2})["pages"] == 2
+
+
+@pytest.mark.parametrize("count, total, page", [(5, 5, 2), (10, 12, 4), (2, 3, 3)])
+def test_a_last_page_holding_more_than_is_left(count, total, page):
+    assert bad(answers.CATALOG_SEARCH, products(count, total=total, page=page, pages=page)) == \
+        "answer.total: does not agree with the items on the page"
+
+
+@pytest.mark.parametrize("count, total, page", [(4, 5, 2), (9, 12, 4), (1, 3, 3)])
+def test_a_last_page_holding_what_is_left_after_short_pages(count, total, page):
+    assert len(ok(answers.CATALOG_SEARCH, products(count, total=total, page=page, pages=page))["items"]) == count
 
 
 def test_a_page_past_the_last_with_items():
