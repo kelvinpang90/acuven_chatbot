@@ -140,6 +140,15 @@ def add(item: Outgoing) -> bool:
     return True
 
 
+def withdraw(section_title: str) -> None:
+    """Take back the options queued under this title: what the customer is to choose from has moved on."""
+    pending = _pending.get()
+    if pending:
+        pending[:] = [
+            item for item in pending if not (isinstance(item, Choices) and item.section_title == section_title)
+        ]
+
+
 def drain(to: str) -> list[dict]:
     """The queued items as messages for `to`, emptying the queue; each `Unfiled`, filed once it is sent."""
     pending = _pending.get()

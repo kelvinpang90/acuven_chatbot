@@ -23,6 +23,8 @@ DEFAULT_RESULT_LIMIT = 5
 MAX_PAGE_SIZE = 100
 # And of stock rows.
 MAX_MATRIX_PAGE_SIZE = 200
+# How far a whole list is read: far past the demo's three pages, short of forever.
+MAX_PAGES = 30
 # A search of more words than this is a sentence, and each word is a request.
 MAX_SEARCH_WORDS = 6
 
@@ -210,6 +212,37 @@ class ErpClient(JsonApiClient):
         except (TypeError, ValueError):
             total = len(items)
         return SkuMatches(items=items, total=max(total, len(items)))
+
+    def categories(self) -> list[dict]:
+        """Every category in use, at whatever depth; each names its `parent_id`, or none."""
+        return self._every("/api/categories", "items", MAX_PAGE_SIZE, is_active=True)
+
+    def catalogue(self) -> list[dict]:
+        """Every product on sale, each with `available`: how many can be sold, across branches.
+
+        All of it, because erp_os will not say which products of a category are in
+        stock: it filters by one category exactly, not by those under it, and its
+        stock carries no category. A few requests for the couple of hundred it holds.
+        """
+        stock = {
+            row.get("sku_id"): sum(float(cell.get("available") or 0) for cell in row.get("warehouses", []))
+            for row in self._every("/api/inventory/branch-matrix", "rows", MAX_MATRIX_PAGE_SIZE)
+        }
+        return [
+            {**sku, "available": stock.get(sku.get("id"), 0)}
+            for sku in self._every("/api/skus", "items", MAX_PAGE_SIZE, is_active=True)
+        ]
+
+    def _every(self, path: str, field: str, page_size: int, **params: Any) -> list[dict]:
+        """All the pages of a list. A page that is not full is the last."""
+        found: list[dict] = []
+        for page in range(1, MAX_PAGES + 1):
+            rows = self.get(path, params={**params, "page": page, "page_size": page_size}).get(field, [])
+            found += rows
+            if len(rows) < page_size:
+                return found
+        # Part of it would be counted and told as the whole.
+        raise ApiClientError(f"erp api: {path} runs past {MAX_PAGES} pages")
 
     def branch_inventory(self, sku_query: str, *, limit: int = DEFAULT_RESULT_LIMIT) -> list[dict]:
         """Stock for the matching SKUs, one row per SKU, broken down by warehouse.

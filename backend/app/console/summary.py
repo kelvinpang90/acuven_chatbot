@@ -74,7 +74,7 @@ class Activity(NamedTuple):
 
 ACTIVITIES = (
     Activity(
-        ("erp_search_sku", "erp_get_inventory", "erp_find_order_by_sku"),
+        ("erp_search_sku", "erp_get_inventory", "erp_find_order_by_sku", "erp_browse_products"),
         "",
         "查了 {n} 次商品和库存",
         ("{n} live stock lookup", "{n} live stock lookups"),
