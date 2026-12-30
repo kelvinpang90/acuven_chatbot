@@ -344,20 +344,21 @@
 | `refunds.request` | `order`、`lines`、`reason` | 文字、对象的列表（每个有 `line` 文字、`quantity` 整数）、文字 |
 | `refunds.status` | `refund` | 文字 |
 
-- 第 4 节「可以不填」的，格式里也要有这一项，但**不能列为必填**。另有别的输入可以，必填的不行：AI 不知道要填什么。
+- 第 4 节「可以不填」的，格式里也要有这一项，但**不能列为必填**。必须收的那几项没有列为必填的，照样合格。`lines` 里面只看那两项在不在、类型对不对。另有别的输入可以，必填的不行：AI 不知道要填什么。
 - 要判的包：清单声明的，加上有角色的能力所属的。别的包不出现在结果里。
 - 每个包答合格或不合格；不合格的带一串问题，每个是代码、角色、能力名（没有就空）：
 
 | 代码 | 意思 |
 | --- | --- |
-| `role_missing` | 缺这个角色。列在 `identity.verify` 的能力不算担任 |
-| `role_twice` | 两项能力担任同一个角色 |
+| `role_missing` | 缺这个角色 |
+| `role_twice` | 两项以上担任同一个角色。一个角色只记一次，能力名写清单里排第二的那项；这个角色的别的问题不再查 |
 | `wrong_level` | 级别与表里不同。只看清单写的级别，不看有没有收紧 |
 | `wrong_customer` | 要不要身份与表里不同 |
 | `input_missing` | 少一项输入，或类型不对 |
 | `input_extra` | 有契约以外的必填输入，或把可以不填的列为必填 |
 
-- 一个包的**定义指纹**：这个包每个角色的能力名、级别、要不要身份、输入格式原文，照角色名排好后算 SHA-256。说明与标题不算在内。
+- 列在 `identity.verify` 的能力，`role` 字段照留，但判包时当作没有角色：不算担任、不算重复、不带出它的包。
+- 一个包的**定义指纹**：这个包每个角色的角色名、能力名、级别、要不要身份、输入格式**照清单原文**（里面每一项的说明也算），照角色名排好后算 SHA-256，编码照看过码的做法。能力自己的标题与说明不算。只有合格的包才有指纹。
 
 ### 13.2 检查答案
 
@@ -365,20 +366,35 @@
 
 - **多余的字段丢掉**，少必填的、类型不对的、超过长度的都算不合格式，整份不要。布尔值不算整数。
 - 文字里有不成对的代理字符、控制字符，算不合格式；只有 `description` 可以换行。
-- 钱：`amount` 是最多 12 位整数、最多 2 位小数的文字，没有正负号；`currency` 是 3 个大写字母。`from` 不能大于 `to`，币种要一样。
+- `ref` 只收 ASCII 的字母与数字。
+- 钱：`amount` 是文字，整数部分 1～12 位、没有多余的 0 开头，可以有 1～2 位小数，没有正负号；`currency` 是 3 个大写 ASCII 字母。`from` 可以等于 `to`，不能大于，币种要一样。两个钱的写法列表与单个商品都能用，规格里不行。
 - 一页的：`items` 最多 10 条，`total` 不少于这一页的条数，`page` 从 1 起，`pages` 从 0 起；`total` 大于 0 而 `page` 不超过 `pages` 时，`items` 不能空。
 - 看分类与看商品分得开：当时的输入没有 `category`，要 `categories`；有，或是搜索，要 `products`。
-- `suggestions` 每个有 `ref`、`name`、`available_items`，最多 5 个。`items` 与 `suggestions` 都空的，合格。
+- `suggestions` 每个有 `ref`、`name`、`available_items`，最多 5 个。`items` 与 `suggestions` 都空的，合格。商品那一页的 `suggestions`、大类的 `children` 必填，没有就给空的；下层不再有 `children`。
 - `catalog.item`、`orders.status`、`refunds.status` 直接答那一个对象，没有 `kind`。`orders.list` 答 `items`、`total`、`page`、`pages`；写了 `kind` 的当作多余的字段。
 - `shipped_on`、`carrier`、`tracking`、`delivered_on`、`offer`、`quantity`、`description` 没给与 `null` 一样。`bookable` 的 `quantity` 要没有。
-- 日期是真的存在的 `YYYY-MM-DD`。退款的 `pending_id` 要守 `ref` 的规则，另给一个函数查。
+- 日期是真的存在的 `YYYY-MM-DD`。`carrier`、`tracking` 最长 100 字。退款的 `pending_id` 要守 `ref` 的规则，另给一个函数查；`refunds.request` 没有别的答案要查，交给这个入口是调用方写错，抛 `ValueError`。
 
-**限制类别**照契约 12.5 的表处理，是**另一个函数**：收检查过的答案与打开的类别，给回拿掉之后的。验收只用前一个，不用这一个。拿掉了几个写在 `withheld`（减字数时留着），没有拿掉就不写这个字段；收到 `tobacco`、`prescription` 的，结果另外标出来，由调用方记告警。大类没写而它的下层写了的，只拿掉那个下层，也算一个。规格不另写 `restricted`，跟着商品。单个商品被拿掉的，给回「没有」。
+**限制类别**照契约 12.5 的表处理，是**另一个函数**：收检查过的答案与打开的类别，给回拿掉之后的。验收只用前一个，不用这一个。
 
-**导演台与历史那一份**：另一个函数，给整理过的答案与字数上限，给回不超过上限的 JSON 文字。
+- 商品、大类、下层、建议，每一个都**照它自己写的**判，不看上一层。大类拿掉时，下层跟着没有了。
+- `withheld` 是 `items` 里拿掉了几个；没有拿掉就不写。整页拿光时 `items` 是空的而 `withheld` 大于 0，就分得出不是没有货。拿掉建议不算在内。
+- 只拿掉大类里某个下层的，大类的 `available_items` **不改**，加 `some_withheld: true`；商品那一页的 `total` 也不改。两边的数字才一样，AI 看到这两个字段就知道有些不能在这里介绍。
+- 单个商品被拿掉的，给回「没有」（`None`）。规格不另写 `restricted`，跟着商品。
+- 任何一处看到 `tobacco`、`prescription`，结果另外标出来，由调用方记告警。
 
-- 一页的：从最后整条去掉，写 `not_kept` 几条。只剩一条还放不下的（分类的下层很多），从最后去掉它的 `children`，写 `children_not_kept`。
-- 一个商品：先去掉 `description`，再从最后去掉 `variants`。一张订单：从最后去掉 `lines`，再去掉 `refunds`。各写少了几条。
+**导演台与历史那一份**：另一个函数，给整理过的答案与字数上限，给回不超过上限的 JSON 文字。字数照 `len()` 数写出来的文字：`ensure_ascii=False`，分隔符没有空格。每去掉一样，就把少了几个写进去，重新写一次再量，直到放得下。照这个次序去掉，每次从最后去掉一个：
+
+| 答案 | 次序，与写少了几个的字段 |
+| --- | --- |
+| 商品的一页 | `suggestions`（`suggestions_not_kept`）到空，再 `items`（`not_kept`）到剩一条 |
+| 商品的一页，`items` 是空的 | `suggestions` 到剩一条 |
+| 分类的一页 | `items` 到剩一条，再去掉它的 `children`（`children_not_kept`） |
+| 一页订单 | `items` 到剩一条 |
+| 一个商品 | `description`（`description_not_kept: true`），再 `variants`（`variants_not_kept`） |
+| 一张订单 | `lines`（`lines_not_kept`），再 `refunds`（`refunds_not_kept`） |
+
+- 都去掉了还放不下（名字全是要转义的字）：只给 `{"too_long": true}`，不从中间切断。上限小于 100 是调用方写错，抛 `ValueError`。
 - 永远是完整的 JSON。上限由调用方给，本次不接到 `llm.py`：那是「对接业务系统最后一批」的事。
 
 ### 13.3 数据库
@@ -397,19 +413,21 @@
 | --- | --- |
 | `id`、`integration_id`（外键）、`pack` `varchar(16)` | `integration_id` 与 `pack` 唯一；`pack` 限 `catalog`、`orders`、`refunds` |
 | `result` `varchar(16)` | `passed`、`failed`、`unverified` |
-| `checks` JSON，不可空 | 每条的编号、结果与数字；没有名字、订单与答案的内容 |
+| `checks` JSON，不可空，`none_as_null`（写 None 要被拒，不是存成 JSON 的 null） | 每条的编号、结果与数字；没有名字、订单与答案的内容 |
 | `base_url`、`tenant_ref` | 跑的时候的，类型与 `integration` 的一样 |
-| `definition` `char(64)` | 13.1 的指纹 |
-| `ran_by`、`ran_at` | 谁、何时 |
+| `definition` `char(64)` | 13.1 的指纹。只在程序里比较，用表预设的字符集 |
+| `ran_by`、`ran_at` | 谁、何时，类型照 `config_change` 的 `actor` 与 `created_at` |
 
 包以外功能的确认，记在 `config_change` 那一次打开的记录里（`outside_packs`），它本来就有谁、何时，不另加列。降级：`integration_acceptance` 有行，或哪个新列有值，就拒绝，一条 DDL 都不做。
 
 ### 13.4 打开能力的新条件
 
 - 核对码的字段加 `role`。旧的看过码从此不对，运营者重看一次就好。
-- 有角色的：它的包要合格；这个包的验收是 `passed`，而且 `base_url`、`tenant_ref`、指纹都与现在一样。否则拒绝，写明是哪一样，不写对方的内容。
+- **验收还算不算数**是一条纯规则，给回空的或第一个对不上的原因，次序是 `not_run`、`address_changed`、`tenant_ref_changed`、`definition_changed`。算数的，另外才看结果是 `passed`、`failed` 还是 `unverified`。
+- 有角色的：它的包要合格，验收要算数而且是 `passed`。否则拒绝，不写对方的内容。
+- 现在打不开的原因，代码是 `pack_not_ready`、上面四个、`acceptance_failed`、`acceptance_unverified`、`needs_outside_packs`（没有角色的都有这一条）。列能力时全部列出；打开被拒时说第一个。
 - 没有角色的：要带 `outside_packs`，没带就拒绝，写明这个参数的意思；带了而能力有角色，也拒绝。
-- 打开时记 `opened_role`。
+- 打开时记 `opened_role`；那一次的 `config_change` 加 `outside_packs: true`。已经打开着、别的都没变的再打开一次，照旧不写库，也就不另记。
 - `loosened` 多看一项：`opened_role` 有值，而现在的角色不同或没有了，算变松。`opened_role` 空的不因此变松。暂停的记录、每次使用前的判断都照它。
 - 列能力与看一项能力时，多给角色、它的包，与「现在为什么打不开」；这与「现在为什么用不了」分开列，已经打开的不受影响。
 - `set_tightened` 不查包与验收。
@@ -418,28 +436,29 @@
 
 新模块 `backend/app/integrations/pack_service.py`，写法照 `service.py`：在调用方的事务里，先锁租户再锁接入，改了才记 `config_change`。**以后自助页面与现在的命令调用同一组函数**（[DESIGN_INDUSTRIES.md](DESIGN_INDUSTRIES.md) 第 13 节），所以判断不写在命令里。
 
-- 写应该有哪些包：可以是空的列表；不认识的包拒绝。写打开哪些限制类别：只收 `alcohol`、`otc_medicine`，其余拒绝。
-- 存一次验收的结果：覆盖同一个包的旧行。跑的期间清单、地址或 `tenant_ref` 变了，就不存，写明要重跑。
-- 看现况：对每个「应该有的」或「清单里有的」包，给出：应不应该有、清单里有没有、13.1 的问题、验收的结果与时间、验收还算不算数（不算的写原因：没跑过、换了地址、换了 `tenant_ref`、定义变了）、打开了哪几项。没有写过应该有哪些包的，另外标出来。
+- 写应该有哪些包：可以是空的列表；不认识的包拒绝。写打开哪些限制类别：只收 `alcohol`、`otc_medicine`，其余拒绝。两样都去掉重复、照固定的次序存，所以只有次序不同不算变化。
+- 存一次验收的结果（CHAT-TASK-206 做）：收操作者、开始时的 `base_url`、`tenant_ref` 与指纹。锁住接入后，与现在的比，有一样不同就不存，写明要重跑；不比 `manifest_at`，因为每小时拉一次都会变。覆盖同一个包的旧行，每次都写一条 `config_change`，只有包与结果。
+- 看现况：对每个「应该有的」或「清单里有的」包，给出：应不应该有、清单里有没有、13.1 的问题、验收的结果与时间、验收还算不算数（照 13.4 的四个原因；算数而没过或没验的，照结果写）、打开了哪几项。没有写过应该有哪些包的，另外标出来。
 - 每个问题是稳定的代码加参数，另有一份中文与英文的说明，写给不懂程序的人看；马来文等页面的视觉稿。说明里不出现「schema」「role」这类字。
 
 命令：`integration set-packs`、`integration set-restricted`、`integration packs`；`capability open` 加 `--outside-packs`。清单拉不到、读不出时，现况照说，不报错。
 
 ### 13.6 验收
 
-规则在 `backend/app/integrations/acceptance.py`。它不连网也不碰数据库：收一个「去问」的函数（角色、输入、哪一位测试会员或没有、是不是预览），给回第 6.1 节每一条的结果。
+规则在 `backend/app/integrations/acceptance.py`。它不连网也不碰数据库：收清单、要验的包与两个函数，给回第 6.1 节每一条的结果。两个函数是「读」与「预览」，都收角色、输入、哪一位测试会员或没有；没有送出写入的函数，所以送不出去。它们答三种之一：数据、错误代码、问不到（哪一种），都带花了几秒。第 1 条看的是包合不合格；应该有的包齐不齐由 13.5 的现况说。
 
 - 每条的结果是 `passed`、`failed`、`unverified` 或 `slow`（只用在第 9 条），带数字；`failed` 的带代码与位置。不带名字、编号与内容。
 - 一个包：有一条 `failed` 就是 `failed`；没有 `failed` 而有 `unverified` 就是 `unverified`；否则 `passed`。`slow` 只提醒。
-- 所有的问合计最多 2,000 次；到了就停，还没跑完的那条与后面的写 `failed`、代码 `too_many_calls`。
-- 问不到（超时、签名被拒、没有这项能力）：那一条 `failed`，代码写是哪一种。第一次就问不到的，后面不再问。
-- 第 2 条：有货 100 款以内读完所有页；更多的读第一页、中间两页与最后一页。对不上（重复、条数不对）从头重读一次，仍不对才算。
-- 第 3 条的 30 款从第 2 条读到的里面挑：每类先挑一款，再补满；不够 30 就全用。挑法固定，同样的资料每次挑同样的。有几种语言的名字就各搜一次，前 3 页有那个 `ref` 就算。
+- 所有的问合计最多 2,000 次；到了就停，还没跑完的那条与后面的写 `failed`、代码 `too_many_calls`；第 9 条除外，照已经问过的写。
+- 问不到（超时、签名被拒、没有这项能力）：那一条 `failed`，代码写是哪一种，接着跑下一条。一个包的第一次就问不到的，不再问，这个包其余的写 `failed`、代码 `not_reached`。
+- 第 2 条：大类与下层都读。**每个分类**有货 100 款以内的读完所有页；更多的读第一页、中间两页（`pages // 2` 与下一页）与最后一页，重复的页只读一次，这时只查重复与空页，不查加起来几条。对不上（重复、条数不对、`total` 不等于 `available_items`）的，重新读分类那份答案，再从头读这一类一次，仍不对才算；每类最多重读一次。
+- 第 3 条的 30 款从第 2 条读到的里面挑：每类先挑一款，再补满；不够 30 就全用。挑法固定，同样的资料每次挑同样的。有几种语言的名字就各搜一次，前 3 页有那个 `ref` 就算。名字超过 100 字的，拿前 100 字去搜。一款都挑不到（只有没归类的货），写 `unverified`。
 - 第 4 条搜一个固定的、不会有的词。店里一款有货的都没有时，第 3～5 条是 `unverified`。
 - 第 5 条：`uncategorised` 除以有货总数。有货总数是各大类 `available_items` 加 `uncategorised`；一款商品在两个大类里会多算，照样用。
-- 第 2a 条：任何一次答案里看到 `tobacco`、`prescription`（分类、建议、商品都算），就是 `failed`。全部用拿掉之前的答案。
-- 第 6～8 条要两个测试会员的编号与各一张订单的 `ref`，由运行的人给。没给就是 `unverified`。甲的单过了期限而预览说不行，第 8 条也是 `unverified`，代码写对方的错误代码。
-- 第 7 条：甲的单查得到、列表里有；用甲的身份查乙的单，要答 `NOT_FOUND`，答 `NOT_ALLOWED` 算 `failed`。退款包另查 `refunds.status` 查一个不存在的编号，答 `NOT_FOUND`。
-- 第 8 条：预览前后各读一次甲的单，`refunds` 一样多。**永远只预览，不送出**：给「去问」的函数里没有送出写入的路。
+- 第 2a 条：任何一次答案里看到 `tobacco`、`prescription`（分类、建议、商品都算），就是 `failed`。最后才定，没看到而第 2 条没有读完的，写 `unverified`。整个验收都用拿掉之前的答案。
+- 第 6～8 条要两个测试会员的编号与各一张订单的 `ref`，由运行的人给。没给就是 `unverified`。预览答 `NOT_ALLOWED` 或 `CONFLICT`（过了期限、已经有申请），第 8 条是 `unverified`，代码写它；答别的错误是 `failed`。
+- 第 7 条：甲的单查得到、列表里有；用甲的身份查乙的单，要答 `NOT_FOUND`，答 `NOT_ALLOWED` 算 `failed`。
+- **退款包要靠 `orders.status` 才验得了**：清单里订单包不合格的，退款包第 6 条照跑，第 7、8 条写 `unverified`、代码 `needs_orders`。退款包的第 7 条这样查：用乙的身份读乙的单，拿里面的第一张退款申请；乙查得到它，甲查它与查一个不存在的编号都要答 `NOT_FOUND`。乙的单没有申请的，写 `unverified`、代码 `needs_refund`，所以业务系统要替乙先准备一张。
+- 第 8 条：预览前后各读一次甲的单，`refunds` 一样多。**永远只预览，不送出**：两个函数里没有送出写入的路。
 
-命令 `integration accept`：读接入、密钥与清单后**放开数据库**，再去问；问完另开事务存结果。接入停用着也能跑，因为要先过才打开。要跑的包默认是清单里合格的那些；不合格的不跑，写明先看 `integration packs`。发出的 `customer.verified_via` 是 `acceptance`，级别照清单。契约版本从这时起改发 `1.2`：所有请求都是，因为没有系统实现过 1.1。测试会员的编号与订单的 `ref` 不写进日志、`config_change` 与结果。
+命令 `integration accept`：读接入、密钥与清单后**放开数据库**，再去问；问完另开事务存结果。接入停用着也能跑，因为要先过才打开。要跑的包默认是清单里合格的那些；不合格的不跑，写明先看 `integration packs`。发出的 `customer.verified_via` 是 `acceptance`，级别照清单；`conversation` 的 `id` 是 `acceptance-` 加随机字，`channel` 是 `webchat`，`locale` 是 `en`。契约版本从这时起改发 `1.2`：所有请求都是，因为没有系统实现过 1.1。测试会员的编号与订单的 `ref` 不写进日志、`config_change` 与结果。
