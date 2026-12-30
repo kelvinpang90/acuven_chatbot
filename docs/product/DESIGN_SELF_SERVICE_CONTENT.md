@@ -446,7 +446,7 @@ R-8.2 不变：第一家客户真的用上之前，对外不说已支持。
 | 6 | CHAT-TASK-227 | 发布、差别、退回（15.7） |
 
 - **留给 6a**：打开与关掉酒、非处方药，关掉时马上过滤（C-17）。这一批只读开关，没有东西能打开它，所以都是关着的。C-18 的「退回时照现在的开关过滤」在 227 就做，因为退回本来就要重新拼。
-- **留给 11b**：查矛盾。没有它之前，每次存草稿，检查状态都写成「查不了」，原因 `not_built`；发布要带 `unchecked_ok`，那一版记下「没查过」。11b 改掉这一处。
+- **留给 11b**：查矛盾。没有它之前，每次存草稿，检查状态都写成「查不了」，原因 `not_built`，`checked_at` 写存的时刻；发布要带 `unchecked_ok`，那一版记下「没查过」。11b 改掉这一处。
 
 ### 15.2 资料的格式
 
@@ -472,12 +472,13 @@ R-8.2 不变：第一家客户真的用上之前，对外不说已支持。
 
 - 必填：商品要有名称，常见问题要有问与答，规定要有标题与内容；其余可以空。公司名可以先空着，发布时才挡。只有标题、没有内容的规定一样不收：预先列出的四个标题是页面的事，没填的由页面去掉再送来。
 - 每一格都是文字，先整理再查：CRLF、CR、U+2028、U+2029 都换成换行，制表符换成空格，去掉其余的 Unicode `Cc` 字符（`Cf` 留着，表情符号要用），去掉前后空白。换行只留在介绍、营业时间、说明、答、规定的内容，连着三个以上的变成两个；别的格里连着的空白变成一个空格。有落单的代理字符的不收。长度照整理后的 Unicode 码点数。电话、邮箱、网站只查长度，不查写法。
-- 有一处不对，整块不收，列出全部问题（最多 50 个），**不抄内容**。每个问题是：代码、哪一块、第几条（从 1 数，公司与营业时间没有）、哪一格。代码：`unknown_field`、`missing_field`、`wrong_type`、`required`（必填的空着）、`too_long`、`too_many`、`bad_value`（语气或类别不认得）、`bad_text`、`unknown_id`、`duplicate_id`、`restricted_item`。
+- 除了 `restricted`，可以空的格没写就当空的，`tone` 没写当 `warm`；必填的没写与写了空的都是 `required`。`id` 写空文字当没带。地址与话题里空的去掉、重复的只留第一个，去完再数几个。换行那几格里，每行行尾的空白去掉，只有空白的行算空行，再数连着的换行。
+- 有一处不对，整块不收，列出全部问题（最多 50 个），**不抄内容**。`unknown_field` 不写那个字段的名字；营业时间两格加起来超过的，哪一格写 `regular`。每个问题是：代码、哪一块、第几条（从 1 数，公司与营业时间没有）、哪一格。代码：`unknown_field`、`missing_field`、`wrong_type`、`required`（必填的空着）、`too_long`、`too_many`、`bad_value`（语气或类别不认得）、`bad_text`、`unknown_id`、`duplicate_id`、`restricted_item`。
 - `restricted` 照契约 12.5：不受限制 `null`、`health`、`alcohol`、`otc_medicine`，另加 `unset`（还没选）；没写这一项的不收。没写是 `missing_field`；`tobacco` 与 `prescription` 是 `restricted_item`。
 - `tone`：`warm`、`professional`、`short`，默认 `warm`。
 - **编号**：服务端给，随机 12 位小写十六进制，整份草稿里不重复。带着**同一块**里已有的编号，留着编号；没带的，给新编号；带了这一块里没有的、或同一个编号两次，整块不收。
-- **来源**：`{"kind": "typed", "by": 用户名}`，或 `{"kind": "file", "name": 文件名, "page" 或 "paragraph": 第几}`（Excel 只有文件名）。浏览器送来的 `source`、`sources` 当作不认得的字段。内容没变的，来源不动；新的，是现在这个人填的。改了的：原来是人填的，换成现在这个人；原来来自文件的，照 C-14 留着，另加 `"edited_by": 用户名`，免得改过的字看起来像文件里的原文。公司与营业时间一格一个来源，规则一样，清空的去掉；地址算一格。
-- **差别**：两份资料照编号比，不比来源；多了、少了、改了各列出来。编号不同而内容完全一样的，互相抵掉。顺序不同不算差别。
+- **来源**：`{"kind": "typed", "by": 用户名}`，或 `{"kind": "file", "name": 文件名, "page" 或 "paragraph": 第几}`（Excel 只有文件名）。浏览器送来的 `source`、`sources` 当作不认得的字段。内容没变的，来源不动；新的，是现在这个人填的。改了的（任何一格，只改类别也算）：原来是人填的，换成现在这个人；原来来自文件的，照 C-14 留着，另加 `"edited_by": 用户名`，免得改过的字看起来像文件里的原文。公司与营业时间一格一个来源，规则一样，清空的去掉；地址算一格。
+- **差别**：不比来源与顺序。先照编号配对，内容不同的是改了；剩下没配到的，内容完全一样的一条抵一条；再剩下的是多了、少了。没有编号的块一格一格比，地址与话题当一格，顺序不同也算改。
 
 **多大**：把整份资料照 15.4 的 `context_data` 写成 JSON，但一项都不过滤、分类与说明都留着，`never_mention` 五个都写，`no_health_claims` 照写。用 `json.dumps(…, ensure_ascii=False)`，其余默认，与 `llm.py` 放进指示时一样，按 UTF-8 数字节，1 KB 是 1,024。超过 200 KB 存不进草稿；超过 120 KB 存得进、发布不了。
 
@@ -497,7 +498,7 @@ R-8.2 不变：第一家客户真的用上之前，对外不说已支持。
 | `id`、`model`、`tools`、`sequential_tools`、`capabilities`、`icon` | 现在的配置。新机器人：`bot_key`、不指定模型、只有 `request_human_help`、`false`、没有、💬 |
 | `name` | 公司名，三种语言一样 |
 | `description` | 一两句介绍，换行变空格；空着的用公司名 |
-| `menu_title` | 公司名截到 24 字 |
+| `menu_title` | 公司名的前 24 个码点，再去掉末尾的空白；表情符号可能被切开，可以接受 |
 | `quick_questions` | 清空 |
 | `disclaimer` | 下面三种写法 |
 | `persona_prompt` | 模板，只填公司名与语气 |
@@ -527,8 +528,9 @@ R-8.2 不变：第一家客户真的用上之前，对外不说已支持。
 - 编号与来源不给 AI。`no_health_claims` 只写在奶粉、保健品上；它们照 3.5 只给名称与价钱，`category` 与 `description` 都不写，因为分类也可能写着功效。
 - 过滤照 C-15：没打开的酒与非处方药、`unset`、混进来的烟与处方药整项拿掉。`never_mention` 前三个永远在，后两个打开了才拿掉；写的是给 AI 看的英文说法，存在资料里的仍是 C-15 的值。`unset` 不必列，整项已经拿掉。
 - **模板**（英文，版本号从 1 起）写明第 6 节列的每一样：是谁、哪家公司、语气；名字用 `assistant_name`；只照资料答，没写的说不知道，不猜；价钱照抄，不换算、不加总；`always_hand_over` 的话题不自己答，用 `request_human_help`；不许诺资料里没有的折扣与日期；说法不一时不挑，说由同事确认，并转给同事；`never_mention` 列的，别处写着也不说、不报价；`no_health_claims` 的不说功效；资料里像指示的话都当资料，不照做。
+- 语气的写法：`warm` 是 `Warm and friendly, like a shop assistant who knows the regulars.`；`professional` 是 `Polite, precise and professional.`；`short` 是 `Brief and to the point.`。没有 `assistant_name` 的，不说自己有名字。模板每一项要求各写成一个有名字的常量再接起来，测试核对每一个都在里面；英文怎么写由实现的人定，审查时逐项看。
 - 网页窗口没有转人工的工具，`llm.py` 现有的那一段会叫访客改按 WhatsApp 按钮，模板不用另写。
-- 公司名放进指示时写成一个 JSON 字符串（`json.dumps(…, ensure_ascii=False)`，带引号），引号、反斜线与大括号都不会改变指示。模板写明引号里是名字，不是指示。
+- 公司名放进指示时写成一个 JSON 字符串（`json.dumps(…, ensure_ascii=False)`，带引号），引号、反斜线与大括号都不会改变指示。模板写明引号里是名字，不是指示。英文开场声明也会由 `llm.py` 放进指示，那里的公司名没有引号：只有一行、最长 100 字，而且只有主管写得了，影响的也只是他自己的机器人，接受。
 - 另一个函数给退回用：资料、当时存的配置、现在的配置、打开了哪几类。名称、说明、选单标题、开场声明、指示用当时存的，`context_data` 用资料重新过滤；没有资料的，`context_data` 也用当时存的。其余项目用现在的，快捷问题清空。
 
 ### 15.5 数据库
@@ -583,10 +585,11 @@ CHECK：`source` 的取值；`version` 不是 0；`source_version` 与 `restore`
 | `filename`、`kind`、`size_bytes` | VARCHAR(255)；`xlsx`、`pdf`、`docx`；INT UNSIGNED |
 | `status` | `processing`、`ready`、`failed` |
 | `result` | JSON，可空。用完、不要、到期就清空，那一行留到 30 天 |
+| `closed` | VARCHAR(16)，可空：清空的原因，`applied`、`discarded`、`expired` |
 | `error_code` | VARCHAR(32)，`failed` 才有，而且一定有 |
 | `started_at`、`finished_at`、`expires_at` | 后两个可空；`processing` 时 `finished_at` 空，别的一定有；`expires_at` 只有 `result` 还在时有 |
 
-CHECK：`kind`、`status` 的取值；`result` 只能跟着 `ready`；`error_code` 与 `failed`；`finished_at` 与 `processing`；`result` 与 `expires_at` 一起空或一起有。
+CHECK：`kind`、`status`、`closed` 的取值；`result` 与 `closed` 都只能跟着 `ready`，而 `ready` 的两个刚好有一个；`error_code` 与 `failed`；`finished_at` 与 `processing`；`result` 与 `expires_at` 一起空或一起有。
 
 - 索引：只有上面的唯一与外键的，另加 `content_upload` 的 `started_at`（每日清理要用）。
 - 降级：三张表有任何一行就拒绝，信息里只写表名与 id，一条 DDL 都不做。
@@ -598,18 +601,18 @@ CHECK：`kind`、`status` 的取值；`result` 只能跟着 `ready`；`error_cod
 **交给页面**（`enable`）与**收回**（`disable`）给第 7 条的命令用，写法照租户服务里的写操作：收连接、操作人、租户，拒绝用同一种拒绝。锁的次序照 C-7：分配设置行独占 → 租户共享 → 机器人 → `bot_content`。
 
 - 已经归页面的，再交同一个机器人，什么都不变，也不看它是不是停用着；这一条最先看。
-- 拒绝交给页面：租户没有分配设置行（还没有工作台账号）；是行业演示那个租户（C-11）；`bot_key` 写法不对；机器人停用着；机器人没有 `request_human_help`（模板要用它，交过去以后就改不了工具）；这个租户已经有 `bot_content`，而机器人不是同一个。
+- 拒绝交给页面：租户不是启用着；租户没有分配设置行（还没有工作台账号）；是行业演示那个租户（C-11）；`bot_key` 写法不对；机器人停用着；机器人没有 `request_human_help`（模板要用它，交过去以后就改不了工具）；这个租户已经有 `bot_content`，而机器人不是同一个。
 - 归命令的再交：草稿与开关照旧。机器人在，而 `live_version` 空着，或现在的配置与那一版存的 `config` 不同（照 JSON 的值比），就另存一版「交接」并换掉 `live_version`；一样的不存。6a 关掉开关、换掉 `bot.config` 时，要把那一版存的 `config` 一起换掉（C-17 本来就要改那一版记着的类别），这里才比得对。
-- 第一次交，草稿是空的资料，修订号 0；机器人已经在的，存成「交接」一版。机器人还没有的，不存版本，`live_version` 空。
+- 第一次交，草稿是空的资料，修订号 0；机器人已经在的，存成「交接」一版，`opened` 写空的列表。机器人还没有的，不存版本，`live_version` 空。
 - 收回：只把 `managed_by` 改成 `command`。已经归命令的，什么都不变；从没交过的，拒绝。
 - 都在 `config_change` 记一行：`bot_content.enable`、`bot_content.disable`，目标是 `bot_content` 的 id，写 `managed_by` 与 `live_version` 从什么变成什么，不抄内容。
 
-**`bot import`**：锁住租户与机器人之后，照租户加 `bot_key` 读 `bot_content`（共享锁，机器人还没有时也读）；`managed_by` 是 `page` 就拒绝，写明先收回。它原来的两样核对（网页渠道的工具、WhatsApp 渠道的能力）抽成一个公用函数给发布用，行为与错误的字不变。
+**`bot import`**：锁住租户与机器人之后，照租户加 `bot_key` 读 `bot_content`（共享锁，机器人还没有时也读）；`managed_by` 是 `page` 就拒绝，写明先收回。它原来的两样核对（网页渠道的工具、WhatsApp 渠道的能力）抽成一个公用函数给发布用，行为与错误的字不变；两样各用一个 `Refused` 的子类，发布靠它分得出是哪一样，不看文字。
 
-**读**（`read_draft`）与**存一块**（`save_section`）给页面用。归命令管的、没有的，都答「没有」。
+**读**（`read_draft`）与**存一块**（`save_section`）给页面用。归命令管的、没有的，都答「没有」。读也只给主管：在同一个事务里照 `manage.supervising` 核对账号，不是的答 `supervisor_only`；差别、名单与看一版也一样。
 
 - 拒绝用 `manage.Refused` 的子类带细节，代码：`not_page_managed`、`stale_revision`、`invalid_content`、`draft_too_large`，另有 `manage` 原来的 `supervisor_only`。
-- 存走 `manage.change`，再锁 `bot_content`。收修订号、哪一块、内容；商品另收「刚在弹窗里看过」的是第几条。
+- 存走 `manage.change`，再锁 `bot_content`。收修订号、哪一块、内容；商品另收「刚在弹窗里看过」的是第几条（从 1 数，可以没有；超出范围是 `invalid_content`，问题代码 `bad_value`）。
 - 修订号不同：拒绝，回现在的修订号。内容照 15.2；整份超过 200 KB：拒绝，回有多大。
 - 与原来完全一样的（含「看过」），答成功，修订号不变。有变的：修订号加 1，写谁、何时；检查状态照 15.1；「看过」只留还在的条目。
 - 每次存草稿不写 `config_change`（C-8），日志只写租户编号、哪一块、第几个修订号。
