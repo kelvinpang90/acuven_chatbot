@@ -1,6 +1,6 @@
 # 客服接入契约 v1
 
-> 版本：0.5（契约 `1.2`）｜2026-12-30｜状态：**0.5 为 Kelvin 2026-12-30 批准**（随 [DESIGN_CAPABILITY_PACKS.md](DESIGN_CAPABILITY_PACKS.md)：新增第 12 节能力包；不是本人的订单改答 `NOT_FOUND`；接入要先过验收。Chatbot 仍收 `1.1` 的清单）；0.4 为 Kelvin 2026-12-27 批准（随 [DESIGN_INTEGRATION.md](DESIGN_INTEGRATION.md) 第 10 节：新增预览接口、写入一律先由顾客按确认、补上限；没有系统实现过 `1.0`，所以 Chatbot 只认 `1.1` 起的 `1.x`）；0.3 为 Kelvin 2026-12-10 批准（只改 §10 末段，随 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md)）；0.2 为 Kelvin 2026-11-26 批准，相关待决定问题同日全部按推荐答复。
+> 版本：0.5（契约 `1.2`）｜2026-12-30｜状态：**0.5 为 Kelvin 2026-12-30 批准**（随 [DESIGN_CAPABILITY_PACKS.md](DESIGN_CAPABILITY_PACKS.md)：新增第 12 节能力包；不是本人的订单改答 `NOT_FOUND`；接入要先过验收。Chatbot 仍收 `1.1` 的清单。**Chatbot 这一侧还没有实现 1.2**：做好之前发出的版本仍是 `1.1`，不判断包、不检查答案格式，也还没有验收命令；进度看 `docs/TODO.md`）；0.4 为 Kelvin 2026-12-27 批准（随 [DESIGN_INTEGRATION.md](DESIGN_INTEGRATION.md) 第 10 节：新增预览接口、写入一律先由顾客按确认、补上限；没有系统实现过 `1.0`，所以 Chatbot 只认 `1.1` 起的 `1.x`）；0.3 为 Kelvin 2026-12-10 批准（只改 §10 末段，随 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md)）；0.2 为 Kelvin 2026-11-26 批准，相关待决定问题同日全部按推荐答复。
 >
 > 这是业务系统（网店、CRM、ERP、Stock Core 及以后的项目）把能力开放给顾客侧 AI Chatbot 的约定。E-21 建议「客服侧不为单个系统写专门代码」，本契约就是那条唯一的接法。需求见 [REQUIREMENTS.md](REQUIREMENTS.md) R-3、R-5，设计见 [DESIGN.md](DESIGN.md) §7，待决定问题与答复见 [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md)。
 >
@@ -351,7 +351,7 @@ Chatbot 检查 `invocation_id` 属于一次未过期、未用过的登录链接�
 
 ## 9. 版本
 
-- `contract_version` 为 `主.次`。次版本只加可选字段、新错误码、新能力形态；双方都必须忽略不认识的字段。主版本变化要两边同时升级。
+- `contract_version` 为 `主.次`。次版本只加可选字段、新错误码、新能力形态；双方都必须忽略不认识的字段。主版本变化要两边同时升级。例外：`1.2` 把「不是本人的订单」由 `NOT_ALLOWED` 改成 `NOT_FOUND`，因为还没有系统实现过 `1.1`，直接改。
 - 每次契约修订在本文件头部记版本与批准情况；已登记的系统侧任务引用它当时依据的版本。
 
 ## 10. 现有 CRM、ERP 客户端怎么逐步改成按契约对接
@@ -380,7 +380,7 @@ Stock Core（含原 Inventory 的平台渠道能力）的接法等它深度融�
 - [ ] 在自己的仓库登记以上任务；Chatbot 侧只需运营命令接入，不改代码
 - [ ] 声明做了哪些能力包，每个角色照 §12 的输入与答案
 - [ ] 做订单包、退款包的：准备两个测试会员，各一张已知订单，其中一张还能退款
-- [ ] 跑过 Chatbot 的验收命令并通过（DESIGN_CAPABILITY_PACKS 第 6 节）；没通过的包打不开
+- [ ] 跑过 Chatbot 的验收命令并通过（DESIGN_CAPABILITY_PACKS 第 6 节；命令做好之后才能跑）；没通过的包打不开
 
 ## 12. 能力包（1.2 起）
 
@@ -475,7 +475,7 @@ Stock Core（含原 Inventory 的平台渠道能力）的接法等它深度融�
   ] }
 ```
 
-带 `category`，或搜索，答商品：
+带 `category`，或搜索，答商品（这两个例子都只列一条示意，真的要列满）：
 
 ```json
 { "kind": "products", "total": 8, "page": 1, "pages": 1,
@@ -537,7 +537,15 @@ Stock Core（含原 Inventory 的平台渠道能力）的接法等它深度融�
 - ERP 照**实际发货数量**判断，不照「已开票」：只发了一部分的单也能开票。
 - **退款不放进订单状态**，另给已退多少（`refunded`）与各张申请（`refunds`）。合在一起，部分退款说不清，也会丢掉「已发货」。
 - **`completed` 不等于送到了**。网店发货满 7 天会自动完成。真的知道送达日才给 `delivered_on`；机器人把下单日说成送达日，发生过一次。
-- 退款申请：`ref`、`order`、`status`（`submitted`、`approved`、`rejected`、`expired`）、金额、`submitted_on`。
+- 退款申请这样答，订单里的 `refunds` 是一组同样的内容：
+
+```json
+{ "ref": "RF-88", "order": "SO-1024", "status": "submitted",
+  "amount": {"amount": "12.90", "currency": "MYR"}, "submitted_on": "2026-12-30" }
+```
+
+- `status` 是 `submitted`、`approved`、`rejected` 或 `expired`；`amount` 是申请退多少。
+- 提交申请时答的 `pending_id` **就是这张申请的 `ref`**，所以也守 `ref` 的规则。顾客接着问「办到哪了」才接得上。
 - 能不能退、退多少，由业务系统在预览时判断，不写进机器人的提示词。
 
 答案不合格式：聊天这边当作暂时查不到，记 error，不把残缺的给 AI。只有多余的字段不算错。

@@ -4,7 +4,7 @@
 >
 > 起因：Kelvin 2026-12-30 在真机上问零售机器人「你们什么东西有货」，它答不出来。ERP 早有分类，只是没有接。他指出以后接别的系统也会这样，要先规划好。
 >
-> 依据：[契约 1.1](SUPPORT_CONTRACT_V1.md)、[DESIGN_INTEGRATION.md](DESIGN_INTEGRATION.md)、零售按分类介绍商品的改动（PR #543）、网店与 ERP 仓库现有的代码。只读了代码与文档，没有拿真的系统试过。按两轮独立审查的意见改过。
+> 依据：[契约 1.1](SUPPORT_CONTRACT_V1.md)、[DESIGN_INTEGRATION.md](DESIGN_INTEGRATION.md)、零售按分类介绍商品的改动（PR #543）、网店与 ERP 仓库现有的代码。只读了代码与文档，没有拿真的系统试过。按独立审查的意见改过。
 
 几个词：
 
@@ -129,7 +129,7 @@
   ] }
 ```
 
-带 `category`，或搜索，答商品：
+带 `category`，或搜索，答商品（这两个例子都只列一条示意，真的要列满）：
 
 ```json
 { "kind": "products", "total": 8, "page": 1, "pages": 1,
@@ -191,7 +191,15 @@
 - ERP 照**实际发货数量**判断，不照「已开票」：只发了一部分的单也能开票。
 - **退款不放进订单状态**，另给已退多少（`refunded`）与各张申请（`refunds`）。合在一起，部分退款说不清，也会丢掉「已发货」。
 - **`completed` 不等于送到了**。网店发货满 7 天会自动完成。真的知道送达日才给 `delivered_on`；机器人把下单日说成送达日，发生过一次。
-- 退款申请：`ref`、`order`、`status`（`submitted`、`approved`、`rejected`、`expired`）、金额、`submitted_on`。
+- 退款申请这样答，订单里的 `refunds` 是一组同样的内容：
+
+```json
+{ "ref": "RF-88", "order": "SO-1024", "status": "submitted",
+  "amount": {"amount": "12.90", "currency": "MYR"}, "submitted_on": "2026-12-30" }
+```
+
+- `status` 是 `submitted`、`approved`、`rejected` 或 `expired`；`amount` 是申请退多少。
+- 提交申请时答的 `pending_id` **就是这张申请的 `ref`**，所以也守 `ref` 的规则。顾客接着问「办到哪了」才接得上。
 - 能不能退、退多少，由业务系统在预览时判断，不写进机器人的提示词。
 
 答案不合格式：聊天这边当作暂时查不到，记 error，不把残缺的给 AI。只有多余的字段不算错。
