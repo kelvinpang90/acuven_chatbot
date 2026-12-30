@@ -7055,7 +7055,7 @@ tasks:
       - 从 0017 升级后，已有接入与验收结果的每一列值不变，新列为空；别的表、列、索引与数据不变；有 integration 测试
       - 设计第 2 节的 15 个包名都放得进验收结果，别的名字被那一条 CHECK 拒绝；经模型写 None 存成真的空，不是 JSON 的 null；有 integration 测试
       - 迁移失败后重跑、已经做完再跑，结果与一次跑完一样；失败的信息只有步骤、异常类型与错误号；有 integration 测试
-      - 新列有值，或有原来三个以外的包的结果时，降级被拒，结构、数据与版本号不变，信息里只有 id；没有时降级后与 0017 一样，再升级又与 0018 一样；有 integration 测试
+      - 新列有值，或验收结果、应有的包里有原来三个以外的包时，降级被拒，结构、数据与版本号不变，信息里只有 id；没有时降级后与 0017 一样，再升级又与 0018 一样；有 integration 测试
       - 模型与迁移后的库比较没有差别；有 integration 测试
       - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置与已有的迁移；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
     allowed_change_paths:

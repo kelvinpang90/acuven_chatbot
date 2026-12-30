@@ -433,11 +433,11 @@ E-8 是他自己定的，其余照「推荐」一栏。
 
 - `integration` 加 `link_hosts`：可空 JSON（`none_as_null`），文字的列表。没有登记过与清空了，都存成空（NULL），不存空的列表。
 - `integration_acceptance` 的 `pack` 那条 CHECK 放宽到本文第 2 节的全部 15 个包名。一次放齐，以后每一批就不用再改库。**程序收哪些包只看 `packs.PACKS`**，不看库的这份名单；模型里给 CHECK 用的常量另起名字，写明这一点。
-- 降级：`link_hosts` 有值，或验收里有原来三个以外的包，就拒绝，一条 DDL 都不做。
+- 降级：`link_hosts` 有值，或验收、`expected_packs` 里有原来三个以外的包，就拒绝，一条 DDL 都不做。
 
 ### 12.4 认包、域名与打开的条件
 
-- 角色表加两个角色。输入多两种要求：「清单里可以没有，有就要写对类型、而且不能必填」（`country`、运费的 `lines`）；「商品的列表」，每行有 `item` 文字、`quantity` 整数、`variant` 文字而且不必填。`ordering` 从「只留名字」移出来；下单的 `lines` 要收，`state`、`postcode` 要有而不能必填。
+- 角色表加两个角色。输入多两种要求：「清单里可以没有，有就要写对类型、而且不能必填」（`country`、运费的 `lines`）；「商品的列表」，每行有 `item` 文字、`quantity` 整数、`variant` 文字；三个字段都要声明，`variant` 不能必填，另外两个必不必填都行，再多别的必填就是 `input_extra`；里面少了或类型不对，报 `input_missing`。`ordering` 从「只留名字」移出来；下单的 `lines` 要收，`state`、`postcode` 要有而不能必填。
 - 包的固定次序：`catalog`、`orders`、`refunds`、`delivery`、`ordering`。前三个的结果与指纹一个字都不变。
 - 命令 `integration set-link-hosts`，函数在 `pack_service.py`：给 1～5 个域名（先去掉重复再数），或用一个明写的选项清空；什么都没给就拒绝。照字母排好。改了才写库与 `config_change`。
 - 域名只收小写的完整域名：至少两段，每段 1～63 个小写字母、数字或 `-`，不以 `-` 开头或结尾，最后一段至少有一个字母，全长 253 内，最后不带点。网址、端口、IP、通配符、底线都不收；中文等域名照 `xn--` 的写法。
