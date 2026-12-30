@@ -13,7 +13,7 @@ import pytest
 from pypdf import PdfReader
 
 from app.bots.registry import get_bot
-from app.services import api_client, erp_client, notify, outbox, whatsapp, whatsapp_media
+from app.services import api_client, erp_client, llm, notify, outbox, whatsapp, whatsapp_media
 from app.services.api_client import ApiClientError
 from app.services.user_store import UserProfile, identity, user_store
 from app.services.whatsapp_media import MediaError
@@ -3158,25 +3158,25 @@ def test_what_do_you_have_is_answered_with_the_categories_in_stock(_outbox):
     with _shop():
         found = json.loads(erp.erp_browse_products())
 
-    assert [(each["category"], each["products_in_stock"]) for each in found["categories"]] == [
+    assert [(each["category"], each["in_stock"]) for each in found["categories"]] == [
         ("Food & Beverages", 15),
         ("Electronics", 2),
     ]
     assert found["categories"][0]["kinds"] == [
-        {"category": "Beverages", "category_zh": "饮料", "products_in_stock": 12},
-        {"category": "Snacks", "category_zh": "零食", "products_in_stock": 3},
+        {"number": 4, "category": "Beverages", "category_zh": "饮料", "in_stock": 12},
+        {"number": 5, "category": "Snacks", "category_zh": "零食", "in_stock": 3},
     ]
     # The laptop is sold out and there is no paper: neither is offered.
     assert [kind["category"] for kind in found["categories"][1]["kinds"]] == ["Peripherals"]
     assert _tapped() == [(erp.CATEGORY_LIST_BODY, ["category:1", "category:3"])]
 
 
-@pytest.mark.parametrize("called", ["Electronics", "electronics", "电子产品", "3", "electron"])
+@pytest.mark.parametrize("called", ["Electronics", "电子产品", "3", "electron", "Electronics (number 3)"])
 def test_a_category_answers_to_any_of_its_names(called, _outbox):
     with _shop():
         found = json.loads(erp.erp_browse_products(called))
 
-    assert (found["category"], found["products_in_stock"], found["pages"]) == ("Electronics", 2, 1)
+    assert (found["category"], found["in_stock"], found["pages"]) == ("Electronics", 2, 1)
     assert [product["sku_id"] for product in found["products"]] == [400, 401]
     assert (found["products"][0]["unit_price_incl_tax"], found["products"][0]["available"]) == ("94.34", 7)
     assert _tapped() == [(erp.PRODUCT_LIST_BODY, ["sku:400", "sku:401"])]
@@ -3195,7 +3195,7 @@ def test_products_filed_under_the_category_itself_are_not_lost_behind_its_kinds(
     with _shop([*_SHELVES, *_in(1, 500, 1)]):
         found = json.loads(erp.erp_browse_products("Food & Beverages"))
 
-    assert (found["products_in_stock"], found["pages"], len(found["products"])) == (16, 2, 10)
+    assert (found["in_stock"], found["pages"], len(found["products"])) == (16, 2, 10)
 
 
 @pytest.mark.parametrize(("page", "shown", "read"), [(1, 1, 10), (2, 2, 2), (9, 2, 2), (0, 1, 10)])
@@ -3203,7 +3203,7 @@ def test_a_long_category_is_read_a_page_at_a_time_and_says_so(page, shown, read,
     with _shop():
         found = json.loads(erp.erp_browse_products("Beverages", page))
 
-    assert (found["page"], found["pages"], found["products_in_stock"]) == (shown, 2, 12)
+    assert (found["page"], found["pages"], found["in_stock"]) == (shown, 2, 12)
     assert len(found["products"]) == read
     ((body, rows),) = _tapped()
     assert len(rows) == read
@@ -3214,7 +3214,7 @@ def test_a_name_no_category_has_brings_back_all_there_are():
     with _shop():
         found = json.loads(erp.erp_browse_products("日用品"))
 
-    assert "No category is called that" in found["note"]
+    assert "No one category is called that" in found["note"]
     assert len(found["categories"]) == 2
 
 
@@ -3244,7 +3244,7 @@ def test_every_page_of_the_erp_is_read():
     with _shop(_in(4, 1000, 230)) as get:
         found = json.loads(erp.erp_browse_products("Beverages"))
 
-    assert found["products_in_stock"] == 230
+    assert found["in_stock"] == 230
     assert [call.args[0] for call in get.call_args_list].count("/api/skus") == 3
 
 
@@ -3264,9 +3264,48 @@ def test_nothing_in_stock_at_all_and_an_erp_that_is_down():
 
 def test_the_web_demo_is_told_the_same_and_queues_no_list():
     with _shop():
-        assert json.loads(erp.erp_browse_products("Electronics"))["products_in_stock"] == 2
+        assert json.loads(erp.erp_browse_products("Electronics"))["in_stock"] == 2
     assert outbox.drain("60123456789") == []
 
 
 def test_a_search_that_finds_nothing_points_at_the_categories():
     assert "erp_browse_products" in erp.NOT_FOUND
+
+
+def test_a_full_page_and_the_whole_overview_are_kept_whole():
+    """At 2,000 characters the console and the history cut them; the seed's names are up to fifty long.
+    Cut, the console said "Nothing in stock" beside a reply that listed ten."""
+    long = [
+        {**sku, "name": "Dettol Antibacterial Body Wash Original 950ml Refill", "name_zh": "滴露抗菌沐浴露经典原味补充装950毫升"}
+        for sku in _in(4, 100, 12)
+    ]
+    for each in long:
+        each["unit_price_incl_tax"] = "1328.9000"
+    tops = [_category(n, "Household Cleaning & Care", "家居清洁护理") for n in range(1, 7)]
+    kinds = [_category(n, "Rice, Oil & Flour Goods", "主粮油面制品", 1 + n % 6) for n in range(10, 24)]
+    stock = [sku for n in range(10, 24) for sku in _in(n, n * 100, 2)]
+    kept = min(llm.MAX_CONSOLE_OUTPUT_CHARS, llm.MAX_REMEMBERED_OUTPUT_CHARS)
+
+    with _shop(long):
+        assert len(erp.erp_browse_products("Beverages")) <= kept
+    with _shop(stock, [*tops, *kinds]):
+        assert len(erp.erp_browse_products()) <= kept
+
+
+def test_two_categories_of_one_name_are_told_apart_by_stock_or_not_at_all():
+    twins = [_category(1, "Men", "男"), _category(2, "Women", "女"), _category(3, "Shoes", "鞋", 1), _category(4, "Shoes", "鞋", 2)]
+
+    with _shop(_in(4, 100, 2), twins):
+        assert json.loads(erp.erp_browse_products("Shoes"))["number"] == 4
+    with _shop([*_in(3, 100, 2), *_in(4, 200, 2)], twins):
+        assert "categories" in json.loads(erp.erp_browse_products("Shoes"))
+
+
+def test_products_in_no_category_are_owned_up_to():
+    with _shop([*_in(8, 100, 2), {**SKU_ROW, "id": 900, "category_id": None}]):
+        assert json.loads(erp.erp_browse_products())["products_in_no_category"] == 1
+
+
+def test_a_list_that_never_ends_is_not_read_forever():
+    with patch.object(erp_client.ErpClient, "get", return_value={"items": [SKU_ROW] * 100, "rows": [MATRIX_ROW] * 200}):
+        assert erp.erp_browse_products() == erp.UNAVAILABLE

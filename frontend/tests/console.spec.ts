@@ -113,13 +113,15 @@ test('browsing by category says what was on the shelves', () => {
   const card = (output: string) =>
     describe({ tool: 'erp_browse_products', input: {}, output, status: 'ok', durationMs: 1 } satisfies Call)
 
-  const kinds = [{ category: 'Snacks', products_in_stock: 25 }, { category: 'Dairy', products_in_stock: 20 }]
+  const kinds = [{ category: 'Snacks', in_stock: 25 }, { category: 'Dairy', in_stock: 20 }]
   expect(card(JSON.stringify({ categories: kinds }))).toMatchObject({ title: 'Browsed the categories', detail: 'Snacks 25, Dairy 20' })
   expect(card(JSON.stringify({ category: 'Food', kinds }))).toMatchObject({ title: 'Browsed Food', detail: 'Snacks 25, Dairy 20' })
   const products = [{ name: 'Kettle', unit_price_incl_tax: '99.00' }]
-  const read = card(JSON.stringify({ category: 'Small Appliances', products_in_stock: 10, products }))
+  const read = card(JSON.stringify({ category: 'Small Appliances', in_stock: 10, products }))
   expect(read?.title).toBe('Browsed Small Appliances')
   expect(read?.detail).toContain('10 in stock')
   expect(read?.detail).toContain('Kettle')
   expect(card('The ERP system shows no category with anything in stock right now.')).toMatchObject({ kind: 'refused' })
+  // Cut short on its way here, it is still a shelf with things on it.
+  expect(card('{"category": "Snacks", "products": [{"name": "Ket')).toMatchObject({ kind: 'lookup' })
 })

@@ -372,8 +372,14 @@ class _Shelves:
         return [sku for sku in self.products if sku.get("category_id") in inside]
 
     def named(self, wanted: str) -> dict | None:
-        """The category called this in any of its names, or the only one with it in a name."""
+        """The category called this in any of its names, or the only one with it in a name.
+
+        Two of one name are told apart by which has something in stock, or not at all.
+        """
         wanted = wanted.strip().casefold()
+        # A tapped row says "Oral Care (number 16)" (`_resolve_product_choice`).
+        numbered = re.search(r"\bnumber (\d+)\)?$", wanted)
+        wanted = numbered.group(1) if numbered else wanted
         names = {
             key: [str(category.get(field) or "").casefold() for field in ("name", "name_zh", "code")] + [str(key)]
             for key, category in self.categories.items()
@@ -381,14 +387,17 @@ class _Shelves:
         exact = [key for key, called in names.items() if wanted in called]
         # Not by its code or number: "1" is part of half of them.
         part = [key for key, called in names.items() if any(wanted in name for name in called[:2])]
-        found = exact[:1] or (part if len(part) == 1 else [])
-        return self.categories[found[0]] if found else None
+        found = exact or part
+        if len(found) > 1:
+            found = [key for key in exact if self.stocked(key)]
+        return self.categories[found[0]] if len(found) == 1 else None
 
     def described(self, category: dict) -> dict:
         return {
+            "number": category["id"],
             "category": category.get("name"),
             "category_zh": category.get("name_zh"),
-            "products_in_stock": len(self.stocked(category["id"])),
+            "in_stock": len(self.stocked(category["id"])),
         }
 
 
@@ -411,7 +420,7 @@ def _offer_categories(shelves: _Shelves, categories: list[dict]) -> None:
                     f"{CATEGORY_ROW_PREFIX}{category['id']}",
                     str(category.get("name") or category.get("code") or category["id"]),
                     " · ".join(
-                        filter(None, [category.get("name_zh"), f"{len(shelves.stocked(category['id']))} in stock"])
+                        filter(None, [category.get("name_zh"), f"{len(shelves.stocked(category['id']))} products"])
                     ),
                 )
                 for category in shown
@@ -434,7 +443,7 @@ def erp_browse_products(category: str = "", page: int = 1) -> str:
     With a category it returns the products in it, or the kinds under it when it
     holds too many to list.
 
-    `products_in_stock` is how many there are in all, and `products` is one page
+    `in_stock` is how many different products there are in all, not units, and `products` is one page
     of them. When there are more pages, say how many there are and offer the rest.
     Quote `unit_price_incl_tax`. The customer also gets the same categories or
     products as a list to tap, so name a few rather than all of them.
@@ -455,7 +464,7 @@ def erp_browse_products(category: str = "", page: int = 1) -> str:
     stocked = shelves.stocked(chosen["id"]) if chosen else []
     if not stocked:
         top = shelves.under(None)
-        if not top:
+        if not shelves.products:
             return NOTHING_ON_THE_SHELVES
         _offer_categories(shelves, top)
         answer = {
@@ -467,11 +476,14 @@ def erp_browse_products(category: str = "", page: int = 1) -> str:
                 for each in top
             ]
         }
+        elsewhere = len(shelves.products) - sum(each["in_stock"] for each in answer["categories"])
+        if elsewhere:
+            answer["products_in_no_category"] = elsewhere
         if chosen:
             answer = {"note": f"Nothing in {chosen.get('name')} is in stock. These are what is.", **answer}
         elif category.strip():
             answer = {
-                "note": "No category is called that. These are all there are: if one fits what the customer "
+                "note": "No one category is called that. These are all there are: if one fits what the customer "
                 "asked for, call again with it; if none does, say so and tell them what there is.",
                 **answer,
             }
@@ -505,7 +517,19 @@ def erp_browse_products(category: str = "", page: int = 1) -> str:
             **shelves.described(chosen),
             "page": page,
             "pages": pages,
-            "products": [{**_product(sku), "available": sku["available"]} for sku in shown],
+            "currency": shown[0].get("currency"),
+            # Less than a search gives. A full page has to stay under what the console
+            # and the history keep, or its last products are cut off in both.
+            "products": [
+                {
+                    "sku_id": sku.get("id"),
+                    "name": sku.get("name"),
+                    "name_zh": sku.get("name_zh"),
+                    "unit_price_incl_tax": sku.get("unit_price_incl_tax"),
+                    "available": sku["available"],
+                }
+                for sku in shown
+            ],
         }
     )
 

@@ -23,6 +23,8 @@ DEFAULT_RESULT_LIMIT = 5
 MAX_PAGE_SIZE = 100
 # And of stock rows.
 MAX_MATRIX_PAGE_SIZE = 200
+# How far a whole list is read: far past the demo's three pages, short of forever.
+MAX_PAGES = 30
 # A search of more words than this is a sentence, and each word is a request.
 MAX_SEARCH_WORDS = 6
 
@@ -234,13 +236,13 @@ class ErpClient(JsonApiClient):
     def _every(self, path: str, field: str, page_size: int, **params: Any) -> list[dict]:
         """All the pages of a list. A page that is not full is the last."""
         found: list[dict] = []
-        page = 1
-        while True:
+        for page in range(1, MAX_PAGES + 1):
             rows = self.get(path, params={**params, "page": page, "page_size": page_size}).get(field, [])
             found += rows
             if len(rows) < page_size:
                 return found
-            page += 1
+        # Part of it would be counted and told as the whole.
+        raise ApiClientError(f"erp api: {path} runs past {MAX_PAGES} pages")
 
     def branch_inventory(self, sku_query: str, *, limit: int = DEFAULT_RESULT_LIMIT) -> list[dict]:
         """Stock for the matching SKUs, one row per SKU, broken down by warehouse.
