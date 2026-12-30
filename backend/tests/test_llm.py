@@ -170,23 +170,23 @@ def test_the_customer_never_leaks_into_the_cached_prefix():
     assert "60198704432" not in stable_first["text"]
 
 
-def test_only_retail_names_a_model_so_the_setting_decides_the_rest():
+def test_no_bot_names_a_model_so_the_setting_decides_them_all():
     """Until 2026-09-14 every bot named its own model, which left ANTHROPIC_MODEL
     in .env doing nothing at all -- the one knob that looked like it chose the
     model chose nothing. Now it does, and a bot names a model of its own only
     when there is a reason it has to differ.
 
-    Retail has one (2026-09-15, the owner's call): on Haiku scene 1 broke three
-    ways in one run -- an empty turn, no CRM card after the order, and a guessed
-    customer_id on the invoice -- and on Sonnet 5 it played through. A list here
-    rather than a blanket rule, so the next bot to opt out has to say so.
+    Retail had one from 2026-09-15 to 2026-12-30: it ran on Sonnet 5, Haiku 4.5
+    having guessed a customer_id on an invoice. Orders and returns are checked by
+    the program now, and Haiku 5.5 met the standard in PLAN_MODEL_SWITCH.md. A
+    list here rather than a blanket rule, so the next bot to opt out has to say so.
 
     Food, hotel and realestate named Haiku 4.5 for a few hours on 2026-12-20: on
     5.5 they went back on things they had done. With the tool calls kept in the
     history (CHAT-130) they no longer do, and they follow the setting again."""
     from app.bots.registry import list_bots
 
-    own_models = {"retail": "claude-sonnet-5"}
+    own_models: dict[str, str] = {}
     for bot in list_bots():
         assert bot.model == own_models.get(bot.id), f"{bot.id} names {bot.model}"
         assert llm.model_for(bot) == (own_models.get(bot.id) or llm.settings.anthropic_model)
@@ -242,8 +242,8 @@ def test_haiku_5_5_thinks_at_medium_and_has_room_for_it(with_tools):
 @pytest.mark.parametrize("with_tools", [True, False])
 @pytest.mark.parametrize("model", ["claude-haiku-4-5", "claude-haiku-4-5-20251001", "claude-sonnet-5"])
 def test_the_other_models_are_sent_what_they_always_were(model, with_tools):
-    """Haiku 4.5 answers `effort` with a 400, and retail's Sonnet 5 was chosen on
-    how it behaves without it."""
+    """Haiku 4.5 answers `effort` with a 400, and Sonnet 5, which retail ran on, was
+    only ever tried without it."""
     assert _options_sent(model, with_tools) == {"model": model, "max_tokens": llm.MAX_REPLY_TOKENS}
 
 
@@ -315,7 +315,7 @@ def test_bot_without_tools_takes_the_plain_single_turn_path():
     mock_parse.assert_not_called()  # never touched the beta endpoint
     kwargs = mock_create.call_args.kwargs
     assert kwargs["model"] == llm.model_for(bot)
-    assert kwargs["max_tokens"] == llm.MAX_REPLY_TOKENS
+    assert kwargs["max_tokens"] == llm._model_options(llm.model_for(bot))["max_tokens"]
     # Not equal any more, and correctly so: taking retail's tools away is the
     # control arm, which appends TOOLS_WITHHELD to the volatile block. The
     # cached prefix is still untouched, which is what this test is about.
