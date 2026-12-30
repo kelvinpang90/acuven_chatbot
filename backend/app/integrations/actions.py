@@ -872,6 +872,11 @@ def _shown(card: Card, now: datetime) -> Shown:
     )
 
 
+def shown(card: Card, now: datetime) -> Shown:
+    """One card as the window's list gives it, for the flow to answer a press with (CHAT-TASK-196)."""
+    return _shown(card, now)
+
+
 def window_cards(connection: Connection, *, who: Who, bot_id: int, now: datetime) -> list[Shown]:
     """The window's list (15.6, 15.13), oldest first: the asker's cards `listed` has. Read without a lock.
 
