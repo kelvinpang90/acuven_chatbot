@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN" data-wb-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>矛盾：两处</title>
+<link rel="stylesheet" href="../colors.css">
+<link rel="stylesheet" href="../inbox.css">
+<link rel="stylesheet" href="../assign.css">
+<link rel="stylesheet" href="../settings.css">
+<link rel="stylesheet" href="../ai.css">
+<script>
+const names = { light: 'Switch to dark mode', dark: 'Switch to light mode' }
+function flip(button) {
+  const root = document.documentElement.dataset
+  root.wbTheme = root.wbTheme === 'light' ? 'dark' : 'light'
+  button.title = names[root.wbTheme]
+  button.setAttribute('aria-label', button.title)
+}
+if (location.hash === '#dark') document.documentElement.dataset.wbTheme = 'dark'
+addEventListener('load', () => { for (const el of document.querySelectorAll('.thread')) el.scrollTop = el.scrollHeight; for (const el of document.querySelectorAll('[data-at]')) el.scrollTop = el.dataset.at })
+</script>
+</head>
+<body>
+<div class="page desk"><header class="top"><div class="brand"><svg aria-hidden="true" width="36" height="36" viewBox="0 0 48 48" fill="none" style="flex: none"><defs><linearGradient id="b19" x1="4" y1="6" x2="44" y2="44" gradientUnits="userSpaceOnUse"><stop style="stop-color: var(--wb-mark)"></stop><stop offset="1" style="stop-color: var(--wb-accent)"></stop></linearGradient></defs><path d="M24 5v7" stroke-width="3" style="stroke: var(--wb-mark)"></path><circle cx="24" cy="4.5" r="3.5" style="fill: var(--wb-mark)"></circle><path d="M13 11h22a9 9 0 0 1 9 9v10a9 9 0 0 1-9 9H23l-10 7v-7a9 9 0 0 1-9-9V20a9 9 0 0 1 9-9z" fill="url(#b19)"></path><rect x="14.5" y="19" width="5" height="11" rx="2.5" style="fill: var(--wb-on-accent)"></rect><rect x="28.5" y="19" width="5" height="11" rx="2.5" style="fill: var(--wb-on-accent)"></rect></svg><span>AI Chatbot</span></div><nav class="pages"><button type="button">对话</button><button type="button" aria-current="page">AI 资料</button><button type="button">设置</button></nav><span class="gap"></span>
+<div class="who"><span>farah</span><span class="role">主管</span></div><button type="button" class="bell" aria-haspopup="dialog" aria-expanded="false" aria-label="提醒，2 条未读" title="提醒"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 7 2.5 7h-17S6 15 6 9M10 20a2.3 2.3 0 0 0 4 0"></path></svg><span class="count">2</span></button><div class="langs" role="group" aria-label="Language"><button type="button" aria-pressed="false">English</button><button type="button" aria-pressed="true">中文</button></div><button type="button" class="theme" onclick="flip(this)" aria-label="换成深色" title="换成深色"><svg class="to-light" aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4.2"></circle><path d="M12 2.5v2.6M12 18.9v2.6M2.5 12h2.6M18.9 12h2.6M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8"></path></svg><svg class="to-dark" aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.2A8.3 8.3 0 0 1 9.8 4a8.3 8.3 0 1 0 10.2 10.2z"></path></svg></button>
+<button type="button" class="second">改密码</button><button type="button" class="second">退出</button></header><div class="body"><nav class="side"><h1>AI 资料</h1><button type="button"><span>公司</span></button><button type="button"><span>营业时间</span></button><button type="button"><span>商品与服务</span><small>48</small></button><button type="button"><span>常见问题</span><small>12</small></button><button type="button"><span>规定</span><small>4</small></button><button type="button"><span>说话方式</span></button><hr><button type="button"><span>上传文件</span></button><button type="button" aria-current="true"><span>矛盾</span><small class="look">2</small></button><button type="button"><span>版本</span></button></nav><main class="right"><div class="aibar"><div class="now"><b>有改动还没发布</b><small>顾客现在用的是第 4 版 · 12月28日 16:10，farah</small></div><div class="meter" style="--used:20%">24 / 120 KB<i></i></div><button type="button" class="tag waiting">2 处矛盾要处理</button><button type="button" class="second">试聊</button><button type="button" class="first off" aria-disabled="true">发布</button></div><div class="pane"><div class="inner"><div class="intro"><div><h2>矛盾</h2><p>每次改动后，AI 都会把全部资料重查一遍。请告诉它哪个对。</p></div></div><section class="clash"><h3>「常见问题」与「规定」不一致</h3><div class="sides"><div class="sideof"><p>运费 <mark>RM 10</mark>。</p><span class="src">运费多少？ · farah 填的</span><button type="button" class="second">用这一条</button></div><div class="sideof"><p>全马送货，运费 <mark>RM 20</mark>。</p><span class="src">送货与护理.pdf 第 2 页</span><button type="button" class="second">用这一条</button></div></div><div class="ends"><button type="button" class="second">两条都对</button><button type="button" class="second">其实不矛盾</button></div></section><section class="clash"><h3>「营业时间」与「常见问题」不一致</h3><div class="sides"><div class="sideof"><p><mark>周日</mark>休息</p><span class="src">营业时间 · farah 填的</span><button type="button" class="second">用这一条</button></div><div class="sideof"><p><mark>周日</mark> 10 点开门。</p><span class="src">公司介绍.docx 第 1 段</span><button type="button" class="second">用这一条</button></div></div><div class="ends"><button type="button" class="second">两条都对</button><button type="button" class="second">其实不矛盾</button></div></section></div></div></main></div></div>
+</body>
+</html>

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en" data-wb-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>手机：试聊</title>
+<link rel="stylesheet" href="../colors.css">
+<link rel="stylesheet" href="../inbox.css">
+<link rel="stylesheet" href="../assign.css">
+<link rel="stylesheet" href="../settings.css">
+<link rel="stylesheet" href="../ai.css">
+<script>
+const names = { light: 'Switch to dark mode', dark: 'Switch to light mode' }
+function flip(button) {
+  const root = document.documentElement.dataset
+  root.wbTheme = root.wbTheme === 'light' ? 'dark' : 'light'
+  button.title = names[root.wbTheme]
+  button.setAttribute('aria-label', button.title)
+}
+if (location.hash === '#dark') document.documentElement.dataset.wbTheme = 'dark'
+addEventListener('load', () => { for (const el of document.querySelectorAll('.thread')) el.scrollTop = el.scrollHeight; for (const el of document.querySelectorAll('[data-at]')) el.scrollTop = el.dataset.at })
+</script>
+</head>
+<body>
+<div class="page phone"><header class="chathead"><button type="button" class="back" aria-label="Back"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"></path></svg></button><div class="heads"><h1>Try it</h1></div></header><section class="try" aria-label="Try it"><div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:4px 14px;border-bottom:1px solid var(--wb-line)"><span class="hint">Only you can see this.</span><button type="button" class="link">Start over</button></div><div class="thread"><div class="msg mine"><div class="bubble">Do you groom cats?</div></div><div class="msg bot"><div class="bubble">Not yet, sorry. We only groom dogs for now.</div><button type="button" class="link">Wrong answer?</button></div><div class="msg mine"><div class="bubble">Do you deliver on Saturdays?</div></div><div class="msg bot"><div class="bubble">I don’t have that information. Would you like me to check with a colleague?</div><button type="button" class="link">Wrong answer?</button></div><div class="msg mine"><div class="bubble">Yes please</div></div><p class="event" style="margin:0">This is where AI would pass the chat to a colleague.</p></div><div class="composer"><div class="sendrow"><input class="input" placeholder="Ask a question" aria-label="Ask a question"><button type="button" class="first">Send</button></div><p class="hint" style="font-size:13px">No photos, voice, system lookups, customer names or past chats here. In website chat, AI shows a WhatsApp button instead of passing the chat on.</p></div></section></div>
+</body>
+</html>

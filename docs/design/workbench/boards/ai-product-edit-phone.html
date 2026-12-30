@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en" data-wb-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>手机：改一项商品</title>
+<link rel="stylesheet" href="../colors.css">
+<link rel="stylesheet" href="../inbox.css">
+<link rel="stylesheet" href="../assign.css">
+<link rel="stylesheet" href="../settings.css">
+<link rel="stylesheet" href="../ai.css">
+<script>
+const names = { light: 'Switch to dark mode', dark: 'Switch to light mode' }
+function flip(button) {
+  const root = document.documentElement.dataset
+  root.wbTheme = root.wbTheme === 'light' ? 'dark' : 'light'
+  button.title = names[root.wbTheme]
+  button.setAttribute('aria-label', button.title)
+}
+if (location.hash === '#dark') document.documentElement.dataset.wbTheme = 'dark'
+addEventListener('load', () => { for (const el of document.querySelectorAll('.thread')) el.scrollTop = el.scrollHeight; for (const el of document.querySelectorAll('[data-at]')) el.scrollTop = el.dataset.at })
+</script>
+</head>
+<body>
+<div class="page phone"><header class="chathead"><button type="button" class="back" aria-label="Back"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"></path></svg></button><div class="heads"><h1>Products and services</h1></div></header><main class="right"><div class="pane"><div class="inner"><div class="intro"><div><h2>Products and services</h2><p>AI quotes prices exactly as you write them. Up to 500.</p></div></div><div class="bartop"><input class="input" placeholder="Search" aria-label="Search"><button type="button" class="second">Import from Excel</button><button type="button" class="first">Add</button></div><ul class="items"><li><button type="button" class="item"><span><b>Chicken cat food, 2 kg</b><small>Cat food · For adult cats</small></span><span class="price">RM 48</span></button></li><li><button type="button" class="item"><span><b>Salmon cat food, 2 kg</b><small>Cat food · For adult cats</small></span><span class="price">RM 55</span></button></li><li><button type="button" class="item"><span><b>Rope toy</b><small>Dog toys</small></span><span class="price">RM 15</span></button></li><li><button type="button" class="item"><span><b>Full grooming, small dog</b><small>Grooming · Bath, trim and nails</small></span><span class="price">from RM 59</span></button></li><li><button type="button" class="item"><span><b>Cat tree, 1.2 m</b><small>Furniture · Comes flat-packed</small></span><span class="price none">No price</span></button></li></ul><p class="hint">Showing 5 of 48</p></div></div></main><div class="veil"><section class="sheet" role="dialog" aria-modal="true" aria-label="Edit item"><div class="sheethead"><h2>Edit item</h2><button type="button" class="back" aria-label="Close"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18"></path></svg></button></div><label class="label"><span class="over">Name</span><input class="input" value="Cat tree, 1.2 m"></label><div class="pair"><label class="label"><span class="over">Category</span><input class="input" value="Furniture"></label><label class="label"><span class="over">Price</span><input class="input" value="RM 180, or 2 for RM 340"></label></div><p class="hint">Any wording works, like “from RM 59”.</p><label class="label"><span class="over">Details</span><textarea class="words" rows="2">Comes flat-packed</textarea></label><div class="ends"><button type="button" class="danger" style="margin-right:auto">Delete</button><button type="button" class="second">Cancel</button><button type="button" class="first">Done</button></div></section></div></div>
+</body>
+</html>
