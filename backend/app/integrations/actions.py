@@ -47,7 +47,6 @@ from sqlalchemy.engine import Connection
 
 from app.integrations import capabilities, client
 from app.integrations import service as integrations
-from app.tenancy import service
 from app.tenancy.models import ACTION_STATUSES, UNSENT_ACTION_STATUSES, WRITE_RISKS
 
 ACTION = integrations.ACTION
@@ -300,7 +299,7 @@ def _lock(connection: Connection, tenant_id: int, integration_id: int) -> None:
         .with_for_update()
     ).first()
     if found is None:
-        raise service.NotFound(f"the tenant with the id {tenant_id!r} has no integration with the id {integration_id!r}")
+        raise LookupError(f"the tenant with the id {tenant_id!r} has no integration with the id {integration_id!r}")
 
 
 def _holding_back(
