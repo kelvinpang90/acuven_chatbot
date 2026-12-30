@@ -368,7 +368,7 @@
 - 文字里有不成对的代理字符、控制字符，算不合格式；只有 `description` 可以换行。
 - `ref` 只收 ASCII 的字母与数字。
 - 钱：`amount` 是文字，整数部分 1～12 位、没有多余的 0 开头，可以有 1～2 位小数，没有正负号；`currency` 是 3 个大写 ASCII 字母。`from` 可以等于 `to`，不能大于，币种要一样。两个钱的写法列表与单个商品都能用，规格里不行。
-- 一页的：`items` 最多 10 条，`total` 不少于这一页的条数，`page` 从 1 起，`pages` 从 0 起；`total` 大于 0 而 `page` 不超过 `pages` 时，`items` 不能空。
+- 一页的：`items` 最多 10 条，`total` 不少于这一页的条数，`page` 从 1 起，`pages` 从 0 起；`total` 大于 0 时 `pages` 至少是 1，而且 `page` 不超过 `pages` 时 `items` 不能空。
 - 看分类与看商品分得开：当时的输入没有 `category`，要 `categories`；有，或是搜索，要 `products`。
 - `suggestions` 每个有 `ref`、`name`、`available_items`，最多 5 个。`items` 与 `suggestions` 都空的，合格。商品那一页的 `suggestions`、大类的 `children` 必填，没有就给空的；下层不再有 `children`。
 - `catalog.item`、`orders.status`、`refunds.status` 直接答那一个对象，没有 `kind`。`orders.list` 答 `items`、`total`、`page`、`pages`；写了 `kind` 的当作多余的字段。
@@ -445,20 +445,55 @@
 
 ### 13.6 验收
 
-规则在 `backend/app/integrations/acceptance.py`。它不连网也不碰数据库：收清单、要验的包与两个函数，给回第 6.1 节每一条的结果。两个函数是「读」与「预览」，都收角色、输入、哪一位测试会员或没有；没有送出写入的函数，所以送不出去。它们答三种之一：数据、错误代码、问不到（哪一种），都带花了几秒。第 1 条看的是包合不合格；应该有的包齐不齐由 13.5 的现况说。
+规则在 `backend/app/integrations/acceptance.py`。它不连网也不碰数据库：收清单、要验的包（都已合格）与两个函数，给回第 6.1 节每一条的结果。两个函数是「读」与「预览」，都收角色、输入、哪一位测试会员或没有；没有送出写入的函数，所以送不出去。它们答三种之一：数据、错误代码、问不到（哪一种），都带花了几秒。**第 1 条不在这里做**：包合不合格由 13.1 判，不合格的不跑；应该有的包齐不齐由 13.5 的现况说。
 
 - 每条的结果是 `passed`、`failed`、`unverified` 或 `slow`（只用在第 9 条），带数字；`failed` 的带代码与位置。不带名字、编号与内容。
 - 一个包：有一条 `failed` 就是 `failed`；没有 `failed` 而有 `unverified` 就是 `unverified`；否则 `passed`。`slow` 只提醒。
 - 所有的问合计最多 2,000 次；到了就停，还没跑完的那条与后面的写 `failed`、代码 `too_many_calls`；第 9 条除外，照已经问过的写。
 - 问不到（超时、签名被拒、没有这项能力）：那一条 `failed`，代码写是哪一种，接着跑下一条。一个包的第一次就问不到的，不再问，这个包其余的写 `failed`、代码 `not_reached`。
 - 第 2 条：大类与下层都读。**每个分类**有货 100 款以内的读完所有页；更多的读第一页、中间两页（`pages // 2` 与下一页）与最后一页，重复的页只读一次，这时只查重复与空页，不查加起来几条。对不上（重复、条数不对、`total` 不等于 `available_items`）的，重新读分类那份答案，再从头读这一类一次，仍不对才算；每类最多重读一次。
-- 第 3 条的 30 款从第 2 条读到的里面挑：每类先挑一款，再补满；不够 30 就全用。挑法固定，同样的资料每次挑同样的。有几种语言的名字就各搜一次，前 3 页有那个 `ref` 就算。名字超过 100 字的，拿前 100 字去搜。一款都挑不到（只有没归类的货），写 `unverified`。
-- 第 4 条搜一个固定的、不会有的词。店里一款有货的都没有时，第 3～5 条是 `unverified`。
+- 第 3 条的 30 款从第 2 条读到的里面挑：每类先挑一款，再补满；不够 30 就全用。挑法固定，同样的资料每次挑同样的。有几种语言的名字就各搜一次，前 3 页有那个 `ref` 就算。名字比 100 字或清单里 `query` 的 `maxLength` 长的，照较小的那个截短，尽量截在空格处。一款都挑不到（只有没归类的货），写 `unverified`。
+- 第 2b 条（第 6.1 节的表没有，登记时加的）：第 3 条挑中的每一款各问一次 `catalog.item`，格式要对、`ref` 要一样，否则 `failed`。不加的话，单个商品坏了也能过。
+- 第 4 条搜一个固定的、不会有的词。对方照样给了商品的（模糊搜索），算过。店里一款有货的都没有时，第 3～5 条是 `unverified`。
 - 第 5 条：`uncategorised` 除以有货总数。有货总数是各大类 `available_items` 加 `uncategorised`；一款商品在两个大类里会多算，照样用。
 - 第 2a 条：任何一次答案里看到 `tobacco`、`prescription`（分类、建议、商品都算），就是 `failed`。最后才定，没看到而第 2 条没有读完的，写 `unverified`。整个验收都用拿掉之前的答案。
 - 第 6～8 条要两个测试会员的编号与各一张订单的 `ref`，由运行的人给。没给就是 `unverified`。预览答 `NOT_ALLOWED` 或 `CONFLICT`（过了期限、已经有申请），第 8 条是 `unverified`，代码写它；答别的错误是 `failed`。
-- 第 7 条：甲的单查得到、列表里有；用甲的身份查乙的单，要答 `NOT_FOUND`，答 `NOT_ALLOWED` 算 `failed`。
+- 第 6～8 条开始前：甲乙的会员编号一样、或两张单一样的，命令直接拒绝。先用乙的身份读乙的单，读不到的，第 7 条是 `unverified`、代码 `other_order_missing`，否则单号打错也会算过。
+- 第 7 条：甲的单查得到、列表的前 5 页里有；用甲的身份查乙的单，要答 `NOT_FOUND`，答 `NOT_ALLOWED` 算 `failed`。
 - **退款包要靠 `orders.status` 才验得了**：清单里订单包不合格的，退款包第 6 条照跑，第 7、8 条写 `unverified`、代码 `needs_orders`。退款包的第 7 条这样查：用乙的身份读乙的单，拿里面的第一张退款申请；乙查得到它，甲查它与查一个不存在的编号都要答 `NOT_FOUND`。乙的单没有申请的，写 `unverified`、代码 `needs_refund`，所以业务系统要替乙先准备一张。
 - 第 8 条：预览前后各读一次甲的单，`refunds` 一样多。**永远只预览，不送出**：两个函数里没有送出写入的路。
+
+**结果的格式与全部代码。** `checks` 是一个列表，每条是 `{"check": "2", "result": "failed", "code": "count_mismatch", "params": {…}}`；`passed` 的没有 `code`。`check` 是第 6.1 节的号，另有 `2b`。代码只有下面这些，参数只有数字、位置与固定的词。CHAT-TASK-203 一次写完全部说明，204 到 206 不新增代码。
+
+| 代码 | 意思 | 参数 |
+| --- | --- | --- |
+| `bad_answer` | 答案不合格式 | `where` |
+| `error_answer` | 该答得出的，答了错误 | `error` |
+| `unreachable` | 问不到 | `kind`：契约客户端的 `not_sent`、`signature_refused`、`no_capability`、`unsure` |
+| `not_reached` | 第一次就问不到，后面没有跑 | |
+| `too_many_calls` | 问到 2,000 次还没完 | |
+| `duplicates` | 同一类里有重复的商品 | `count` |
+| `count_mismatch` | 条数对不上 | `expected`、`found` |
+| `blank_page` | 中间有空页 | `count` |
+| `forbidden_goods` | 给了烟、电子烟或处方药 | `count` |
+| `incomplete` | 商品没有读完，说不准有没有 | |
+| `item_wrong` | 单个商品的答案不对 | `count`、`of` |
+| `search_missed` | 用名字搜不到 | `count`、`of` |
+| `no_suggestions` | 搜不到时没有建议 | |
+| `uncategorised` | 没归类的太多 | `count`、`of` |
+| `no_stock` | 没有可以拿来验的商品 | |
+| `no_test_members` | 没有给测试会员或订单 | |
+| `identity_not_asked` | 不带身份也答了 | |
+| `own_order_missing` | 甲查不到自己的单，或列表里没有 | |
+| `other_order_missing` | 乙查不到自己的单，没法对照 | |
+| `other_order_seen` | 甲看得到乙的单或申请 | |
+| `wrong_error` | 该答一种错误，答了别的 | `expected`、`found` |
+| `needs_orders` | 订单包先要合格 | |
+| `needs_refund` | 乙的单要先有一张退款申请 | |
+| `preview_refused` | 甲的单现在不能申请退款 | `error` |
+| `request_created` | 只是预览，却多出了申请 | |
+| `slow` | 最慢一次超过 3 秒 | `seconds` |
+
+对方的错误代码是契约的七个以外的，参数写 `other`。
 
 命令 `integration accept`：读接入、密钥与清单后**放开数据库**，再去问；问完另开事务存结果。接入停用着也能跑，因为要先过才打开。要跑的包默认是清单里合格的那些；不合格的不跑，写明先看 `integration packs`。发出的 `customer.verified_via` 是 `acceptance`，级别照清单；`conversation` 的 `id` 是 `acceptance-` 加随机字，`channel` 是 `webchat`，`locale` 是 `en`。契约版本从这时起改发 `1.2`：所有请求都是，因为没有系统实现过 1.1。测试会员的编号与订单的 `ref` 不写进日志、`config_change` 与结果。
