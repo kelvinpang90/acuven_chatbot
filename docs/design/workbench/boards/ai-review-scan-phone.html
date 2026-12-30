@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en" data-wb-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>手机：核对 20 页的扫描件</title>
+<link rel="stylesheet" href="../colors.css">
+<link rel="stylesheet" href="../inbox.css">
+<link rel="stylesheet" href="../assign.css">
+<link rel="stylesheet" href="../settings.css">
+<link rel="stylesheet" href="../ai.css">
+<script>
+const names = { light: 'Switch to dark mode', dark: 'Switch to light mode' }
+function flip(button) {
+  const root = document.documentElement.dataset
+  root.wbTheme = root.wbTheme === 'light' ? 'dark' : 'light'
+  button.title = names[root.wbTheme]
+  button.setAttribute('aria-label', button.title)
+}
+if (location.hash === '#dark') document.documentElement.dataset.wbTheme = 'dark'
+addEventListener('load', () => { for (const el of document.querySelectorAll('.thread')) el.scrollTop = el.scrollHeight; for (const el of document.querySelectorAll('[data-at]')) el.scrollTop = el.dataset.at })
+</script>
+</head>
+<body>
+<div class="page phone"><header class="chathead"><button type="button" class="back" aria-label="Back"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"></path></svg></button><div class="heads"><h1>menu-photos.pdf</h1></div></header><main class="right"><div class="pane"><div class="inner"><p class="notice warn" style="margin:0">AI can misread things. Check the prices, shown in yellow, against your file. This file is a scan or photo, so mistakes are more likely. Check small words after a price too, such as “from”.</p><section class="tally"><h3>185 items found on 20 pages</h3><p>AI can miss items. Count each page of your file against these numbers.</p><ul><li class="none"><span>Page 1</span><b>None</b></li><li><span>Page 2</span><b>10</b></li><li><span>Page 3</span><b>11</b></li><li><span>Page 4</span><b>10</b></li><li><span>Page 5</span><b>12</b></li><li><span>Page 6</span><b>11</b></li><li class="none"><span>Page 7</span><b>None</b></li><li><span>Page 8</span><b>11</b></li><li><span>Page 9</span><b>11</b></li><li><span>Page 10</span><b>10</b></li><li><span>Page 11</span><b>11</b></li><li><span>Page 12</span><b>11</b></li><li><span>Page 13</span><b>11</b></li><li><span>Page 14</span><b>11</b></li><li><span>Page 15</span><b>13</b></li><li><span>Page 16</span><b>10</b></li><li><span>Page 17</span><b>11</b></li><li><span>Page 18</span><b>11</b></li><li><span>Page 19</span><b>10</b></li><li class="none"><span>Page 20</span><b>None</b></li></ul></section><h3 style="margin:6px 0 0;font-size:16px">Products and services</h3><ul class="items"><li><div class="checkrow"><input type="checkbox" aria-label="Lobster yee mee in superior broth"><div><b>Lobster yee mee in superior broth</b><p>Seafood · <span class="checkprice">RM 188</span> · Not restricted</p><span class="src">Page 8</span></div><button type="button" class="link">Edit</button></div></li><li><div class="checkrow"><input type="checkbox" aria-label="Butter prawn"><div><b>Butter prawn</b><p>Seafood · <span class="checkprice">S RM 42 / L RM 78</span> · Not restricted</p><span class="src">Page 8</span></div><button type="button" class="link">Edit</button></div></li></ul></div></div><div class="savebar"><p>0 of 185 ticked.<br>What you upload or save goes to our AI provider to read and check for conflicts. Once published, AI may tell it to any customer, so leave out customer lists, costs and passwords.</p><button type="button" class="second">Discard all</button><button type="button" class="first off" aria-disabled="true">Add to draft</button></div></main></div>
+</body>
+</html>
