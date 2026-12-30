@@ -18,6 +18,7 @@ from unittest.mock import patch
 import pytest
 
 from app.config import settings
+from app.services import hs256
 from app.workbench import crm_login
 
 CURRENT_KEY = "fake-crm-login-key-current"
@@ -177,18 +178,18 @@ def test_a_signature_of_another_spelling_is_refused_though_it_decodes_the_same()
      ("AB", None), ("A", None), ("AA==", None), ("A+", None), ("A/", None), ("A A", None), ("ÀA", None)],
 )
 def test_a_segment_is_unpadded_base64url_in_its_one_spelling(segment, raw):
-    assert crm_login._segment(segment) == raw
+    assert hs256._segment(segment) == raw
 
 
 def test_the_claims_are_not_looked_at_before_the_signature(monkeypatch):
     looked = []
-    real = crm_login._json_object
+    real = hs256._json_object
 
     def counting(raw):
         looked.append(raw)
         return real(raw)
 
-    monkeypatch.setattr(crm_login, "_json_object", counting)
+    monkeypatch.setattr(hs256, "_json_object", counting)
     _read(sign(key="fake-some-other-key"))
     # The header only.
     assert len(looked) == 1
