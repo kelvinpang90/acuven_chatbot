@@ -356,7 +356,7 @@ Chatbot 检查 `invocation_id` 属于一次未过期、未用过的登录链接�
 
 - 聊天窗口在 Chatbot 域名下的 iframe 里运行，宿主页面拿不到对话内容与 Chatbot 的会话凭据；宿主页面只经 `postMessage` 传令牌与 `logout`。
 - 只有渠道「允许的来源域名」能嵌入窗口，由 `frame-ancestors` 挡。窗口发的请求来自它自己的 iframe，`Origin` 是 Chatbot 的域名，看不出嵌在哪里；所以接口另外只收窗口同源发来的请求，不给跨域许可。见 [DESIGN_WEB_CHAT.md](DESIGN_WEB_CHAT.md) 第 3 节。
-- 现在上线的版本只有匿名访客：`identityProvider` 等命令收下但不处理，网站可以先照上面写好。会员身份照 [DESIGN_INTEGRATION.md](DESIGN_INTEGRATION.md) 第 5 节在做。
+- 会员身份照 [DESIGN_INTEGRATION.md](DESIGN_INTEGRATION.md) 第 5 节在做。做好、而且对接业务系统的总开关打开之前，只有匿名访客：`identityProvider` 等命令收下但不处理，网站可以先照上面写好。
 - 每一页都要放：会员走到没放取令牌函数的页面打开窗口，会被当成没登录。
 - 匿名访客按来源 IP 与浏览器会话限流；超过限额提示稍后再试。
 - 宿主系统需要做的：签发令牌的后端接口；页面里加上面两段；在 CSP 里允许 Chatbot 域名的 `script-src` 与 `frame-src`。
