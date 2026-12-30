@@ -6779,3 +6779,239 @@ tasks:
     - lint.check
     creates_branch: true
     creates_pull_request: true
+  - id: CHAT-TASK-198
+    title: 能力包第一步：认得包与角色，判断一个包合不合格
+    purpose: >-
+      照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md（下称设计）第 3.1 节与 13.1，新建 backend/app/integrations/packs.py，并在 manifest.py 加角色、包与没认得的位置三个字段。只有规则，不连库、不连网、不看时钟。没有别的代码调用新模块。
+      一、包不合格不拖累整份清单：以前收得下的清单，现在一样收得下，结果里别的字段不变。
+      二、角色表是一份常量，后面的任务都用它；角色名用 backend/app/integrations/answers.py 已有的，那里没有的才新加。
+      新字段都有默认值，别处构造能力与清单的代码与测试不用改。明确不碰：打开能力的条件、变松的判断、看过码、答案、数据库、文档。含测试预计约 700 行。
+    status: ready
+    depends_on: []
+    acceptance_criteria:
+      - 13.1 每一种问题各有一个只犯那一条的例子，答的代码、角色与能力名都对；三个包都合格的例子没有问题；有测试
+      - 不认识的包与角色当作没写；packs 或 role 类型不对时清单照收、位置记下，位置里没有对方写的内容；没有声明包而有角色的，照样判那个包；有测试
+      - 列在核验身份名单里的能力不算担任角色；把可以不填的输入列为必填、多出契约以外的必填输入，都不合格；多出不必填的输入合格；退款的件数写整数或数字都合格；有测试
+      - 定义指纹：说明与标题变了不变；能力名、级别、要不要身份、输入格式任何一样变了就变；能力在清单里的次序不影响；有测试
+      - 现有清单的测试不放松；没有 packs 与 role 的 1.1 清单，结果与以前一样；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 执行并通过
+    allowed_change_paths:
+      - backend/app/integrations/packs.py
+      - backend/app/integrations/manifest.py
+      - backend/tests/test_integrations_packs.py
+      - backend/tests/test_integrations_manifest.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-200
+    title: 能力包第二步：补齐答案的检查，拿掉不能在聊天里卖的
+    purpose: >-
+      照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md（下称设计）13.2 与 docs/product/SUPPORT_CONTRACT_V1.md（下称契约）12.4 到 12.6，改 CHAT-TASK-199 做好的 backend/app/integrations/answers.py：照 13.2「CHAT-TASK-199 做好的与要补的」那张表逐条补齐检查，再加照限制类别拿掉的函数。只有规则，没有别的代码调用它。
+      一、检查与拿掉是两个函数：验收要看拿掉之前的答案。
+      二、表里没有列的检查照现在的写法，不重写；现有的测试除了与那张表相冲突的，断言不动；冲突的（例如测试里单个商品的价钱与规格不同、不带分类而看商品）照新规则改资料。backend/tests/test_integrations_trim.py 的资料也先过这个检查，与新规则冲突的资料与调用同样照改，断言不动；减完之后总数还在的测试放在这个文件。
+      明确不碰：减到 2,000 字的模块（backend/app/integrations/trim.py，由 CHAT-TASK-202 做，它合并后本任务才开始；测试调用它，不改它）、问模型的循环、契约客户端、数据库、文档。含测试预计约 700 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-199
+      - CHAT-TASK-202
+    acceptance_criteria:
+      - 契约 12.5 与 12.6 的例子原样合格；那张表的每一行各有放得进与不合格的边界例子，位置对而且不含对方写的内容；有测试
+      - 看商品的入口收当时带的分类：没有带的要分类，带了的与搜索要商品，答反了不合格式；有测试
+      - 一页不满 10 条而后面还有的、最后一页之后的空页都合格；这一页该有而是空的不合格式；有测试
+      - 可以不给的文字与中文、马来文名是空的，当作没给，整份仍合格；不成对的代理字符、控制字符、类型不对的只算不合格式，很深的多余字段照样丢掉，都不抛异常；有测试
+      - 拿掉照契约那张表，每一行各有测试：没打开的酒与非处方药、不认识的类别、烟与处方药都拿掉；保健品去掉说明与优惠；大类、下层与建议各照自己写的判，烟在保健品大类下面也拿掉
+      - 拿掉几个写对，下层拿掉的总数也写在最外层，经减到 2,000 字的函数之后还在；分类与商品两边的数字仍一样，整页或建议拿光时分得出不是没有货；单个商品被拿掉的给回没有；收到烟与处方药时另外标出来；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 执行并通过
+    allowed_change_paths:
+      - backend/app/integrations/answers.py
+      - backend/tests/test_integrations_answers.py
+      - backend/tests/test_integrations_trim.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-201
+    title: 能力包第三步：数据库放得下应有的包、验收结果与打开时的角色
+    purpose: >-
+      照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md（下称设计）13.3，只做数据库与模型。表、列、类型、CHECK 与唯一全部照 13.3，一个不多一个不少（外键自动建的索引不算）。
+      一、新迁移 0017，接在 0016 之后，写法照 0016：每一步失败只说是哪一步、异常类型与 MySQL 错误号；部署日志是公开的，不写租户信息、地址与 SQL。重跑安全。约束的名字照现有的写法。
+      二、降级照 13.3：新表有行，或哪个新列有值，就拒绝，一条 DDL 都不做，信息里只写在库里的 id。
+      三、backend/app/tenancy/models.py：新模型与三个新列，取值清单写成常量给后面的任务用，开头的说明加上这一版。
+      四、新文件 backend/tests/test_capability_packs_migration.py，照 test_business_systems_migration.py 按版本号升级；test_migrations.py 的 HEAD 改成 0017、加上新表；test_tenancy_db.py 加上新的 CHECK。
+      明确不碰：读写这些表的服务与命令、已有的迁移。上一版代码在新表上照常运行。含测试预计约 700 行。含数据库迁移，合并前由 Kelvin 批准。
+    status: ready
+    depends_on: []
+    acceptance_criteria:
+      - 从 0016 升级后，已有接入与能力的每一列值不变，三个新列为空；别的表、列、索引与数据不变；新表与 13.3 一致；有 integration 测试
+      - 13.3 的每一条 CHECK 与唯一都有放得进去与被拒的例子，被拒的是那一条而不是别的；经模型写 None 存成真的空，不是 JSON 的 null；有 integration 测试
+      - 迁移失败后重跑、已经做完再跑，结果与一次跑完一样；失败的信息只有步骤、异常类型与错误号；有 integration 测试
+      - 新表有行或新列有值时降级被拒，结构、数据与版本号不变，信息里只有 id；没有时降级后与 0016 一样，再升级又与 0017 一样；有 integration 测试
+      - 模型与迁移后的库比较没有差别；有 integration 测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置与已有的迁移；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/migrations/versions/0017_capability_packs.py
+      - backend/app/tenancy/models.py
+      - backend/tests/test_capability_packs_migration.py
+      - backend/tests/test_business_systems_migration.py
+      - backend/tests/test_migrations.py
+      - backend/tests/test_tenancy_db.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-207
+    title: 能力包第四步：打开能力的新条件，角色变了就暂停
+    purpose: >-
+      照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md（下称设计）第 3.2 节与 13.4，改 backend/app/integrations/capabilities.py 与 manifest.py 里变松的判断，并在打开能力的命令加一个确认是包以外功能的参数。
+      一、验收算不算数是一条纯规则，放在 packs.py，照 13.4 的四个原因；算数之后才另看结果是通过、没过还是没验。CHAT-TASK-203 的现况也用它。test_integrations_actions_db.py 借用能力测试里打开能力的函数，所以参数加在那个函数里，那个文件不用改。
+      二、没有角色的能力从此要带那个参数才打开；现有测试里打开这种能力的地方跟着带上，逐字核对变更记录的断言跟着加上新字段，别的断言不动。
+      三、已经打开的能力不因为包不合格或没有验收而停；只有角色丢了或换了才算变松。
+      明确不碰：写应有的包与验收结果的函数（CHAT-TASK-203）、别的命令、迁移与模型、文档。含测试预计约 900 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-198
+      - CHAT-TASK-201
+    acceptance_criteria:
+      - 有角色的能力：包不合格、没有验收过、验收没过或没验、换了地址、换了租户标识、定义变了，六种各被拒，信息写明是哪一样；都对时打开，记下角色；用真库测
+      - 没有角色的能力不带参数被拒，命令写明参数的意思；带了就打开，配置变更里记着谁、何时确认的；有角色而带了参数也被拒；有测试
+      - 看过码包含角色：只有角色变了，旧码就不能用；有测试
+      - 打开后角色丢了或换成另一个，拉清单时暂停并记下原因，还没拉的那一刻也用不了；原来没有角色、后来加上的不暂停；这一版之前打开的不受影响；用真库测
+      - 已经打开的能力，在包变得不合格、验收作废之后照样能用；收紧与放开不查包与验收；有测试
+      - 列能力与打开前的说明给出角色、它的包与现在打不开的原因，与用不了的原因分开；对方写的字都转写过；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/integrations/capabilities.py
+      - backend/app/integrations/manifest.py
+      - backend/app/integrations/packs.py
+      - backend/app/tenancy/cli.py
+      - backend/tests/test_integrations_capabilities.py
+      - backend/tests/test_integrations_capabilities_db.py
+      - backend/tests/test_integrations_manifest.py
+      - backend/tests/test_integrations_packs.py
+      - backend/tests/test_integrations_capability_cli.py
+      - backend/tests/test_integrations_capability_cli_db.py
+      - backend/tests/test_tenancy_cli.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-203
+    title: 能力包第五步：写明应有的包，看还缺什么
+    purpose: >-
+      照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md（下称设计）13.5，新建 backend/app/integrations/pack_service.py 与三条命令。以后的自助页面与命令调用同一组函数，所以判断与说明都在模块里，命令只负责显示。
+      一、三个函数：写应有的包、写打开哪些限制类别、看现况。存验收结果的函数在 CHAT-TASK-206，这里不做。pack_service.py 的写操作与命令一一对应的测试放在 test_integrations_cli.py，CHAT-TASK-206 要跟着改它。
+      二、每个问题是稳定的代码加参数，另有中文与英文的说明，写给不懂程序的店家看：说清缺什么、谁要去补。不出现英文技术词与内部代码。
+      三、backend/tests/test_workbench_account_cli.py 里操作来源模块的名单、test_tenancy_service.py 里引用租户服务的名单，各加上新模块，test_integrations_cli.py 里逐个列出的接入命令加上新的三条，别的断言不动。
+      验收的每个代码照 13.6 的表，说明在这里一次写完。明确不碰：打开能力的条件、验收怎么跑（CHAT-TASK-204 到 206）、页面、迁移与模型、文档。含测试预计约 900 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-207
+    acceptance_criteria:
+      - 写应有的包与限制类别：不认识的被拒；没有变化不写库也不记变更；空的包列表与没有写过分得开；烟与处方药不能打开；用真库测
+      - 现况：应有而清单里没有的一直标着缺；清单多出来的包也列；不合格的列出每个问题；验收不算数的四种原因分得开；没有写过应有的包时标出来；清单读不出时照说，不报错；有测试
+      - 包的问题、打不开的原因与 13.6 那张表的每个代码，都有中文与英文两份说明，缺一个测试就失败；说明里没有对方写的内容；有测试
+      - 三条命令走一遍写、看、改；写操作与命令一一对应的现有测试不放松；对方写的字都转写过；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/integrations/pack_service.py
+      - backend/app/tenancy/cli.py
+      - backend/tests/test_integrations_pack_service.py
+      - backend/tests/test_integrations_pack_service_db.py
+      - backend/tests/test_integrations_pack_cli.py
+      - backend/tests/test_integrations_cli.py
+      - backend/tests/test_tenancy_cli.py
+      - backend/tests/test_tenancy_service.py
+      - backend/tests/test_workbench_account_cli.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-204
+    title: 能力包第六步：验收商品包的规则
+    purpose: >-
+      照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md（下称设计）第 6.1 节第 2 到 5、9 条与 13.6（含 2a、2b），新建 backend/app/integrations/acceptance.py：收读与预览两个函数，给回商品包每一条的结果。不连网、不碰数据库。没有别的代码调用它。
+      一、测试用一个放在内存里的假网店，数目可以调：几个分类、几款商品、故意犯哪一种错。放在新的测试辅助文件里，CHAT-TASK-205、206 也用它。
+      二、每次问到的答案先用 CHAT-TASK-199 与 200 的检查，看的是拿掉限制商品之前的答案。
+      明确不碰：订单与退款（CHAT-TASK-205）、命令与存结果（CHAT-TASK-206）、文档。含测试预计约 900 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-200
+    acceptance_criteria:
+      - 照契约写对的假网店全部通过：小店、超过 100 款的店、分类两层的店、卖酒而没有打开的店、品名超过 100 字的店、搜什么都给几样的店、读到一半卖掉一款的店各一间；有测试
+      - 每一条各有一间只犯那一种错的假网店，只有那一条不过：重复、条数不对、搜不到、没有建议、没归类的太多、单个商品查不到或对不上、答案不合格式、给了烟；代码都在 13.6 的表里；有测试
+      - 对不上时从头重读一次，第二次对了就算过；超过 100 款的只读第一页、中间两页与最后一页；有测试
+      - 问的次数到 2,000 就停，那条与后面的写不过；第一次就问不到时不再往下问；慢的只提醒；有测试
+      - 同样的资料每次挑同样的 30 款，每个有货的分类先各挑一款；没有货的店，搜索几条写没验；抽中的全都在途中卖完的，也写没验；有测试
+      - 结果里只有编号、代码与数字，没有名字、编号与答案内容；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 执行并通过
+    allowed_change_paths:
+      - backend/app/integrations/acceptance.py
+      - backend/tests/fake_business_system.py
+      - backend/tests/test_integrations_acceptance.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-205
+    title: 能力包第七步：验收订单包与退款包的规则
+    purpose: >-
+      照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md（下称设计）第 6.1 节第 6 到 9 条与 13.6，在 backend/app/integrations/acceptance.py 加订单包与退款包。
+      一、退款永远只预览。收到的只有读与预览两个函数，测试核对假的业务系统没有收到过送出。
+      二、没有给测试会员与订单的，写没验，不算过。
+      明确不碰：商品包的规则、命令与存结果（CHAT-TASK-206）、文档。含测试预计约 700 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-204
+    acceptance_criteria:
+      - 照契约写对的假网店，给了两个测试会员与各一张订单、乙的单已有一张退款申请时，两个包都通过；有测试
+      - 每一条各有一种只犯那一种错的例子：每个角色不带身份也答、列表里有别人的单、直接查得到别人的单、别人的单答不允许而不是查不到、自己的单不在列表里、乙的单乙自己也查不到（写没验）、查不存在的申请答成别的；有测试
+      - 预览之后多出一张申请的不过；整个过程没有送出过任何写入；有测试
+      - 没有给测试会员或订单、甲的单过了期限、订单包不合格、乙没有退款申请，写没验并分得开；包的结果是没验，不是通过；有测试
+      - 结果、日志与异常里没有会员编号、订单编号与金额；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 执行并通过
+    allowed_change_paths:
+      - backend/app/integrations/acceptance.py
+      - backend/tests/fake_business_system.py
+      - backend/tests/test_integrations_acceptance.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-206
+    title: 能力包第八步：验收命令，对着一个系统从头跑到能打开
+    purpose: >-
+      照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md（下称设计）13.6 最后一段，在 backend/app/integrations/ 加跑一次验收的函数与命令，把契约客户端、CHAT-TASK-204 与 205 的规则串起来，并在 pack_service.py 加存结果的函数（设计 13.5），它就是这条命令对应的操作。存结果的测试放在 test_integrations_acceptance_run_db.py，一一对应的测试在 test_integrations_cli.py。
+      一、去问的时候不占着数据库的事务与连接；问完另开事务存。
+      二、契约客户端发出的版本改成 1.2，写死旧版本的现有测试、逐个列出命令与模块的现有测试跟着改。
+      三、命令不经过能不能用的判断：能力还没有打开、接入还停用着也要能跑。
+      明确不碰：规则本身、每小时拉清单、问模型的循环、页面、文档。含测试预计约 700 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-203
+      - CHAT-TASK-205
+    acceptance_criteria:
+      - 用签名对的假业务系统与真库走一遍：建接入、拉清单、写应有的包、验收、看现况、打开一项有角色的能力，都成；验收之前打开被拒；标 integration
+      - 验收之后换地址，或角色的输入变了，现况写要重跑，新的打不开，已经打开的照样能用；标 integration
+      - 业务系统收到的请求：版本是 1.2，测试会员的核验方式是验收专用的，对话不是真的顾客对话；没有收到过送出的写入；有测试
+      - 去问时没有开着的事务，用真库的另一条连接核对；同一个包只留一行；跑的期间定义、地址或租户标识变了就不存、说要重跑，只是又拉了一次同样的清单照存；标 integration
+      - 没有当前密钥、清单读不出、没有合格的包，各说明是哪一样，不发请求，退出码非零；有没过或没验的，退出码也非零；有测试
+      - 命令的输出、日志与配置变更里没有密钥、测试会员编号、订单编号与商品名；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/integrations/acceptance_run.py
+      - backend/app/integrations/pack_service.py
+      - backend/app/integrations/client.py
+      - backend/app/tenancy/cli.py
+      - backend/tests/fake_business_system.py
+      - backend/tests/test_integrations_acceptance_run.py
+      - backend/tests/test_integrations_acceptance_run_db.py
+      - backend/tests/test_integrations_client.py
+      - backend/tests/test_integrations_cli.py
+      - backend/tests/test_tenancy_cli.py
+      - backend/tests/test_tenancy_service.py
+      - backend/tests/test_workbench_account_cli.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
