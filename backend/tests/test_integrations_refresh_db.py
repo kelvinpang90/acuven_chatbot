@@ -1,23 +1,41 @@
-"""Which manifests are due, and which keys do not open, against a database (CHAT-TASK-191).
+"""Which manifests are due, which cards are cleared, and which keys do not open, against a database.
 
-DESIGN_INTEGRATION.md 15.11. Every test here is marked `integration` and
-starts from a database migrated to head as the demo instance, its rows
-written straight in. The fetch itself is CHAT-TASK-185's and tested there:
-here it is replaced by one that records what it was asked for.
+CHAT-TASK-191 and 195: DESIGN_INTEGRATION.md 15.11 and 15.13's cleaning.
+Every test here is marked `integration` and starts from a database migrated
+to head as the demo instance, its rows written straight in; the cards' from
+test_integrations_actions_db.py's world, a shop connected with its two writes
+opened. The fetch itself is CHAT-TASK-185's and tested there: here it is
+replaced by one that records what it was asked for.
 
 The integration tests run in CI's integration job (see conftest's `mysql_url`).
 """
 import base64
-from datetime import datetime
+import threading
+from datetime import datetime, timedelta
 from unittest.mock import patch
 
 import pytest
 
 from app.config import settings
-from app.integrations import refresh
+from app.integrations import actions, refresh
 from app.integrations import service as integrations
 from app.tenancy import db as tenancy_db
 from app.tenancy import vault
+from tests.test_integrations_actions_db import (
+    CANCEL_NAME,
+    MS,
+    OTHER_CONVERSATION,
+    TOKEN,
+    _bot,
+    _card,
+    _confirm,
+    _put,
+    _row,
+    member,
+)
+from tests.test_integrations_actions_db import NOW as CARDS_NOW
+from tests.test_integrations_capabilities_db import CANCEL, REFUND, _ready
+from tests.test_integrations_service_db import WAIT, _execute, _world, keys
 from tests.test_migrations import at_head, bot_row, insert, raw, tenant_row
 from tests.test_webchat_channel_migration import webchat_row
 
@@ -206,3 +224,122 @@ def test_switched_off_a_key_that_does_not_open_is_not_asked(database):
     _key(url, integration, 1, sealed=_sealed("integration_key", "secret_enc", OTHER_KEY))
 
     refresh.check_keys()
+
+
+# --- clearing the cards no one looks at (CHAT-TASK-195)
+
+
+@pytest.fixture
+def cards(mysql_url, monkeypatch):
+    """The world of test_integrations_actions_db.py and its shop, the service's clock held at its NOW."""
+    with patch.object(integrations, "_now", return_value=CARDS_NOW), keys():
+        world = _world(mysql_url, monkeypatch, "demo")
+        try:
+            yield world, _ready(world, REFUND, CANCEL)
+        finally:
+            world.engine.dispose()
+
+
+def _id(world, invocation_id) -> int:
+    return _row(world, invocation_id)["id"]
+
+
+def test_cleaning_expires_drafts_at_their_expiry_and_empties_what_can_no_longer_be_sent(cards):
+    world, shop = cards
+    ten_minutes, late = timedelta(minutes=10), timedelta(hours=23)
+    expired = _card(world, member(world), now=CARDS_NOW - ten_minutes).invocation_id
+    waiting = _card(world, member(world, OTHER_CONVERSATION), name=CANCEL_NAME,
+                    now=CARDS_NOW - ten_minutes + MS).invocation_id
+    unknown = _put(world, shop, "unknown", sent_at=CARDS_NOW - late, preview_token=TOKEN)
+    # Left by a deploy two days ago: unknown, and its status left as it is.
+    sending = _put(world, shop, "sending", sent_at=CARDS_NOW - timedelta(days=2), preview_token=TOKEN)
+    not_yet = _put(world, shop, "unknown", sent_at=CARDS_NOW - late + MS, preview_token=TOKEN)
+    pending = _put(world, shop, "pending", sent_at=CARDS_NOW - timedelta(days=2), preview_token=TOKEN)
+    emptied = _put(world, shop, "unknown", sent_at=CARDS_NOW - timedelta(days=3))
+    _execute(world.url, "UPDATE business_action SET input = NULL WHERE invocation_id = %s", (emptied,))
+    left = {invocation_id: _row(world, invocation_id) for invocation_id in (waiting, not_yet, pending, emptied)}
+    before = {invocation_id: _row(world, invocation_id) for invocation_id in (expired, unknown, sending)}
+
+    cleared = refresh.clean_cards(world.engine, CARDS_NOW)
+
+    assert cleared == [_id(world, expired), _id(world, unknown), _id(world, sending)]
+    row = _row(world, expired)
+    assert (row["status"], row["finished_at"], row["seen_at"], row["updated_at"]) == (
+        "expired", CARDS_NOW, None, CARDS_NOW
+    )
+    for invocation_id in (expired, unknown, sending):
+        row = _row(world, invocation_id)
+        assert (row["input"], row["preview_token"]) == (None, None)
+        if invocation_id != expired:
+            assert {**row, "input": before[invocation_id]["input"], "preview_token": TOKEN,
+                    "updated_at": before[invocation_id]["updated_at"]} == before[invocation_id]
+    for invocation_id, row in left.items():
+        assert _row(world, invocation_id) == row
+    # Nothing is left to clear.
+    assert refresh.clean_cards(world.engine, CARDS_NOW) == []
+
+
+def test_cleaning_while_the_card_is_pressed_never_expires_it_once_sent(cards):
+    world, _shop = cards
+    card = _card(world, member(world))
+    expiry = card.expires_at
+    results, errors = [], []
+
+    def clean():
+        try:
+            results.append(refresh.clean_cards(world.engine, expiry))
+        except Exception as error:  # judged by the test
+            errors.append(error)
+
+    with world.engine.connect() as connection:
+        transaction = connection.begin()
+        # Pressed a millisecond before its expiry, not yet committed.
+        pressed = actions.confirm(connection, invocation_id=card.invocation_id, who=member(world),
+                                  bot_id=_bot(world), now=expiry - MS)
+        assert pressed.send is not None
+        thread = threading.Thread(target=clean)
+        thread.start()
+        thread.join(WAIT)
+        # It found the draft and waits on the row the press holds.
+        assert thread.is_alive() and not results and not errors
+        transaction.commit()
+        thread.join(30)
+
+    assert not thread.is_alive() and errors == []
+    assert results == [[]]
+    row = _row(world, card.invocation_id)
+    assert (row["status"], row["sent_at"], row["finished_at"], row["preview_token"]) == (
+        "sending", expiry - MS, None, TOKEN
+    )
+    # Expired first, pressing sends nothing.
+    late = _card(world, member(world, OTHER_CONVERSATION), name=CANCEL_NAME)
+    assert refresh.clean_cards(world.engine, late.expires_at) == [_id(world, late.invocation_id)]
+    assert _confirm(world, late.invocation_id, member(world, OTHER_CONVERSATION), now=late.expires_at - MS).send is None
+
+
+def test_the_thread_clears_the_cards_each_round_before_fetching(cards, monkeypatch):
+    world, _shop = cards
+    card = _card(world, member(world), now=CARDS_NOW - timedelta(minutes=10))
+    fetching = threading.Event()
+    seen_when_fetching = []
+
+    def fetch_round(engine, now, stopping=None):
+        seen_when_fetching.append((engine, now, _row(world, card.invocation_id)))
+        fetching.set()
+        return []
+
+    monkeypatch.setattr(settings, "business_systems_enabled", True)
+    monkeypatch.setattr(tenancy_db, "runtime_engine", lambda: world.engine)
+    monkeypatch.setattr(refresh, "clock", lambda: CARDS_NOW)
+    monkeypatch.setattr(refresh, "refresh_due", fetch_round)
+    try:
+        refresh.start()
+        assert fetching.wait(10)
+    finally:
+        refresh.stop()
+
+    [(engine, now, row)] = seen_when_fetching
+    assert (engine, now) == (world.engine, CARDS_NOW)
+    assert (row["status"], row["finished_at"], row["input"], row["preview_token"]) == (
+        "expired", CARDS_NOW, None, None
+    )

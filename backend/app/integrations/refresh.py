@@ -24,7 +24,15 @@ so a restart does not fetch them all again at once, and the two containers of
 a deploy only now and then fetch one twice. `stop` waits at most
 `STOP_SECONDS`.
 
-Logged: an integration's id and an error's type, nothing else.
+Each round first clears the cards no one looks at any more (CHAT-TASK-195,
+15.13): `clean_cards` finds them with app.integrations.actions'
+`cards_to_clear` and clears each by its primary key in a transaction of its
+own, run again once on a deadlock: a `draft` at its expiry becomes `expired`,
+and an `unknown` 23 hours after it was first sent has its input and preview
+token emptied. One failing is logged and the next is cleared; cleaning
+failing does not keep the manifests from being fetched.
+
+Logged: an integration's or a card's id and an error's type, nothing else.
 """
 from __future__ import annotations
 
@@ -37,6 +45,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
 from app.config import settings
+from app.integrations import actions
 from app.integrations import service as integrations
 from app.tenancy import db as tenancy_db
 from app.tenancy import vault
@@ -176,6 +185,30 @@ def refresh_due(engine: Engine, now: datetime, stopping: threading.Event | None 
     return tried
 
 
+# -- clearing the cards no one looks at ----------------------------------------------------
+
+
+def clean_cards(engine: Engine, now: datetime, stopping: threading.Event | None = None) -> Sequence[int]:
+    """Clear each card `cards_to_clear` finds at `now`, one row per transaction; the cards cleared, in order.
+
+    A card no longer what it was found as is left, and not counted. One
+    raising is logged and the next is cleared all the same. Between two,
+    `stopping` set ends it. A database that cannot be read for the cards is raised.
+    """
+    with engine.connect() as connection:
+        found = actions.cards_to_clear(connection, now)
+    cleared = []
+    for action_id in found:
+        if stopping is not None and stopping.is_set():
+            break
+        try:
+            if integrations._transaction(engine, lambda connection: actions.clear_card(connection, action_id, now)):
+                cleared.append(action_id)
+        except Exception as error:  # the next one is cleared all the same
+            logger.error("business action %s: clearing it failed (%s)", action_id, type(error).__name__)
+    return cleared
+
+
 # -- the thread -----------------------------------------------------------------------------
 
 _thread_lock = threading.Lock()
@@ -185,8 +218,13 @@ _stopping = threading.Event()
 
 def _run(stopping: threading.Event) -> None:
     while not stopping.is_set():
+        now = clock()
         try:
-            refresh_due(tenancy_db.runtime_engine(), clock(), stopping)
+            clean_cards(tenancy_db.runtime_engine(), now, stopping)
+        except Exception as error:  # the manifests are fetched all the same
+            logger.error("Clearing the cards no one looks at failed (%s)", type(error).__name__)
+        try:
+            refresh_due(tenancy_db.runtime_engine(), now, stopping)
         except Exception as error:  # the next round tries again
             logger.error("Looking for the manifests due failed (%s)", type(error).__name__)
         stopping.wait(INTERVAL_SECONDS)

@@ -30,12 +30,20 @@ surrogate made U+FFFD before it is stored; the preview token alone is not, as
 it goes back as it came, and a card whose token has one is not made. A final
 result, a cancellation or an expiry empties the input and the preview token.
 
-Cancelling, callbacks, clearing expired cards and the window's list are
-CHAT-TASK-195's; the flow around these is 196's and 197's.
+CHAT-TASK-195 adds the rest of 15.13: cancelling; a callback's result; the
+cards the cleaning thread clears; the window's list (15.6), each card with
+whether it can be checked again and the seconds it has left worked out here;
+"seen"; and the last five writes the model is told of. Cancelling and "seen"
+lock the tenant's row shared and the card's FOR UPDATE, as an answer does; a
+callback too. Clearing changes one row by its primary key, only while it is
+still what it was found as, so that a card being pressed meanwhile is never
+expired once sent. The flow around these is 196's and 197's.
 """
 from __future__ import annotations
 
 import json
+import logging
+import math
 import secrets
 import uuid
 from dataclasses import dataclass, field
@@ -49,18 +57,36 @@ from app.integrations import capabilities, client
 from app.integrations import service as integrations
 from app.tenancy.models import ACTION_STATUSES, UNSENT_ACTION_STATUSES, WRITE_RISKS
 
+logger = logging.getLogger(__name__)
+
 ACTION = integrations.ACTION
 INTEGRATION = integrations.INTEGRATION
 
 DRAFT, SENDING, UNKNOWN, PENDING, DONE, FAILED, APPROVED, REJECTED, LAPSED, CANCELLED, EXPIRED = ACTION_STATUSES
 # A result nothing changes any more: the input and the preview token are emptied, `finished_at` written.
 SETTLED = (DONE, FAILED, APPROVED, REJECTED, LAPSED, CANCELLED, EXPIRED)
+# Sent and still waiting for a result; a result the business system gave; never sent and over.
+OPEN = (SENDING, UNKNOWN, PENDING)
+RESULTS = (DONE, FAILED, APPROVED, REJECTED, LAPSED)
+WITHDRAWN = (CANCELLED, EXPIRED)
+# What "seen" is written for (15.13).
+SEEABLE = (APPROVED, REJECTED, LAPSED, EXPIRED, DONE, FAILED)
+# A callback's outcome (contract 7.1) and the status it writes.
+CALLBACK_STATUSES = {"approved": APPROVED, "rejected": REJECTED, "expired": LAPSED}
 
 # A `sending` this long after `sent_at` is `unknown` (7.2); an `unknown` this long after is late (C-2, C-3).
 SENDING_SECONDS = 30
 RECHECK_HOURS = 23
 # How long a card waits for the customer, from when it is written (7.1).
 CARD_MINUTES = 10
+# The window's list (15.6, 15.13): a result not yet told for this long after `finished_at`, one told for this
+# long after `seen_at`, a card cancelled or expired this long after `finished_at`, one still open after `sent_at`.
+UNTOLD_DAYS = 30
+TOLD_MINUTES = 30
+WITHDRAWN_MINUTES = 30
+OPEN_DAYS = 30
+# How many writes the model is told of.
+RECENT = 5
 
 # Our own codes in `error_code` (15.6), and the contract's for "cannot look now".
 RISK_CHANGED = "RISK_CHANGED"
@@ -166,6 +192,67 @@ class Confirmed:
     send: Send | None
 
 
+@dataclass(frozen=True)
+class Cancelled:
+    """Pressing "cancel": the card under the locks before anything was written, and after."""
+
+    before: Card
+    card: Card
+
+
+# What a callback came to, but no card (None): written; the same result there already; another kept.
+WRITTEN = "written"
+SAME = "same"
+KEPT = "kept"
+
+
+@dataclass(frozen=True)
+class Called:
+    """What a callback came to (`WRITTEN`, `SAME` or `KEPT`) and the card after."""
+
+    outcome: str
+    card: Card
+
+
+@dataclass(frozen=True)
+class Seen:
+    """Reporting "seen": whether `seen_at` was written this time, and the card after."""
+
+    wrote: bool
+    card: Card
+
+
+@dataclass(frozen=True)
+class Shown:
+    """One card of the window's list (15.6), all of it worked out here: the window does not go by its own clock.
+
+    `status` is the actual one; `result_text` is None when it is the summary
+    over again; `expires_in` the whole seconds a `draft` has left, rounded up,
+    None for any other; `member` whether it is a member's; `seen` whether
+    "seen" was reported. The repr shows nothing the customer or the other side wrote.
+    """
+
+    invocation_id: str
+    status: str
+    error_code: str | None
+    summary: str = field(repr=False)
+    result_text: str | None = field(repr=False)
+    expires_in: int | None
+    can_recheck: bool
+    member: bool
+    seen: bool
+
+
+@dataclass(frozen=True)
+class Recent:
+    """One of the last writes the model is told of: no result text, number, or the customer's subject."""
+
+    capability: str
+    status: str
+    error_code: str | None
+    summary: str = field(repr=False)
+
+
 # --- rules, without a database
 
 
@@ -249,6 +336,48 @@ def answered(stored: str, answer: client.Answer) -> dict[str, Any] | None:
     if answer.outcome in (client.NOT_SENT, client.SIGNATURE_REFUSED, client.NO_CAPABILITY):
         return unsure if again else {"status": FAILED, "error_code": None}
     return unsure
+
+
+def callback_status(outcome: object) -> str:
+    """The status a callback's outcome writes: `approved`, `rejected`, or `lapsed` for the contract's `expired`."""
+    if not isinstance(outcome, str) or outcome not in CALLBACK_STATUSES:
+        raise ValueError("a callback's outcome is approved, rejected or expired")
+    return CALLBACK_STATUSES[outcome]
+
+
+def listed(
+    status: str,
+    *,
+    sent_at: datetime | None,
+    expires_at: datetime,
+    finished_at: datetime | None,
+    seen_at: datetime | None,
+    now: datetime,
+) -> bool:
+    """Whether the window's list has a card of the asker's (15.13), by its actual status; every bound once reached.
+
+    A `draft` waiting is listed; one cancelled or expired for `WITHDRAWN_MINUTES`
+    after `finished_at`, a `draft` at its expiry as if expired then; one still
+    open for `OPEN_DAYS` after `sent_at`; a result not told for `UNTOLD_DAYS`
+    after `finished_at`, one told for `TOLD_MINUTES` after `seen_at`, however
+    long ago it was done. Whose conversation it may be from is `_mine`'s.
+    """
+    state = actual(status, sent_at, expires_at, now).status
+    if state == DRAFT:
+        return True
+    if state in WITHDRAWN:
+        finished = expires_at if status == DRAFT else finished_at
+        return finished is not None and now - finished < timedelta(minutes=WITHDRAWN_MINUTES)
+    if state in OPEN:
+        return sent_at is not None and now - sent_at < timedelta(days=OPEN_DAYS)
+    if seen_at is not None:
+        return now - seen_at < timedelta(minutes=TOLD_MINUTES)
+    return finished_at is not None and now - finished_at < timedelta(days=UNTOLD_DAYS)
+
+
+def seconds_left(expires_at: datetime, now: datetime) -> int:
+    """The whole seconds a draft has left, rounded up: one still waiting never shows 0."""
+    return max(0, math.ceil((expires_at - now).total_seconds()))
 
 
 def _settle(values: dict[str, Any], row: sa.Row, now: datetime) -> dict[str, Any]:
@@ -603,3 +732,224 @@ def record_answer(
     after = _write(connection, row, values, now)
     # Without a lock: the integration's and the capability's rows come before a card's in the lock order.
     return _view(connection, after, bot_id, now, lock=False)
+
+
+def _locked_mine(connection: Connection, invocation_id: str, who: Who) -> sa.Row | None:
+    """The asker's card under the tenant's shared lock and its own FOR UPDATE; None when there is none or not theirs."""
+    found = _find(connection, invocation_id)
+    if found is None or not _mine(found, who):
+        return None
+    integrations._lock_tenant_shared(connection, found.tenant_id)
+    row = _row(connection, found.id, lock=True)
+    return row if _mine(row, who) else None
+
+
+def cancel(connection: Connection, *, invocation_id: str, who: Who, bot_id: int, now: datetime) -> Cancelled | None:
+    """Pressing "cancel": a `draft` is cancelled, or expired at its expiry; any other card is left as it is.
+
+    None when there is no such card or it is not the asker's.
+    """
+    row = _locked_mine(connection, invocation_id, who)
+    if row is None:
+        return None
+    before = _view(connection, row, bot_id, now, lock=False)
+    values: dict[str, Any] = {}
+    if row.status == DRAFT:
+        values = {"status": EXPIRED if actual_of(row, now).status == EXPIRED else CANCELLED}
+    after = _write(connection, row, values, now)
+    return Cancelled(before, _view(connection, after, bot_id, now, lock=False))
+
+
+def record_callback(
+    connection: Connection,
+    *,
+    integration_id: int,
+    invocation_id: object,
+    outcome: str,
+    callback_id: str,
+    pending_id: str | None,
+    message: str | None,
+    now: datetime,
+) -> Called | None:
+    """A callback's result (8, 15.13) for the card of this invocation id and integration; None when there is none.
+
+    A card never sent is none. One `sending`, `unknown` or `pending` takes the
+    result, the callback's id, no code, the `pending_id` if it has none, and the
+    message as its result text, or none: "approved" is not to stand over
+    "waiting for staff". One with the same result already is left as it is
+    (`SAME`); one with another is too, and logged (`KEPT`).
+    """
+    status = callback_status(outcome)
+    found = _find(connection, invocation_id)
+    if found is None or found.integration_id != integration_id or found.status in UNSENT_ACTION_STATUSES:
+        return None
+    integrations._lock_tenant_shared(connection, found.tenant_id)
+    row = _row(connection, found.id, lock=True)
+    if row.status in UNSENT_ACTION_STATUSES:
+        return None
+    if row.status == status:
+        return Called(SAME, _card(row, now, None))
+    if row.status not in OPEN:
+        logger.error(
+            "business action %s: a callback said %s, it is %s already; the first is kept", row.invocation_id, status,
+            row.status,
+        )
+        return Called(KEPT, _card(row, now, None))
+    values: dict[str, Any] = {
+        "status": status, "callback_id": callback_id, "error_code": None, "result_text": cleaned(message),
+    }
+    if row.pending_id is None and pending_id is not None:
+        values["pending_id"] = cleaned(pending_id)
+    return Called(WRITTEN, _card(_write(connection, row, values, now), now, None))
+
+
+def cards_to_clear(connection: Connection, now: datetime) -> list[int]:
+    """The cards the cleaning thread clears at `now`, by id: a `draft` at its expiry or after, and an
+    actual `unknown` `RECHECK_HOURS` after it was first sent that still has its input or preview token.
+
+    A plain read, locking nothing: each is cleared on its own by `clear_card`.
+    """
+    late = integrations._sql(now - timedelta(hours=RECHECK_HOURS))
+    return list(
+        connection.execute(
+            sa.select(ACTION.c.id)
+            .where(
+                sa.or_(
+                    sa.and_(ACTION.c.status == DRAFT, ACTION.c.expires_at <= integrations._sql(now)),
+                    sa.and_(
+                        ACTION.c.status.in_((SENDING, UNKNOWN)),
+                        ACTION.c.sent_at <= late,
+                        sa.or_(ACTION.c.input.is_not(None), ACTION.c.preview_token.is_not(None)),
+                    ),
+                )
+            )
+            .order_by(ACTION.c.id)
+        ).scalars()
+    )
+
+
+def clear_card(connection: Connection, action_id: int, now: datetime) -> bool:
+    """One card cleared by its primary key, only while it is still what `cards_to_clear` found; whether it was.
+
+    A `draft` at its expiry is `expired`, finished at its expiry, its input
+    and preview token emptied; an unknown that can no longer be sent has only
+    those two emptied, its status left. Each update has its condition, so a
+    card pressed meanwhile and sent is never written expired.
+    """
+    at = integrations._sql(now)
+    expired = connection.execute(
+        ACTION.update()
+        .where(ACTION.c.id == action_id, ACTION.c.status == DRAFT, ACTION.c.expires_at <= at)
+        .values(status=EXPIRED, finished_at=ACTION.c.expires_at, input=None, preview_token=None, updated_at=at)
+    ).rowcount
+    if expired:
+        return True
+    emptied = connection.execute(
+        ACTION.update()
+        .where(
+            ACTION.c.id == action_id,
+            ACTION.c.status.in_((SENDING, UNKNOWN)),
+            ACTION.c.sent_at <= integrations._sql(now - timedelta(hours=RECHECK_HOURS)),
+            sa.or_(ACTION.c.input.is_not(None), ACTION.c.preview_token.is_not(None)),
+        )
+        .values(input=None, preview_token=None, updated_at=at)
+    ).rowcount
+    return bool(emptied)
+
+
+def _shown(card: Card, now: datetime) -> Shown:
+    return Shown(
+        invocation_id=card.invocation_id,
+        status=card.status,
+        error_code=card.error_code,
+        summary=card.summary,
+        # What pending_confirmation brought is stored there; the window has it only when it differs (15.6).
+        result_text=None if card.result_text == card.summary else card.result_text,
+        expires_in=seconds_left(card.expires_at, now) if card.status == DRAFT else None,
+        can_recheck=card.can_recheck,
+        member=card.subject is not None,
+        seen=card.seen_at is not None,
+    )
+
+
+def window_cards(connection: Connection, *, who: Who, bot_id: int, now: datetime) -> list[Shown]:
+    """The window's list (15.6, 15.13), oldest first: the asker's cards `listed` has. Read without a lock.
+
+    A member's from any of their conversations, but those never sent only
+    from this one; an anonymous visitor's from this conversation only.
+    """
+    here = ACTION.c.conversation_id == who.conversation_id
+    rows = connection.execute(
+        sa.select(ACTION)
+        .where(
+            _same_person(who),
+            sa.or_(ACTION.c.status.not_in(UNSENT_ACTION_STATUSES), here),
+            # Wider than `listed`, which judges each row: only to read no more than is needed.
+            sa.or_(
+                sa.and_(
+                    ACTION.c.status == DRAFT,
+                    ACTION.c.expires_at > integrations._sql(now - timedelta(minutes=WITHDRAWN_MINUTES)),
+                ),
+                ACTION.c.sent_at > integrations._sql(now - timedelta(days=OPEN_DAYS)),
+                ACTION.c.finished_at > integrations._sql(now - timedelta(days=UNTOLD_DAYS)),
+                ACTION.c.seen_at > integrations._sql(now - timedelta(minutes=TOLD_MINUTES)),
+            ),
+        )
+        .order_by(ACTION.c.id)
+    ).all()
+    usable: dict[tuple[int, str], bool] = {}
+    shown = []
+    for row in rows:
+        if not _mine(row, who) or not listed(
+            row.status, sent_at=row.sent_at, expires_at=row.expires_at, finished_at=row.finished_at,
+            seen_at=row.seen_at, now=now,
+        ):
+            continue
+        answer = None
+        if _needs_usable(row, now):
+            key = (row.integration_id, row.capability)
+            if key not in usable:
+                usable[key] = _usable(connection, row, bot_id, lock=False) is not None
+            answer = usable[key]
+        shown.append(_shown(_card(row, now, answer), now))
+    return shown
+
+
+def report_seen(connection: Connection, *, invocation_id: str, who: Who, bot_id: int, now: datetime) -> Seen | None:
+    """The window showed the card's result: `seen_at` written the first time only, for a result in `SEEABLE`.
+
+    A card the database still has as a `draft` at its expiry is expired in
+    the same step and then seen: the cleaning thread runs only every few
+    minutes. None when there is no such card or it is not the asker's.
+    """
+    row = _locked_mine(connection, invocation_id, who)
+    if row is None:
+        return None
+    values: dict[str, Any] = {}
+    status = row.status
+    if status == DRAFT and actual_of(row, now).status == EXPIRED:
+        values["status"] = status = EXPIRED
+    wrote = row.seen_at is None and status in SEEABLE
+    if wrote:
+        values["seen_at"] = integrations._sql(now)
+    after = _write(connection, row, values, now)
+    return Seen(wrote, _view(connection, after, bot_id, now, lock=False))
+
+
+def recent(connection: Connection, *, who: Who, now: datetime) -> list[Recent]:
+    """The last `RECENT` writes the model is told of, newest first by `created_at`; read without a lock.
+
+    A member's sent from any of their conversations count, those never sent
+    only from this one, a card a new one took the place of too.
+    """
+    rows = connection.execute(
+        sa.select(ACTION.c.capability, ACTION.c.status, ACTION.c.sent_at, ACTION.c.expires_at, ACTION.c.error_code,
+                  ACTION.c.summary)
+        .where(
+            _same_person(who),
+            sa.or_(ACTION.c.status.not_in(UNSENT_ACTION_STATUSES), ACTION.c.conversation_id == who.conversation_id),
+        )
+        .order_by(ACTION.c.created_at.desc(), ACTION.c.id.desc())
+        .limit(RECENT)
+    ).all()
+    return [Recent(row.capability, actual_of(row, now).status, row.error_code, row.summary) for row in rows]
