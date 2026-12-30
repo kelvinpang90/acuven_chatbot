@@ -6763,7 +6763,7 @@ tasks:
   - id: CHAT-TASK-202
     title: 能力包：导演台与历史的答案减法
     purpose: 照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md 第 4.1 节与契约 docs/product/SUPPORT_CONTRACT_V1.md 第 12.4 节，新增纯规则模块 backend/app/integrations/trim.py，把已通过格式检查的答案减成导演台与历史留的那一份，各最多 2000 字。一页的从最后整条地去掉并写明还有几条没留下；单个商品或订单的先去掉说明，再从最后去掉规格或订单行并写明少了几条；都不从中间切断，也不显示成没有。当轮给 AI 的完整答案不减，也不被这个模块改动。纯规则：不碰数据库、网络、时钟，没有接口调用它。明确不碰：答案格式的检查、问模型的循环、导演台与历史的写入、数据库、文档、依赖。
-    status: ready
+    status: done
     depends_on:
     - CHAT-TASK-199
     acceptance_criteria:
