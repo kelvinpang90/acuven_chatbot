@@ -6503,7 +6503,7 @@ tasks:
       一、打开能力的命令不带看过码时只打印说明原文与看过码，不打开。
       二、列能力照 backend/app/integrations/capabilities.py 给运营者的列表写，不能用的原因一条不漏。
       能力模块在允许路径里，只为补命令要显示而结果里没有的字段，规则不改。backend/tests/test_workbench_account_cli.py 里那份操作来源模块的名单，只把能力与渠道身份两个模块加进去，跟着改它的注释与导入，别的断言不动。明确不碰：接入的命令、别的命令、总开关、文档。含测试预计约 700 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-188
       - CHAT-TASK-189
