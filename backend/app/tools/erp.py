@@ -953,8 +953,9 @@ def erp_create_sales_order(
             where it goes. Never invent one and never reuse an address from
             another conversation; leave it empty if they did not say.
         in_addition_to: Leave it empty. Only when this conversation has placed an
-            order already and the customer has said they want these items as well
-            as that one: the number of that order.
+            order already and the customer wants these items as well as that one,
+            in their own words or by confirming a message of yours that said so:
+            the number of that order.
     """
     try:
         lines = [(int(item["sku_id"]), float(item["quantity"])) for item in items]

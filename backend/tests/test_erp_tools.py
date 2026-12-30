@@ -1108,6 +1108,15 @@ def test_an_order_as_well_is_confirmed_like_the_first(_credentials):
     assert _placing(1, again_after="SO-2026-0042")[1] == 1
 
 
+def test_a_second_order_told_as_one_takes_one_confirmation(_credentials):
+    """The delivery question in between is the one a customer asked on a real phone."""
+    _placing(1)
+    _bot_said("3 副，在 SO-2026-0042 之外另外加购，总价 RM 283.02（含税）。", "运费呢", "请回复「确认」完成下单。")
+    _bot_said("运费结算时才知道。这 3 副是 SO-2026-0042 之外另外加购，共 RM 283.02。", "确认", "请回复「确认」下单。")
+
+    assert _placing(3, again_after="SO-2026-0042")[1] == 1
+
+
 def test_the_console_play_confirms_its_order():
     from app.console import autoplay
 
