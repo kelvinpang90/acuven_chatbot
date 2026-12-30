@@ -1,0 +1,216 @@
+"""A write's card (CHAT-TASK-194): the rules judged before the database is touched.
+
+DESIGN_INTEGRATION.md 7.2 and 15.13: the actual status and its bounds, the
+invocation id, how the input is stored, and every cell of the table of what an
+answer writes. Everything that reads or writes rows is in
+test_integrations_actions_db.py, against the migrated database.
+"""
+import json
+import uuid
+from datetime import datetime, timedelta
+
+import pytest
+
+from app.integrations import actions, client
+
+NOW = datetime(2026, 12, 6, 12, 0, 0)
+MS = timedelta(milliseconds=1)
+THIRTY_SECONDS = timedelta(seconds=30)
+TWENTY_THREE_HOURS = timedelta(hours=23)
+LATER = NOW + timedelta(minutes=10)
+
+
+# --- the actual status
+
+
+@pytest.mark.parametrize(
+    ("status", "sent_at", "expires_at", "expected"),
+    [
+        ("draft", None, NOW + MS, actions.Actual("draft")),
+        # Its expiry reached is expired.
+        ("draft", None, NOW, actions.Actual("expired")),
+        ("draft", None, NOW - MS, actions.Actual("expired")),
+        ("sending", NOW - THIRTY_SECONDS + MS, LATER, actions.Actual("sending")),
+        # Thirty seconds after sent_at, exactly, is unknown.
+        ("sending", NOW - THIRTY_SECONDS, LATER, actions.Actual("unknown")),
+        # Left by a deploy and pressed two days later: unknown, and late.
+        ("sending", NOW - timedelta(days=2), LATER, actions.Actual("unknown", late=True)),
+        ("unknown", NOW - TWENTY_THREE_HOURS + MS, LATER, actions.Actual("unknown")),
+        # Twenty-three hours after sent_at, exactly, is late.
+        ("unknown", NOW - TWENTY_THREE_HOURS, LATER, actions.Actual("unknown", late=True)),
+        ("sending", NOW - TWENTY_THREE_HOURS, LATER, actions.Actual("unknown", late=True)),
+        ("pending", NOW - timedelta(days=3), LATER, actions.Actual("pending")),
+        ("done", NOW - timedelta(days=3), NOW - timedelta(days=3), actions.Actual("done")),
+        ("cancelled", None, NOW - timedelta(days=1), actions.Actual("cancelled")),
+        ("expired", None, NOW - timedelta(days=1), actions.Actual("expired")),
+    ],
+    ids=[
+        "draft", "draft at its expiry", "draft after it", "sending", "sending 30 s", "sending two days",
+        "unknown", "unknown 23 h", "sending 23 h", "pending", "done", "cancelled", "expired",
+    ],
+)
+def test_the_actual_status_counts_each_bound_once_reached(status, sent_at, expires_at, expected):
+    assert actions.actual(status, sent_at, expires_at, NOW) == expected
+
+
+@pytest.mark.parametrize(
+    ("state", "holds"),
+    [
+        (actions.Actual("sending"), True),
+        (actions.Actual("unknown"), True),
+        (actions.Actual("unknown", late=True), False),
+        (actions.Actual("pending"), False),
+        (actions.Actual("draft"), False),
+        (actions.Actual("failed"), False),
+    ],
+)
+def test_only_sending_and_an_unknown_not_late_hold_a_new_card_back(state, holds):
+    assert state.holds_back is holds
+
+
+# --- the invocation id
+
+
+def test_an_invocation_id_is_a_uuid7_of_the_moment_in_milliseconds():
+    made = actions.new_invocation_id(NOW)
+    value = uuid.UUID(made)
+
+    assert str(value) == made and len(made) == 36
+    assert value.version == 7 and value.variant == uuid.RFC_4122
+    assert value.int >> 80 == int(NOW.timestamp() * 1000)
+    assert actions.new_invocation_id(NOW) != made
+
+
+def test_invocation_ids_sort_by_their_moment():
+    earlier = actions.new_invocation_id(NOW)
+    later = actions.new_invocation_id(NOW + MS)
+
+    assert earlier < later
+
+
+# --- the input
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"order_number": "A-1"},
+        {"z": 1, "a": 2, "m": {"y": [3, 2, 1], "b": None}},
+        {"amount": 123456789012345678901234567890, "small": -98765432109876543210},
+        {"reason": "颜色不对", "note": "lone \ud800 half", "ratio": 0.1},
+        {},
+    ],
+    ids=["plain", "key order", "large whole numbers", "not ASCII and a lone surrogate", "empty"],
+)
+def test_the_input_comes_back_as_it_went_in(value):
+    stored = actions.stored_input(value)
+
+    assert list(stored) == ["text"]
+    stored["text"].encode("ascii")
+    back = actions.input_of(json.loads(json.dumps(stored)))
+    assert back == value
+    assert json.dumps(back, ensure_ascii=False) == json.dumps(value, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("value", [None, {"text": 7}, {"other": "{}"}, "{}"])
+def test_a_stored_input_that_is_not_one_is_refused(value):
+    with pytest.raises(ValueError):
+        actions.input_of(value)
+
+
+def test_an_input_that_is_not_an_object_or_not_finite_is_refused():
+    with pytest.raises(ValueError):
+        actions.stored_input(["order"])
+    with pytest.raises(ValueError):
+        actions.stored_input({"amount": float("nan")})
+
+
+# --- the other side's text
+
+
+def test_a_lone_surrogate_in_the_other_sides_text_becomes_a_replacement_character():
+    assert actions.cleaned("Refund \ud800 one \udfff") == "Refund � one �"
+    assert actions.cleaned("退 1 件 😀") == "退 1 件 😀"
+    assert actions.cleaned(None) is None
+    assert actions.has_lone_surrogate("token-\udc00") and not actions.has_lone_surrogate("token-😀")
+    assert not actions.has_lone_surrogate(None)
+
+
+# --- what an answer writes: 15.13's table, cell by cell
+
+OK = client.Answer(client.ANSWERED, status="ok", display="Done: RM 59.00 back \ud800")
+PENDING = client.Answer(client.ANSWERED, status="pending_confirmation", pending_id="RF-1", summary="Refund RM 59.00")
+REFUSED = client.Answer(client.ANSWERED, status="error", error_code="NOT_ALLOWED", message="Not your order")
+UNAVAILABLE = client.Answer(client.ANSWERED, status="error", error_code="UNAVAILABLE", message="Try later")
+RETRYABLE = client.Answer(client.ANSWERED, status="error", error_code="BUSY", retryable=True, message="Busy")
+
+DONE_WRITE = {"status": "done", "error_code": None, "result_text": "Done: RM 59.00 back �"}
+PENDING_WRITE = {"status": "pending", "error_code": None, "pending_id": "RF-1", "result_text": "Refund RM 59.00"}
+REFUSED_WRITE = {"status": "failed", "error_code": "NOT_ALLOWED", "result_text": "Not your order"}
+
+
+@pytest.mark.parametrize(
+    ("answer", "first", "again"),
+    [
+        (OK, DONE_WRITE, DONE_WRITE),
+        (PENDING, PENDING_WRITE, PENDING_WRITE),
+        (REFUSED, REFUSED_WRITE, REFUSED_WRITE),
+        (UNAVAILABLE, {"status": "failed", "error_code": "UNAVAILABLE", "result_text": "Try later"}, None),
+        (RETRYABLE, {"status": "failed", "error_code": "BUSY", "result_text": "Busy"}, None),
+        (client.Answer(client.NOT_SENT), {"status": "failed", "error_code": None}, None),
+        (client.Answer(client.SIGNATURE_REFUSED), {"status": "failed", "error_code": None}, None),
+        (client.Answer(client.NO_CAPABILITY), {"status": "failed", "error_code": None}, None),
+        (client.Answer(client.UNSURE), {"status": "unknown"}, None),
+    ],
+    ids=["ok", "pending_confirmation", "error", "error UNAVAILABLE", "error retryable", "not sent",
+         "signature refused", "no such capability", "unsure"],
+)
+def test_what_an_answer_writes_by_what_the_database_has(answer, first, again):
+    """`sending` is the first time, `unknown` checking again; None writes nothing, the code included."""
+    assert actions.answered("sending", answer) == first
+    assert actions.answered("unknown", answer) == again
+
+
+def test_an_unsure_first_answer_leaves_the_code_as_it_was():
+    assert "error_code" not in actions.answered("sending", client.Answer(client.UNSURE))
+
+
+def test_an_answer_with_texts_missing_writes_them_empty():
+    assert actions.answered("sending", client.Answer(client.ANSWERED, status="ok")) == {
+        "status": "done", "error_code": None, "result_text": None,
+    }
+    assert actions.answered("unknown", client.Answer(client.ANSWERED, status="error", error_code="GONE")) == {
+        "status": "failed", "error_code": "GONE", "result_text": None,
+    }
+
+
+@pytest.mark.parametrize("stored", ["draft", "pending", "done", "failed", "approved", "cancelled", "expired"])
+def test_only_a_card_sending_or_unknown_takes_an_answer(stored):
+    with pytest.raises(ValueError):
+        actions.answered(stored, OK)
+
+
+def test_a_previews_answer_is_not_a_writes():
+    with pytest.raises(ValueError):
+        actions.answered("sending", client.Answer(client.ANSWERED, status="ready", summary="Refund"))
+
+
+# --- whose a card is, and what it shows
+
+
+def test_the_reprs_show_nothing_the_customer_or_the_other_side_wrote():
+    who = actions.Who(7, "c0ffee00-0000-4000-8000-000000000001", "member-green-tree")
+    card = actions.Card(
+        id=1, invocation_id="0190", tenant_id=1, integration_id=2, channel_id=7,
+        conversation_id=who.conversation_id, customer_ref="visitor-blue-door", subject="member-green-tree",
+        capability="shop_request_refund", risk="write_low", stored="draft", status="draft", late=False,
+        can_recheck=False, error_code=None, summary="Refund RM 59.00", result_text="Waiting for staff",
+        pending_id="RF-1", created_at=NOW, expires_at=LATER, sent_at=None, finished_at=None, seen_at=None,
+    )
+    send = actions.Send(None, "0190", "write_low", {"order_number": "A-secret-1"}, "token-secret", again=False)
+
+    for shown in (repr(who), repr(card), repr(send)):
+        for hidden in ("member-green-tree", "visitor-blue-door", "RM 59.00", "Waiting", "RF-1", "A-secret-1",
+                       "token-secret"):
+            assert hidden not in shown
+    assert "shop_request_refund" in repr(card)

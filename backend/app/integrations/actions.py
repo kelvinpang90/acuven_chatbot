@@ -1,0 +1,606 @@
+"""A write's confirmation card: making it, pressing "confirm", and what an answer writes (CHAT-TASK-194).
+
+DESIGN_INTEGRATION.md 7 (C-1 to C-5), the rules common to 15.7 to 15.14, and
+the first half of 15.13. Only the database's rules: nothing here sends a
+request, touches Redis or the conversation. Every function runs on the
+caller's Connection, in the caller's transaction, and neither commits nor
+rolls back; every moment is the caller's.
+
+Whose a card is: a member's by the channel and the `subject`, an anonymous
+visitor's by the conversation with no `subject`. A member sees and presses a
+card that was sent from any of their conversations; one never sent (`draft`,
+`cancelled`, `expired`) only from the conversation it was made in. Anywhere
+else it is no card at all: None, as if the invocation id were unknown.
+
+The actual status is `actual`'s, and nothing else works it out: a `sending`
+`SENDING_SECONDS` after `sent_at` is `unknown`; an `unknown` `RECHECK_HOURS`
+after `sent_at` is late, holds no new request back and is not checked again; a
+`draft` at its `expires_at` is `expired`. Every bound counts once reached.
+
+Making a card and pressing it lock the tenant's row shared and then the
+integration's FOR UPDATE, and judge on locking reads after that, so that two
+tabs pressing at once go one after the other; no request is out meanwhile.
+What an answer writes locks the tenant's row shared and the card's FOR UPDATE.
+
+The input is stored as `{"text": "..."}`, the JSON text of it with everything
+but ASCII escaped, so that a lone surrogate is stored too, and what is sent on
+pressing is what was previewed: MySQL's JSON would make a large whole number a
+float and order the keys anew. Text the other side wrote has each lone
+surrogate made U+FFFD before it is stored; the preview token alone is not, as
+it goes back as it came, and a card whose token has one is not made. A final
+result, a cancellation or an expiry empties the input and the preview token.
+
+Cancelling, callbacks, clearing expired cards and the window's list are
+CHAT-TASK-195's; the flow around these is 196's and 197's.
+"""
+from __future__ import annotations
+
+import json
+import secrets
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any
+
+import sqlalchemy as sa
+from sqlalchemy.engine import Connection
+
+from app.integrations import capabilities, client
+from app.integrations import service as integrations
+from app.tenancy import service
+from app.tenancy.models import ACTION_STATUSES, UNSENT_ACTION_STATUSES, WRITE_RISKS
+
+ACTION = integrations.ACTION
+INTEGRATION = integrations.INTEGRATION
+
+DRAFT, SENDING, UNKNOWN, PENDING, DONE, FAILED, APPROVED, REJECTED, LAPSED, CANCELLED, EXPIRED = ACTION_STATUSES
+# A result nothing changes any more: the input and the preview token are emptied, `finished_at` written.
+SETTLED = (DONE, FAILED, APPROVED, REJECTED, LAPSED, CANCELLED, EXPIRED)
+
+# A `sending` this long after `sent_at` is `unknown` (7.2); an `unknown` this long after is late (C-2, C-3).
+SENDING_SECONDS = 30
+RECHECK_HOURS = 23
+# How long a card waits for the customer, from when it is written (7.1).
+CARD_MINUTES = 10
+
+# Our own codes in `error_code` (15.6), and the contract's for "cannot look now".
+RISK_CHANGED = "RISK_CHANGED"
+CLOSED = "CLOSED"
+UNAVAILABLE = "UNAVAILABLE"
+
+# What `make_card` came to, but a card made: held back by a `sending` or an `unknown` (C-3); the
+# capability, its level, address or tenant_ref not what the preview was made with; the same request sent
+# since the preview was asked for; a preview token with a lone surrogate.
+MADE = "made"
+CHANGED = "changed"
+SENT_MEANWHILE = "sent_meanwhile"
+BAD_TOKEN = "bad_token"
+
+INPUT_TEXT = "text"
+
+
+@dataclass(frozen=True)
+class Who:
+    """Who is asking: the channel and conversation the window has now, and the member's subject, None if anonymous."""
+
+    channel_id: int
+    conversation_id: str
+    subject: str | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
+class Actual:
+    """A card's actual status (15.13); `late` only for an `unknown` `RECHECK_HOURS` after it was first sent."""
+
+    status: str
+    late: bool = False
+
+    @property
+    def holds_back(self) -> bool:
+        """Whether it keeps the same person from a new card of the same capability (C-3)."""
+        return self.status == SENDING or (self.status == UNKNOWN and not self.late)
+
+
+@dataclass(frozen=True)
+class Card:
+    """One card as its row has it, with its actual status; the repr shows nothing the customer or the other side wrote.
+
+    `stored` is the status the row has, `status` the actual one. `can_recheck`
+    is whether "check again" is offered (15.13): an actual `unknown` not late,
+    and, with the code `CLOSED`, its capability usable again now.
+    """
+
+    id: int
+    invocation_id: str
+    tenant_id: int
+    integration_id: int
+    channel_id: int
+    conversation_id: str
+    customer_ref: str = field(repr=False)
+    subject: str | None = field(repr=False)
+    capability: str
+    risk: str
+    stored: str
+    status: str
+    late: bool
+    can_recheck: bool
+    error_code: str | None
+    summary: str = field(repr=False)
+    result_text: str | None = field(repr=False)
+    pending_id: str | None = field(repr=False)
+    created_at: datetime
+    expires_at: datetime
+    sent_at: datetime | None
+    finished_at: datetime | None
+    seen_at: datetime | None
+
+
+@dataclass(frozen=True)
+class Made:
+    """What `make_card` came to: `MADE` and the card, or why none was made (`SENDING`, `UNKNOWN`, `CHANGED`, ...)."""
+
+    outcome: str
+    card: Card | None = None
+
+
+@dataclass(frozen=True)
+class Send:
+    """A request to send now: under the card's invocation id, its own level, input and preview token.
+
+    `again` for "check again". The repr shows neither the input, the token, the address nor the key.
+    """
+
+    ready: capabilities.Ready = field(repr=False)
+    invocation_id: str
+    risk: str
+    input: dict[str, Any] = field(repr=False)
+    preview_token: str | None = field(repr=False)
+    again: bool
+
+
+@dataclass(frozen=True)
+class Confirmed:
+    """Pressing "confirm": the card under the locks before anything was written, after, and what to send if anything."""
+
+    before: Card
+    card: Card
+    send: Send | None
+
+
+# --- rules, without a database
+
+
+def actual(status: str, sent_at: datetime | None, expires_at: datetime, now: datetime) -> Actual:
+    """The actual status (15.13), the one function every rule here and the flow's reads go by."""
+    if status == DRAFT and now >= expires_at:
+        return Actual(EXPIRED)
+    if status == SENDING and now - sent_at >= timedelta(seconds=SENDING_SECONDS):
+        status = UNKNOWN
+    if status == UNKNOWN:
+        return Actual(UNKNOWN, now - sent_at >= timedelta(hours=RECHECK_HOURS))
+    return Actual(status)
+
+
+def actual_of(row: sa.Row, now: datetime) -> Actual:
+    return actual(row.status, row.sent_at, row.expires_at, now)
+
+
+def new_invocation_id(now: datetime) -> str:
+    """A UUIDv7 (contract 4.1): 48 bits of `now` in Unix milliseconds, the version, the variant, and the rest random."""
+    millis = int(now.timestamp() * 1000) & ((1 << 48) - 1)
+    rand = secrets.randbits(74)
+    value = (millis << 80) | (0x7 << 76) | ((rand >> 62) << 64) | (0b10 << 62) | (rand & ((1 << 62) - 1))
+    return str(uuid.UUID(int=value))
+
+
+def stored_input(value: dict[str, Any]) -> dict[str, str]:
+    """What the input column holds: the input's JSON text, all but ASCII escaped, under one key."""
+    if not isinstance(value, dict):
+        raise ValueError("the input is not an object")
+    return {INPUT_TEXT: json.dumps(value, ensure_ascii=True, separators=(",", ":"), allow_nan=False)}
+
+
+def input_of(value: object) -> dict[str, Any]:
+    """The input the column holds, as it was given to `stored_input`."""
+    text = value.get(INPUT_TEXT) if isinstance(value, dict) else None
+    if not isinstance(text, str):
+        raise ValueError("the stored input is not the text of one")
+    return json.loads(text)
+
+
+def has_lone_surrogate(text: str | None) -> bool:
+    return text is not None and capabilities.LONE_SURROGATE.search(text) is not None
+
+
+def cleaned(text: str | None) -> str | None:
+    """The other side's text with each lone surrogate made U+FFFD, which MySQL could not store."""
+    return None if text is None else capabilities.LONE_SURROGATE.sub(capabilities.REPLACEMENT, text)
+
+
+def answered(stored: str, answer: client.Answer) -> dict[str, Any] | None:
+    """What an answer writes over a card the database has as `stored`; None for nothing (15.13's table).
+
+    `sending` is the first time it was sent, `unknown` checking again: the
+    database says which, never the caller, so that a first answer coming late,
+    once another tab is checking again, is not written as not done. An answer
+    saying something clears the code before writing its own; one still unsure
+    leaves it. The other side's text is cleaned; `pending_id` is the caller's to
+    write only where none is.
+    """
+    if stored not in (SENDING, UNKNOWN):
+        raise ValueError("only a card sending or unknown takes an answer")
+    again = stored == UNKNOWN
+    unsure = None if again else {"status": UNKNOWN}
+    if answer.outcome == client.ANSWERED:
+        if answer.status == "ok":
+            return {"status": DONE, "error_code": None, "result_text": cleaned(answer.display)}
+        if answer.status == "pending_confirmation":
+            return {
+                "status": PENDING,
+                "error_code": None,
+                "pending_id": cleaned(answer.pending_id),
+                "result_text": cleaned(answer.summary),
+            }
+        if answer.status == "error":
+            if again and (answer.error_code == UNAVAILABLE or answer.retryable):
+                # It cannot look now: that says nothing of whether it was done.
+                return None
+            return {"status": FAILED, "error_code": answer.error_code, "result_text": cleaned(answer.message)}
+        raise ValueError("a write is answered ok, pending_confirmation or error")
+    if answer.outcome in (client.NOT_SENT, client.SIGNATURE_REFUSED, client.NO_CAPABILITY):
+        return unsure if again else {"status": FAILED, "error_code": None}
+    return unsure
+
+
+def _settle(values: dict[str, Any], row: sa.Row, now: datetime) -> dict[str, Any]:
+    """`values` with the input and the preview token emptied and `finished_at` written, for a settled status."""
+    if values.get("status") not in SETTLED:
+        return values
+    finished = row.expires_at if values["status"] == EXPIRED else now
+    return {**values, "input": None, "preview_token": None, "finished_at": integrations._sql(finished)}
+
+
+def _mine(row: sa.Row, who: Who) -> bool:
+    """Whether the card is the asker's to see and press (15.13)."""
+    if row.channel_id != who.channel_id:
+        return False
+    if who.subject is None:
+        return row.subject is None and row.conversation_id == who.conversation_id
+    if row.subject != who.subject:
+        return False
+    return row.status not in UNSENT_ACTION_STATUSES or row.conversation_id == who.conversation_id
+
+
+# --- in the caller's transaction
+
+
+def _same_person(who: Who) -> sa.ColumnElement[bool]:
+    """The cards of the same person as `who`: a member's in the channel, an anonymous visitor's in the conversation."""
+    if who.subject is None:
+        return sa.and_(
+            ACTION.c.conversation_id == who.conversation_id,
+            ACTION.c.channel_id == who.channel_id,
+            ACTION.c.subject.is_(None),
+        )
+    return sa.and_(ACTION.c.channel_id == who.channel_id, ACTION.c.subject == who.subject)
+
+
+def _locking(query: sa.Select, lock: bool, *, exclusive: bool = False) -> sa.Select:
+    if not lock:
+        return query
+    return query.with_for_update() if exclusive else query.with_for_update(read=True)
+
+
+def _lock(connection: Connection, tenant_id: int, integration_id: int) -> None:
+    """The tenant's row shared and then the integration's FOR UPDATE, as the lock order has it."""
+    integrations._lock_tenant_shared(connection, tenant_id)
+    found = connection.execute(
+        sa.select(INTEGRATION.c.id)
+        .where(INTEGRATION.c.id == integration_id, INTEGRATION.c.tenant_id == tenant_id)
+        .with_for_update()
+    ).first()
+    if found is None:
+        raise service.NotFound(f"the tenant with the id {tenant_id!r} has no integration with the id {integration_id!r}")
+
+
+def _holding_back(
+    connection: Connection, who: Who, capability: str, now: datetime, lock: bool, besides: int | None = None
+) -> str | None:
+    """`SENDING` or `UNKNOWN` when a card of the same person and capability holds a new one back (C-3); else None."""
+    query = sa.select(ACTION.c.status, ACTION.c.sent_at, ACTION.c.expires_at).where(
+        _same_person(who),
+        ACTION.c.capability == capability,
+        ACTION.c.status.in_((SENDING, UNKNOWN)),
+        ACTION.c.sent_at > integrations._sql(now - timedelta(hours=RECHECK_HOURS)),
+    )
+    if besides is not None:
+        query = query.where(ACTION.c.id != besides)
+    held = {actual_of(row, now).status for row in connection.execute(_locking(query, lock))}
+    if SENDING in held:
+        return SENDING
+    return UNKNOWN if held else None
+
+
+def _sent_since(
+    connection: Connection, who: Who, capability: str, since: datetime, besides: int | None = None
+) -> bool:
+    """Whether the same person sent the same capability at `since` or after and it did not fail; a locking read."""
+    query = sa.select(ACTION.c.id).where(
+        _same_person(who),
+        ACTION.c.capability == capability,
+        ACTION.c.sent_at >= integrations._sql(since),
+        ACTION.c.status != FAILED,
+    )
+    if besides is not None:
+        query = query.where(ACTION.c.id != besides)
+    return connection.execute(query.limit(1).with_for_update(read=True)).first() is not None
+
+
+def _row(connection: Connection, action_id: int, lock: bool) -> sa.Row:
+    return connection.execute(_locking(sa.select(ACTION).where(ACTION.c.id == action_id), lock, exclusive=True)).one()
+
+
+def _find(connection: Connection, invocation_id: object) -> sa.Row | None:
+    if not isinstance(invocation_id, str):
+        return None
+    return connection.execute(sa.select(ACTION).where(ACTION.c.invocation_id == invocation_id)).first()
+
+
+def _usable(
+    connection: Connection, row: sa.Row, bot_id: int, lock: bool
+) -> capabilities.Ready | None:
+    """The card's capability if the bot may use it now through the card's own integration; None if not."""
+    ready = capabilities.usable_capability(
+        connection, tenant_id=row.tenant_id, bot_id=bot_id, name=row.capability, lock=lock
+    )
+    if ready is None or ready.capability.integration_id != row.integration_id:
+        return None
+    return ready
+
+
+def _card(row: sa.Row, now: datetime, usable: bool | None) -> Card:
+    """The card of `row`; `usable` is whether its capability is usable now, None when nobody has asked."""
+    state = actual_of(row, now)
+    can_recheck = state.status == UNKNOWN and not state.late and (row.error_code != CLOSED or bool(usable))
+    return Card(
+        id=row.id,
+        invocation_id=row.invocation_id,
+        tenant_id=row.tenant_id,
+        integration_id=row.integration_id,
+        channel_id=row.channel_id,
+        conversation_id=row.conversation_id,
+        customer_ref=row.customer_ref,
+        subject=row.subject,
+        capability=row.capability,
+        risk=row.risk,
+        stored=row.status,
+        status=state.status,
+        late=state.late,
+        can_recheck=can_recheck,
+        error_code=row.error_code,
+        summary=row.summary,
+        result_text=row.result_text,
+        pending_id=row.pending_id,
+        created_at=row.created_at,
+        expires_at=row.expires_at,
+        sent_at=row.sent_at,
+        finished_at=row.finished_at,
+        seen_at=row.seen_at,
+    )
+
+
+def _needs_usable(row: sa.Row, now: datetime) -> bool:
+    state = actual_of(row, now)
+    return state.status == UNKNOWN and not state.late and row.error_code == CLOSED
+
+
+def _view(connection: Connection, row: sa.Row, bot_id: int, now: datetime, lock: bool) -> Card:
+    """The card of `row`, its capability asked about only when "check again" hangs on it."""
+    usable = _usable(connection, row, bot_id, lock) is not None if _needs_usable(row, now) else None
+    return _card(row, now, usable)
+
+
+def _write(connection: Connection, row: sa.Row, values: dict[str, Any], now: datetime) -> sa.Row:
+    """`values` written over the card, those that differ only, settled as `_settle` has it; the row after."""
+    values = _settle(values, row, now)
+    mapping = row._mapping
+    changed = {
+        column: value
+        for column, value in values.items()
+        if (integrations._sql(mapping[column]) if isinstance(mapping[column], datetime) else mapping[column]) != value
+    }
+    if not changed:
+        return row
+    connection.execute(
+        ACTION.update().where(ACTION.c.id == row.id).values(**changed, updated_at=integrations._sql(now))
+    )
+    return _row(connection, row.id, lock=True)
+
+
+def holding_back(connection: Connection, *, who: Who, capability: str, now: datetime) -> str | None:
+    """Before a preview: `SENDING` or `UNKNOWN` when C-3 holds a new card back, else None.
+
+    Read without a lock, only to answer early: `make_card` judges again under its locks.
+    """
+    return _holding_back(connection, who, capability, now, lock=False)
+
+
+def read_card(connection: Connection, *, invocation_id: str, who: Who, bot_id: int, now: datetime) -> Card | None:
+    """One card by its invocation id, for the flow; None when there is none, or it is not the asker's.
+
+    Read without a lock, only to answer early: pressing judges again under its locks.
+    """
+    row = _find(connection, invocation_id)
+    if row is None or not _mine(row, who):
+        return None
+    return _view(connection, row, bot_id, now, lock=False)
+
+
+def make_card(
+    connection: Connection,
+    *,
+    tenant_id: int,
+    bot_id: int,
+    who: Who,
+    customer_ref: str,
+    usable: capabilities.Usable,
+    input: dict[str, Any],
+    summary: str,
+    preview_token: str | None,
+    asked_at: datetime,
+    now: datetime,
+) -> Made:
+    """A new card for a write the business system previewed as `summary`, unless 15.13 says otherwise.
+
+    `usable` is the capability as it was when the preview was asked for, at
+    `asked_at`, which is the card's `created_at`; it expires `CARD_MINUTES`
+    after `now`. Nothing is written when a card of the same person and
+    capability holds it back (`SENDING` or `UNKNOWN`, C-3); when the capability
+    is not usable now, or its level, address or tenant_ref is not the preview's
+    (`CHANGED`); when the same person sent the same capability since the
+    preview was asked for and it did not fail (`SENT_MEANWHILE`); or when the
+    preview token has a lone surrogate (`BAD_TOKEN`). Made, every other `draft`
+    of the conversation is cancelled, or expired and taken as seen.
+    """
+    if usable.effective_risk not in WRITE_RISKS:
+        raise ValueError("a card is only for write_low or write_confirm")
+    if has_lone_surrogate(preview_token):
+        return Made(BAD_TOKEN)
+    stored = stored_input(input)
+    _lock(connection, tenant_id, usable.integration_id)
+    # Read before the cards, so that every row of the capability's is locked before any card's.
+    ready = capabilities.usable_capability(
+        connection, tenant_id=tenant_id, bot_id=bot_id, name=usable.name, lock=True
+    )
+    held = _holding_back(connection, who, usable.name, now, lock=True)
+    if held is not None:
+        return Made(held)
+    if ready is None or (
+        ready.capability.integration_id,
+        ready.capability.effective_risk,
+        ready.capability.base_url,
+        ready.capability.tenant_ref,
+    ) != (usable.integration_id, usable.effective_risk, usable.base_url, usable.tenant_ref):
+        return Made(CHANGED)
+    if _sent_since(connection, who, usable.name, asked_at):
+        return Made(SENT_MEANWHILE)
+    open_drafts = connection.execute(
+        sa.select(ACTION)
+        .where(ACTION.c.conversation_id == who.conversation_id, ACTION.c.status == DRAFT)
+        .order_by(ACTION.c.id)
+        .with_for_update()
+    ).all()
+    for draft in open_drafts:
+        if actual_of(draft, now).status == EXPIRED:
+            # The new card is there: no "expired" is to be said of the old one.
+            _write(connection, draft, {"status": EXPIRED, "seen_at": integrations._sql(now)}, now)
+        else:
+            _write(connection, draft, {"status": CANCELLED}, now)
+    at = integrations._sql(now)
+    action_id = connection.execute(
+        ACTION.insert().values(
+            tenant_id=tenant_id,
+            integration_id=usable.integration_id,
+            channel_id=who.channel_id,
+            conversation_id=who.conversation_id,
+            customer_ref=customer_ref,
+            subject=who.subject,
+            capability=usable.name,
+            risk=usable.effective_risk,
+            invocation_id=new_invocation_id(now),
+            status=DRAFT,
+            input=stored,
+            preview_token=preview_token,
+            summary=cleaned(summary),
+            created_at=integrations._sql(asked_at),
+            updated_at=at,
+            expires_at=integrations._sql(now + timedelta(minutes=CARD_MINUTES)),
+        )
+    ).inserted_primary_key[0]
+    return Made(MADE, _card(_row(connection, action_id, lock=True), now, None))
+
+
+def confirm(connection: Connection, *, invocation_id: str, who: Who, bot_id: int, now: datetime) -> Confirmed | None:
+    """Pressing "confirm" on a card, judged under the locks as 15.13's table has it, in its order.
+
+    None when there is no such card or it is not the asker's. A `draft` is
+    expired at its expiry; cancelled with `CLOSED` when its capability is not
+    usable now, with `RISK_CHANGED` when the level in effect is not the card's,
+    and with no code when a card of the same person and capability holds it
+    back or was sent since this one was asked for and did not fail; otherwise
+    `sending`, to be sent. An actual `unknown` not late is checked again when
+    its capability is usable, under its own level, input and preview token, and
+    has the code `CLOSED` when not; a late one is only written `unknown`. Any
+    other card is left as it is.
+    """
+    found = _find(connection, invocation_id)
+    if found is None or not _mine(found, who):
+        return None
+    _lock(connection, found.tenant_id, found.integration_id)
+    # The card's tenant, integration and capability never change: asked before the card is locked.
+    ready = _usable(connection, found, bot_id, lock=True)
+    row = _row(connection, found.id, lock=True)
+    if not _mine(row, who):
+        return None
+    before = _card(row, now, ready is not None)
+    state = actual_of(row, now)
+    send = None
+    if row.status == DRAFT:
+        owner = Who(row.channel_id, row.conversation_id, row.subject)
+        if state.status == EXPIRED:
+            values: dict[str, Any] = {"status": EXPIRED}
+        elif ready is None:
+            values = {"status": CANCELLED, "error_code": CLOSED}
+        elif ready.capability.effective_risk != row.risk:
+            values = {"status": CANCELLED, "error_code": RISK_CHANGED}
+        elif _holding_back(connection, owner, row.capability, now, lock=True, besides=row.id) is not None or (
+            _sent_since(connection, owner, row.capability, row.created_at, besides=row.id)
+        ):
+            values = {"status": CANCELLED}
+        else:
+            values = {"status": SENDING, "sent_at": integrations._sql(now)}
+            send = Send(ready, row.invocation_id, row.risk, input_of(row.input), row.preview_token, again=False)
+    elif state.status == UNKNOWN:
+        if state.late:
+            values = {"status": UNKNOWN}
+        elif ready is None:
+            values = {"status": UNKNOWN, "error_code": CLOSED}
+        else:
+            values = {"status": UNKNOWN, "error_code": None}
+            send = Send(ready, row.invocation_id, row.risk, input_of(row.input), row.preview_token, again=True)
+    else:
+        values = {}
+    after = _write(connection, row, values, now)
+    return Confirmed(before, _card(after, now, ready is not None), send)
+
+
+def record_answer(
+    connection: Connection, *, invocation_id: str, answer: client.Answer, bot_id: int, now: datetime
+) -> Card | None:
+    """What the business system answered for a card sent, written as 15.13's table has it; the card after.
+
+    Only a card the database still has `sending` or `unknown` changes, so a
+    callback that came first is never written over; its `pending_id`, if it has
+    none, is filled in all the same. None when there is no such card.
+    """
+    found = _find(connection, invocation_id)
+    if found is None:
+        return None
+    integrations._lock_tenant_shared(connection, found.tenant_id)
+    row = _row(connection, found.id, lock=True)
+    if row.status in (SENDING, UNKNOWN):
+        values = answered(row.status, answer) or {}
+        if row.pending_id is not None:
+            values.pop("pending_id", None)
+    elif (
+        row.status not in UNSENT_ACTION_STATUSES
+        and row.pending_id is None
+        and answer.outcome == client.ANSWERED
+        and answer.status == "pending_confirmation"
+    ):
+        values = {"pending_id": cleaned(answer.pending_id)}
+    else:
+        values = {}
+    after = _write(connection, row, values, now)
+    # Without a lock: the integration's and the capability's rows come before a card's in the lock order.
+    return _view(connection, after, bot_id, now, lock=False)
