@@ -6473,7 +6473,7 @@ tasks:
       二、立刻拉清单的命令自己开短事务，照现有的 channel check 的先例，照函数给回的结果写。
       三、写一个转写对方文字的小函数，照 15.10，CHAT-TASK-190 也用它。
       服务模块在允许路径里，只为补命令要显示而结果里没有的字段，规则不改。backend/tests/test_workbench_account_cli.py 里有一份名单，写着命令的操作可以来自哪些模块：只把接入的服务模块加进去，跟着改它的注释与导入，别的断言不动。明确不碰：能力与身份密钥的命令、别的命令、总开关、文档。含测试预计约 900 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-185
     acceptance_criteria:
