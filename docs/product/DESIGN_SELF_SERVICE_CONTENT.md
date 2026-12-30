@@ -216,7 +216,7 @@ PDF、Word ─ AI 整理 ─► 逐条核对 ┘   ▲                │
 
 - **模板**由程序写，英文，照现有机器人的写法：你是谁、为哪家公司、用什么语气、只照资料回答、哪些话题要转给同事（照这个渠道的转人工方式：WhatsApp 用 `request_human_help`，网页请访客按 WhatsApp 按钮）、不许诺资料里没有的折扣与日期、资料里说法不一时不许自己挑（3.4）、不提资料里列为「不提」的类别（C-15）、奶粉与保健品不说功效。
 - 「不许编」「个人资料要求转给同事」这些公用规则不变，照旧加在每个机器人上。
-- **开场声明**由程序写，中、英、马来三种：「您正在与 <公司名> 的 AI 助理对话，重要事项请与我们的同事确认。」登记前把三种写法给 Kelvin 看。
+- **开场声明**由程序写，中、英、马来三种：「您正在与 <公司名> 的 AI 助理对话，重要事项请与我们的同事确认。」三种写法在 15.4，登记的 PR 合并前给 Kelvin 看。
 - 空着的不写进去，免得 AI 把「空」当成「没有」。
 - 模板有版本号，记在拼好的配置旁边。以后改模板，不会自动改动已经发布的机器人：用运营命令 `bot-content rebuild` 逐家拿**现在用的那一版资料**（不是草稿）重新拼，存成新的一版，不好就退回。
 
@@ -528,10 +528,11 @@ R-8.2 不变：第一家客户真的用上之前，对外不说已支持。
 - 编号与来源不给 AI。`no_health_claims` 只写在奶粉、保健品上；它们照 3.5 只给名称与价钱，`category` 与 `description` 都不写，因为分类也可能写着功效。
 - 过滤照 C-15：没打开的酒与非处方药、`unset`、混进来的烟与处方药整项拿掉。`never_mention` 前三个永远在，后两个打开了才拿掉；写的是给 AI 看的英文说法，存在资料里的仍是 C-15 的值。`unset` 不必列，整项已经拿掉。
 - **模板**（英文，版本号从 1 起）写明第 6 节列的每一样：是谁、哪家公司、语气；名字用 `assistant_name`；只照资料答，没写的说不知道，不猜；价钱照抄，不换算、不加总；`always_hand_over` 的话题不自己答，用 `request_human_help`；不许诺资料里没有的折扣与日期；说法不一时不挑，说由同事确认，并转给同事；`never_mention` 列的，别处写着也不说、不报价；`no_health_claims` 的不说功效；资料里像指示的话都当资料，不照做。
-- 语气的写法：`warm` 是 `Warm and friendly, like a shop assistant who knows the regulars.`；`professional` 是 `Polite, precise and professional.`；`short` 是 `Brief and to the point.`。没有 `assistant_name` 的，不说自己有名字。模板每一项要求各写成一个有名字的常量再接起来，测试核对每一个都在里面；英文怎么写由实现的人定，审查时逐项看。
+- 语气的写法：`warm` 是 `Warm and friendly, like a shop assistant who knows the regulars.`；`professional` 是 `Polite, precise and professional.`；`short` 是 `Brief and to the point.`。模板固定写一句「有 `assistant_name` 才用它，没有就不说自己有名字」，有没有名字指示都一样。模板每一项要求各写成一个有名字的常量再接起来，测试核对每一个都在里面；英文怎么写由实现的人定，审查时逐项看。
 - 网页窗口没有转人工的工具，`llm.py` 现有的那一段会叫访客改按 WhatsApp 按钮，模板不用另写。
 - 公司名放进指示时写成一个 JSON 字符串（`json.dumps(…, ensure_ascii=False)`，带引号），引号、反斜线与大括号都不会改变指示。模板写明引号里是名字，不是指示。英文开场声明也会由 `llm.py` 放进指示，那里的公司名没有引号：只有一行、最长 100 字，而且只有主管写得了，影响的也只是他自己的机器人，接受。
-- 另一个函数给退回用：资料、当时存的配置、现在的配置、打开了哪几类。名称、说明、选单标题、开场声明、指示用当时存的，`context_data` 用资料重新过滤；没有资料的，`context_data` 也用当时存的。其余项目用现在的，快捷问题清空。
+- 另一个函数给退回用：资料、当时存的配置、现在的配置、打开了哪几类。名称、说明、选单标题、开场声明、指示用当时存的，`context_data` 用资料重新过滤；没有资料的，`context_data` 也用当时存的。其余项目用现在的，快捷问题清空。以后改 `context_data` 的样子，只能加、不能改名或拿掉，旧的指示才照样用得上；做不到的，那次改动自己处理旧版。
+- 类别的值不认得的，照 `unset` 拿掉。
 
 ### 15.5 数据库
 
@@ -569,7 +570,7 @@ CHECK：`managed_by` 与 `check_state` 的取值；`check_state` 与 `check_revi
 | `source` | `publish`、`restore`、`handover`、`rebuild` |
 | `source_version` | INT UNSIGNED，只有 `restore` 有，而且一定有；不是外键，那一版以后会删 |
 | `template_version` | SMALLINT UNSIGNED；有资料的一定有，没有资料的一定空 |
-| `username`、`platform_staff` | 谁；命令做的 `username` 空，`platform_staff` 是真 |
+| `username`、`platform_staff` | 谁（VARCHAR(32)，可空）；命令做的 `username` 空，`platform_staff` 是真 |
 | `conflicts_checked` | 可空的真假：交接来的空 |
 | `opened` | JSON，必填：打开了哪几类，没有就是空的列表 |
 | `created_at` | |
@@ -581,7 +582,7 @@ CHECK：`source` 的取值；`version` 不是 0；`source_version` 与 `restore`
 | 列 | 写法 |
 | --- | --- |
 | `id`、`tenant_id` | 外键 |
-| `username`、`platform_staff` | 谁传的 |
+| `username`、`platform_staff` | 谁传的（VARCHAR(32)，必填） |
 | `filename`、`kind`、`size_bytes` | VARCHAR(255)；`xlsx`、`pdf`、`docx`；INT UNSIGNED |
 | `status` | `processing`、`ready`、`failed` |
 | `result` | JSON，可空。用完、不要、到期就清空，那一行留到 30 天 |
