@@ -5,18 +5,20 @@
 - 工作台分配（`assign-*`、`transfer-*`、`alerts-*`）：Kelvin 2026-12-20 确认。规则见「工作台分配」一节。
 - 主管的设置页（`settings-*`、`groups-*`、`topics-*`）：Kelvin 2026-12-20 确认。规则见「主管的设置页」一节。
 - 从 CRM 进入（`crm-*`）：Kelvin 2026-12-20 确认。规则见「从 CRM 进入」一节。
-- 对话里看原件（`media-*`）：Kelvin 2026-12-25 确认。规则见最后一节「对话里看原件」。
+- 对话里看原件（`media-*`）：Kelvin 2026-12-25 确认。规则见「对话里看原件」一节。
+- AI 资料（`ai-*`）：Kelvin 2026-12-30 确认。规则见最后一节「AI 资料」。
 
 本目录只管外观与文案。流程、接口与安全规则以 [DESIGN_WORKBENCH.md](../../product/DESIGN_WORKBENCH.md) 和登记的任务为准。
 
 | 文件 | 内容 |
 | --- | --- |
-| `boards/*.html` | 156 张画板，断网也能用浏览器打开；点右上角的太阳或月亮切换主题，地址后加 `#dark` 直接看黑色 |
+| `boards/*.html` | 217 张画板，断网也能用浏览器打开；点右上角的太阳或月亮切换主题，地址后加 `#dark` 直接看黑色 |
 | `colors.css` | 两套主题的颜色，变量名 `--wb-*`；前端照抄变量名与取值。公司标记的四个渐变色不随主题变，留在标记的 SVG 里 |
 | `inbox.css` | 对话列表与详情的画板共用的样式，只用 `colors.css` 的变量，没有新颜色 |
 | `assign.css` | 工作台分配的画板另加的样式，接在 `inbox.css` 后面，没有新颜色 |
 | `settings.css` | 主管设置页的画板另加的样式，接在 `assign.css` 后面，没有新颜色 |
 | `media.css` | 看原件的画板另加的样式，接在 `inbox.css` 后面，没有新颜色 |
+| `ai.css` | AI 资料的画板另加的样式，接在 `settings.css` 后面，没有新颜色 |
 | `samples/*.svg` | 看原件的画板里用的示例图，都是画的，不是真照片；前端不用 |
 | [COPY.md](COPY.md) | 登录、改密码与页头的文案，英文与中文 |
 | [COPY-INBOX.md](COPY-INBOX.md) | 对话列表、详情、回复与发模板的文案，英文与中文 |
@@ -24,6 +26,7 @@
 | [COPY-SETTINGS.md](COPY-SETTINGS.md) | 主管设置页的文案，英文与中文 |
 | [COPY-CRM.md](COPY-CRM.md) | 从 CRM 进入、换账号、对话看不到了的文案，英文与中文 |
 | [COPY-MEDIA.md](COPY-MEDIA.md) | 对话里看照片、语音、视频、文件的文案，英文与中文 |
+| [COPY-AI.md](COPY-AI.md) | AI 资料的文案，英文与中文 |
 | `reference/*.png` | 登录页的四张截图（桌面、手机 × 白、黑） |
 
 ## 画板
@@ -303,3 +306,39 @@
 - **浏览器放不了**（`cant_play`）：较旧的 iPhone 放不了 WhatsApp 的语音。换成有 `download` 的卡片，转成的文字留着。视频也照这样。
   放不了与没读到，浏览器给的错误可能一样，所以出错时先重新请求一次原件：请求不成写 `not_loaded`，请求成了还放不了才写 `cant_play`。
 - **读屏**：对话里的小图替代文字留空，按钮读 `open_photo`；放大后的图写配文，没有配文写种类。放大弹窗的名字是它的标题。图标都是装饰。新消息的播报读种类、配文或转成的文字与时刻，不读标记。
+
+## AI 资料
+
+流程、上限与接口照 [DESIGN_SELF_SERVICE_CONTENT.md](../../product/DESIGN_SELF_SERVICE_CONTENT.md)，这里只管外观与文案。
+
+### 画板
+
+| 画板 | 画的是什么 |
+| --- | --- |
+| `ai-company-desktop`、`ai-company-phone` | 公司；桌面另有中文 |
+| `ai-home-phone` | 手机：先是一页目录；另有中文 |
+| `ai-start`、`ai-start-phone` | 第一次进来，什么都没有 |
+| `ai-unsaved`、`ai-saved`、`ai-saved-elsewhere`、`ai-company-wrong` | 改了没保存、保存好了、存的时候别人刚改过、公司名没填 |
+| `ai-products-*`、`ai-product-edit*`、`ai-faq-desktop`、`ai-policies-desktop`、`ai-voice-*` | 商品与改一项、常见问题、规定、说话方式 |
+| `ai-upload-*` | 上传、正在整理、读不了的几种 |
+| `ai-review-*`、`ai-review-choose*` | 核对 PDF、Word 整理出来的；勾了与草稿矛盾的一条 |
+| `ai-excel-*` | Excel 选每一列是什么 |
+| `ai-conflicts-*` | 矛盾：两处、两条都对、没有、查不了 |
+| `ai-try-*` | 试聊：平时、没开始、在等、没答出来、资料改过、当场改正 |
+| `ai-publish-*`、`ai-published` | 发布前看改动、还不能发布、没查过矛盾、发布好了 |
+| `ai-versions-*`、`ai-version-view`、`ai-restore` | 版本、看一版、退回 |
+| `ai-too-much`、`ai-loading`、`ai-load-failed` | 超过 120 KB、正在读取、读不出来 |
+
+画板里的店名、商品、文件名、用户名都是编的。
+
+### 照着做时的规则
+
+- **谁看得到**：只有主管。页头多一页，次序是 `inbox`、`ai`、`set`；手机在账号菜单里，排在设置上面。1180 像素及以下的桌面，主管的页头只留标记，不写项目名。
+- **版面**：桌面左边一列选哪一块，与设置页同宽。手机先是目录，点进去才是那一块，返回回到目录。目录底边与桌面最上面那条都有 `try` 与 `publish`。
+- **最上面一条**：一直在。写草稿与现在用的是否一样、现在用的是第几版、用了多少、矛盾检查的结果。有矛盾时那个小标可以点，去矛盾那一块。
+- **`publish` 不能发布时**：颜色变淡，但仍然能按，按了写为什么（`p_no_*`）与去哪里改。草稿与现在用的完全一样时才真的不能按。
+- **保存**：每一块各自保存，照设置页的底边那一条。商品、问题、规定改一条，按 `done` 只是改了名单，还要按 `save` 才存。`privacy` 每次都写在按钮旁边。没保存就离开照 `settings-leave-phone`。
+- **核对**：默认一条都不勾。价钱一律标黄。勾与草稿矛盾的那一条，立刻打开 `ai-review-choose`，关掉就是没勾。`k_both` 照 `ai-conflicts-both`。
+- **试聊**：桌面从右边打开，1280 像素及以下收起左边一列；手机占满。主管扮顾客，自己的话在右边。每句 AI 的回答下面都有 `wrong`。
+- **矛盾**：重查时名单照旧，没动过的可以接着处理。不一样的字标黄；标不出来就不标。
+- **画板没画、只在文案表里的**：`p_no_wait`、`p_no_empty`、`p_no_long`（都照 `ai-publish-blocked` 的一行）。
