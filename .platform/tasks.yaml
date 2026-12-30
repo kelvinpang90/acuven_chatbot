@@ -7380,7 +7380,7 @@ tasks:
     title: 对接业务系统第二十五步：窗口的确认卡：各种状态与三个按钮
     purpose: >-
       照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）第 7、9 节与 15.21，改 backend/app/widget/ 的 chat.js、chat.css，画确认卡的各种状态，做确认、取消、再查一次有正常答复的那一半。外观、画板与文案照 docs/design/web-chat/ 的 README.md、COPY.md「确认卡与会员身份」一节（Kelvin 2026-12-27 已确认），action- 开头的画板，除了 action-news、action-notsent、action-offline、action-first。
-      一、一张卡从头用到尾。二、业务系统的字都当纯文字。三、没有正常答复的，这一条先一律当作不知道：画 action-unsure、不写没有提交，留给 CHAT-TASK-221。总开关关着，两条之间没有顾客看得到。
+      一、一张卡从头用到尾。二、业务系统的字都当纯文字。三、答复不是 200 的，这一条先照 15.21「220 单独在的时候」画，细分与有挡着的那一句留给 CHAT-TASK-221。总开关关着，两条之间没有顾客看得到。
       定时更新、报看到了、再打开时的结果留给 CHAT-TASK-222。明确不碰：打开时的核对、loader.js、后端、依赖、文档。含测试预计约 800 行。
     status: ready
     depends_on:
@@ -7388,7 +7388,7 @@ tasks:
     acceptance_criteria:
       - README「哪种状态画哪张」的每一行各有一条测试（正在提交那一行只核对画法），三种语言的文案与 COPY.md 相同；桌面与手机两种宽度，外观照画板
       - 连按两次确认只送一次；一张卡在办时，别的卡的按钮与发送键是灰的；平时等按的时候可以打字问别的；有测试
-      - 没有正常答复时，页面上没有出现没有提交；有测试
+      - 没有正常答复时，页面上没有出现没有提交；取消没有正常答复的，卡回到等按的样子，页面上没有「再查一次」；有测试
       - 卡上的 HTML、网址与星号都照字面显示，换行照留，很长的全文看得到；有测试
       - 出卡不抢焦点；按钮不见了焦点在那张卡上；只用键盘能按完；有测试
       - 没有卡的对话与渠道没有 actions 的，画面与现在一样；现有页面测试的断言不改
@@ -7412,7 +7412,7 @@ tasks:
     depends_on:
       - CHAT-TASK-220
     acceptance_criteria:
-      - README 那张表的每一格各有一条测试，三种语言的文案与 COPY.md 相同
+      - README 那张表里会发生的每一格各有一条测试，三种语言的文案与 COPY.md 相同
       - 断网、不带代码的 5xx、后端说不知道，页面上都没有出现没有提交；有测试
       - 身份到期：按钮灰着，换到令牌后自动再送同一下，只一次；换不到就遮住；匿名的卡按之前不要令牌；有测试
       - 有挡着的那一句：原来的卡移到最下面，没有第二张；再查一次没查成，写的是还不确定；有测试
@@ -7432,7 +7432,7 @@ tasks:
     title: 对接业务系统第二十七步：窗口自己更新卡，再打开时告诉结果
     purpose: >-
       照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）第 8 节与 15.21，改 backend/app/widget/ 的 chat.js：打开时取回卡，等结果时定时问，报看到了，10 分钟到期。外观、画板与文案照 docs/design/web-chat/ 的 README.md、COPY.md「确认卡与会员身份」一节（Kelvin 2026-12-27 已确认），画板 action-news、action-expired。
-      问得多密、什么时候停照 15.21。只问 GET /actions 与报看到了，不送出任何申请。明确不碰：loader.js、后端、三个按钮的规则、依赖、文档。含测试预计约 800 行。
+      问得多密、什么时候停照 15.21；它取代 CHAT-TASK-221 那套最多 4 次的再问，那几条数次数的断言照此改，别的不放松。只问 GET /actions 与报看到了，不送出任何申请。明确不碰：loader.js、后端、三个按钮的规则、依赖、文档。含测试预计约 800 行。
     status: ready
     depends_on:
       - CHAT-TASK-218
@@ -7451,6 +7451,7 @@ tasks:
       - backend/app/widget/chat.css
       - frontend/tests/widget.ts
       - frontend/tests/widgetActions.spec.ts
+      - frontend/tests/widgetActionTrouble.spec.ts
       - frontend/tests/widgetActionNews.spec.ts
     allowed_commands:
       - lint.check
