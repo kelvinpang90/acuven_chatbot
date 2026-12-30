@@ -268,7 +268,7 @@
 | `lim_tobacco` | 限制类别：烟、电子烟 | Tobacco or vapes | 烟、电子烟 |
 | `lim_rx` | 限制类别：处方药 | Prescription medicine | 处方药 |
 | `lim_health_sub` | 选了奶粉、保健品：格子下面 | AI only gives the name and price. It won’t mention the details, so it can’t make health claims. | AI 只说名称和价钱，不会提「说明」里写的，以免说成功效。 |
-| `lim_off_sub` | 选了酒或非处方药、还没打开：格子下面 | AI won’t mention this until you confirm your licence. | 确认牌照之后，AI 才会提到这一项。 |
+| `lim_off_sub` | 选了酒或非处方药、还没打开：格子下面（Acuven 没开放或封锁的，写 `lic_wait`） | AI won’t mention this until you confirm your licence. | 确认牌照之后，AI 才会提到这一项。 |
 | `lim_no` | 选了烟、电子烟、处方药：格子下面，存不了 | AI can’t help sell this, so it can’t be added. | AI 不能帮忙卖这类东西，所以不能放进来。 |
 | `lim_unset` | 名单上、核对页：这一项还没选 | Choose a restriction | 还没选限制类别 |
 | `lim_look` | 名单上：看起来像受限制的 | Looks like {what}. Check it. | 看起来像{what}，请看一下 |
@@ -301,7 +301,7 @@
 | `lic_stop_sub` | 关掉：说明 | This takes effect within a few seconds. You don’t need to publish. | 几秒内生效，不用发布。 |
 | `p_no_lim` | 还不能发布：没选限制类别 | {n} items need a restriction | {n} 项没选限制类别 |
 | `p_no_look` | 还不能发布：像受限制的还没看过 | {n} items look restricted and need checking | {n} 项看起来受限制，还没看过 |
-| `p_hint_off` | 发布：提醒，酒或非处方药还没打开 | AI won’t mention {n} items until you confirm your licence. You can still publish. | 有 {n} 项要先确认牌照 AI 才会提到，仍然可以发布。 |
+| `p_hint_off` | 发布：提醒，酒或非处方药还没打开（Acuven 没开放或封锁的，写 `lic_wait`） | AI won’t mention {n} items until you confirm your licence. You can still publish. | 有 {n} 项要先确认牌照 AI 才会提到，仍然可以发布。 |
 | `rs_handed` | 退回：交接来的那一版，限制类别用不上 | This version came from Acuven, so restrictions on items don’t apply to it. | 这一版由 Acuven 设好，限制类别对它不起作用。 |
 | `lic_wait` | 商品上面：有酒或非处方药，但 Acuven 还没开放或已经封锁 | AI can’t talk about {what} right now. Contact Acuven if you need this. | AI 暂时不能介绍{what}。需要的话请联系 Acuven。 |
 | `lic_stop_handed` | 关掉：现在用的是没有逐条资料的那种版本，代替说明 | Customers are still getting what Acuven set up, so this won’t change it. It applies once you publish your own. | 顾客现在用的还是 Acuven 设好的资料，关掉不影响它。发布你自己的资料以后才算数。 |
