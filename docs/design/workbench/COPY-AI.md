@@ -133,6 +133,8 @@
 | `u_words` | 上传：Word 太长 | This is over 60,000 characters. Split it and upload the parts. | 这份超过 6 万字。请拆成几份再上传。 |
 | `u_rows` | 上传：Excel 太长 | This has {n} rows. The limit is 2,000, so split it and upload the parts. | 这份有 {n} 行，最多 2,000 行。请拆成几份再上传。 |
 | `u_cut` | 上传：内容太多，没整理完 | There’s too much in this file. Split it and upload the parts. | 这份内容太多，没能整理完。请拆成几份再上传。 |
+| `u_cut_page` | 上传：某一页内容太多（PDF） | There’s too much on page {n}. Split that page into two and upload the file again. | 第 {n} 页内容太多。请把这一页拆成两页，再上传一次。 |
+| `u_cut_para` | 上传：某一段内容太多（Word） | Paragraph {n} is too long. Split it into shorter ones and upload the file again. | 第 {n} 段太长。请分成几段，再上传一次。 |
 | `u_broken` | 上传：打不开 | We couldn’t open this file. | 这份文件读不了。 |
 | `u_busy` | 上传：正忙 | Too many files are being read right now. Try again in a few minutes. | 现在忙，请稍后再传。 |
 | `u_one` | 上传：自己的上一份还没整理完 | One file at a time. Wait for the last one to finish. | 一次只能整理一份，请等上一份完成。 |
