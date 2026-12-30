@@ -28,7 +28,7 @@ import secrets
 import time
 
 from app.services import audit
-from app.services.user_store import UserProfile, user_store
+from app.services.user_store import UserProfile, is_web_member, user_store
 
 # The credential's randomness, and its form: 32 bytes as URL-safe base64 without padding.
 CREDENTIAL_BYTES = 32
@@ -65,7 +65,7 @@ def visitor_id(credential: str) -> str:
     return VISITOR_PREFIX + digest[:VISITOR_HEX_DIGITS]
 
 
-def start(*, language: str, bot_id: str | None) -> str:
+def start(*, language: str, bot_id: str | None, member: str | None = None) -> str:
     """Open a new conversation and return its credential.
 
     The record holds the window's language, the bot that answers and a new
@@ -73,7 +73,13 @@ def start(*, language: str, bot_id: str | None) -> str:
     VisitorUnavailable, and the copy the store kept in memory instead is
     dropped: the conversation does not exist anywhere, now or once Redis is
     back. Without a Redis memory is the whole store, as it is for everyone.
+
+    `member` is whose the conversation is, None for an anonymous one
+    (DESIGN_INTEGRATION.md 15.12): written here once and never again. One
+    not in the member's form is a ValueError that does not quote it.
     """
+    if member is not None and not is_web_member(member):
+        raise ValueError("not a web chat member")
     credential = new_credential()
     key_id = visitor_id(credential)
     now = time.time()
@@ -84,6 +90,7 @@ def start(*, language: str, bot_id: str | None) -> str:
         language=language,
         first_seen=now,
         last_seen=now,
+        web_member=member,
     )
     if not user_store.save(profile):
         user_store.delete(key_id)

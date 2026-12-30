@@ -819,3 +819,61 @@ def test_a_record_written_before_ai_failed_in_existed_still_loads(store, fake):
     fetched = store.get("+60111222333")
     assert fetched.conversation_id == "c-1"
     assert fetched.ai_failed_in is None
+
+
+# --- the member a web chat conversation belongs to (DESIGN_INTEGRATION.md 15.12, CHAT-TASK-193)
+
+
+MEMBER = "member-0b6a3f7e-2c1d-4e5f-fake"
+
+
+def test_web_member_is_none_unless_given_and_before_ai_failed_in():
+    names = [field.name for field in dataclasses.fields(us.UserProfile)]
+
+    assert names[-3:] == ["web_member", "ai_failed_in", "web_last"]
+    assert us.UserProfile(key_id=VISITOR).web_member is None
+
+
+@pytest.mark.parametrize("backend", ["redis", "memory"])
+def test_web_member_is_saved_and_read_back(backend):
+    store = _two_stores()[backend]
+    store.save(us.UserProfile(key_id=VISITOR, language="en", web_member=MEMBER))
+
+    assert store.get(VISITOR).web_member == MEMBER
+
+
+def test_a_record_written_before_web_member_existed_is_anonymous(store, fake):
+    fake.values[_key(VISITOR)] = json.dumps({"key_id": VISITOR, "language": "en", "history": []})
+
+    fetched = store.get(VISITOR)
+    assert fetched.language == "en"
+    assert fetched.web_member is None
+
+
+@pytest.mark.parametrize(
+    "written",
+    [42, True, "", "has space", "x" * 129, "café", ["member"], {"sub": MEMBER}],
+    ids=["a number", "a bool", "empty", "a space", "129 characters", "not ascii", "a list", "an object"],
+)
+def test_a_web_member_that_cannot_be_read_costs_the_whole_record(store, fake, caplog, written):
+    caplog.set_level("DEBUG")
+    fake.values[_key(VISITOR)] = json.dumps({"key_id": VISITOR, "language": "en", "web_member": written})
+
+    assert store.get(VISITOR) is None
+    assert store.everyone() == []
+    if isinstance(written, str) and written:
+        assert written not in caplog.text
+
+
+@pytest.mark.parametrize("written", ["!", "~" * 128, MEMBER], ids=["one", "128", "a member"])
+def test_a_web_member_of_1_to_128_visible_characters_is_read(store, fake, written):
+    fake.values[_key(VISITOR)] = json.dumps({"key_id": VISITOR, "web_member": written})
+
+    assert store.get(VISITOR).web_member == written
+
+
+def test_web_member_is_not_in_the_repr():
+    profile = us.UserProfile(key_id=VISITOR, web_member=MEMBER)
+
+    assert MEMBER not in repr(profile)
+    assert MEMBER not in str(profile)
