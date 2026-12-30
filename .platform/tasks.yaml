@@ -6534,7 +6534,7 @@ tasks:
       二、后台线程的开始与停止照 backend/app/services/message_media.py 的写法。拉清单用 CHAT-TASK-185 的函数，它自己写结果与日志。
       三、main.py 里数着启动核对有几项的注释跟着改准。用到租户服务或加密模块时，那两条列着引用名单的现有测试把新文件加进去。
       明确不碰：回调接口与窗口（开关打开了这两处也还没有）、拉清单与存清单的规则、示例配置文件、部署脚本、文档。含测试预计约 700 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-185
     acceptance_criteria:
