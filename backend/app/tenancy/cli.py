@@ -83,6 +83,16 @@ as `channel check` does, and the service's fetch opens its own; a check that
 failed says its error code and where, and exits 1. What the business system
 wrote is printed only through `transcribed`.
 
+The `capability` commands (CHAT-TASK-190, DESIGN_INTEGRATION.md 3.3, 15.8 and
+15.10) are app.integrations.capabilities' three writes and its list, a
+capability named by its integration's --slug and --kind and its --name.
+`open` without --review-code only prints what the model will read -- the
+title, description, level, whether a member is needed, the input schema as
+written -- with the review code and what the operator must be told, changes
+nothing and exits 1; with the code it opens. `web-channel generate-identity-key`
+and `revoke-identity-key` are app.integrations.channel_identity's two writes;
+generating shows the key as `integration generate-key` does.
+
 Credentials are never arguments, where the shell's history and the process
 list would keep them: they are read from standard input, without echo when it
 is a terminal and one per line when it is not. A workbench account's temporary
@@ -114,6 +124,8 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
+from app.integrations import capabilities, channel_identity
+from app.integrations import manifest as manifests
 from app.integrations import service as integrations
 from app.tenancy import db, seed_acceptance, seed_demo, service, vault, whatsapp_onboard
 from app.workbench import accounts, crm_link, followup, switch, templates
@@ -149,6 +161,7 @@ GROUPS = {
     "channel-template": "the message templates Meta approved for a channel, for the workbench",
     "crm-link": "whether a channel is linked to the CRM, its handover changed with it",
     "integration": "a tenant's business systems: connecting one, its keys in both directions, and its manifest",
+    "capability": "a business system's capabilities: each opened after its review, closed, or tightened",
 }
 WORKBENCH_ACCOUNT = "workbench-account"
 ASSIGNMENT = "assignment"
@@ -156,6 +169,7 @@ CHANNEL_TEMPLATE = "channel-template"
 CRM_LINK = "crm-link"
 WEB_CHANNEL = "web-channel"
 INTEGRATION = "integration"
+CAPABILITY = "capability"
 
 
 class Failure(Exception):
@@ -1712,6 +1726,210 @@ def _list_integrations(connection: Connection, args: argparse.Namespace, inputs:
     return Result(lines or [f"the tenant {args.slug!r} has no integrations"])
 
 
+# --- a business system's capabilities (CHAT-TASK-190)
+
+REVIEW_CODE_HELP = (
+    "the review code open prints without it, beside the title, description and input schema; refused unless it "
+    "is that of the manifest stored now"
+)
+TIGHTENED_HELP = (
+    f"tightened: a {manifests.WRITE_LOW} capability the business system can confirm is used as "
+    f"{manifests.WRITE_CONFIRM}, staff approving each request; without it, not tightened, whatever it was before"
+)
+SAME_MEMBERS_HELP = (
+    "say that this system's member numbers are the same set as those members have written in this tenant with; "
+    "needed to open a capability needing a member once a member has written in the tenant and this integration "
+    "does not know its members now, the same system closed and opened again included. Never for a system whose "
+    "member numbers are another set, nor for one that numbers them afresh: connect that under a new tenant"
+)
+SAME_MEMBERS_HINT = (
+    "if this system's member numbers are the same set as before, run the command again with --same-members; "
+    "never add it for a system whose member numbers are another set or start again, or a new member could see "
+    f"an old member's requests: connect that one under a new tenant; {NOTHING_WRITTEN}"
+)
+OPEN_DESCRIPTION = (
+    "Without --review-code it opens nothing: it prints the capability's title, description, level, whether it "
+    "needs a member and its input schema as the manifest wrote them, all of which the model reads, with the "
+    "review code and what must be known before opening it, and exits 1. Read them, then run it again with that "
+    "code: a code that is not the one of the manifest stored now is refused. Opening records the level in "
+    "effect; a manifest that later makes it looser suspends it until it is opened again."
+)
+SET_TIGHTENED_DESCRIPTION = (
+    f"Only on an open capability; tightening only a {manifests.WRITE_LOW} one the business system can confirm. "
+    "The level recorded moves to the one now in effect."
+)
+# What each reason a capability cannot be used now means (15.8), as capability list says it.
+UNUSABLE = {
+    capabilities.TENANT_INACTIVE: "the tenant is not active",
+    capabilities.INTEGRATION_DISABLED: "the integration is disabled",
+    capabilities.NO_MANIFEST: "the integration has no manifest that can be read",
+    capabilities.NOT_IN_MANIFEST: "the manifest stored now does not list it",
+    capabilities.NOT_OPEN: "it is not open",
+    capabilities.SUSPENDED: "it was suspended for growing looser than when it was opened: review it and open it again",
+    capabilities.VERIFIES: "it verifies who a customer is (identity.verify): the first version opens none of those",
+    capabilities.LOCAL_TOOL: "a local tool has its name",
+    capabilities.NOT_MEMBER_SYSTEM: (
+        "it needs a member, and this integration is not the one that knows the tenant's members"
+    ),
+    capabilities.NO_WEBCHAT_TOKEN: (
+        "it needs a member, and the manifest does not say it issues web chat tokens (identity.webchat_token)"
+    ),
+}
+
+
+def _capability_arguments(parser: argparse.ArgumentParser) -> None:
+    _integration_arguments(parser)
+    parser.add_argument("--name", required=True, help="the capability's name, as the manifest has it")
+
+
+def _capability_open_arguments(parser: argparse.ArgumentParser) -> None:
+    _capability_arguments(parser)
+    parser.add_argument("--review-code", default=None, help=REVIEW_CODE_HELP)
+    parser.add_argument("--tightened", action="store_true", help=TIGHTENED_HELP)
+    parser.add_argument("--same-members", action="store_true", help=SAME_MEMBERS_HELP)
+
+
+def _capability_named(args: argparse.Namespace) -> str:
+    return f"capability {args.name} of {_integration_named(args)}"
+
+
+def _said(value: bool | None) -> str:
+    return "-" if value is None else str(value).lower()
+
+
+def _title(title: manifests.Title | None) -> str:
+    if title is None:
+        return "-"
+    written = [
+        f"{language}={transcribed(getattr(title, language))}"
+        for language in manifests.TITLE_LANGUAGES
+        if getattr(title, language) is not None
+    ]
+    return "  ".join(written) or "(none)"
+
+
+def _unusable_line(view: capabilities.CapabilityView) -> str:
+    if not view.unusable:
+        return "nothing stops it now: a bot uses it once the bot's configuration lists it"
+    return "cannot be used now: " + "; ".join(f"{reason} ({UNUSABLE[reason]})" for reason in view.unusable)
+
+
+def _capability_lines(view: capabilities.CapabilityView) -> list[str]:
+    if view.enabled:
+        state = "open"
+    elif view.suspended_at is not None:
+        state = f"suspended {view.suspended_at}"
+    else:
+        state = "not open"
+    return [
+        f"{transcribed(view.name)}  {state}  tightened={_said(view.tightened)}",
+        f"    risk={view.risk or '-'}  effective_risk={view.effective_risk or '-'}  "
+        f"requires_customer={_said(view.requires_customer)}  opened_risk={view.opened_risk or '-'}  "
+        f"opened_requires_customer={_said(view.opened_requires_customer)}",
+        f"    title: {_title(view.title)}",
+        f"    description: {'-' if view.description is None else transcribed(view.description)}",
+        f"    input_schema: {'-' if view.input_schema is None else transcribed(view.input_schema)}",
+        f"    review_code: {view.review_code or '-'}",
+        f"    {_unusable_line(view)}",
+    ]
+
+
+def _list_capabilities(connection: Connection, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
+    views = capabilities.list_capabilities(connection, args.slug, args.kind)
+    lines = [line for view in views for line in _capability_lines(view)]
+    return Result(lines or [f"{_integration_named(args)} lists no capabilities, and none has been opened"])
+
+
+def _review_lines(args: argparse.Namespace, reviewed: capabilities.Review) -> list[str]:
+    view = reviewed.capability
+    lines = [f"nothing was opened: the review of {_capability_named(args)}"]
+    if view.risk is None:
+        return [*lines, "the manifest stored now does not list it, so it cannot be opened", _unusable_line(view)]
+    lines += [
+        f"title: {_title(view.title)}",
+        f"description: {transcribed(view.description)}",
+        f"risk: {view.risk}",
+        f"requires_customer: {_said(view.requires_customer)}",
+        f"input_schema: {transcribed(view.input_schema)}",
+        f"review_code: {view.review_code}",
+        _unusable_line(view),
+        *reviewed.notes,
+    ]
+    if reviewed.asks_same_members:
+        lines.append(f"--same-members: {SAME_MEMBERS_HELP}")
+    lines.append(
+        f"read the above as the model will read it; to open it as it is now: {PROG} {CAPABILITY} open "
+        f"--actor ACTOR --slug {args.slug} --kind {args.kind} --name {args.name} --review-code {view.review_code}"
+    )
+    return lines
+
+
+def _capability_open(connection: Connection, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
+    if args.review_code is None:
+        reviewed = capabilities.review(connection, args.slug, args.kind, args.name)
+        return Result(_review_lines(args, reviewed), FAILED)
+    outcome = capabilities.open_capability(
+        connection,
+        actor=args.actor,
+        slug=args.slug,
+        kind=args.kind,
+        name=args.name,
+        review_code=args.review_code,
+        tightened=args.tightened,
+        same_members=args.same_members,
+    )
+    view = next(
+        view for view in capabilities.list_capabilities(connection, args.slug, args.kind) if view.name == args.name
+    )
+    tightened = "tightened" if view.tightened else "not tightened"
+    says = f"{_capability_named(args)}: open, {tightened}, level {view.effective_risk}"
+    lines = _reported(outcome, says, creates=False).lines
+    if view.requires_customer:
+        lines.append(f"{args.name} needs a member: {capabilities.TOKEN_REMINDER}")
+    lines.append(_unusable_line(view))
+    return Result(lines)
+
+
+# --- a web chat channel's identity token keys (CHAT-TASK-190)
+
+GENERATE_IDENTITY_KEY_DESCRIPTION = (
+    "The key is shown once, at a terminal, after it is committed, beside the channel's site_key, which the "
+    "website's member tokens carry as their iss; standard output that is not a terminal is refused before the "
+    "database is reached, so no file or pipe keeps it. It is never shown again, nor recorded in config_change or "
+    "the logs: a key forgotten is replaced by generating another. It is current at once; the one before it, if "
+    f"any, is still taken as the previous one until revoke-identity-key --which {channel_identity.PREVIOUS}. "
+    "Refused while there is a previous one still."
+)
+REVOKE_IDENTITY_KEY_DESCRIPTION = (
+    f"{channel_identity.PREVIOUS}: at any time, once the website signs with the current one. "
+    f"{channel_identity.CURRENT}: the previous one, if there is one, is current again; without one the channel "
+    "knows no members from then on, and every member token is refused."
+)
+
+
+def _web_channel_generate_identity_key(
+    connection: Connection, args: argparse.Namespace, inputs: dict[str, Any]
+) -> Result:
+    generated = channel_identity.generate_identity_key(connection, actor=args.actor, site_key=args.site_key)
+    if generated.previous:
+        then = (
+            "the key current until now is still taken, as the previous one: once the website signs its members' "
+            f"tokens with this one, revoke it with {PROG} {WEB_CHANNEL} revoke-identity-key --actor ACTOR "
+            f"--site-key {generated.site_key} --which {channel_identity.PREVIOUS}"
+        )
+    else:
+        then = "the channel knew no members until now: from now it takes the member tokens signed with this key"
+    return Result([
+        f"generated a new identity key of {_web_channel_named(generated.site_key)} (id {generated.channel_id}), "
+        "current now; recorded in config_change, without the key",
+        f"site_key: {generated.site_key}",
+        f"{KEY_SHOWN}: {generated.secret}",
+        "the key is shown this once only: put it in the website's configuration now, where it signs its members' "
+        "tokens for this channel, the site_key their iss; a key forgotten is replaced by generating another",
+        then,
+    ])
+
+
 COMMANDS: list[Command] = [
     # tenant
     _write(
@@ -1979,6 +2197,25 @@ COMMANDS: list[Command] = [
         lambda args, inputs: {"site_key": args.site_key, "status": args.status},
         lambda args: f"{_web_channel_named(args.site_key)}: status {args.status}",
     ),
+    Command(
+        WEB_CHANNEL, "generate-identity-key",
+        "generate a new identity token key for a web chat channel, current at once, and show it once; only at a "
+        "terminal",
+        _site_key, _web_channel_generate_identity_key,
+        operation=channel_identity.generate_identity_key, shows_secret=True,
+        description=GENERATE_IDENTITY_KEY_DESCRIPTION,
+    ),
+    _write(
+        WEB_CHANNEL, "revoke-identity-key", "revoke a web chat channel's current or previous identity token key",
+        channel_identity.revoke_identity_key,
+        lambda parser: (
+            _site_key(parser),
+            parser.add_argument("--which", required=True, help=" or ".join(channel_identity.WHICH)),
+        ),
+        lambda args, inputs: {"site_key": args.site_key, "which": args.which},
+        lambda args: f"{_web_channel_named(args.site_key)}: the {args.which} identity key revoked",
+        description=REVOKE_IDENTITY_KEY_DESCRIPTION,
+    ),
     # credentials
     Command(
         "credentials", "reencrypt",
@@ -2156,6 +2393,35 @@ COMMANDS: list[Command] = [
         INTEGRATION, "list", "list a tenant's integrations and their keys by direction, version and status; no key",
         _slug, _list_integrations,
     ),
+    # capability
+    Command(
+        CAPABILITY, "list",
+        "list an integration's capabilities, its manifest's and those only in the database, with why each cannot "
+        "be used now",
+        _integration_arguments, _list_capabilities,
+    ),
+    Command(
+        CAPABILITY, "open",
+        "print a capability for review, or, with its review code, open it as the manifest stored now has it",
+        _capability_open_arguments, _capability_open,
+        operation=capabilities.open_capability, description=OPEN_DESCRIPTION,
+    ),
+    _write(
+        CAPABILITY, "close", "close a capability; it is kept, and opened again only after a review",
+        capabilities.close_capability, _capability_arguments,
+        lambda args, inputs: {"slug": args.slug, "kind": args.kind, "name": args.name},
+        lambda args: f"{_capability_named(args)}: closed",
+    ),
+    _write(
+        CAPABILITY, "set-tightened", "tighten an open capability, or let it go",
+        capabilities.set_tightened,
+        lambda parser: (_capability_arguments(parser), _flag(parser, "--tightened", "true or false")),
+        lambda args, inputs: {
+            "slug": args.slug, "kind": args.kind, "name": args.name, "tightened": FLAGS[args.tightened],
+        },
+        lambda args: f"{_capability_named(args)}: {'tightened' if FLAGS[args.tightened] else 'not tightened'}",
+        description=SET_TIGHTENED_DESCRIPTION,
+    ),
 ]
 
 
@@ -2269,6 +2535,8 @@ def _refusal(error: Exception) -> str:
         return f"{error}; {TEMPLATE_HINTS[error.kind]}"
     if isinstance(error, integrations.SameSystemUnsaid):
         return f"{error}; {SAME_SYSTEM_HINT}"
+    if isinstance(error, capabilities.SameMembersUnsaid):
+        return f"{error}; {SAME_MEMBERS_HINT}"
     return str(error)
 
 
@@ -2285,8 +2553,11 @@ def main(argv: list[str] | None = None) -> int:
         return exit.code if isinstance(exit.code, int) else USAGE_ERROR
     try:
         return _execute(args.command, args)
-    except (service.Refused, db.InstanceError, vault.VaultError, integrations.KeyUnreadable, Failure) as error:
-        # KeyUnreadable names the integration and the key, never a value.
+    except (
+        service.Refused, db.InstanceError, vault.VaultError, integrations.KeyUnreadable,
+        channel_identity.KeyUnreadable, Failure,
+    ) as error:
+        # Either KeyUnreadable names the integration or channel and the key, never a value.
         return _fail(_refusal(error))
     except KeyboardInterrupt:
         return _fail("interrupted; nothing was committed")

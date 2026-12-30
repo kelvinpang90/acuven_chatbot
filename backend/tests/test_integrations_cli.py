@@ -147,8 +147,11 @@ def test_every_write_of_the_integration_service_is_exactly_one_command():
     assert check.operation is None and check.own_transactions
 
 
-def test_only_generate_key_shows_a_secret():
-    assert [command.name for command in cli.COMMANDS if command.shows_secret] == ["generate-key"]
+def test_only_the_two_generating_commands_show_a_secret():
+    # web-channel generate-identity-key is CHAT-TASK-190's.
+    assert [(command.group, command.name) for command in cli.COMMANDS if command.shows_secret] == [
+        (cli.WEB_CHANNEL, "generate-identity-key"), (cli.INTEGRATION, "generate-key"),
+    ]
 
 
 @pytest.mark.parametrize("name", [command.name for command in INTEGRATION_COMMANDS])

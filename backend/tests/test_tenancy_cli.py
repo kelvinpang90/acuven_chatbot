@@ -20,6 +20,7 @@ import pytest
 
 from app.bots import registry
 from app.config import settings
+from app.integrations import channel_identity
 from app.tenancy import cli, db, service, vault
 from tests.test_migrations import _snapshot, at_head, raw
 
@@ -785,10 +786,12 @@ def test_the_allowed_origins_are_the_argument_given_once_for_each_in_order():
     assert args.command.operation is service.set_web_channel_origins
 
 
-def test_the_web_channel_commands_are_the_seven_operations():
+def test_the_web_channel_commands_are_the_seven_operations_and_the_two_of_the_identity_keys():
     commands = {command.name: command.operation for command in cli.COMMANDS if command.group == cli.WEB_CHANNEL}
 
     assert commands == {
+        "generate-identity-key": channel_identity.generate_identity_key,
+        "revoke-identity-key": channel_identity.revoke_identity_key,
         "create": service.create_web_channel,
         "set-origins": service.set_web_channel_origins,
         "set-contact-number": service.set_web_channel_contact_number,
