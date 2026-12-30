@@ -387,22 +387,9 @@
 - 单个商品被拿掉的，给回「没有」（`None`）。规格不另写 `restricted`，跟着商品。
 - 任何一处看到 `tobacco`、`prescription`，结果另外标出来，由调用方记告警。
 
-**导演台与历史那一份**：另一个函数，给角色、整理过的答案与字数上限，给回不超过上限的 JSON 文字。字数照 `len()` 数写出来的文字：`ensure_ascii=False`，分隔符没有空格。每去掉一样，就把少了几个写进去，重新写一次再量，直到放得下。照这个次序去掉，每次从最后去掉一个：
+**导演台与历史那一份**：CHAT-TASK-202 另由 OpenClaw 自动登记并做成 `backend/app/integrations/trim.py`，以它的写法为准：给回减过的一份，字数照 `ensure_ascii=False`、分隔符没有空格的 JSON 数；从最后整条去掉，写 `items_not_kept`、`children_not_kept`、`suggestions_not_kept`、`variants_not_kept`、`lines_not_kept`、`refunds_not_kept`，说明去掉写 `description_not_kept: true`；不从中间切断，传进来的不改。接上它是「对接业务系统最后一批」的事。
 
-| 答案 | 次序，与写少了几个的字段 |
-| --- | --- |
-| 商品的一页 | `suggestions`（`suggestions_not_kept`）到空，再 `items`（`not_kept`）到剩一条 |
-| 商品的一页，`items` 是空的 | `suggestions` 到剩一条 |
-| 分类的一页 | `items` 到剩一条，再去掉它的 `children`（`children_not_kept`） |
-| 一页订单 | `items` 到剩一条 |
-| 一个商品 | `description`（`description_not_kept: true`），再 `variants`（`variants_not_kept`） |
-| 一项退款申请 | 没有可以减的，直接照下面「放不下」 |
-| 一张订单 | `lines`（`lines_not_kept`），再 `refunds`（`refunds_not_kept`） |
-
-表里没有写「剩一条」的，都可以减到空。`children_not_kept` 写在剩下的那个大类里。整个大类被减掉时，它的 `children_withheld` 加到最外层的 `children_withheld`，拿掉的个数才不会跟着不见；`too_long` 那份的是最外层与各大类的总数。
-
-- 都去掉了还放不下（名字全是要转义的字）：只给 `{"too_long": true}`，不从中间切断；原来有 `withheld`、`children_withheld` 总数的照样带上。上限小于 100 是调用方写错，抛 `ValueError`。单个商品被拿掉的（`None`）写成 `null`。
-- 永远是完整的 JSON。上限由调用方给，本次不接到 `llm.py`：那是「对接业务系统最后一批」的事。
+它从最后去掉整个大类时，那个大类自己写的 `children_withheld` 会跟着不见。所以拿掉限制类别的函数**另在最外层写总数**，也叫 `children_withheld`；没有拿掉就不写。最外层的字段不会被减掉。
 
 **CHAT-TASK-199 做好的与要补的**（2026-12-30 对过 `198c35b`）。那条任务由 OpenClaw 自动登记，比本节先做完，写法有几处与上面不同。下面由 CHAT-TASK-200 补齐，其余照它的写法：
 

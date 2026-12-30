@@ -6760,6 +6760,25 @@ tasks:
     - lint.check
     creates_branch: true
     creates_pull_request: true
+  - id: CHAT-TASK-202
+    title: 能力包：导演台与历史的答案减法
+    purpose: 照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md 第 4.1 节与契约 docs/product/SUPPORT_CONTRACT_V1.md 第 12.4 节，新增纯规则模块 backend/app/integrations/trim.py，把已通过格式检查的答案减成导演台与历史留的那一份，各最多 2000 字。一页的从最后整条地去掉并写明还有几条没留下；单个商品或订单的先去掉说明，再从最后去掉规格或订单行并写明少了几条；都不从中间切断，也不显示成没有。当轮给 AI 的完整答案不减，也不被这个模块改动。纯规则：不碰数据库、网络、时钟，没有接口调用它。明确不碰：答案格式的检查、问模型的循环、导演台与历史的写入、数据库、文档、依赖。
+    status: ready
+    depends_on:
+    - CHAT-TASK-199
+    acceptance_criteria:
+    - 一页答案超过 2000 字时从最后整条去掉，并写明还有几条没留下；没超过时原样不变
+    - 单个商品或订单超过时先去掉说明，再从最后去掉规格或订单行，并写明少了几条
+    - 减出来的结果不从中间切断一条，也不会把有内容的答案显示成没有
+    - 传入的完整答案没有被改动
+    - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 执行并通过
+    allowed_change_paths:
+    - backend/app/integrations/trim.py
+    - backend/tests/test_integrations_trim.py
+    allowed_commands:
+    - lint.check
+    creates_branch: true
+    creates_pull_request: true
   - id: CHAT-TASK-198
     title: 能力包第一步：认得包与角色，判断一个包合不合格
     purpose: >-
@@ -6791,17 +6810,18 @@ tasks:
       照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md（下称设计）13.2 与 docs/product/SUPPORT_CONTRACT_V1.md（下称契约）12.4 到 12.6，改 CHAT-TASK-199 做好的 backend/app/integrations/answers.py：照 13.2「CHAT-TASK-199 做好的与要补的」那张表逐条补齐检查，再加照限制类别拿掉的函数。只有规则，没有别的代码调用它。
       一、检查与拿掉是两个函数：验收要看拿掉之前的答案。
       二、表里没有列的检查照现在的写法，不重写；现有的测试除了与那张表相冲突的，断言不动；冲突的（例如测试里单个商品的价钱与规格不同、不带分类而看商品）照新规则改资料。
-      减到 2,000 字在 CHAT-TASK-207。明确不碰：问模型的循环、契约客户端、数据库、文档。含测试预计约 700 行。
+      明确不碰：减到 2,000 字的模块（CHAT-TASK-202 已做，测试可以调用它）、问模型的循环、契约客户端、数据库、文档。含测试预计约 700 行。
     status: ready
     depends_on:
       - CHAT-TASK-199
+      - CHAT-TASK-202
     acceptance_criteria:
       - 契约 12.5 与 12.6 的例子原样合格；那张表的每一行各有放得进与不合格的边界例子，位置对而且不含对方写的内容；有测试
       - 看商品的入口收当时带的分类：没有带的要分类，带了的与搜索要商品，答反了不合格式；有测试
       - 一页不满 10 条而后面还有的、最后一页之后的空页都合格；这一页该有而是空的不合格式；有测试
       - 可以不给的文字与中文、马来文名是空的，当作没给，整份仍合格；不成对的代理字符、控制字符、类型不对的只算不合格式，很深的多余字段照样丢掉，都不抛异常；有测试
       - 拿掉照契约那张表，每一行各有测试：没打开的酒与非处方药、不认识的类别、烟与处方药都拿掉；保健品去掉说明与优惠；大类、下层与建议各照自己写的判，烟在保健品大类下面也拿掉
-      - 拿掉几个写对，分类与商品两边的数字仍一样，整页拿光时分得出不是没有货；单个商品被拿掉的给回没有；收到烟与处方药时另外标出来；有测试
+      - 拿掉几个写对，下层拿掉的总数也写在最外层，经减到 2,000 字的函数之后还在；分类与商品两边的数字仍一样，整页拿光时分得出不是没有货；单个商品被拿掉的给回没有；收到烟与处方药时另外标出来；有测试
       - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 执行并通过
     allowed_change_paths:
       - backend/app/integrations/answers.py
@@ -6839,7 +6859,7 @@ tasks:
       - lint.check
     creates_branch: true
     creates_pull_request: true
-  - id: CHAT-TASK-202
+  - id: CHAT-TASK-207
     title: 能力包第四步：打开能力的新条件，角色变了就暂停
     purpose: >-
       照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md（下称设计）第 3.2 节与 13.4，改 backend/app/integrations/capabilities.py 与 manifest.py 里变松的判断，并在打开能力的命令加一个确认是包以外功能的参数。
@@ -6885,7 +6905,7 @@ tasks:
       验收的每个代码照 13.6 的表，说明在这里一次写完。明确不碰：打开能力的条件、验收怎么跑（CHAT-TASK-204 到 206）、页面、迁移与模型、文档。含测试预计约 900 行。
     status: ready
     depends_on:
-      - CHAT-TASK-202
+      - CHAT-TASK-207
     acceptance_criteria:
       - 写应有的包与限制类别：不认识的被拒；没有变化不写库也不记变更；空的包列表与没有写过分得开；烟与处方药不能打开；用真库测
       - 现况：应有而清单里没有的一直标着缺；清单多出来的包也列；不合格的列出每个问题；验收不算数的四种原因分得开；没有写过应有的包时标出来；清单读不出时照说，不报错；有测试
@@ -6990,28 +7010,6 @@ tasks:
       - backend/tests/test_tenancy_cli.py
       - backend/tests/test_tenancy_service.py
       - backend/tests/test_workbench_account_cli.py
-    allowed_commands:
-      - lint.check
-    creates_branch: true
-    creates_pull_request: true
-  - id: CHAT-TASK-207
-    title: 能力包第九步：答案太长时整条减少
-    purpose: >-
-      照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md（下称设计）13.2 的「导演台与历史那一份」，在 backend/app/integrations/answers.py 加给导演台和历史用的减字数函数。没有别的代码调用它。
-      一、减字数只减整条，永远是完整的 JSON，不从中间切断。
-      二、上限由调用方给；现有回答顾客的程序不改，接上它是以后的任务。
-      明确不碰：检查与拿掉的规则、问模型的循环、契约客户端、数据库、文档。含测试预计约 450 行。
-    status: ready
-    depends_on:
-      - CHAT-TASK-200
-    acceptance_criteria:
-      - 一页 10 个长名字的商品减到上限以内时，从最后整条去掉，写明少几条，留下的每条完整；只剩一个很长的分类时从最后去掉下层；有测试
-      - 一个商品先去掉说明再去掉规格，一张订单先去掉订单行再去掉退款，各写明少了几条；拿掉限制商品的个数在减完之后还在，连一条都放不下时也在；有测试
-      - 本来就不超过上限的一个字不少；减完连同写少了几个的字段也不超过上限，而且读得回来；名字全是要转义的字也一样；有测试
-      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 执行并通过
-    allowed_change_paths:
-      - backend/app/integrations/answers.py
-      - backend/tests/test_integrations_answers.py
     allowed_commands:
       - lint.check
     creates_branch: true
