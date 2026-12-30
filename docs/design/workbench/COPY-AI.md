@@ -244,7 +244,7 @@
 | `ver_import` | 版本：交接时的那份 | What was live before you took over, {time}. You can go back to it, but not edit it. | 改由你们管理之前的那一份，{time}。可以退回，不能修改。 |
 | `ver_unchecked` | 版本：发布时没查过矛盾 | Not checked for conflicts | 发布时没有查过矛盾 |
 | `ver_look` | 按钮：看这一版 | View | 查看 |
-| `vv_sub` | 看一版：说明 | This is what customers got from this version. To change it, edit your draft. | 顾客当时听到的就是这一版。要修改请改草稿。 |
+| `vv_sub` | 看一版：说明 | This is the info published in this version. To change it, edit your draft. | 这是这一版发布的资料。要修改请改草稿。 |
 | `ver_back` | 按钮：退回这一版 | Go back to this | 退回这一版 |
 | `rs_h` | 退回：标题 | Go back to version {n}? | 退回第 {n} 版？ |
 | `rs_sub` | 退回：说明 | Customers get it within a few seconds. Your draft stays as it is. | 几秒内生效。你的草稿不会变。 |
@@ -260,7 +260,7 @@
 | `off_sub` | 同上，说明 | AI keeps answering customers as before. Contact Acuven if you need to change something. | AI 照常回答顾客。需要修改请联系 Acuven。 |
 | `lim` | 改商品：限制类别 | Restricted item? | 限制类别 |
 | `lim_hint` | 改商品：限制类别，说明 | AI can’t help sell some things, so we need to know. | 有些东西 AI 不能帮忙卖，所以每一项都要选。 |
-| `lim_pick` | 限制类别：还没选 | Choose one | 请选择 |
+| `lim_pick` | 限制类别：弹窗里还没选 | Choose one | 请选择 |
 | `lim_none` | 限制类别：不受限制 | Not restricted | 不受限制 |
 | `lim_health` | 限制类别：奶粉、保健品 | Infant formula or supplements | 奶粉、保健品 |
 | `lim_alcohol` | 限制类别：酒 | Alcohol | 酒 |
@@ -270,7 +270,7 @@
 | `lim_health_sub` | 选了奶粉、保健品：格子下面 | AI only gives the name and price. It won’t mention the details, so it can’t make health claims. | AI 只说名称和价钱，不会提「说明」里写的，以免说成功效。 |
 | `lim_off_sub` | 选了酒或非处方药、还没打开：格子下面 | AI won’t mention this until you confirm your licence. | 确认牌照之后，AI 才会提到这一项。 |
 | `lim_no` | 选了烟、电子烟、处方药：格子下面，存不了 | AI can’t help sell this, so it can’t be added. | AI 不能帮忙卖这类东西，所以不能放进来。 |
-| `lim_unset` | 名单上：这一项还没选 | Choose a restriction | 还没选限制类别 |
+| `lim_unset` | 名单上、核对页：这一项还没选 | Choose a restriction | 还没选限制类别 |
 | `lim_look` | 名单上：看起来像受限制的 | Looks like {what}. Check it. | 看起来像{what}，请看一下 |
 | `lim_todo` | 商品上面：还有几项没选 | {n} items still need a restriction. You can’t publish until they’re done. | 还有 {n} 项没选限制类别，选完才能发布。 |
 | `lim_todo_look` | 商品上面：没选的里有几项像受限制的 | {n} of them look restricted, so check those yourself. | 其中 {n} 项看起来受限制，要逐项看。 |
@@ -303,3 +303,7 @@
 | `p_no_look` | 还不能发布：像受限制的还没看过 | {n} items look restricted and need checking | {n} 项看起来受限制，还没看过 |
 | `p_hint_off` | 发布：提醒，酒或非处方药还没打开 | AI won’t mention {n} items until you confirm your licence. You can still publish. | 有 {n} 项要先确认牌照 AI 才会提到，仍然可以发布。 |
 | `rs_handed` | 退回：交接来的那一版，限制类别用不上 | This version came from Acuven, so restrictions on items don’t apply to it. | 这一版由 Acuven 设好，限制类别对它不起作用。 |
+| `lic_wait` | 商品上面：有酒或非处方药，但 Acuven 还没开放或已经封锁 | AI can’t talk about {what} right now. Contact Acuven if you need this. | AI 暂时不能介绍{what}。需要的话请联系 Acuven。 |
+| `lic_stop_handed` | 关掉：现在用的是没有逐条资料的那种版本，代替说明 | Customers are still getting what Acuven set up, so this won’t change it. It applies once you publish your own. | 顾客现在用的还是 Acuven 设好的资料，关掉不影响它。发布你自己的资料以后才算数。 |
+| `lic_bad` | 确认牌照、关掉：没有存成功，写在按钮旁 | That didn’t go through. Try again. | 没有成功，请再试一次。 |
+| `d_lic` | 发布：改动名单，刚确认了牌照 | AI starts mentioning {what} ({n} items) | AI 开始提到{what}（{n} 项） |
