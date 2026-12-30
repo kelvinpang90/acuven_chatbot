@@ -619,11 +619,11 @@ Stock Core（含原 Inventory 的平台渠道能力）的接法等它深度融�
 | 天数从付款那天起算，日历天。不知道写 `null`，两个要么都有要么都 `null` | 工作天与日历天混着说，顾客会算错 |
 | `pickup` 是能不能到店自取，与送不送得到无关 | |
 
-`ref`、`name`、`fee`、`free_from` 与两个天数，每种送法都要写。
+`delivers`、`pickup`、`options` 都要写；`ref`、`name`、`fee`、`free_from` 与两个天数，每种送法都要写。
 
 ### 12.8 下单链接包（`1.3`）
 
-`ordering.link` 必须收 `lines`：1～20 行，每行 `item`（商品的 `ref`）、`quantity`（1 起的整数）与可以不填的 `variant`（规格的 `ref`）。
+`ordering.link` 必须收 `lines`：1～20 行，每行 `item`（商品的 `ref`）、`quantity`（1～9,999 的整数，超过的答 `INVALID_INPUT` 或 `too_many`）与可以不填的 `variant`（规格的 `ref`）。
 
 ```json
 { "link": "c_5f0c9b7e2a4d4c1f8e3b6a9d7c2e1f40",
@@ -645,7 +645,7 @@ Stock Core（含原 Inventory 的平台渠道能力）的接法等它深度融�
 | `line` 从 1 起，照送来的次序；一行只写一个问题 | |
 | 同一款分成两行的，库存与上限合起来算 | 分开看都够，合起来不够 |
 | `pay_within_minutes`：下单后几分钟没付就取消；没有这种限制写 `null` | 机器人给链接时要说清楚，否则顾客以为 7 天内慢慢付都行 |
-| `reason`：`out_of_stock`、`too_many`（可以加 `available`，最多能买几个：1 起，比要的少）、`unknown_item`、`variant_needed`、`wrong_variant`、`not_sold_here`（不能在网上买） | 顾客才知道要改哪一行 |
+| `reason`：`out_of_stock`、`too_many`（可以加 `available`：这一款**合起来**最多能买几个，1 起，比这次各行加起来要的少）、`unknown_item`、`variant_needed`、`wrong_variant`、`not_sold_here`（不能在网上买） | 顾客才知道要改哪一行 |
 | `url` 是 `https`、500 字内；域名是接入时登记过的，一个字都不能差；不带账号密码与端口 | 错的链接会把顾客送到别处 |
 | 网址里只有商品、数量与随机编号；没有价钱与顾客资料。`link` 守 `ref` 的规则，至少有 128 位随机 | 改了网址就能改价；猜得出就看得到别人的购物车 |
 | 拿链接与打开链接都**不建订单、不留货**，可以打开很多次 | 聊天软件会先偷偷打开做预览 |
