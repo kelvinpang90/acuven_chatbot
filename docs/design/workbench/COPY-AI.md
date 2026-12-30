@@ -258,3 +258,48 @@
 | `bad_sub` | 读不出：说明 | Try again in a moment. | 请稍后再试。 |
 | `off_h` | 开着页面时，这一页被关掉了 | AI info isn’t available right now | 暂时不能使用 AI 资料 |
 | `off_sub` | 同上，说明 | AI keeps answering customers as before. Contact Acuven if you need to change something. | AI 照常回答顾客。需要修改请联系 Acuven。 |
+| `lim` | 改商品：限制类别 | Restricted item? | 限制类别 |
+| `lim_hint` | 改商品：限制类别，说明 | AI can’t help sell some things, so we need to know. | 有些东西 AI 不能帮忙卖，所以每一项都要选。 |
+| `lim_pick` | 限制类别：还没选 | Choose one | 请选择 |
+| `lim_none` | 限制类别：不受限制 | Not restricted | 不受限制 |
+| `lim_health` | 限制类别：奶粉、保健品 | Infant formula or supplements | 奶粉、保健品 |
+| `lim_alcohol` | 限制类别：酒 | Alcohol | 酒 |
+| `lim_otc` | 限制类别：非处方药 | Over-the-counter medicine | 非处方药 |
+| `lim_tobacco` | 限制类别：烟、电子烟 | Tobacco or vapes | 烟、电子烟 |
+| `lim_rx` | 限制类别：处方药 | Prescription medicine | 处方药 |
+| `lim_health_sub` | 选了奶粉、保健品：格子下面 | AI only gives the name and price. It won’t mention the details, so it can’t make health claims. | AI 只说名称和价钱，不会提「说明」里写的，以免说成功效。 |
+| `lim_off_sub` | 选了酒或非处方药、还没打开：格子下面 | AI won’t mention this until you confirm your licence. | 确认牌照之后，AI 才会提到这一项。 |
+| `lim_no` | 选了烟、电子烟、处方药：格子下面，存不了 | AI can’t help sell this, so it can’t be added. | AI 不能帮忙卖这类东西，所以不能放进来。 |
+| `lim_unset` | 名单上：这一项还没选 | Choose a restriction | 还没选限制类别 |
+| `lim_look` | 名单上：看起来像受限制的 | Looks like {what}. Check it. | 看起来像{what}，请看一下 |
+| `lim_todo` | 商品上面：还有几项没选 | {n} items still need a restriction. You can’t publish until they’re done. | 还有 {n} 项没选限制类别，选完才能发布。 |
+| `lim_todo_look` | 商品上面：没选的里有几项像受限制的 | {n} of them look restricted, so check those yourself. | 其中 {n} 项看起来受限制，要逐项看。 |
+| `lim_rest` | 按钮：其余都不受限制 | Mark the other {n} as not restricted | 其余 {n} 项都不受限制 |
+| `lim_show` | 按钮：只看还没选的 | Show them | 只看这些 |
+| `x_limit` | Excel：当作限制类别 | Restricted item? | 限制类别 |
+| `x_limit_hint` | Excel：没有一列是限制类别 | No column for restricted items? That’s fine, you can choose after importing. | 没有写限制类别的那一列也可以，导入后再选。 |
+| `x_done` | Excel：导入好了 | {n} items are in your draft. | 已把 {n} 项放进草稿。 |
+| `x_refused` | Excel：没收的那几行 | {n} rows weren’t imported, because AI can’t help sell tobacco, vapes or prescription medicine: | 有 {n} 行没有导入，因为 AI 不能帮忙卖烟、电子烟和处方药： |
+| `x_row` | Excel：没收的一行 | Row {n}: {name} | 第 {n} 行：{name} |
+| `rv_no` | 核对：看起来是烟、电子烟或处方药，勾不了 | This looks like {what}, which AI can’t help sell. If that’s wrong, edit it. | 这看起来是{what}，AI 不能帮忙卖。如果看错了，请按「修改」。 |
+| `lic_off` | 商品上面：有酒，还没打开 | You have {n} alcohol items. AI won’t mention them until you confirm your licence. | 有 {n} 项酒类。确认牌照之后，AI 才会提到。 |
+| `lic_off_otc` | 商品上面：有非处方药，还没打开 | You have {n} over-the-counter medicines. AI won’t mention them until you confirm your licence. | 有 {n} 项非处方药。确认牌照之后，AI 才会提到。 |
+| `lic_open` | 按钮：确认牌照 | Confirm licence | 确认牌照 |
+| `lic_on` | 商品上面：酒已经打开 | AI can talk about alcohol · {name}, {time} | AI 可以介绍酒类 · {name}，{time} |
+| `lic_on_otc` | 商品上面：非处方药已经打开 | AI can talk about over-the-counter medicine · {name}, {time} | AI 可以介绍非处方药 · {name}，{time} |
+| `lic_close` | 按钮：关掉 | Turn off | 关掉 |
+| `lic_h` | 确认牌照：标题，酒 | Let AI talk about alcohol | 让 AI 介绍酒类 |
+| `lic_h_otc` | 确认牌照：标题，非处方药 | Let AI talk about over-the-counter medicine | 让 AI 介绍非处方药 |
+| `lic_sub` | 确认牌照：说明 | We’ll record your name and today’s date. It takes effect the next time you publish. | 会记下你的名字和今天的日期，下次发布起生效。 |
+| `lic_no` | 确认牌照：牌照种类与编号 | Licence type and number | 牌照种类与编号 |
+| `lic_no_hint` | 确认牌照：牌照，说明 | If you don’t need a licence for this, say why. | 如果不需要牌照，请写明原因。 |
+| `lic_tick` | 确认牌照：声明，酒 | We’re allowed to sell alcohol, and we don’t sell to anyone under 21. | 我们可以合法卖酒，并且不卖给未满 21 岁的人。 |
+| `lic_tick_otc` | 确认牌照：声明，非处方药 | We’re allowed to sell these medicines, and we don’t sell to anyone under 18. | 我们可以合法卖这些药，并且不卖给未满 18 岁的人。 |
+| `lic_go` | 按钮：确认打开 | Confirm | 确认 |
+| `lic_stop_h` | 关掉：标题，酒 | Stop AI talking about alcohol? | 不让 AI 介绍酒类？ |
+| `lic_stop_h_otc` | 关掉：标题，非处方药 | Stop AI talking about over-the-counter medicine? | 不让 AI 介绍非处方药？ |
+| `lic_stop_sub` | 关掉：说明 | This takes effect within a few seconds. You don’t need to publish. | 几秒内生效，不用发布。 |
+| `p_no_lim` | 还不能发布：没选限制类别 | {n} items need a restriction | {n} 项没选限制类别 |
+| `p_no_look` | 还不能发布：像受限制的还没看过 | {n} items look restricted and need checking | {n} 项看起来受限制，还没看过 |
+| `p_hint_off` | 发布：提醒，酒或非处方药还没打开 | AI won’t mention {n} items until you confirm your licence. You can still publish. | 有 {n} 项要先确认牌照 AI 才会提到，仍然可以发布。 |
+| `rs_handed` | 退回：交接来的那一版，限制类别用不上 | This version came from Acuven, so restrictions on items don’t apply to it. | 这一版由 Acuven 设好，限制类别对它不起作用。 |

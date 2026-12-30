@@ -12,7 +12,7 @@
 
 | 文件 | 内容 |
 | --- | --- |
-| `boards/*.html` | 217 张画板，断网也能用浏览器打开；点右上角的太阳或月亮切换主题，地址后加 `#dark` 直接看黑色 |
+| `boards/*.html` | 225 张画板，断网也能用浏览器打开；点右上角的太阳或月亮切换主题，地址后加 `#dark` 直接看黑色 |
 | `colors.css` | 两套主题的颜色，变量名 `--wb-*`；前端照抄变量名与取值。公司标记的四个渐变色不随主题变，留在标记的 SVG 里 |
 | `inbox.css` | 对话列表与详情的画板共用的样式，只用 `colors.css` 的变量，没有新颜色 |
 | `assign.css` | 工作台分配的画板另加的样式，接在 `inbox.css` 后面，没有新颜色 |
@@ -320,6 +320,8 @@
 | `ai-start`、`ai-start-phone` | 第一次进来，什么都没有 |
 | `ai-unsaved`、`ai-saved`、`ai-saved-elsewhere`、`ai-company-wrong` | 改了没保存、保存好了、存的时候别人刚改过、公司名没填 |
 | `ai-products-*`、`ai-product-edit*`、`ai-faq-desktop`、`ai-policies-desktop`、`ai-voice-*` | 商品与改一项、常见问题、规定、说话方式 |
+| `ai-product-refused*` | 选了烟、电子烟，放不进来 |
+| `ai-limits-*`、`ai-licence*` | Excel 导入以后选限制类别（含没收的行、还没打开的酒）、确认牌照 |
 | `ai-upload-*` | 上传、正在整理、读不了的几种 |
 | `ai-review-*`、`ai-review-choose*` | 核对 PDF、Word 整理出来的；勾了与草稿矛盾的一条 |
 | `ai-excel-*` | Excel 选每一列是什么 |
@@ -343,6 +345,10 @@
 - **别人刚改过（409）**：只有保存一块时照 `ai-saved-elsewhere`。发布、处理矛盾、放进草稿、退回时，重新读取，原处写 `stale` 或 `stale_live`；勾过的与写了一半的字留着。
 - **满了、正忙、当天用完**：红字写在按的那个按钮旁边，填的字与选的文件不清掉；上传的 `u_busy`、`u_one`、`u_day` 是没收文件就拒绝的，写在 `u_pick` 旁边；其余的 `u_*` 照 `ai-upload-failed` 那一行。
 - **版本**：交接来的那一版（不一定是第 1 版）写 `ver_import`；退回到它产生的新一版写 `ver_went`。这两种都没有逐条资料，没有「查看」。`ai-version-view` 只给其他的版本用。
+- **限制类别**：下拉的次序是 `lim_none`、`lim_health`、`lim_alcohol`、`lim_otc`、`lim_tobacco`、`lim_rx`，加一项时先是 `lim_pick`，没选就按不了 `done`。选了后两种照 `ai-product-refused`，`done` 不能按。选奶粉、保健品写 `lim_health_sub`；选酒或非处方药而没打开写 `lim_off_sub`。名单上只写受限制的类别，不受限制的不写；还没选、像受限制的用 `.flag`，排在最前面。
+- **`lim_rest`** 不包括像受限制的，按了以后还要按 `save`。`ai-limits-*` 里的绿色与没收的行只在刚导入时出现，离开就没有了。
+- **酒与非处方药**：有这类商品才出现那一条。没打开写 `lic_off`，打开了换成 `lic_on` 与 `lic_close`；关掉前照 `ai-restore` 的小弹窗，写 `lic_stop_h`、`lic_stop_sub`。非处方药用 `_otc` 的几句。`lic_go` 要写了牌照、打了勾才能按。
+- **退回没有逐条资料的那种版本**：多写一句 `rs_handed`。
 - **英文单数**：数字是 1 时，`items`、`conflicts` 这些换成单数。
 - **矛盾**：重查时名单照旧，没动过的可以接着处理。不一样的字标黄；标不出来就不标。
-- **只在文案表里的**：没有画的状态，位置照文案表的「出现在哪里」。`p_no_wait`、`p_no_empty`、`p_no_long` 照 `ai-publish-blocked` 的一行；`p_hint_*` 照 `ai-publish-desktop` 的提醒，几条就几行。
+- **只在文案表里的**：没有画的状态，位置照文案表的「出现在哪里」。`p_no_wait`、`p_no_empty`、`p_no_long`、`p_no_look` 照 `ai-publish-blocked` 的一行；`p_hint_*` 照 `ai-publish-desktop` 的提醒，几条就几行。

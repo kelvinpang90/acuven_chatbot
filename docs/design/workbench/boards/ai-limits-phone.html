@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en" data-wb-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>手机：选限制类别</title>
+<link rel="stylesheet" href="../colors.css">
+<link rel="stylesheet" href="../inbox.css">
+<link rel="stylesheet" href="../assign.css">
+<link rel="stylesheet" href="../settings.css">
+<link rel="stylesheet" href="../ai.css">
+<script>
+const names = { light: 'Switch to dark mode', dark: 'Switch to light mode' }
+function flip(button) {
+  const root = document.documentElement.dataset
+  root.wbTheme = root.wbTheme === 'light' ? 'dark' : 'light'
+  button.title = names[root.wbTheme]
+  button.setAttribute('aria-label', button.title)
+}
+if (location.hash === '#dark') document.documentElement.dataset.wbTheme = 'dark'
+addEventListener('load', () => { for (const el of document.querySelectorAll('.thread')) el.scrollTop = el.scrollHeight; for (const el of document.querySelectorAll('[data-at]')) el.scrollTop = el.dataset.at })
+</script>
+</head>
+<body>
+<div class="page phone"><header class="chathead"><button type="button" class="back" aria-label="Back"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"></path></svg></button><div class="heads"><h1>Products and services</h1></div></header><main class="right"><div class="pane"><div class="inner"><div class="intro"><div><h2>Products and services</h2><p>AI quotes prices exactly as you write them. Up to 500.</p></div></div><div class="notice ok">298 items are in your draft.</div><div class="notice warn">2 rows weren’t imported, because AI can’t help sell tobacco, vapes or prescription medicine:<br>Row 41: Cigarettes, 20s<br>Row 42: Cigarettes, menthol</div><div class="confirm warn"><p>296 items still need a restriction. You can’t publish until they’re done. 3 of them look restricted, so check those yourself.</p><div class="acts"><button type="button" class="link">Show them</button><button type="button" class="second">Mark the other 293 as not restricted</button></div></div><div class="confirm"><p>You have 1 alcohol item. AI won’t mention it until you confirm your licence.</p><button type="button" class="second">Confirm licence</button></div><div class="bartop"><input class="input" placeholder="Search" aria-label="Search"><button type="button" class="second">Import from Excel</button><button type="button" class="first">Add</button></div><ul class="items"><li><button type="button" class="item"><span><b>Vape pods, mint</b><small>Counter<span class="flag">Looks like tobacco or vapes. Check it.</span></small></span><span class="price">RM 25</span></button></li><li><button type="button" class="item"><span><b>Instant noodles, 5 packs</b><small>Groceries<span class="flag">Choose a restriction</span></small></span><span class="price">RM 6.90</span></button></li><li><button type="button" class="item"><span><b>Red wine, 750 ml</b><small>Drinks · Alcohol</small></span><span class="price">RM 68</span></button></li><li><button type="button" class="item"><span><b>Infant formula, 900 g</b><small>Baby · Infant formula or supplements</small></span><span class="price">RM 89</span></button></li><li><button type="button" class="item"><span><b>Laundry liquid, 2 kg</b><small>Household<span class="flag">Choose a restriction</span></small></span><span class="price">RM 18.50</span></button></li></ul><p class="hint">Showing 5 of 298</p></div></div></main></div>
+</body>
+</html>
