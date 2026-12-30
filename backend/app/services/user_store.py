@@ -31,6 +31,10 @@ DEFAULT_TTL_SECONDS = 7 * 24 * 60 * 60
 WEB_VISITOR = re.compile(r"web-[0-9a-f]{40}")
 WEB_VISITOR_TTL_SECONDS = 24 * 60 * 60
 
+# The member a web chat conversation belongs to (DESIGN_INTEGRATION.md 15.12):
+# a token's `sub`, 1 to 128 visible ASCII characters.
+WEB_MEMBER = re.compile(r"[\x21-\x7e]{1,128}")
+
 # Redis is one hop away on data_net, so a second is already generous. The
 # customer is watching a typing indicator while this runs: waiting out a default
 # multi-second timeout on a box that is down would be worse than having no
@@ -134,6 +138,12 @@ class UserProfile:
     # DESIGN_RETAIL_CHECKS.md). "" is one that may or may not have gone in.
     ordered_no: str | None = None
     ordered_in: str | None = None
+    # The member a web chat conversation belongs to, or None for an anonymous
+    # one (DESIGN_INTEGRATION.md 5.2, 15.12, CHAT-TASK-193). Written once, when
+    # the conversation is opened, and changed nowhere after. Not in the repr.
+    # One that cannot be read costs the whole record (`_deserialise`): read as
+    # None it would be a member's conversation that nobody checks.
+    web_member: str | None = field(default=None, repr=False)
     # The conversation whose last call of the model failed, or None
     # (DESIGN_AI_INTERFACE.md 4.3, CHAT-TASK-177): a second failure in the same
     # one hands it over. See `ai_failure`.
@@ -156,6 +166,11 @@ _FIELD_NAMES = {f.name for f in fields(UserProfile)}
 def is_web_visitor(identifier: object) -> bool:
     """Whether `identifier` is a web chat visitor's id, the whole string (`WEB_VISITOR`)."""
     return isinstance(identifier, str) and WEB_VISITOR.fullmatch(identifier) is not None
+
+
+def is_web_member(value: object) -> bool:
+    """Whether `value` has the form of a web chat member (`WEB_MEMBER`), the whole string."""
+    return isinstance(value, str) and WEB_MEMBER.fullmatch(value) is not None
 
 
 def _ttl_for(key_id: str, default: int) -> int:
@@ -281,6 +296,12 @@ def _deserialise(raw: str) -> UserProfile | None:
         key_id = known.get("key_id") or known.get("phone")
         if not key_id:
             logger.warning("discarding a user profile with nothing to file it under")
+            return None
+        # Absent, on a record written before it existed, is anonymous; one in
+        # another form is no record at all, and is not quoted.
+        member = known.get("web_member")
+        if member is not None and not is_web_member(member):
+            logger.warning("discarding a user profile whose web chat member cannot be read")
             return None
         return UserProfile(
             **{**known, "key_id": key_id, "history": history, "web_last": _web_last(known.get("web_last"))}
