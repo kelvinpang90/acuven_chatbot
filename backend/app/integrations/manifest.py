@@ -25,6 +25,12 @@ token and no verifying, a wrong one refuses; `capabilities` must be there, and
 may be empty; `confirmable` absent is false, wrong refuses, and on anything but
 `write_low` is ignored; a `title` keeps only its right languages. Fields not
 known are ignored.
+
+Packs and roles (DESIGN_CAPABILITY_PACKS.md 13.1, CHAT-TASK-198) never refuse:
+only those app.integrations.packs knows are kept, and an unknown one is as not
+written. A `packs` that is not a list of text, or a `role` that is not text, is
+as not written too, and its place (`packs`, `capabilities[3].role`) goes into
+`ignored`, without what was written.
 """
 from __future__ import annotations
 
@@ -33,7 +39,7 @@ import math
 import re
 from dataclasses import dataclass, replace
 
-from app.integrations import inputs
+from app.integrations import inputs, packs as pack_rules
 
 # Error codes.
 TOO_LARGE = "too_large"
@@ -90,6 +96,8 @@ class Capability:
     input_schema: inputs.Schema
     # Listed in `identity.verify`. Cannot be opened in the first version.
     verifies: bool
+    # A role app.integrations.packs knows; None for none, an unknown one or one not text.
+    role: str | None = None
 
 
 @dataclass(frozen=True)
@@ -101,6 +109,10 @@ class Manifest:
     version: str
     webchat_token: bool
     capabilities: tuple[Capability, ...]
+    # The packs declared that app.integrations.packs knows, once each, in its order.
+    packs: tuple[str, ...] = ()
+    # Where a `packs` or `role` of the wrong type was taken as not written.
+    ignored: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -197,12 +209,18 @@ def _manifest(data: dict, kind: str) -> Manifest:
     if not isinstance(verify, list) or not all(isinstance(name, str) for name in verify):
         raise _Refused(IDENTITY, "identity.verify")
 
+    ignored: list[str] = []
+    declared = data.get("packs", [])
+    if not isinstance(declared, list) or not all(isinstance(pack, str) for pack in declared):
+        ignored.append("packs")
+        declared = []
+
     listed = data.get("capabilities")
     if not isinstance(listed, list) or len(listed) > MAX_CAPABILITIES:
         raise _Refused(CAPABILITIES, "capabilities")
     capabilities: dict[str, Capability] = {}
     for index, raw in enumerate(listed):
-        capability = _capability(raw, f"capabilities[{index}]", kind)
+        capability = _capability(raw, f"capabilities[{index}]", kind, ignored)
         if capability.name in capabilities:
             raise _Refused(NAME, f"capabilities[{index}].name")
         capabilities[capability.name] = capability
@@ -221,10 +239,12 @@ def _manifest(data: dict, kind: str) -> Manifest:
         version=system_version,
         webchat_token=webchat_token,
         capabilities=tuple(capabilities.values()),
+        packs=tuple(pack for pack in pack_rules.PACKS if pack in declared),
+        ignored=tuple(ignored),
     )
 
 
-def _capability(raw: object, where: str, kind: str) -> Capability:
+def _capability(raw: object, where: str, kind: str, ignored: list[str]) -> Capability:
     if not isinstance(raw, dict):
         raise _Refused(CAPABILITIES, where)
 
@@ -257,6 +277,14 @@ def _capability(raw: object, where: str, kind: str) -> Capability:
     if isinstance(schema, str):
         raise _Refused(schema, f"{where}.input_schema")
 
+    role = raw.get("role")
+    if not isinstance(role, str):
+        if "role" in raw:
+            ignored.append(f"{where}.role")
+        role = None
+    elif role not in pack_rules.ROLES:
+        role = None
+
     return Capability(
         name=name,
         title=_title(raw.get("title")),
@@ -266,6 +294,7 @@ def _capability(raw: object, where: str, kind: str) -> Capability:
         confirmable=confirmable,
         input_schema=schema,
         verifies=False,
+        role=role,
     )
 
 
