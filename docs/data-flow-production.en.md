@@ -76,14 +76,14 @@ Once the workbench's "AI content" page is switched on, a supervisor at a subscri
 | Data | Where | Retention |
 |---|---|---|
 | The uploaded files themselves (Excel, PDF, Word) | **Not stored** by this system; held in memory while being processed | Discarded once processed |
-| What the AI drew out of a PDF or Word file, waiting for the supervisor to check | Our server (MySQL) | Deleted at once when added to the draft or discarded, otherwise after **7 days** |
+| What was read from an Excel file (including columns not used) or drawn out of a PDF or Word file by the AI, waiting for the supervisor to check | Our server (MySQL) | Deleted at once when added to the draft or discarded, otherwise after **7 days** |
 | Upload records: file name, who uploaded it, whether it worked | Our server (MySQL) | **Deleted automatically after 30 days**; an item added to the draft keeps the file and page it came from, for as long as the draft and versions hold it |
 | The draft and the last 20 published versions, with who edited and who published | Our server (MySQL) | Kept while the business uses the service; versions older than the last 20 are deleted at the next publish (never the one in use) |
 | Conflicts the AI found, with the sentences concerned | Our server (MySQL) | Replaced when the next check finishes; deleted with the items they concern |
 | Licence type and number for selling alcohol or over-the-counter medicine, and who switched it on and when | Our server (MySQL) | The latest is kept with the content; earlier ones stay only in the configuration change records, deleted automatically at the end of the retention period |
 | A supervisor's test chats | Our server (Redis) | **Deleted automatically 2 hours** after the last message |
 
-**What Anthropic receives**, all of it passing through `ai_billing_hub` first (how that handles it is in the table in the next section):
+**What Anthropic receives** (passing through `ai_billing_hub` first where calling models through it is switched on, handled as the table in the next section says; sent directly where it is not):
 
 - The contents of uploaded PDF and Word files, to turn them into items. Excel files are read by our own program and are not sent.
 - **The whole draft after every save**, and the items waiting to be checked, to look for conflicts. This **does not wait for publishing**, and includes what came from Excel or was typed in.
@@ -95,7 +95,7 @@ Once the workbench's "AI content" page is switched on, a supervisor at a subscri
 
 **Changing and deleting:**
 
-- After a supervisor changes or deletes an item, the AI stops saying it only once they **publish again**. The old text remains in earlier versions (up to 20), in conversations the AI has already answered, and in backups that have not expired.
+- After a supervisor changes or deletes an item, the AI stops saying it only once they **publish again**. The old text remains in earlier versions (up to 20), in conversations the AI has already answered, and in backups that have not expired; in a conversation still going on, the AI can see what it said earlier and may repeat it.
 - Removing something from the earlier versions too (personal data put in by mistake, for example) cannot be done on the page; contact Acuven and we delete it by hand.
 - After a business stops using the service, its material follows the same rule as its conversation records: kept until it asks for deletion, then deleted by hand within 30 days of the request.
 

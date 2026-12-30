@@ -105,11 +105,11 @@ const COPY: Record<Lang, Copy> = {
           },
           {
             term: '您的 WhatsApp 名字',
-            text: '您在 WhatsApp 上设的名字或用户名。您没有另外告诉我们怎么称呼时，就用它称呼您。',
+            text: '您在 WhatsApp 上设的名字或用户名。我们把它当作您的称呼，会发给 AI 服务商，也可能记在您的餐饮订单、酒店预订、支持工单和 CRM 的对话副本里。',
           },
           {
             term: '您主动给的资料',
-            text: '称呼、公司、送货地址、预算等——只在您自己说出来时才有。',
+            text: '您在对话里说的姓名、公司、送货地址、预算等——只在您自己说出来时才有。',
           },
           {
             term: '您发来的图片、PDF、语音',
@@ -171,7 +171,7 @@ const COPY: Record<Lang, Copy> = {
           },
           {
             term: '数据库备份',
-            text: '我们服务器上的留 7 天；云存储上的留到备份自己过期。人工删掉的内容，在备份里会留到那时。',
+            text: '我们服务器上的留 7 天；云存储上的保留多久还在确认。人工删掉的内容，在备份删除之前仍会留在里面。',
           },
           {
             term: '服务器运行日志（含手机号，个别情况含原话）',
@@ -194,7 +194,7 @@ const COPY: Record<Lang, Copy> = {
             term: 'Acuven 的演示人员',
             text: '凭管理后台的访问密钥，可以查看对话记录和 AI 的调用过程，也可以人工接管、代为回复。同一把密钥能打开演示后台，看到订单、预约、预订和工单连同上面的姓名电话。网页版聊天同样需要这把密钥才能打开。',
           },
-          { term: '服务器管理员', text: '能直接访问服务器上的数据库和日志。' },
+          { term: '服务器管理员', text: '能直接访问服务器上的数据库、日志与备份。' },
           {
             term: '在后台给您回复的 Acuven 同事',
             text: '能看到您的对话和号码。每位同事只看得到自己负责的客人，主管看得到所有客人。',
@@ -220,7 +220,7 @@ const COPY: Record<Lang, Copy> = {
           },
           {
             term: '删除不覆盖',
-            text: '还没过期的数据库备份；Meta、Anthropic、OpenAI 各自服务器上的副本——那些按上面列出的各家政策自行过期。您在自己手机 WhatsApp 里的聊天记录也由您自己删除。',
+            text: '还没删除的数据库备份。Meta、Anthropic、OpenAI 各自服务器上的副本也不包括，那些按上面列出的各家政策自行过期。您在自己手机 WhatsApp 里的聊天记录也由您自己删除。',
           },
         ],
         note: '说明：本系统的客人是通过 WhatsApp 联系我们的，没有账号、也不用 Facebook 登录，所以数据删除只走这条人工渠道。',
@@ -278,7 +278,7 @@ const COPY: Record<Lang, Copy> = {
           },
           {
             term: 'Your WhatsApp name',
-            text: 'The name or username you set in WhatsApp. We address you by it unless you tell us another name.',
+            text: 'The name or username you set in WhatsApp. We use it as your name: it is sent to the AI provider and may be recorded on your food orders, hotel bookings, support tickets and the CRM’s copy of your conversation.',
           },
           {
             term: 'Whatever you tell us',
@@ -344,7 +344,7 @@ const COPY: Record<Lang, Copy> = {
           },
           {
             term: 'Database backups',
-            text: 'Kept for 7 days on our server; the copy in cloud storage is kept until that backup expires. Content we delete by hand stays in the backups until then.',
+            text: 'Kept for 7 days on our server; how long the copy in cloud storage is kept is still being confirmed. Content we delete by hand stays in a backup until that backup is deleted.',
           },
           {
             term: 'Server logs (contain phone numbers, and in some cases your own words)',
@@ -369,7 +369,7 @@ const COPY: Record<Lang, Copy> = {
           },
           {
             term: 'Server administrators',
-            text: 'Have direct access to the databases and logs on the server.',
+            text: 'Have direct access to the databases, logs and backups on the server.',
           },
           {
             term: 'Acuven staff who reply to you',
@@ -396,7 +396,7 @@ const COPY: Record<Lang, Copy> = {
           },
           {
             term: 'Deletion does not cover',
-            text: 'Database backups that have not expired yet, and copies held by Meta, Anthropic and OpenAI on their own servers — those expire under the policies listed above. The chat history on your own phone is yours to delete in WhatsApp.',
+            text: 'Database backups that have not been deleted yet. Nor does it cover copies held by Meta, Anthropic and OpenAI on their own servers, which expire under the policies listed above. The chat history on your own phone is yours to delete in WhatsApp.',
           },
         ],
         note: 'Note: people reach this demo over WhatsApp. There are no accounts here and no Facebook Login, so deletion runs through this one human channel.',
