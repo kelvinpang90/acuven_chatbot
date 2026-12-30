@@ -7,6 +7,7 @@ path matches, the method does not), to an unmounted one a 404. The paths come
 from the routers themselves -- an APIRouter still has `path` on its routes -- so
 a route added to one of them later is probed without touching this file.
 """
+import base64
 import logging
 import os
 import re
@@ -21,6 +22,7 @@ from fastapi.testclient import TestClient
 
 from app import instance
 from app.config import Settings, settings
+from app.integrations import refresh as business_systems
 from app.main import BotsError, create_app
 from app.routers.internal_crm import router as internal_crm_router
 from app.routers.whatsapp_webhook import router as whatsapp_webhook_router
@@ -432,6 +434,109 @@ def test_switched_off_the_lifespan_starts_no_originals_thread():
             assert http.get("/health").status_code == 200
 
     assert started == [None]
+
+
+# --- the business systems (CHAT-TASK-191) -------------------------------------
+
+
+def _business_systems_on(monkeypatch):
+    monkeypatch.setattr(settings, "business_systems_enabled", True)
+    monkeypatch.setattr(settings, "web_chat_enabled", True)
+    monkeypatch.setattr(settings, "chatbot_secrets_key", base64.b64encode(bytes([2]) * 32).decode())
+    monkeypatch.setattr(settings, "chatbot_secrets_key_previous", "")
+    monkeypatch.setattr(settings, "redis_url", "redis://cache.example:6379/0")
+
+
+def test_switched_off_the_lifespan_starts_no_manifest_thread_and_checks_nothing_more():
+    started = []
+    real = business_systems.start
+    with patch.object(business_systems, "start", lambda: started.append(real())), \
+            patch.object(business_systems.vault, "load_keys", side_effect=AssertionError("read a key")):
+        with TestClient(_app_for(instance.DEMO)) as http:
+            assert http.get("/health").status_code == 200
+
+    assert started == [None]
+
+
+def test_the_business_systems_are_checked_after_the_ai_hub_and_their_thread_started_last(monkeypatch):
+    _business_systems_on(monkeypatch)
+    calls = []
+    first, second, third, fourth = _calls_of_both(calls)
+    real = business_systems.check_configuration
+    with patch.object(ai_client, "check_configuration", lambda env: calls.append("ai hub")), \
+            patch.object(business_systems, "check_configuration", lambda: calls.append("business check") or real()), \
+            patch.object(business_systems, "check_keys", side_effect=AssertionError("the switch check's alone")), \
+            patch.object(business_systems, "start", lambda: calls.append("business start")), \
+            patch.object(business_systems, "stop", lambda: calls.append("business stop")), \
+            patch.object(crm_events, "start", lambda: None), \
+            first, second, third, fourth:
+        with TestClient(_app_for(instance.DEMO)) as http:
+            assert http.get("/health").status_code == 200
+            assert calls == ["ai hub", "business check", "usage start", "media start", "business start"]
+
+    assert calls[-3:] == ["usage stop", "media stop", "business stop"]
+
+
+def _web_chat_off(monkeypatch):
+    monkeypatch.setattr(settings, "web_chat_enabled", False)
+
+
+def _no_secrets_key(monkeypatch):
+    monkeypatch.setattr(settings, "chatbot_secrets_key", "")
+
+
+def _malformed_secrets_key(monkeypatch):
+    monkeypatch.setattr(settings, "chatbot_secrets_key", "plain-words-not-a-key")
+
+
+def _no_redis(monkeypatch):
+    monkeypatch.setattr(settings, "redis_url", "")
+
+
+@pytest.mark.parametrize(
+    "wrong, named",
+    [
+        (_web_chat_off, "WEB_CHAT_ENABLED"),
+        (_no_secrets_key, "CHATBOT_SECRETS_KEY"),
+        (_malformed_secrets_key, "CHATBOT_SECRETS_KEY"),
+        (_no_redis, "REDIS_URL"),
+    ],
+)
+def test_business_systems_on_without_what_they_need_refuse_to_start_and_start_nothing(monkeypatch, wrong, named):
+    _business_systems_on(monkeypatch)
+    wrong(monkeypatch)
+    with patch.object(crm_events, "start") as crm, \
+            patch.object(usage_report, "start") as usage, \
+            patch.object(message_media, "start") as media, \
+            patch.object(business_systems, "start") as started:
+        with pytest.raises(instance.InstanceError, match=named) as refused:
+            with TestClient(_app_for(instance.DEMO)):
+                pass
+
+    assert "plain-words-not-a-key" not in str(refused.value)
+    assert "cache.example" not in str(refused.value)
+    for start in (crm, usage, media, started):
+        start.assert_not_called()
+
+
+@pytest.mark.parametrize("fail", ["usage stop", "media stop", "business stop"])
+def test_any_one_failing_to_stop_leaves_the_others_stopped(fail):
+    calls = []
+    first, second, third, fourth = _calls_of_both(calls, fail)
+
+    def stop():
+        calls.append("business stop")
+        if fail == "business stop":
+            raise RuntimeError("business stop failed")
+
+    with first, second, third, fourth, \
+            patch.object(business_systems, "start", lambda: calls.append("business start")), \
+            patch.object(business_systems, "stop", stop), \
+            suppress(Exception):
+        with TestClient(_app_for(instance.DEMO)):
+            pass
+
+    assert calls == ["usage start", "media start", "business start", "usage stop", "media stop", "business stop"]
 
 
 @pytest.mark.database_check
