@@ -7197,3 +7197,154 @@ tasks:
       - lint.check
     creates_branch: true
     creates_pull_request: true
+  - id: CHAT-TASK-223
+    title: 自助资料第一步：资料的格式、上限与检查
+    purpose: >-
+      照已批准的 docs/product/DESIGN_SELF_SERVICE_CONTENT.md（下称设计）第 15.2、15.3 节，新建包 backend/app/content/，规则写在 document.py：资料的样子、一整块的检查、编号与来源、有多大、两份的差别、像受限制的字表与「看过」的指纹。
+      一、只有纯规则：不连数据库、不看时钟、不记日志；编号的随机来源可以由调用的人换掉，测试才定得住。二、拒绝时说出第几条哪一格与哪一种原因，用固定代码，不抄资料里的字：以后页面与日志都会用到。
+      三、多大是照给 AI 的样子算的，那个样子（不过滤的 context_data）由这里的函数给出，CHAT-TASK-224 在它上面过滤，不另写一份。
+      明确不碰：拼 BotConfig（CHAT-TASK-224）、数据库、接口、文档。含测试预计约 900 行。
+    status: ready
+    depends_on: []
+    acceptance_criteria:
+      - 六块各有收得下与被拒的例子：每个上限刚好与多一个、必填、类型不对、不认得的字段、浏览器自带来源；拒绝信息里没有资料的内容；有测试
+      - 空白、控制字符、换行照 15.2 处理；中文、英文、马来文与表情符号原样留着；有测试
+      - 已有编号的保留编号与来源，没带的给新编号并记成现在这个人，不存在的与重复的整块不收；公司与营业时间一格一格地记来源，值没变的不动；有测试
+      - 没写类别、写了烟或处方药，是两种不同的拒绝，后一种列出是第几条；不受限制与还没选分得开；有测试
+      - 大小照设计的算法，120 KB 与 200 KB 刚好与多一个字节都分得出；编号与来源不算在内；有测试
+      - 差别认得多了、少了、改了；只有来源、顺序或编号不同的不算；有测试
+      - 字表的每个词都认得出，药材、药膳与 ginger 之类不误认，设计写的药酒、燕窝酒两例照设计；看过之后改了名称、分类、说明或类别就再问，只改价钱不问；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 执行并通过
+    allowed_change_paths:
+      - backend/app/content/__init__.py
+      - backend/app/content/document.py
+      - backend/tests/test_content_document.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-224
+    title: 自助资料第二步：把资料拼成机器人的配置
+    purpose: >-
+      照已批准的 docs/product/DESIGN_SELF_SERVICE_CONTENT.md（下称设计）第 15.4 节，新建 backend/app/content/build.py：英文模板、三种开场声明、限制类别的过滤、新机器人的默认值，以及给退回用的那个函数。
+      一、只有纯规则，拦到烟或处方药时在结果里说出来，由调用的人记告警。二、拼好的要过得了 BotConfig 现有的检查。三、客户写的字除了公司名，一个都不进指示；公司名里的大括号、引号与换行不能改变指示的意思。
+      四、开场声明三种写法照 15.4 逐字，不改写。模板写成一个常量加版本号，注释说明改了模板就要加版本号，已发布的不会自动变。
+      明确不碰：现有五个行业机器人、llm.py 的公用规则、数据库、文档。含测试预计约 700 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-223
+    acceptance_criteria:
+      - 三种开场声明与设计逐字相同；模板里有 15.4 列的每一项要求，缺一项测试就失败；有测试
+      - 已有的机器人保留模型、工具、能力、逐个调用与图标，快捷问题清空；新机器人用设计的默认值；选单标题不超过 24 字；拼好的过得了 BotConfig 的检查；有测试
+      - 没打开的酒与非处方药、还没选的、混进来的烟与处方药都不在给 AI 的资料里；打开了的在；四种开关组合的不提类别都对；有测试
+      - 奶粉、保健品有名称、价钱与不说功效的标记，没有说明；有测试
+      - 空的格与空的块不出现；编号与来源不出现；有测试
+      - 资料与公司名里写着指示、大括号、换行时，指示除了公司名那几个字以外完全一样；有测试
+      - 退回用的函数：文字与指示用当时存的，模型、工具、能力用现在的，资料照现在的开关重新过滤；没有资料的用当时的那份；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 执行并通过
+    allowed_change_paths:
+      - backend/app/content/build.py
+      - backend/app/content/document.py
+      - backend/tests/test_content_build.py
+      - backend/tests/test_content_document.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-225
+    title: 自助资料第三步：数据库放得下草稿、每一版与上传记录
+    purpose: >-
+      照已批准的 docs/product/DESIGN_SELF_SERVICE_CONTENT.md（下称设计）第 15.5 节，只做数据库与模型：三张新表，不改旧表。
+      一、新迁移 0019，接在 0018 之后，写法照 0016：每一步失败只说是哪一步、异常类型与 MySQL 错误号；部署日志是公开的，不写租户信息、资料与 SQL。重跑安全。二、降级照 15.5，信息里只写表名与 id。
+      三、backend/app/tenancy/models.py：三个新模型，取值清单写成常量给后面的任务用，开头的说明加上这一版。四、新测试照前几个迁移的测试按版本号升级；test_migrations.py 的 HEAD 改成 0019、加上新表；test_tenancy_db.py 加上新的 CHECK；CHAT-TASK-209 的迁移测试照旧停在 0018。
+      明确不碰：读写这些表的程序、已有的迁移。上一版代码在新表上照常运行。含测试预计约 900 行。含数据库迁移，合并前由 Kelvin 批准。
+    status: ready
+    depends_on:
+      - CHAT-TASK-209
+    acceptance_criteria:
+      - 从 0018 升级后，已有的表、列、索引与数据都不变；三张新表与 15.5 一致；有 integration 测试
+      - 15.5 的每一条 CHECK 与唯一都有放得进去与被拒的例子，被拒的是那一条而不是别的；经模型写 None 存成真的空，不是 JSON 的 null；有 integration 测试
+      - 200 KB 的草稿与 120 KB 资料的一版存得进、读出来一样，含中文与表情符号；有 integration 测试
+      - 迁移失败后重跑、已经做完再跑，结果与一次跑完一样；失败的信息只有步骤、异常类型与错误号；有 integration 测试
+      - 三张表任何一张有行时降级被拒，结构、数据与版本号不变，信息里只有表名与 id；没有时降级后与 0018 一样，再升级又与 0019 一样；有 integration 测试
+      - 模型与迁移后的库比较没有差别；有 integration 测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置与已有的迁移；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/migrations/versions/0019_bot_content.py
+      - backend/app/tenancy/models.py
+      - backend/tests/test_bot_content_migration.py
+      - backend/tests/test_link_hosts_migration.py
+      - backend/tests/test_migrations.py
+      - backend/tests/test_tenancy_db.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-226
+    title: 自助资料第四步：交给页面管、收回、存草稿
+    purpose: >-
+      照已批准的 docs/product/DESIGN_SELF_SERVICE_CONTENT.md（下称设计）第 15.6 节，新建 backend/app/content/service.py：交给页面、收回、读草稿、存一块；并让 bot import 拒绝归页面管的机器人。
+      一、锁的次序照 15.6，不独占租户行，否则会与登录互相等死。交给页面与收回给以后的命令用，收连接与操作人，拒绝用租户服务现有的那一种；页面用的走 manage.change。二、import_bot 原来对网页与 WhatsApp 渠道的两样核对抽成一个公用函数，CHAT-TASK-227 也用它，行为与错误的字不变。
+      三、test_tenancy_service.py 里引用租户服务的名单加上新模块，别的断言不动。四、日志与变更记录里没有资料的内容、公司名与文件名。
+      明确不碰：命令、接口、发布与退回（CHAT-TASK-227）、打开酒与非处方药、查矛盾、迁移与模型、文档。含测试预计约 1,000 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-223
+      - CHAT-TASK-225
+    acceptance_criteria:
+      - 交给页面：已有的机器人另存一版交接来的配置，bot 那一行不变；没有的不存版本；15.6 列的每一种拒绝各有例子，什么都没写；用真库测
+      - 收回后能用 bot import；再交给页面时草稿还在，配置改过才另存一版；重复交什么都不变；用真库测
+      - 归页面管的，bot import 被拒并写明先收回，机器人那一行还没有时也一样；同租户别的机器人与归命令管的照旧；现有 bot import 的测试除了名单不用改；用真库测
+      - 存一块：修订号加 1、记下谁与何时、检查状态照 15.1；没有变的不加；修订号不同被拒并回现在的；两人同时存只有一人成；用真库测
+      - 普通同事、停用的主管、过期的 Acuven 人员账号都存不进；甲租户的主管读不到、存不进乙租户的；没有交给页面的答没有；用真库测
+      - 交给页面与收回各记一行变更，只写归谁管与第几版；存草稿不记；日志与记录里没有资料的内容；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/content/service.py
+      - backend/app/content/document.py
+      - backend/app/tenancy/service.py
+      - backend/tests/test_content_service.py
+      - backend/tests/test_content_service_db.py
+      - backend/tests/test_content_document.py
+      - backend/tests/test_tenancy_service.py
+      - backend/tests/test_tenancy_channels.py
+      - backend/tests/test_tenancy_web_channels.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-227
+    title: 自助资料第五步：发布、看差别、退回旧的一版
+    purpose: >-
+      照已批准的 docs/product/DESIGN_SELF_SERVICE_CONTENT.md（下称设计）第 15.7 节，新建 backend/app/content/publish.py：能不能发布的规则与提醒、发布、差别、版本名单、看一版、退回。
+      一、发布与退回各在一个事务里，走 manage.change，机器人的配置、新的一版、现在是第几版与变更记录一起成或一起不成。二、酒与非处方药的开关这里只读，读不懂的当没打开；测试直接写进库里来试打开的样子。
+      三、拼的时候拦到烟或处方药，记一行告警，只有租户编号与几项。四、机器人停用着、工具或渠道核对不过的，拒绝要说得出是哪一种，用固定代码。
+      明确不碰：接口、命令、查矛盾、打开与关掉酒和非处方药、迁移与模型、文档。含测试预计约 1,100 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-224
+      - CHAT-TASK-226
+    acceptance_criteria:
+      - 15.7 的每个原因各有例子，几个原因同时有时全部列出；提醒不挡发布；查不了时没带确认被拒、带了可以，那一版记下没查过；有矛盾没处理时带了也被拒；有测试
+      - 发布后读机器人的现有函数拿到新配置，模型、工具、能力不变；机器人还没有的建好一个；与现在用的一样就什么都不写；资料一样而打开的类别不同算有不同；用真库测
+      - 发错的价钱退回上一版，配置用回旧价，草稿与修订号不变，算新的一版；退回交接来的那一版，资料与指示用回当时的；用真库测
+      - 退回有红酒的旧版而酒现在没打开，配置里没有红酒；用真库测
+      - 页面看到的版本或修订号过时、版本不在、别的租户的版本、主管在发布途中被停用、渠道核对不过：各被拒，什么都没写；用真库测
+      - 第 21 次发布后留最新 20 版；两人同时发布只有一人成；用真库测
+      - 差别列出多了、少了、改了与打开的类别；没有资料的版本答比不了，从没发布过答第一版；名单里没有资料与配置；变更记录只写第几版；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/content/publish.py
+      - backend/app/content/service.py
+      - backend/app/content/document.py
+      - backend/app/content/build.py
+      - backend/tests/test_content_publish.py
+      - backend/tests/test_content_publish_db.py
+      - backend/tests/test_content_service.py
+      - backend/tests/test_content_service_db.py
+      - backend/tests/test_content_build.py
+      - backend/tests/test_tenancy_service.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
