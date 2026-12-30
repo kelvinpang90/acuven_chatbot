@@ -6598,7 +6598,7 @@ tasks:
       二、有效到何时只认 Redis，不退回进程内存。
       最要紧的是一段对话从头到尾只属于一个人：分错了，后一个人会看到前一个人的订单。
       明确不碰：令牌的规则、接口与状态码、一句话的流程、窗口、数据库、依赖、文档。含测试预计约 800 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-192
     acceptance_criteria:
