@@ -6744,7 +6744,7 @@ tasks:
   - id: CHAT-TASK-199
     title: 能力包：检查商品、订单、退款答案的格式
     purpose: 照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md 第 4 节与契约 docs/product/SUPPORT_CONTRACT_V1.md 第 12.4 到 12.6 节，新增纯规则模块 backend/app/integrations/answers.py，检查有角色的能力的答案格式，合格才可以交给 AI。 检查：编号 ref 为 1 到 100 个字符且只用字母、数字和点、下划线、冒号、连字符；名字一定有 en，每个最长 200 字且单行；钱的 amount 是文字；一页最多 10 条，total、page、pages 对得上；商品包的分类答案有 uncategorised，商品答案有 suggestions，找不到时的 suggestions 至多 5 个；订单状态、退款状态取值在契约列出的范围内。 多余的字段不算错，由模块丢掉；缺的或不合格式的整份当作暂时查不到，只答原因，不带残缺的内容。 纯规则：不碰数据库、网络、时钟，没有接口调用它。明确不碰：清单读取与包的判断、导演台与历史的减法、问模型的循环、验收命令、文档、依赖。
-    status: ready
+    status: done
     depends_on:
     - CHAT-TASK-196
     acceptance_criteria:
