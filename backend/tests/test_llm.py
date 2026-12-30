@@ -91,6 +91,37 @@ def test_a_field_we_have_never_asked_about_is_left_out_rather_than_sent_as_null(
     assert PHONE in volatile["text"]
 
 
+def test_an_order_already_placed_is_told_before_the_next_one_is_confirmed():
+    """On a real phone on 2026-12-30 a second order took 确认 twice: the model learnt
+    of the first one only from the tool, once the customer had confirmed."""
+    plain = _customer(conversation_id="c-1")
+    ordered = _customer(conversation_id="c-1", ordered_no="SO-2026-0042", ordered_in="c-1")
+
+    stable, volatile = llm.build_system_blocks(get_bot("retail"), ordered)
+
+    assert "a new order as well as SO-2026-0042" in volatile["text"]
+    assert 'in_addition_to set to "SO-2026-0042"' in volatile["text"]
+    assert stable == llm.build_system_blocks(get_bot("retail"), plain)[0]
+
+
+@pytest.mark.parametrize("order", [
+    {},
+    {"ordered_no": "SO-2026-0042", "ordered_in": "c-0"},
+    # `erp.IN_DOUBT`: it may have gone in, and nothing is ordered on top of it.
+    {"ordered_no": "", "ordered_in": "c-1"},
+])
+def test_no_order_is_told_of_when_this_conversation_has_none(order):
+    volatile = llm.build_system_blocks(get_bot("retail"), _customer(conversation_id="c-1", **order))[1]
+
+    assert "has placed order" not in volatile["text"]
+
+
+def test_a_bot_that_takes_no_orders_is_not_told_of_one():
+    ordered = _customer(conversation_id="c-1", ordered_no="SO-2026-0042", ordered_in="c-1")
+
+    assert "SO-2026-0042" not in llm.build_system_blocks(get_bot("hotel"), ordered)[1]["text"]
+
+
 def test_one_bot_cannot_read_the_notes_another_bot_took():
     """The free-form slot is keyed by bot: a budget confided to the property demo
     is not the retail assistant's to bring up."""

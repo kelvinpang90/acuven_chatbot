@@ -1052,7 +1052,7 @@ def test_the_same_question_asked_again_can_be_confirmed_again(_credentials):
     profile = local.customer()
     profile.add_message("assistant", "Order SO-2026-0042 is placed.")
     profile.add_message("user", "one more of the same")
-    _bot_said("One comes to RM 94.34.")
+    _bot_said("One comes to RM 94.34, as well as SO-2026-0042.")
 
     assert _placing(1, again_after="SO-2026-0042")[1] == 1
 
@@ -1106,6 +1106,39 @@ def test_an_order_as_well_is_confirmed_like_the_first(_credentials):
     _bot_said("One more comes to RM 94.34, as well as SO-2026-0042.")
 
     assert _placing(1, again_after="SO-2026-0042")[1] == 1
+
+
+def test_a_second_order_told_as_one_takes_one_confirmation(_credentials):
+    """The delivery question in between is the one a customer asked on a real phone."""
+    _placing(1)
+    _bot_said("3 副，在 SO-2026-0042 之外另外加购，总价 RM 283.02（含税）。", "运费呢", "请回复「确认」完成下单。")
+    _bot_said("运费结算时才知道。这 3 副是 SO-2026-0042 之外另外加购，共 RM 283.02。", "确认", "请回复「确认」下单。")
+
+    assert _placing(3, again_after="SO-2026-0042")[1] == 1
+
+
+def test_a_second_order_the_customer_was_not_told_is_one_is_not_placed(_credentials):
+    """They meant the first one changed to three, and nothing said they were buying three more."""
+    _placing(1)
+    _bot_said("好的，改成 3 副，共 RM 283.02（含税）。", "确认", "请回复「确认」下单。")
+
+    answer, written = _placing(3, again_after="SO-2026-0042")
+
+    assert written == 0
+    assert "Name SO-2026-0042" in answer
+
+
+@pytest.mark.parametrize("reminder", [
+    "这是 SO-2026-0042 之外的新订单，请回复「确认」下单。",
+    "This is as well as SO-2026-0042. Please reply Confirm.",
+    "请回复「确认」完成下单。",
+])
+def test_a_reminder_about_a_second_order_may_name_the_first(_credentials, reminder):
+    _placing(1)
+    _bot_said("3 副，在 SO-2026-0042 之外另外加购，总价 RM 283.02。", "好", "请回复「确认」下单。")
+    _bot_said(reminder, "确认", "")
+
+    assert _placing(3, again_after="SO-2026-0042")[1] == 1
 
 
 def test_the_console_play_confirms_its_order():
@@ -1274,7 +1307,7 @@ def test_a_second_order_in_one_conversation_is_asked_about_first(_credentials):
 
 def test_a_second_order_the_customer_wants_as_well_goes_in(_credentials):
     _placing(1)
-    _bot_said("One more comes to RM 94.34.")
+    _bot_said("One more comes to RM 94.34, as well as SO-2026-0042.")
 
     assert _placing(1, again_after="SO-2026-0042")[1] == 1
     # And the third is asked about like the second was.
@@ -1283,7 +1316,7 @@ def test_a_second_order_the_customer_wants_as_well_goes_in(_credentials):
 
 def test_some_other_order_s_number_does_not_let_a_second_one_in(_credentials):
     _placing(1)
-    _bot_said("One more comes to RM 94.34.")
+    _bot_said("One more comes to RM 94.34, as well as SO-2026-0042.")
 
     assert _placing(1, again_after="SO-2026-0001")[1] == 0
 
@@ -1450,7 +1483,7 @@ def test_the_question_about_a_second_order_carries_its_total(_credentials):
 
 def test_a_refused_second_order_leaves_the_first_on_record(_credentials):
     _placing(1)
-    _bot_said("One more comes to RM 94.34.")
+    _bot_said("One more comes to RM 94.34, as well as SO-2026-0042.")
     _placing(1, again_after="SO-2026-0042", posts=[_response({}, 400, text='{"detail":"closed"}')])
 
     answer, written = _placing(1)

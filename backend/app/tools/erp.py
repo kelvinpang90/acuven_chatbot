@@ -811,13 +811,16 @@ def _question(profile: UserProfile) -> int:
     return hash(tuple((message.role, message.content) for message in upto[-3:]))
 
 
-def _last_told(profile: UserProfile | None) -> str:
+def _last_told(profile: UserProfile | None, earlier: str | None = None) -> str:
     """The last reply the customer has read; what the model is writing now is not one yet.
 
     A reply that only asks for the word again, and says nothing new, stands for the
     question it repeats, as long as the customer had answered that with a bare yes:
     nothing has changed since the total. Read by itself it had none, and a customer
     who then sent the word was asked for it a second time.
+
+    The number of the order placed earlier is no news in one either: the question
+    it repeats has to have named it.
     """
     history = list(profile.history) if profile is not None else []
     while history and history[-1].role == "user":
@@ -827,7 +830,8 @@ def _last_told(profile: UserProfile | None) -> str:
         answers = []
         while history and history[-1].role == "user":
             answers.append(history.pop().content)
-        reminder = _ASKED_TO_CONFIRM.search(told) and not _SAYS_MORE.search(told)
+        news = re.sub(re.escape(earlier), "", told, flags=re.IGNORECASE) if earlier else told
+        reminder = _ASKED_TO_CONFIRM.search(told) and not _SAYS_MORE.search(news)
         if not (reminder and answers and all(_only_a_yes(answer) for answer in answers)):
             return told
     return ""
@@ -844,9 +848,11 @@ def _total(client: erp_client.ErpClient, lines: list[tuple[int, float]]) -> Deci
     return total
 
 
-def _unconfirmed(total: Decimal, lines: list[tuple[int, float]], profile: UserProfile) -> str | None:
+def _unconfirmed(
+    total: Decimal, lines: list[tuple[int, float]], profile: UserProfile, earlier: str | None
+) -> str | None:
     """Why the order waits, or None once its total was told and the customer confirmed it."""
-    told = _last_told(profile)
+    told = _last_told(profile, earlier)
     # A sen a unit, for a price rounded before it was multiplied.
     slack = Decimal("0.01") * max(Decimal(1), sum(Decimal(str(qty)) for _, qty in lines))
     # The largest one named: the price of one unit is there too, and is not what
@@ -875,7 +881,7 @@ def _ordered_already(order_no: str, total: Decimal) -> str:
     return (
         f"Nothing was booked: order {order_no} was placed in this conversation already. Ask "
         "the customer whether they want these items as well as that order, or want that "
-        f"order changed. Say in the same message that these come to {_money('MYR', total)} "
+        f"order changed. Name {order_no} and say in the same message that these come to {_money('MYR', total)} "
         f"with tax, name no larger amount, and say that to order them as well they reply with "
         f"one word: {CONFIRM_WORDS}, in their language. Once they have: call this again with in_addition_to set to "
         f'"{order_no}". Changed: orders cannot be changed or cancelled from here, so call '
@@ -953,8 +959,9 @@ def erp_create_sales_order(
             where it goes. Never invent one and never reuse an address from
             another conversation; leave it empty if they did not say.
         in_addition_to: Leave it empty. Only when this conversation has placed an
-            order already and the customer has said they want these items as well
-            as that one: the number of that order.
+            order already and the customer wants these items as well as that one,
+            in their own words or by confirming a message of yours that said so:
+            the number of that order.
     """
     try:
         lines = [(int(item["sku_id"]), float(item["quantity"])) for item in items]
@@ -997,10 +1004,14 @@ def erp_create_sales_order(
         if earlier == IN_DOUBT:
             return _doubt(profile)
         if earlier and (
-            as_well != earlier.upper() or _answered.get(profile.conversation_id) == _question(profile)
+            as_well != earlier.upper()
+            or _answered.get(profile.conversation_id) == _question(profile)
+            # What they confirmed has to have told them of the other order: one
+            # who meant to change it would find they had bought twice.
+            or earlier.upper() not in _last_told(profile, earlier).upper()
         ):
             return _ordered_already(earlier, total)
-        unconfirmed = _unconfirmed(total, lines, profile)
+        unconfirmed = _unconfirmed(total, lines, profile, earlier)
         if unconfirmed:
             return unconfirmed
         _record_order(profile, IN_DOUBT)
