@@ -592,11 +592,11 @@ Stock Core（含原 Inventory 的平台渠道能力）的接法等它深度融�
 | 输入 | |
 | --- | --- |
 | `state` | 马来西亚的州属，ISO 3166-2 代码 `MY-01`～`MY-16`。`description` 里要写出代码与州名的对照，AI 才填得对 |
-| `postcode` | 5 位数字，文字 |
+| `postcode` | 文字，照顾客说的，**不核对真假**（Kelvin 2026-12-30 定） |
 | `country` | 两个大写字母（ISO 3166-1），不填是 `MY`。清单里可以没有这一项：只送国内的不用做 |
 | `lines` | 1～20 行，每行 `item`、`variant`、`quantity`，照 12.8。清单里可以没有这一项：运费不看商品的不用做 |
 
-- 送马来西亚的，`state` 与 `postcode` 至少一个，两个都没有答 `INVALID_INPUT`；只有邮编的由业务系统换算。两个对不上、或认不得的，也答 `INVALID_INPUT`：`delivers: false` 只给认得而真的不送的地方，不然顾客打错一个数字就被告知不送。别的国家只要 `country`。
+- 送马来西亚的，`state` 与 `postcode` 至少一个，两个都没有答 `INVALID_INPUT`；有州属的照州属算，不拿邮编去比对。只有邮编的由业务系统换算；换算不出是哪一州的，答 `INVALID_INPUT`，机器人改问是哪一州，不说邮编错了。`delivers: false` 只给真的不送的地方。别的国家只要 `country`。
 - 清单里没有 `country` 的，外国地址聊天这边不去问，直接说只查得到国内的。
 - 不收完整地址。
 
