@@ -7015,3 +7015,182 @@ tasks:
       - lint.check
     creates_branch: true
     creates_pull_request: true
+  - id: CHAT-TASK-208
+    title: 运费与下单链接第一步：检查这两个包的答案
+    purpose: >-
+      照已批准的 docs/product/DESIGN_MORE_PACKS.md（下称设计）第 12.2 节与契约 docs/product/SUPPORT_CONTRACT_V1.md 第 12.7、12.8 节，改两个纯规则模块 answers.py 与 trim.py，没有别的代码调用新加的部分。
+      一、两个新角色的答案检查，走原来的入口。二、网址的域名在不在名单里。三、给 AI、导演台与历史的那一份拿掉网址与链接编号。四、两种答案超过 2000 字时怎么减。
+      原来七个角色的行为与现有测试的断言不变。明确不碰：包与角色的判断（CHAT-TASK-210）、验收、命令、文档。含测试预计约 600 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-200
+    acceptance_criteria:
+      - 两份契约里的例子都合格，多余的字段丢掉；每个字段缺了、类型不对、写错各有一例不合格式；说明里只有位置与规则，没有对方写的内容；有测试
+      - 运费：送得到而没有送法、送不到却有送法、天数只写一个或前大后小、两个钱的币种不同、送法的编号重复，都不合格式；运费与天数是空值的合格；有测试
+      - 链接：有问题又给链接、没有问题却缺一项、问题的行号超出送去的行数或重复、认不得的原因，都不合格式；网址带账号、带端口、不是加密的、超长、带控制字符或反斜线的都不合格式；有测试
+      - 域名要逐字相等：子域名、名字相近的、名单是空的都不算；大小写不同的算同一个；有测试
+      - 给 AI 的那一份没有网址与链接编号，只说链接好了没有；传进来的答案没有被改动；有测试
+      - 超过 2000 字时整个去掉并写明少了几个，不从中间切断；没超过的原样不变；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 执行并通过
+    allowed_change_paths:
+      - backend/app/integrations/answers.py
+      - backend/app/integrations/trim.py
+      - backend/tests/test_integrations_answers.py
+      - backend/tests/test_integrations_trim.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-209
+    title: 运费与下单链接第二步：数据库放得下链接域名与新的包
+    purpose: >-
+      照已批准的 docs/product/DESIGN_MORE_PACKS.md（下称设计）第 12.3 节，只做数据库与模型：一个新列，放宽一条 CHECK，一个多的都不加。
+      一、新迁移 0018，接在 0017 之后，写法照 0017：每一步失败只说是哪一步、异常类型与 MySQL 错误号；部署日志是公开的，不写租户信息、地址与 SQL。重跑安全。二、降级照 12.3，信息里只写在库里的 id。
+      三、backend/app/tenancy/models.py 跟着改，包名单写成常量，开头的说明加上这一版。四、CHAT-TASK-201 的迁移测试照旧停在 0017；test_migrations.py 的 HEAD 改成 0018。
+      明确不碰：读写这一列的服务与命令、已有的迁移。上一版代码在新表上照常运行。含测试预计约 450 行。含数据库迁移，合并前由 Kelvin 批准。
+    status: ready
+    depends_on:
+      - CHAT-TASK-201
+    acceptance_criteria:
+      - 从 0017 升级后，已有接入与验收结果的每一列值不变，新列为空；别的表、列、索引与数据不变；有 integration 测试
+      - 设计第 2 节的 15 个包名都放得进验收结果，别的名字被那一条 CHECK 拒绝；经模型写 None 存成真的空，不是 JSON 的 null；有 integration 测试
+      - 迁移失败后重跑、已经做完再跑，结果与一次跑完一样；失败的信息只有步骤、异常类型与错误号；有 integration 测试
+      - 新列有值，或有原来三个以外的包的结果时，降级被拒，结构、数据与版本号不变，信息里只有 id；没有时降级后与 0017 一样，再升级又与 0018 一样；有 integration 测试
+      - 模型与迁移后的库比较没有差别；有 integration 测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置与已有的迁移；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/migrations/versions/0018_link_hosts.py
+      - backend/app/tenancy/models.py
+      - backend/tests/test_link_hosts_migration.py
+      - backend/tests/test_capability_packs_migration.py
+      - backend/tests/test_migrations.py
+      - backend/tests/test_tenancy_db.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-210
+    title: 运费与下单链接第三步：认得这两个包
+    purpose: >-
+      照已批准的 docs/product/DESIGN_MORE_PACKS.md（下称设计）第 12.4 节，在 packs.py 的角色表加两个角色与两种输入要求，在 pack_service.py 加两个包的中文与英文名字。
+      一、现有测试里拿下单包当作不认识的包的地方，改用预约包，别的断言不动。二、验收命令在 CHAT-TASK-213 之前还验不了这两个包：默认要跑的名单跳过它们，点名时整次不跑、写明现在还不能验。
+      明确不碰：打开的条件与链接域名（CHAT-TASK-211）、验收规则（CHAT-TASK-212）、文档。含测试预计约 500 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-206
+      - CHAT-TASK-208
+      - CHAT-TASK-209
+    acceptance_criteria:
+      - 照契约写的两个包合格；缺角色、级别不对、要了身份、少输入、多了必填的输入，各报出对的代码；有测试
+      - 国家与运费的商品那一栏，清单里没有的照样合格，有而类型不对或列为必填的不合格；下单的规格列为必填的不合格；有测试
+      - 商品、订单、退款三个包的判断结果与指纹，改动前后逐字相同；包的次序照设计；有测试
+      - 清单声明了这两个包时留得下来，预约与登记照旧忽略；写应有的包时收得下这两个；有测试
+      - 验收命令默认跳过这两个包，点名时不发请求、说明还不能验、退出码非零；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 执行并通过
+    allowed_change_paths:
+      - backend/app/integrations/packs.py
+      - backend/app/integrations/pack_service.py
+      - backend/app/integrations/acceptance_run.py
+      - backend/tests/test_integrations_packs.py
+      - backend/tests/test_integrations_manifest.py
+      - backend/tests/test_integrations_pack_service.py
+      - backend/tests/test_integrations_pack_service_db.py
+      - backend/tests/test_integrations_acceptance_run.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-211
+    title: 运费与下单链接第四步：登记链接域名，没登记就打不开
+    purpose: >-
+      照已批准的 docs/product/DESIGN_MORE_PACKS.md（下称设计）第 12.4 节，在 pack_service.py 加写链接域名的函数与命令，在 capabilities.py 给下单链接加两个打不开的原因。
+      一、写法照 pack_service.py 现有的函数：先锁租户再锁接入，改了才写库与记变更。二、两个原因排在现有原因之后，列能力与打开前的说明都看得到，中文与英文说明都要有。
+      三、逐个列出接入命令的现有测试加上新的一条，别的断言不动。明确不碰：发链接时的检查、验收规则（CHAT-TASK-212）、迁移与模型、文档。含测试预计约 650 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-210
+    acceptance_criteria:
+      - 域名：网址、端口、数字地址、通配符、没有点的、大写的、超过 5 个的都被拒，说明是哪一种；重复的只留一个、次序固定；可以清空；没有变化不写库也不记变更；用真库测
+      - 下单链接：没有登记域名、商品包不合格、商品包没验过、验收没过或作废，各被拒并说明是哪一样；都对时打开；用真库测
+      - 商品包的条件只看同一个接入，别的接入的商品包不算；有测试
+      - 已经打开的，在清空域名或商品包变得不合格之后不会被停；现况与列能力写得出现在打不开的原因；有测试
+      - 运费包不受这两个条件影响；商品、订单、退款的打开条件与说明不变；有测试
+      - 命令走一遍写、看、改、清空；写操作与命令一一对应的现有测试不放松；新的原因都有两份说明，缺一个测试就失败；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/integrations/pack_service.py
+      - backend/app/integrations/capabilities.py
+      - backend/app/tenancy/cli.py
+      - backend/tests/test_integrations_capabilities.py
+      - backend/tests/test_integrations_capabilities_db.py
+      - backend/tests/test_integrations_capability_cli.py
+      - backend/tests/test_integrations_pack_service.py
+      - backend/tests/test_integrations_pack_service_db.py
+      - backend/tests/test_integrations_pack_cli.py
+      - backend/tests/test_integrations_cli.py
+      - backend/tests/test_tenancy_cli.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-212
+    title: 运费与下单链接第五步：验收这两个包的规则
+    purpose: >-
+      照已批准的 docs/product/DESIGN_MORE_PACKS.md（下称设计）第 12.5 节第 10 到 15 条，在 acceptance.py 加两个包的规则，在 pack_service.py 加新代码与新结果的中文、英文说明。
+      一、规则模块仍不连网、不碰数据库，多收一个打开链接的函数。二、测试用现有的假业务系统，加上运费与链接，可以故意犯哪一种错。三、原来三个包的结果一个字都不变。
+      明确不碰：命令与真的打开链接（CHAT-TASK-213）、文档。含测试预计约 800 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-210
+    acceptance_criteria:
+      - 照契约写对的假网店两个包全部通过：全国都送的、有送不到的地方的、商品有规格的、有酒与预约类商品混在里面的各一间；有测试
+      - 每一条各有一间只犯那一种错的假网店，只有那一条不过；代码都在 12.5 的表或 1.2 设计 13.6 的表里；有测试
+      - 没有填地方、没有货、抽中的都在途中卖完、商品包不合格，写没验而不是过或不过；全都送的写不适用，包照样过；有测试
+      - 该拒绝的，答问题清单或答设计列出的三种错误都算过；答了链接就不过；有测试
+      - 同样的资料每次挑同样的 3 款；问的次数到上限、第一次就问不到，照原来的规则；有测试
+      - 结果里只有编号、代码与数字，没有网址、域名、商品与地方；每个新代码与新结果都有两份说明，缺一个测试就失败；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 执行并通过
+    allowed_change_paths:
+      - backend/app/integrations/acceptance.py
+      - backend/app/integrations/pack_service.py
+      - backend/tests/fake_business_system.py
+      - backend/tests/test_integrations_acceptance.py
+      - backend/tests/test_integrations_acceptance_links.py
+      - backend/tests/test_integrations_pack_service.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-213
+    title: 运费与下单链接第六步：验收命令跑得到这两个包
+    purpose: >-
+      照已批准的 docs/product/DESIGN_MORE_PACKS.md（下称设计）第 12.5 节最后三段，把 CHAT-TASK-212 的规则接进验收命令，新建 backend/app/integrations/link_check.py 去打开链接，发出的契约版本改成 1.3。
+      一、去掉 CHAT-TASK-210 加的「还不能验」。二、打开链接是对商家的网页发请求：只去登记过的域名，跳转每一步都再查，不带签名与身份，网址不进日志、输出与结果。三、写死旧版本的现有测试跟着改。
+      明确不碰：规则本身、在对话里发链接、付款回调、页面、文档。含测试预计约 700 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-211
+      - CHAT-TASK-212
+    acceptance_criteria:
+      - 用签名对的假业务系统与真库走一遍：登记域名、验商品包、验运费与下单链接、打开两项能力，都成；验收之前打开被拒；标 integration
+      - 打开链接：没有登记的域名不发请求；跳到没有登记的域名、不加密的网址、超过 3 次跳转、超时、答 404，都算没打开；内容超过上限就停；有测试
+      - 打开链接的请求没有签名、身份与业务系统的密钥；网址不在日志、输出、配置变更与结果里；有测试
+      - 标准输入多的那一项：只收三种字段，多了别的或读不懂就整次不跑；不写、写空值、写了地方分得开；原来的写法照样能用；有测试
+      - 业务系统收到的版本是 1.3；只验运费时不要求测试会员；去问时没有开着的事务；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/integrations/link_check.py
+      - backend/app/integrations/acceptance_run.py
+      - backend/app/integrations/client.py
+      - backend/app/tenancy/cli.py
+      - backend/tests/fake_business_system.py
+      - backend/tests/test_integrations_link_check.py
+      - backend/tests/test_integrations_acceptance_run.py
+      - backend/tests/test_integrations_acceptance_run_db.py
+      - backend/tests/test_integrations_client.py
+      - backend/tests/test_integrations_cli.py
+      - backend/tests/test_tenancy_cli.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
