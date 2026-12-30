@@ -79,5 +79,6 @@
 | `one` | 同上，访客一次要办几件：接在 `ask` 后面，由后端给 | I can only do one at a time. Ask me for the rest after this one. | 一次只能办一件，其余的请办完这件再说。 | Saya hanya boleh buat satu pada satu masa. Minta yang lain selepas ini. |
 | `wait` | 上一次还在提交，又来申请：由后端给 | Your last request is still being submitted. Please wait a moment. | 上一次的申请还在提交，请稍等。 | Permohonan terakhir anda masih dihantar. Sila tunggu sebentar. |
 | `first` | 上一次还不确定，又来申请：由后端给 | We’re still not sure your last request went through. Please press Check again below first. | 上一次的申请还不确定有没有提交成功，请先按下面的「再查一次」。 | Kami masih tidak pasti permohonan terakhir anda telah dihantar. Sila tekan Semak semula di bawah dahulu. |
+| `unfinished` | 查到一半时间用完了：由后端给 | I couldn’t finish checking this time. Please ask me again. | 这次没查完，请再问一次。 | Saya tidak sempat menyemak kali ini. Sila tanya sekali lagi. |
 
 不在表里的：卡中间的内容、横线下面的那句话都是业务系统给的，画板里的只是示例。
