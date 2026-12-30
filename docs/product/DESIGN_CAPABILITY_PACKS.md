@@ -379,7 +379,7 @@
 
 - 商品、大类、下层、建议，每一个都**照它自己写的**判，不看上一层。大类拿掉时，下层跟着没有了。
 - `withheld` 是 `items` 里拿掉了几个；没有拿掉就不写。整页拿光时 `items` 是空的而 `withheld` 大于 0，就分得出不是没有货。拿掉建议不算在内。
-- 只拿掉大类里某个下层的，大类的 `available_items` **不改**，加 `some_withheld: true`；商品那一页的 `total` 也不改。两边的数字才一样，AI 看到这两个字段就知道有些不能在这里介绍。
+- 只拿掉大类里某个下层的，大类的 `available_items` **不改**，加 `children_withheld`（拿掉了几个下层）；商品那一页的 `total` 也不改。两边的数字才一样，AI 看到这两个字段就知道有些不能在这里介绍。
 - 单个商品被拿掉的，给回「没有」（`None`）。规格不另写 `restricted`，跟着商品。
 - 任何一处看到 `tobacco`、`prescription`，结果另外标出来，由调用方记告警。
 
@@ -457,9 +457,10 @@
 - 第 4 条搜一个固定的、不会有的词。对方照样给了商品的（模糊搜索），算过。店里一款有货的都没有时，第 3～5 条是 `unverified`。
 - 第 5 条：`uncategorised` 除以有货总数。有货总数是各大类 `available_items` 加 `uncategorised`；一款商品在两个大类里会多算，照样用。
 - 第 2a 条：任何一次答案里看到 `tobacco`、`prescription`（分类、建议、商品都算），就是 `failed`。最后才定，没看到而第 2 条没有读完的，写 `unverified`。整个验收都用拿掉之前的答案。
-- 第 6～8 条要两个测试会员的编号与各一张订单的 `ref`，由运行的人给。没给就是 `unverified`。预览答 `NOT_ALLOWED` 或 `CONFLICT`（过了期限、已经有申请），第 8 条是 `unverified`，代码写它；答别的错误是 `failed`。
+- 第 6～8 条要两个测试会员的编号与各一张订单的 `ref`，由运行的人给。验退款包时，乙的那张还要已经有一张退款申请（第 6.1 节的表没有，登记时加的）。没给就是 `unverified`。预览答 `NOT_ALLOWED` 或 `CONFLICT`（过了期限、已经有申请），第 8 条是 `unverified`，代码 `preview_refused`，参数写它；答别的错误是 `failed`。
 - 第 6～8 条开始前：甲乙的会员编号一样、或两张单一样的，命令直接拒绝。先用乙的身份读乙的单，读不到的，第 7 条是 `unverified`、代码 `other_order_missing`，否则单号打错也会算过。
-- 第 7 条：甲的单查得到、列表的前 5 页里有；用甲的身份查乙的单，要答 `NOT_FOUND`，答 `NOT_ALLOWED` 算 `failed`。
+- 第 6 条：包里**每个角色**都不带身份问一次，都要答 `CUSTOMER_REQUIRED`。订单包是 `orders.list`、`orders.status`；退款包的 `refunds.status` 用「读」、`refunds.request` 用「预览」。
+- 第 7 条：甲的单查得到、列表的前 5 页里有；读过的那几页里出现乙的单，就是 `failed`、代码 `other_order_seen`；用甲的身份查乙的单，要答 `NOT_FOUND`，答 `NOT_ALLOWED` 算 `failed`。
 - **退款包要靠 `orders.status` 才验得了**：清单里订单包不合格的，退款包第 6 条照跑，第 7、8 条写 `unverified`、代码 `needs_orders`。退款包的第 7 条这样查：用乙的身份读乙的单，拿里面的第一张退款申请；乙查得到它，甲查它与查一个不存在的编号都要答 `NOT_FOUND`。乙的单没有申请的，写 `unverified`、代码 `needs_refund`，所以业务系统要替乙先准备一张。
 - 第 8 条：预览前后各读一次甲的单，`refunds` 一样多。**永远只预览，不送出**：两个函数里没有送出写入的路。
 
@@ -496,4 +497,4 @@
 
 对方的错误代码是契约的七个以外的，参数写 `other`。
 
-命令 `integration accept`：读接入、密钥与清单后**放开数据库**，再去问；问完另开事务存结果。接入停用着也能跑，因为要先过才打开。要跑的包默认是清单里合格的那些；不合格的不跑，写明先看 `integration packs`。发出的 `customer.verified_via` 是 `acceptance`，级别照清单；`conversation` 的 `id` 是 `acceptance-` 加随机字，`channel` 是 `webchat`，`locale` 是 `en`。契约版本从这时起改发 `1.2`：所有请求都是，因为没有系统实现过 1.1。测试会员的编号与订单的 `ref` 不写进日志、`config_change` 与结果。
+命令 `integration accept`（对应的操作是 `pack_service.py` 存结果的那个函数，每个包存一次）：读接入、密钥与清单后**放开数据库**，再去问；问完另开事务存结果。接入停用着也能跑，因为要先过才打开。要跑的包默认是清单里合格的那些；不合格的不跑，写明先看 `integration packs`。发出的 `customer.verified_via` 是 `acceptance`，级别照清单；`conversation` 的 `id` 是 `acceptance-` 加随机字，`channel` 是 `webchat`，`locale` 是 `en`。契约版本从这时起改发 `1.2`：所有请求都是，因为没有系统实现过 1.1。测试会员的编号与订单的 `ref` 不写进日志、`config_change` 与结果。
