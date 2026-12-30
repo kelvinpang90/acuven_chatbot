@@ -7197,6 +7197,36 @@ tasks:
       - lint.check
     creates_branch: true
     creates_pull_request: true
+  - id: CHAT-TASK-214
+    title: 对接业务系统第十九步：替模型查一次业务系统
+    purpose: >-
+      照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）第 6 节与 15.15，做新模块 backend/app/services/webchat_query.py：这段对话能用哪些能力、做成给模型的工具，以及查一次只读能力，从验输入到给回模型看的文字。没有别的代码调用它。
+      一、有角色的能力，答案先过契约第 12 节的检查与限制商品，才给模型；角色还不能在对话里用的（CHAT-TASK-210 的名单）不给模型，也不说名称。
+      二、返回的内容不写进 tool_calls、日志与异常，只记大小。三、capabilities.py 只多带两个有默认值的字段（清单原文的输入格式、运营者打开的限制类别），规则不改；channel_identity.py 只加「有没有存密钥」的函数，不解密。
+      明确不碰：问模型、写入与出卡、一句话的流程、接口、窗口、答案检查的规则、依赖、文档。含测试预计约 900 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-197
+      - CHAT-TASK-200
+      - CHAT-TASK-210
+    acceptance_criteria:
+      - 匿名与会员各拿到对的工具与名称；渠道没有身份密钥时连名称也没有；名单里的两个角色两边都没有；工具的输入格式带着清单原文里各属性的说明；有测试
+      - 输入不合格式、不认识的名字，都没有发请求；发请求之前能力刚被关掉、变成写入、变成要身份，也没有发请求；有测试
+      - 会员的对话在查之前结束了或到期了，不要身份的能力也不再查；顾客标识只在接入收得到时才带；有测试
+      - 有角色的答案不合格式、有限制商品、有多余字段，给模型的都照设计，运营者打开的类别照给；订单与退款的不许查、没有这张、答案是空的，给模型的文字逐字相同；没有角色的照原样；有测试
+      - 一句话合计超过 32 KB 的那一份不给，前面的不动；刚好 32 KB 的给；中文不转义，孤立的代理字符换掉之后能编成 UTF-8；有测试
+      - 每一次发出去的都有一行 tool_calls，输出只有大小；返回的内容、顾客标识、密钥不在 tool_calls、日志、异常与 repr 里；没有导演台事件；用真库测一次
+      - 数据库读不了、业务系统超时、签名被拒、没有这个能力，给模型的都是暂时不可用，不抛错；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署工作流、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/services/webchat_query.py
+      - backend/app/integrations/capabilities.py
+      - backend/tests/test_webchat_query.py
+      - backend/tests/test_webchat_query_db.py
+      - backend/tests/test_integrations_capabilities.py
+      - backend/tests/test_integrations_capabilities_db.py
+      - backend/app/integrations/channel_identity.py
+      - backend/tests/test_integrations_channel_identity_db.py
   - id: CHAT-TASK-223
     title: 自助资料第一步：资料的格式、上限与检查
     purpose: >-
@@ -7251,6 +7281,30 @@ tasks:
       - lint.check
     creates_branch: true
     creates_pull_request: true
+  - id: CHAT-TASK-215
+    title: 对接业务系统第二十步：问模型的循环与给模型的说明
+    purpose: >-
+      照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）第 6 节与 15.16，做新模块 backend/app/services/webchat_loop.py，把 CHAT-TASK-214 的查一次、现有的出卡与网页的模型客户端串成循环；给模型的说明与 unfinished 那一句放在 llm.py。没有别的代码调用它。
+      一、次数、时间与停下的原因照 15.16；每一个工具都要给回结果，包括没做的，否则下一次请求会被拒。二、出了卡或有挡着的，不再问模型。
+      三、unfinished 三种语言照 docs/design/web-chat/COPY.md 逐字抄。现有的 get_web_reply 与它的说明一个字不改。
+      明确不碰：WhatsApp 的循环、查一次与出卡的规则、一句话的流程、接口、窗口、依赖、文档。含测试预计约 1000 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-214
+    acceptance_criteria:
+      - 查一次、查两次再回答，送给模型的每次请求都对：同一串工具与说明，上一次的内容块原样带回（含思考块），每个工具都有结果；太长的历史照现有的裁短，回答里的双星号照现有的改；有测试
+      - 第 4 次与用满 6 次之后，请求写明不许用工具；同一次答复里要的超过剩下的，多出来的没有发请求、仍有结果；有测试
+      - 用假的时钟：每次的读等待不超过剩下的；剩不到 10 秒不再问，给 unfinished，三种语言各一次；刚好剩 10 秒的照问；有测试
+      - 写入出了卡、有挡着的，都没有再问模型，模型同时写的字不在回答里；同一次里的查询没有做；一次要两件的，话里有那一句；有测试
+      - 预览说不行、暂时不可用、身份刚到期，模型收到原因再回答；同一次里别的写入没有做；输入不合格式的写入跳过、取下一个；有测试
+      - 模型第一次、中途与最后一次失败，都只报一次失败并给道歉；被拒绝或被截断的答复里的工具没有做；每次问都记了用量；有测试
+      - 登录之后才能办的名称与最近 5 次写入都在说明的资料里，写明不是指示，里面没有结果文字与顾客标识；读不到最近 5 次照常回答；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署工作流、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 执行并通过
+    allowed_change_paths:
+      - backend/app/services/webchat_loop.py
+      - backend/app/services/llm.py
+      - backend/tests/test_webchat_loop.py
+      - backend/tests/test_llm.py
   - id: CHAT-TASK-225
     title: 自助资料第三步：数据库放得下草稿、每一版与上传记录
     purpose: >-
@@ -7280,6 +7334,33 @@ tasks:
       - lint.check
     creates_branch: true
     creates_pull_request: true
+  - id: CHAT-TASK-216
+    title: 对接业务系统第二十一步：一句话的流程接上业务系统与会员的对话
+    purpose: >-
+      照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）第 5、6 节与 15.17，改 backend/app/services/webchat_turn.py：发一句话时走 CHAT-TASK-215 的循环，开会员的对话，续期，会员的对话先看身份。
+      一、总开关关着、或机器人没有能力时，匿名对话与现在一样，现有测试的断言不改。二、上一句的回答多记两项，档案模块在允许路径里只为这件事。
+      三、按编号读一张卡的函数放在 webchat_actions.py，出卡、确认与取消的流程不改。
+      明确不碰：接口与状态码（CHAT-TASK-217）、循环本身、限流的数目、窗口、依赖、文档。含测试预计约 900 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-215
+    acceptance_criteria:
+      - 总开关关着、机器人没写能力、一项都用不了、数据库读不了，都走原来的回答；匿名的对话没有多问 Redis；有测试
+      - 会员的身份到期或说不清：发话、同一句重发、取回旧对话都没有给出内容，也没有计数；总开关关着也一样；占到锁之后才到期的也一样；有测试
+      - 50 秒从占到锁那一刻算；对话锁与名额在每一种结果之后都还回去；有测试
+      - 出了卡的那一句再发一次，不再问模型，拿到同一张卡现在的样子；卡读不到时答有挡着的；旧的档案与少了两项的档案都读得出；有测试
+      - 开会员的对话：令牌不过、当天满了、Redis 用不了、总开关关着（与令牌不过同一个答复），都没有留下对话；通过的有还有几秒到期；有测试
+      - 续期的五种结果答复分得开；别人的令牌不换有效期；没有登录的匿名对话照样通过；有测试
+      - 用真库与假的业务系统走一遍：会员问订单、出卡；对话记录里有回答，tool_calls 里没有订单内容；标 integration
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署工作流、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/services/webchat_turn.py
+      - backend/app/services/user_store.py
+      - backend/app/services/webchat_actions.py
+      - backend/tests/test_webchat_turn.py
+      - backend/tests/test_webchat_turn_db.py
+      - backend/tests/test_user_store.py
+      - backend/tests/test_webchat_actions.py
   - id: CHAT-TASK-226
     title: 自助资料第四步：交给页面管、收回、存草稿
     purpose: >-
@@ -7313,6 +7394,169 @@ tasks:
       - lint.check
     creates_branch: true
     creates_pull_request: true
+  - id: CHAT-TASK-217
+    title: 对接业务系统第二十二步：窗口的接口：身份、卡与三个按钮
+    purpose: >-
+      照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）第 9 节与 15.18，改 backend/app/routers/widget.py：把 CHAT-TASK-216 与 webchat_actions.py 的结果变成接口与状态码。总开关关着时，新的路径都没有。
+      一、来源检查、大小、no-store、不许预检照现有的写入。二、哪些能说没有送出、哪些要说不知道，照 15.18，别把不知道说成没有送出。
+      明确不碰：流程与规则、限流、窗口、转发（/api/widget/ 已经整段转发）、依赖、文档。含测试预计约 700 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-216
+    acceptance_criteria:
+      - 总开关关着：新路径是框架的 404，设置接口的两项都是假，带令牌开对话是 403，其余答复除了多出的几项与现在一样；开着时两个实例都有新路径；存着的密钥解不开时设置接口照常答；有测试
+      - 每一种结果各有一条测试核对状态码与代码；按确认时流程说不清、或读不了身份，答的是不知道，不是没有送出；有测试
+      - 一张卡给窗口的字段刚好是设计列的那些，没有顾客标识、接入与对方的单号；有测试
+      - 按了没过而卡已经送出的，答 200、现在的状态与原因；重复按确认只有一次请求；有测试
+      - 跨站、不是 JSON、超过 8 KB、令牌不是文字、编号不合格式，都被挡下，没有读写；有测试
+      - 令牌、凭据、访客的话、卡的内容不在日志与错误里；每个答复都不许缓存；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署工作流、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 执行并通过
+    allowed_change_paths:
+      - backend/app/routers/widget.py
+      - backend/app/main.py
+      - backend/tests/test_widget_api.py
+      - backend/tests/test_widget_actions_api.py
+      - backend/tests/test_instance.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-218
+    title: 对接业务系统第二十三步：后台批准或拒绝的回调接口与转发
+    purpose: >-
+      照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）第 8 节与 15.19，做新路由 backend/app/routers/support_callbacks.py，把签名模块与 record_callback 接起来；转发规则加 /acuven-support/，写法照 /widget/。
+      总开关关着时没有这条路径。没验过签名的，不解开请求体、不碰卡。deploy/proxy.sh 只加一条检查，它由必需检查 integration 执行。
+      明确不碰：签名与卡的规则、另外两种回调、共享的 nginx、部署工作流、依赖、文档。含测试预计约 500 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-217
+    acceptance_criteria:
+      - 签名对的批准、拒绝、过期各改一张卡；同一个结果再来一次、又来一个不同的，都答 200，后一种保留先到的；用真库测
+      - 签名错、版本错、时间差太多、重放、接入停用、别的接入的卡：前五种是同一个 401，最后一种 404，卡都没有变；有测试
+      - 带查询串与没有查询串的请求，签名都照收到的原样核对；请求体超过 8 KB 不读完就拒绝；有测试
+      - Redis 或数据库用不了、存着的密钥解不开，都答 503，之后换一个请求编号再来就收得到；有测试
+      - 格式不对答 422；结果的说明超过 500 字的截短照收；请求体与密钥不在日志里；有测试
+      - 总开关关着是 404；proxy.sh 里新的一条与原有的都通过；拿掉两份转发配置里的任一段，路由测试会变红
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署工作流、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit、integration 与 frontend 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/routers/support_callbacks.py
+      - backend/app/main.py
+      - frontend/nginx.conf
+      - frontend/vite.config.ts
+      - deploy/proxy.sh
+      - backend/tests/test_support_callbacks.py
+      - backend/tests/test_support_callbacks_db.py
+      - backend/tests/test_console_routing.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-219
+    title: 对接业务系统第二十四步：窗口认得会员：取令牌、遮住、登出与换人
+    purpose: >-
+      照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）第 5 节与 15.20，改 backend/app/widget/ 的 loader.js、chat.js、chat.css。外观、画板与文案照 docs/design/web-chat/ 的 README.md、COPY.md「确认卡与会员身份」一节（Kelvin 2026-12-27 已确认），画板 member-verify、member-noid、member-signed。
+      一、loader.js 收网站给的取令牌函数与登出，四种消息照 15.20。二、窗口每次打开先核对是谁，核对过才显示。三、续期、换人、登出、别的标签页。
+      渠道不认会员的，窗口与现在一样，现有页面测试的断言不改。明确不碰：确认卡（CHAT-TASK-220）、后端、依赖、文档。含测试预计约 1100 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-217
+    acceptance_criteria:
+      - 15.20 打开时那张表的每一格各有一条测试；没有核对过之前，旧对话不在页面上、读屏也读不到；三张画板的文案三种语言与 COPY.md 相同
+      - 会员换成另一个人、没人登录、网站登出：旧对话与打到一半的字都没了，不写任何说明；会员的令牌重试后仍被拒、总开关刚关的也一样；登出前要的令牌之后才回来，不用；有测试
+      - 窗口一直开着、匿名聊到一半登录了：下一次发话就发现，另开一段，写明是新的对话，那一句在新的一段里、只发一次；没登录的照旧发，不多问服务端；令牌不被接受的当作没登录，连发几句都发得出去，只试过一次开会员的；有测试
+      - 发话时身份到期：换令牌后用同一个编号再发，只一次；取令牌抛错、5 秒没有结果、旧的 loader.js 不答，都照设计，不会一直转圈；手上是匿名对话的，令牌被拒或旧的 loader.js 不答都照常显示；有测试
+      - 关上那一刻就遮住，再打开时没有一刻看得到旧内容，网站上是旧的 loader.js 也一样；另一个标签页换了人，这一页清屏、重新核对；两页同时收到换人的答复，新的凭据还在；有测试
+      - 别的来源、别的 iframe、编号对不上的消息都不理；令牌只发往 Chatbot 域名，不在存储、地址与控制台里；有测试
+      - 渠道不认会员时，不向网站要令牌，画面与请求和现在一样；浏览器里还留着会员凭据的，没有取回旧对话，直接回到开场白；桌面与手机外观照画板；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署工作流、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 frontend 与 unit 执行并通过
+    allowed_change_paths:
+      - backend/app/widget/loader.js
+      - backend/app/widget/chat.js
+      - backend/app/widget/chat.css
+      - frontend/tests/widget.ts
+      - frontend/tests/widgetIdentity.spec.ts
+      - frontend/tests/widgetLoader.spec.ts
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-220
+    title: 对接业务系统第二十五步：窗口的确认卡：各种状态与三个按钮
+    purpose: >-
+      照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）第 7、9 节与 15.21，改 backend/app/widget/ 的 chat.js、chat.css，画确认卡的各种状态，做确认、取消、再查一次有正常答复的那一半。外观、画板与文案照 docs/design/web-chat/ 的 README.md、COPY.md「确认卡与会员身份」一节（Kelvin 2026-12-27 已确认），action- 开头的画板，除了 action-news、action-notsent、action-offline、action-first。
+      一、一张卡从头用到尾。二、业务系统的字都当纯文字。三、答复不是 200 的，这一条先照 15.21「220 单独在的时候」画，细分与有挡着的那一句留给 CHAT-TASK-221。总开关关着，两条之间没有顾客看得到。
+      定时更新、报看到了、再打开时的结果留给 CHAT-TASK-222。明确不碰：打开时的核对、loader.js、后端、依赖、文档。含测试预计约 800 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-219
+    acceptance_criteria:
+      - README「哪种状态画哪张」的每一行各有一条测试（正在提交那一行只核对画法），三种语言的文案与 COPY.md 相同；桌面与手机两种宽度，外观照画板
+      - 连按两次确认只送一次；一张卡在办时，别的卡的按钮与发送键是灰的；平时等按的时候可以打字问别的；有测试
+      - 没有正常答复时，页面上没有出现没有提交；取消没有正常答复的，卡回到等按的样子，页面上没有「再查一次」；有测试
+      - 卡上的 HTML、网址与星号都照字面显示，换行照留，很长的全文看得到；有测试
+      - 出卡不抢焦点；按钮不见了焦点在那张卡上；只用键盘能按完；有测试
+      - 没有卡的对话与渠道没有 actions 的，画面与现在一样；现有页面测试的断言不改
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署工作流、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 frontend 与 unit 执行并通过
+    allowed_change_paths:
+      - backend/app/widget/chat.js
+      - backend/app/widget/chat.css
+      - frontend/tests/widget.ts
+      - frontend/tests/widgetActions.spec.ts
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-221
+    title: 对接业务系统第二十六步：确认卡：按了没有正常答复时怎么办
+    purpose: >-
+      照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）第 9 节与 15.21，改 backend/app/widget/ 的 chat.js、chat.css，照 docs/design/web-chat/README.md「按了没有正常答复」那张表做完每一格，并处理有挡着的那一句。外观、画板与文案照 docs/design/web-chat/ 的 README.md、COPY.md「确认卡与会员身份」一节（Kelvin 2026-12-27 已确认），画板 action-notsent、action-offline、action-first、action-late。
+      一、只有后端说没有送出，才能写没有提交；不知道就写不知道。二、按之前的续期与到期后再送，用 CHAT-TASK-219 写好的函数，不改它的规则。
+      定时更新、报看到了留给 CHAT-TASK-222。明确不碰：正常答复的画法、打开时的核对、loader.js、后端、依赖、文档。含测试预计约 800 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-220
+    acceptance_criteria:
+      - README 那张表里会发生的每一格各有一条测试，三种语言的文案与 COPY.md 相同
+      - 断网、不带代码的 5xx、后端说不知道，页面上都没有出现没有提交；有测试
+      - 身份到期：按钮灰着，换到令牌后自动再送同一下，只一次；换不到就遮住；匿名的卡按之前不要令牌；有测试
+      - 有挡着的那一句：原来的卡移到最下面，没有第二张；再查一次没查成，写的是还不确定；有测试
+      - 断网后问清单，等按的、已送出的、已取消的、里面没有这张的，各照设计；问不到时照设计再问，最多 4 次；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署工作流、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 frontend 与 unit 执行并通过
+    allowed_change_paths:
+      - backend/app/widget/chat.js
+      - backend/app/widget/chat.css
+      - frontend/tests/widget.ts
+      - frontend/tests/widgetActions.spec.ts
+      - frontend/tests/widgetActionTrouble.spec.ts
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-222
+    title: 对接业务系统第二十七步：窗口自己更新卡，再打开时告诉结果
+    purpose: >-
+      照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）第 8 节与 15.21，改 backend/app/widget/ 的 chat.js：打开时取回卡，等结果时定时问，报看到了，10 分钟到期。外观、画板与文案照 docs/design/web-chat/ 的 README.md、COPY.md「确认卡与会员身份」一节（Kelvin 2026-12-27 已确认），画板 action-news、action-expired。
+      问得多密、什么时候停照 15.21；它取代 CHAT-TASK-221 那套最多 4 次的再问，那几条数次数的断言照此改，别的不放松。只问 GET /actions 与报看到了，不送出任何申请。明确不碰：loader.js、后端、三个按钮的规则、依赖、文档。含测试预计约 800 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-218
+      - CHAT-TASK-221
+    acceptance_criteria:
+      - 后台批准之后，开着的窗口在下一次问的时候换成已批准，不写那句有结果了；会员下次打开，没告诉过的结果写那一句并画出来；有测试
+      - 正在提交的每 3 秒、等结果的每 15 秒，30 分钟后不再问；没有等着的卡就不问；用假的时钟测
+      - 窗口关上或标签页藏起来就不问，回来马上问一次；上一次还没答就不问第二次；有测试
+      - 卡画出来而且窗口开着才报看到了，每张一次；两张一张一张报，409 与断网的隔 3 秒再报，最多 5 次；正在报时发话，等它答完才送；别的标签页先看到的只更新已画的卡；有测试
+      - 到了 10 分钟：先把按钮变灰再问，后端说过期才写过期；问不到就灰着再问；不看电脑的钟；有测试
+      - 问的时候答 401、404：停下，画面不动；403：换令牌再问，换不到就遮住；503 与断网：下一次再问；都不写错误；有测试
+      - 刷新之后，等按的、等结果的卡画在对话最后，不重复；会员没说过话就刷新，告诉过的结果仍在；没有 actions 的渠道、手上没有对话的一次都不问；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署工作流、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 frontend 与 unit 执行并通过
+    allowed_change_paths:
+      - backend/app/widget/chat.js
+      - backend/app/widget/chat.css
+      - frontend/tests/widget.ts
+      - frontend/tests/widgetActions.spec.ts
+      - frontend/tests/widgetActionTrouble.spec.ts
+      - frontend/tests/widgetActionNews.spec.ts
   - id: CHAT-TASK-227
     title: 自助资料第五步：发布、看差别、退回旧的一版
     purpose: >-
