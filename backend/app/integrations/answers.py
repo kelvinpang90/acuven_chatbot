@@ -260,6 +260,8 @@ def _page(data: object, where: str, check_item) -> dict:
     last is empty; a page up to the last of a `total` above 0 is not. Ten to a
     page, `pages` is never fewer than `total` needs; each page before the last
     holds at least one, so the last holds no more than is left after them.
+    The last is not held to a floor: the contract 12.5 examples, which must
+    pass as written, show one item on page 1 of 1 of a `total` of 5 and of 8.
     """
     data = _object(data, where)
     total = _count(_field(data, "total", where), f"{where}.total")

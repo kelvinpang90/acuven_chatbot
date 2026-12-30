@@ -268,6 +268,11 @@ def test_total_that_does_not_agree_with_the_items(count, total):
         "answer.total: does not agree with the items on the page"
 
 
+@pytest.mark.parametrize("count, total", [(1, 5), (3, 5), (1, 8)])
+def test_a_single_page_holding_fewer_than_total_as_the_contract_examples_do(count, total):
+    assert len(ok(answers.CATALOG_SEARCH, products(count, total=total))["items"]) == count
+
+
 def test_a_total_missing():
     raw = products()
     del raw["total"]
