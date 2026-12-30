@@ -5,8 +5,9 @@ CHAT-TASK-186 and 187. DESIGN_INTEGRATION.md 3.2 (I-2, I-3, I-8), 3.3 and
 capability, closing it and tightening or letting it go -- the operator's list,
 `suspend_loosened`, which app.integrations.service runs in the transaction
 that stores a manifest, and the two reads of what a bot may use at this
-moment: `usable_capabilities` and `usable_capability`. Nothing but the tests
-and the manifest's storing calls this yet.
+moment: `usable_capabilities` and `usable_capability`. Nothing but the
+operator commands (CHAT-TASK-190), the tests and the manifest's storing calls
+this yet.
 
 As app.integrations.service: every write runs on the caller's Connection, in
 the caller's transaction, neither commits nor rolls back, locks the tenant's
@@ -106,6 +107,13 @@ NOT_MEMBER_SYSTEM = "not_member_system"
 NO_WEBCHAT_TOKEN = "no_webchat_token"
 
 
+class SameMembersUnsaid(service.Refused):
+    """A member capability opened on a system that would know the tenant's members now, `same_members` unsaid.
+
+    Its own kind only so that the operator commands can say which argument says so (15.10); refused as any other.
+    """
+
+
 @dataclass(frozen=True)
 class CapabilityView:
     """One capability for the operator: the manifest's and the row's, either of which may be missing.
@@ -135,10 +143,14 @@ class CapabilityView:
 
 @dataclass(frozen=True)
 class Review:
-    """What is shown before a capability is opened: its view, and what the operator must be told (15.8)."""
+    """What is shown before a capability is opened: its view, and what the operator must be told (15.8).
+
+    `asks_same_members` is whether opening it now needs `same_members` said.
+    """
 
     capability: CapabilityView
     notes: tuple[str, ...]
+    asks_same_members: bool = False
 
 
 @dataclass(frozen=True)
@@ -447,7 +459,7 @@ def open_capability(
             raise service.Refused(_held_elsewhere(others, whose))
         if not holders and _members_wrote(connection, tenant.id):
             if not same_members:
-                raise service.Refused(_same_members_asked(whose))
+                raise SameMembersUnsaid(_same_members_asked(whose))
             noted["same_members"] = True
     if code_of(written[name]) != code:
         raise service.Refused(
@@ -677,6 +689,7 @@ def review(connection: Connection, slug: str, kind: str, name: str) -> Review:
     if view is None:
         raise service.NotFound(f"the {kind} integration of the tenant {slug!r} has no capability {name}")
     notes = []
+    asks_same_members = False
     if view.requires_customer:
         whose = f"the {kind} integration of the tenant {slug!r}"
         tenant_id, integration_id = connection.execute(
@@ -695,7 +708,8 @@ def review(connection: Connection, slug: str, kind: str, name: str) -> Review:
             sa.select(ACTION.c.id).where(ACTION.c.tenant_id == tenant_id, ACTION.c.subject.is_not(None)).limit(1)
         ).first() is not None:
             notes.append(_same_members_asked(whose))
-    return Review(view, tuple(notes))
+            asks_same_members = True
+    return Review(view, tuple(notes), asks_same_members)
 
 
 # --- what a bot may use now
