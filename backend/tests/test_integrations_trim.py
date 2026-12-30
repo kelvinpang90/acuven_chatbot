@@ -1,7 +1,8 @@
 """The share of a pack's answer the console and the history keep (CHAT-TASK-202).
 
 DESIGN_CAPABILITY_PACKS.md 4.1 and SUPPORT_CONTRACT_V1.md 12.4. Every answer here
-is first passed through `answers.check_answer`, as the caller will.
+is first passed through `answers.check_answer`, as the caller will; the counts of
+what `answers.withhold_restricted` took out stay after trimming (CHAT-TASK-200).
 """
 import copy
 
@@ -41,7 +42,7 @@ def categories(count=5, length=20, children=1):
 
 
 def variant(ref, length=20):
-    return {"ref": ref, "name": name(length), "price": money("9.90"), "stock": "low", "quantity": 3}
+    return {"ref": ref, "name": name(length), "price": money(), "stock": "low", "quantity": 3}
 
 
 def item(variants=1, length=20, description="Whitening toothpaste."):
@@ -63,8 +64,8 @@ def order_detail(lines=1, length=20):
             "tracking": None, "delivered_on": None}
 
 
-def checked(role, data):
-    result = answers.check_answer(role, data)
+def checked(role, data, inputs=None):
+    result = answers.check_answer(role, data, inputs)
     assert result.ok, result.problem
     return result.data
 
@@ -130,7 +131,7 @@ def test_as_few_as_possible_are_dropped():
 
 
 def test_page_two_keeps_its_place():
-    data = checked(answers.CATALOG_BROWSE, products(10, total=30, page=2, length=60))
+    data = checked(answers.CATALOG_BROWSE, products(10, total=30, page=2, length=60), {"category": "15"})
     result = kept(answers.CATALOG_BROWSE, data)
     assert result["items"][0] == data["items"][0]
     assert (result["total"], result["page"], result["pages"]) == (30, 2, 3)
@@ -247,6 +248,47 @@ def test_one_order_loses_lines_from_the_end_and_says_how_many():
     assert result["lines"] == data["lines"][:count]
     assert result["lines_not_kept"] == 10 - count
     assert result["total"] == data["total"] and result["status"] == "shipped"
+
+
+def test_the_counts_withheld_from_categories_stay_after_trimming():
+    data = categories(10, length=40, children=2)
+    for entry in data["items"]:
+        entry["children"][1]["restricted"] = "alcohol"
+    data["items"][9]["restricted"] = "tobacco"
+    withheld = answers.withhold_restricted(answers.CATALOG_BROWSE, checked(answers.CATALOG_BROWSE, data), ())
+    assert withheld.forbidden_seen is True
+    data = withheld.data
+    assert (data["withheld"], data["children_withheld"]) == (1, 9)
+    assert len(trim.as_text(data)) > trim.MAX_KEPT_CHARS
+    result = kept(answers.CATALOG_BROWSE, data)
+    assert 0 < len(result["items"]) < 9 and result["items_not_kept"] == 9 - len(result["items"])
+    assert (result["withheld"], result["children_withheld"], result["total"]) == (1, 9, 10)
+    assert [entry["available_items"] for entry in result["items"]] == [8] * len(result["items"])
+
+
+def test_the_counts_withheld_from_products_stay_after_trimming():
+    data = products(10, total=25, length=60, suggestions=3)
+    for index in (1, 4, 7):
+        data["items"][index]["restricted"] = "alcohol"
+    data["suggestions"][2]["restricted"] = "prescription"
+    withheld = answers.withhold_restricted(answers.CATALOG_SEARCH, checked(answers.CATALOG_SEARCH, data), ())
+    data = withheld.data
+    assert (len(data["items"]), data["withheld"], data["suggestions_withheld"]) == (7, 3, 1)
+    assert len(trim.as_text(data)) > trim.MAX_KEPT_CHARS
+    result = kept(answers.CATALOG_SEARCH, data)
+    assert result["items_not_kept"] == 7 - len(result["items"]) > 0
+    assert (result["withheld"], result["suggestions_withheld"], result["total"]) == (3, 1, 25)
+
+
+def test_a_page_all_withheld_still_says_so_after_trimming():
+    data = products(4, length=200, suggestions=5)
+    for entry in data["items"]:
+        entry["restricted"] = "otc_medicine"
+    data = answers.withhold_restricted(answers.CATALOG_SEARCH, checked(answers.CATALOG_SEARCH, data), ()).data
+    assert len(trim.as_text(data)) > trim.MAX_KEPT_CHARS
+    result = kept(answers.CATALOG_SEARCH, data)
+    assert result["items"] == [] and result["withheld"] == 4 and result["total"] == 4
+    assert result["suggestions_not_kept"] > 0
 
 
 def test_a_refund_is_kept_whole():
