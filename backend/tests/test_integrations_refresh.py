@@ -1,9 +1,9 @@
-"""The business systems' switch, the checks it brings, and the thread fetching manifests (CHAT-TASK-191).
+"""The business systems' switch, the checks it brings, and the thread fetching manifests (CHAT-TASK-191, 195).
 
-DESIGN_INTEGRATION.md 3.2 (I-4, I-10) and 15.11, without a database: what is
-due, and the keys that do not open, are read from a real one in
-test_integrations_refresh_db.py. The lifespan's part is in test_instance.py
-and the switch check's in test_switch_check.py.
+DESIGN_INTEGRATION.md 3.2 (I-4, I-10), 15.11 and 15.13's cleaning, without a
+database: what is due, the cards to clear, and the keys that do not open, are
+read from a real one in test_integrations_refresh_db.py. The lifespan's part
+is in test_instance.py and the switch check's in test_switch_check.py.
 """
 import base64
 import logging
@@ -12,10 +12,12 @@ import time
 from datetime import datetime
 from unittest.mock import patch
 
+import pymysql
 import pytest
+import sqlalchemy as sa
 
 from app.config import Settings, settings
-from app.integrations import refresh
+from app.integrations import actions, refresh
 from app.integrations import service as integrations
 from app.tenancy import db as tenancy_db
 from app.tenancy import vault
@@ -135,9 +137,12 @@ def test_a_manifest_is_due_an_hour_after_its_check_and_looked_for_every_five_min
 
 
 class _Engine:
-    """Stands in for an Engine: `due` is replaced, so only its connection is opened, and never used."""
+    """Stands in for an Engine: what reads or writes is replaced, so its connections are opened and never used."""
 
     def connect(self):
+        return self
+
+    def begin(self):
         return self
 
     def __enter__(self):
@@ -196,24 +201,98 @@ def test_stopping_ends_the_round_between_two():
     assert fetched == [1]
 
 
+# --- clearing the cards no one looks at
+
+
+def _deadlock() -> sa.exc.OperationalError:
+    return sa.exc.OperationalError("UPDATE business_action", {}, pymysql.err.OperationalError(1213, "Deadlock found"))
+
+
+def test_each_card_found_is_cleared_in_its_own_transaction_and_one_raising_does_not_stop_the_next(caplog):
+    tried = []
+
+    def clear(connection, action_id, now):
+        tried.append((action_id, now))
+        if action_id == 2:
+            raise RuntimeError("words of the error's own, not logged")
+        # The card pressed meanwhile is no longer what was found: left, and not counted.
+        return action_id != 3
+
+    with patch.object(actions, "cards_to_clear", return_value=[1, 2, 3, 4]) as found, \
+            patch.object(actions, "clear_card", clear), \
+            caplog.at_level(logging.ERROR, logger=refresh.logger.name):
+        assert refresh.clean_cards(_Engine(), NOW) == [1, 4]
+
+    assert found.call_args.args[1] == NOW
+    assert tried == [(1, NOW), (2, NOW), (3, NOW), (4, NOW)]
+    assert [record.getMessage() for record in caplog.records if record.name == refresh.logger.name] == [
+        "business action 2: clearing it failed (RuntimeError)"
+    ]
+
+
+def test_a_card_whose_clearing_deadlocks_is_cleared_once_more_and_a_second_deadlock_is_logged(caplog):
+    failures = {1: [_deadlock()], 2: [_deadlock(), _deadlock()]}
+    tried = []
+
+    def clear(connection, action_id, now):
+        tried.append(action_id)
+        if failures[action_id]:
+            raise failures[action_id].pop(0)
+        return True
+
+    with patch.object(actions, "cards_to_clear", return_value=[1, 2]), patch.object(actions, "clear_card", clear), \
+            caplog.at_level(logging.ERROR, logger=refresh.logger.name):
+        assert refresh.clean_cards(_Engine(), NOW) == [1]
+
+    assert tried == [1, 1, 2, 2]
+    assert [record.getMessage() for record in caplog.records if record.name == refresh.logger.name] == [
+        "business action 2: clearing it failed (OperationalError)"
+    ]
+
+
+def test_stopping_ends_the_clearing_between_two():
+    stopping = threading.Event()
+    tried = []
+
+    def clear(connection, action_id, now):
+        tried.append(action_id)
+        stopping.set()
+        return True
+
+    with patch.object(actions, "cards_to_clear", return_value=[1, 2]), patch.object(actions, "clear_card", clear):
+        assert refresh.clean_cards(_Engine(), NOW, stopping) == [1]
+
+    assert tried == [1]
+
+
 # --- the thread
 
 
 @pytest.fixture
 def rounds(switched_on, monkeypatch):
-    """Each round of the thread, recorded; no database."""
+    """Each round of the thread, recorded as what it did and when; no database."""
     seen = []
     went = threading.Event()
 
+    def clean(engine, now, stopping=None):
+        seen.append(("clean", now))
+        return []
+
     def round_(engine, now, stopping=None):
-        seen.append(now)
+        seen.append(("fetch", now))
         went.set()
         return []
 
+    monkeypatch.setattr(refresh, "clean_cards", clean)
     monkeypatch.setattr(refresh, "refresh_due", round_)
     monkeypatch.setattr(tenancy_db, "runtime_engine", lambda: _Engine())
     monkeypatch.setattr(refresh, "clock", lambda: NOW)
     return seen, went
+
+
+@pytest.fixture
+def no_cleaning(monkeypatch):
+    monkeypatch.setattr(refresh, "clean_cards", lambda engine, now, stopping=None: [])
 
 
 def test_switched_on_the_thread_looks_at_once_and_starting_again_is_the_same_thread(rounds):
@@ -225,7 +304,30 @@ def test_switched_on_the_thread_looks_at_once_and_starting_again_is_the_same_thr
     assert first is second and first.is_alive() and first.daemon
     assert [thread.name for thread in threading.enumerate()].count("business-systems") == 1
     assert went.wait(5)
-    assert seen == [NOW]
+    # The cards are cleared first, at the same moment.
+    assert seen == [("clean", NOW), ("fetch", NOW)]
+
+
+def test_cleaning_that_raises_is_logged_and_the_manifests_are_fetched_all_the_same(switched_on, monkeypatch, caplog):
+    fetched = threading.Event()
+
+    def raises(engine, now, stopping=None):
+        raise RuntimeError("the database's own words")
+
+    def round_(engine, now, stopping=None):
+        fetched.set()
+        return []
+
+    monkeypatch.setattr(refresh, "clean_cards", raises)
+    monkeypatch.setattr(refresh, "refresh_due", round_)
+    monkeypatch.setattr(tenancy_db, "runtime_engine", lambda: _Engine())
+    with caplog.at_level(logging.ERROR, logger=refresh.logger.name):
+        refresh.start()
+        assert fetched.wait(5)
+        refresh.stop()
+
+    said = [record.getMessage() for record in caplog.records if record.name == refresh.logger.name]
+    assert said == ["Clearing the cards no one looks at failed (RuntimeError)"]
 
 
 def test_stopping_ends_the_wait_at_once(rounds):
@@ -241,7 +343,7 @@ def test_stopping_ends_the_wait_at_once(rounds):
     assert refresh._thread is None
 
 
-def test_stopping_waits_no_longer_than_its_limit_for_a_fetch_that_hangs(switched_on, monkeypatch):
+def test_stopping_waits_no_longer_than_its_limit_for_a_fetch_that_hangs(switched_on, no_cleaning, monkeypatch):
     held = threading.Event()
     inside = threading.Event()
 
@@ -267,7 +369,7 @@ def test_stopping_waits_no_longer_than_its_limit_for_a_fetch_that_hangs(switched
     assert not thread.is_alive()
 
 
-def test_a_round_that_raises_is_logged_and_the_thread_goes_on(switched_on, monkeypatch, caplog):
+def test_a_round_that_raises_is_logged_and_the_thread_goes_on(switched_on, no_cleaning, monkeypatch, caplog):
     calls = []
     twice = threading.Event()
 

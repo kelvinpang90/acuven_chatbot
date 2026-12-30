@@ -1,9 +1,10 @@
-"""A write's card (CHAT-TASK-194): the rules judged before the database is touched.
+"""A write's card (CHAT-TASK-194, 195): the rules judged before the database is touched.
 
-DESIGN_INTEGRATION.md 7.2 and 15.13: the actual status and its bounds, the
-invocation id, how the input is stored, and every cell of the table of what an
-answer writes. Everything that reads or writes rows is in
-test_integrations_actions_db.py, against the migrated database.
+DESIGN_INTEGRATION.md 7.2, 8, 15.6 and 15.13: the actual status and its
+bounds, the invocation id, how the input is stored, every cell of the table of
+what an answer writes, a callback's outcome, and which cards the window's list
+has and the seconds a draft has left. Everything that reads or writes rows is
+in test_integrations_actions_db.py, against the migrated database.
 """
 import json
 import uuid
@@ -209,8 +210,89 @@ def test_the_reprs_show_nothing_the_customer_or_the_other_side_wrote():
     )
     send = actions.Send(None, "0190", "write_low", {"order_number": "A-secret-1"}, "token-secret", again=False)
 
-    for shown in (repr(who), repr(card), repr(send)):
+    listed = actions.Shown(
+        invocation_id="0190", status="pending", error_code=None, summary="Refund RM 59.00",
+        result_text="Waiting for staff", expires_in=None, can_recheck=False, member=True, seen=False,
+    )
+    recent = actions.Recent("shop_request_refund", "pending", None, "Refund RM 59.00")
+
+    for shown in (repr(who), repr(card), repr(send), repr(listed), repr(recent)):
         for hidden in ("member-green-tree", "visitor-blue-door", "RM 59.00", "Waiting", "RF-1", "A-secret-1",
                        "token-secret"):
             assert hidden not in shown
-    assert "shop_request_refund" in repr(card)
+    assert "shop_request_refund" in repr(card) and "shop_request_refund" in repr(recent)
+
+
+def test_what_the_model_is_told_has_no_result_text_number_or_subject():
+    assert [name for name in actions.Recent.__dataclass_fields__] == ["capability", "status", "error_code", "summary"]
+
+
+# --- a callback's outcome
+
+
+@pytest.mark.parametrize(("outcome", "status"), [("approved", "approved"), ("rejected", "rejected"),
+                                                 ("expired", "lapsed")])
+def test_a_callbacks_outcome_writes_its_status_and_the_contracts_expired_is_lapsed(outcome, status):
+    assert actions.callback_status(outcome) == status
+
+
+@pytest.mark.parametrize("outcome", ["lapsed", "done", "APPROVED", "", None, 1])
+def test_any_other_callback_outcome_is_refused(outcome):
+    with pytest.raises(ValueError):
+        actions.callback_status(outcome)
+
+
+# --- the window's list: which cards, by their actual status
+
+
+def _listed(status, *, sent_at=None, expires_at=LATER, finished_at=None, seen_at=None):
+    return actions.listed(status, sent_at=sent_at, expires_at=expires_at, finished_at=finished_at, seen_at=seen_at,
+                          now=NOW)
+
+
+THIRTY_MINUTES = timedelta(minutes=30)
+THIRTY_DAYS = timedelta(days=30)
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [
+        (dict(status="draft", expires_at=NOW + MS), True),
+        # A draft at its expiry is expired then, and listed for 30 minutes from it.
+        (dict(status="draft", expires_at=NOW), True),
+        (dict(status="draft", expires_at=NOW - THIRTY_MINUTES + MS), True),
+        (dict(status="draft", expires_at=NOW - THIRTY_MINUTES), False),
+        (dict(status="cancelled", finished_at=NOW - THIRTY_MINUTES + MS), True),
+        (dict(status="cancelled", finished_at=NOW - THIRTY_MINUTES), False),
+        # Told or not, it makes no difference to a card cancelled or expired.
+        (dict(status="expired", finished_at=NOW - timedelta(minutes=1), seen_at=NOW - timedelta(minutes=1)), True),
+        (dict(status="expired", finished_at=NOW - THIRTY_MINUTES, seen_at=NOW - MS), False),
+        (dict(status="sending", sent_at=NOW - MS), True),
+        (dict(status="unknown", sent_at=NOW - THIRTY_DAYS + MS), True),
+        (dict(status="unknown", sent_at=NOW - THIRTY_DAYS), False),
+        (dict(status="pending", sent_at=NOW - THIRTY_DAYS + MS), True),
+        (dict(status="pending", sent_at=NOW - THIRTY_DAYS), False),
+        (dict(status="done", sent_at=NOW - THIRTY_DAYS, finished_at=NOW - THIRTY_DAYS + MS), True),
+        (dict(status="approved", sent_at=NOW - THIRTY_DAYS, finished_at=NOW - THIRTY_DAYS), False),
+        (dict(status="failed", sent_at=NOW - MS, finished_at=NOW - MS, seen_at=NOW - THIRTY_MINUTES + MS), True),
+        (dict(status="rejected", sent_at=NOW - MS, finished_at=NOW - MS, seen_at=NOW - THIRTY_MINUTES), False),
+        # Done long ago and only just told: listed, so another tab open at once is updated.
+        (dict(status="lapsed", sent_at=NOW - timedelta(days=90), finished_at=NOW - timedelta(days=60),
+              seen_at=NOW - timedelta(minutes=1)), True),
+    ],
+    ids=[
+        "draft", "draft at its expiry", "draft expired 30 min less", "draft expired 30 min", "cancelled",
+        "cancelled 30 min", "expired told", "expired 30 min told just now", "sending", "unknown", "unknown 30 days",
+        "pending", "pending 30 days", "done not told", "approved not told 30 days", "failed told", "rejected told 30 min",
+        "lapsed long ago told just now",
+    ],
+)
+def test_the_window_lists_each_card_for_as_long_as_15_13_says_every_bound_once_reached(arguments, expected):
+    assert _listed(**arguments) is expected
+
+
+def test_a_draft_has_its_seconds_left_rounded_up():
+    assert actions.seconds_left(NOW + timedelta(minutes=10), NOW) == 600
+    assert actions.seconds_left(NOW + MS, NOW) == 1
+    assert actions.seconds_left(NOW + timedelta(seconds=59, milliseconds=1), NOW) == 60
+    assert actions.seconds_left(NOW, NOW) == 0
