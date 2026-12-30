@@ -502,6 +502,7 @@ Stock Core（含原 Inventory 的平台渠道能力）的接法等它深度融�
 | `stock` 是 `in`、`low`、`out` 或 `bookable`；`quantity` 可以不给 | 有的商家不想让人知道还剩几件 |
 | `bookable` 给没有库存的服务用（剪发、课程、检修），意思是「现在接受预订」，**不表示有空档**；不给 `quantity`。暂时不接的写 `out`。算进 `available_items` | 服务没有「有没有货」；说成有空档，顾客会白跑一趟 |
 | `restricted` 必填，不受限制的写 `null`。其他值：`alcohol`、`otc_medicine`、`health`（奶粉、保健品）、`tobacco`（含电子烟）、`prescription` | 漏写与「不受限制」要分得开；依据见 [DESIGN_INDUSTRIES.md](DESIGN_INDUSTRIES.md) 6.1 |
+| 分类可以写 `restricted`：整个分类（含下层）都是同一种才写。`suggestions` 里的分类也一样 | 没有打开的，聊天这边连分类也不提 |
 | `tobacco` 与 `prescription` 的商品，业务系统**一律不给**，也不算进 `available_items`、`total`、`uncategorised` | 不能在聊天里卖。规则放在源头，数目才对得上 |
 | 搜索要认英文名、对方有的其他语言名与编号；几个字分开写也要搜得到 | 顾客不会照着品名打 |
 | 停售、不给顾客看的一律不出现 | 聊天这边不知道哪些不能说 |
@@ -512,11 +513,14 @@ Stock Core（含原 Inventory 的平台渠道能力）的接法等它深度融�
 | --- | --- |
 | `tobacco`、`prescription` | 拿掉，不给 AI，记告警 |
 | `alcohol`、`otc_medicine` | 这个租户没有打开的，拿掉；打开的照给。默认没有打开 |
-| `health` | 照给，去掉 `description` |
+| `health` | 照给，去掉 `description` 与 `offer` |
 | 不认识的值 | 当作没有打开，拿掉 |
 | 没有这个字段 | 这份答案不合格式 |
 
-拿掉了的，另外告诉 AI 少了几个，免得它照 `total` 说「都在这里」；不说是什么商品。问单个商品时被拿掉的，当作查不到。
+- 上面的表对商品、有写 `restricted` 的分类与 `suggestions` 都用；分类没写的照给，因为它不是必填。
+- 拿掉了的，另外告诉 AI 少了几个，免得它照 `total` 说「都在这里」；不说是什么商品。整页都被拿掉时，AI 说「有些商品不能在这里介绍，请问店家」，不说「没有」。问单个商品时被拿掉的，当作查不到。
+- 次序：先查格式，再拿掉，最后才为导演台与历史减到 2,000 字；少了几个在那两份里也留着。
+- **验收看拿掉之前的答案**，否则卖酒的店条数一定对不上。验收时看到 `tobacco` 或 `prescription`，商品包不过。
 
 分类超过两层时，第三层起不列，款数算进第二层。
 
