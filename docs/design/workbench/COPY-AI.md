@@ -133,6 +133,8 @@
 | `u_words` | 上传：Word 太长 | This is over 60,000 characters. Split it and upload the parts. | 这份超过 6 万字。请拆成几份再上传。 |
 | `u_rows` | 上传：Excel 太长 | This has {n} rows. The limit is 2,000, so split it and upload the parts. | 这份有 {n} 行，最多 2,000 行。请拆成几份再上传。 |
 | `u_cut` | 上传：内容太多，没整理完 | There’s too much in this file. Split it and upload the parts. | 这份内容太多，没能整理完。请拆成几份再上传。 |
+| `u_cut_page` | 上传：某一页内容太多（PDF） | There’s too much on page {n}. Split that page into two and upload the file again. | 第 {n} 页内容太多。请把这一页拆成两页，再上传一次。 |
+| `u_cut_para` | 上传：某一段内容太多（Word） | Paragraph {n} is too long. Split it into shorter ones and upload the file again. | 第 {n} 段太长。请分成几段，再上传一次。 |
 | `u_broken` | 上传：打不开 | We couldn’t open this file. | 这份文件读不了。 |
 | `u_busy` | 上传：正忙 | Too many files are being read right now. Try again in a few minutes. | 现在忙，请稍后再传。 |
 | `u_one` | 上传：自己的上一份还没整理完 | One file at a time. Wait for the last one to finish. | 一次只能整理一份，请等上一份完成。 |
@@ -142,7 +144,13 @@
 | `rv_h` | 核对：标题 | Check what AI found in {file} | 核对「{file}」里整理出来的 |
 | `rv_sub` | 核对：说明 | Only what you tick goes into your draft. | 勾选的才会放进草稿。 |
 | `rv_how` | 核对：提醒 | AI can misread things. Check the prices, shown in yellow, against your file. | AI 可能看错。标黄的价钱，请对照原文件。 |
-| `rv_scan` | 核对：扫描件，写在提醒后面 | This file is a scan, so mistakes are more likely. | 这份是扫描件，更容易看错。 |
+| `rv_scan` | 核对：扫描件，写在提醒后面 | This file is a scan or photo, so mistakes are more likely. Check small words after a price too, such as “from”. | 这份是扫描件或照片，更容易看错。价钱后面的小字也要看，例如「起」。 |
+| `rv_total` | 核对：一共整理出几项（PDF） | {n} items found on {p} pages | {p} 页一共整理出 {n} 项 |
+| `rv_total_doc` | 核对：一共整理出几项（Word，没有分页） | {n} items found | 一共整理出 {n} 项 |
+| `rv_tally` | 核对：请数一数（PDF） | AI can miss items. Count each page of your file against these numbers. | AI 可能漏掉。请数一数原文件，每一页是不是这么多。 |
+| `rv_tally_doc` | 核对：请数一数（Word） | AI can miss items. Look through your file for anything not listed here. | AI 可能漏掉。请看一看原文件，有没有不在下面的。 |
+| `rv_n` | 核对：这一页几项 | {n} | {n} 项 |
+| `rv_zero` | 核对：这一页一项也没有 | None | 没有 |
 | `rv_price` | 核对：价钱在原文里找不到，已去掉 | We couldn’t find this price in your file, so we removed it. | 这个价钱在原文里找不到，已经去掉。 |
 | `page` | 核对：第几页 | Page {n} | 第 {n} 页 |
 | `para` | 核对：Word 的第几段 | Paragraph {n} | 第 {n} 段 |
@@ -158,6 +166,7 @@
 | `rc_other` | 核对：同一份文件里的另一条 | Also in this file | 这份文件里的另一条 |
 | `rv_count` | 核对：勾了几条 | {a} of {b} ticked. | 已勾选 {a} 条，共 {b} 条。 |
 | `rv_none` | 按钮：全部不要 | Discard all | 全部不要 |
+| `rv_add0` | 按钮：放进草稿，一条都没勾 | Add to draft | 放进草稿 |
 | `rv_add` | 按钮：放进草稿 | Add {n} to draft | 把 {n} 条放进草稿 |
 | `x_h` | Excel：标题 | Match the columns in {file} | 选「{file}」每一列是什么 |
 | `x_sub` | Excel：说明 | Prices are copied cell by cell. AI doesn’t rewrite them. | 价钱逐格照抄，AI 不会改写。 |
