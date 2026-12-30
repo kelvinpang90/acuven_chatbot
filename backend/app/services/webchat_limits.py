@@ -8,6 +8,8 @@ nothing, so a refused sentence does not eat the site's allowance. The source
 has two steps of its own, a minute before a day. The answer is `OK`, `MINUTE`
 or `DAY`. Opening a conversation is counted apart, per source and day, and is
 `OK` or `DAY`. A step that refuses does not count the refused sentence itself.
+A card's "check again" counts in the source's minute only, the same count a
+sentence's minute step keeps (`count_minute`, CHAT-TASK-197).
 
 A day is the server's local date. A minute runs 60 seconds from its first
 sentence, not the clock's minute, so "try again in a minute" always works.
@@ -204,6 +206,16 @@ class WebchatLimits:
                 logger.error("web chat channel %s is over its site daily limit of %s", channel.id, site_limit)
             return DAY
         return OK
+
+    def count_minute(self, channel: resolve.ResolvedChannel, source: object) -> str:
+        """Count one "check again" from `source` in the source's minute alone: `OK` or `MINUTE`.
+
+        The very count a sentence's minute step keeps, so the two add up; no
+        day is counted, as a card unsure must be checkable with the day's
+        allowance used up (DESIGN_INTEGRATION.md 9, 15.14).
+        """
+        key = f"{SOURCE_MINUTE_PREFIX}{settings.chatbot_env}:{channel.id}:{source_digest(source)}"
+        return OK if self._count(key, SOURCE_MINUTE_LIMIT, MINUTE_SECONDS) else MINUTE
 
     def count_new_conversation(self, channel: resolve.ResolvedChannel, source: object) -> str:
         """Count one new conversation from `source`: `OK` or `DAY`."""
