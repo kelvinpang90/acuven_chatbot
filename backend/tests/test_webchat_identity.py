@@ -1,11 +1,12 @@
-"""Checking a website's member token and recording its jti (CHAT-TASK-192).
+"""Checking a website's member token and recording its jti (CHAT-TASK-192); whose a conversation is (CHAT-TASK-193).
 
-DESIGN_INTEGRATION.md 5.1 point 3 and 15.12. Tokens are signed here with the
-standard library, the way a website signs them; the keys are plainly fake.
+DESIGN_INTEGRATION.md 5.1 point 3, 5.2 and 15.12. Tokens are signed here with
+the standard library, the way a website signs them; the keys are plainly fake.
 The channel's keys are read through a stand-in for
 app.integrations.channel_identity.identity_keys, and Redis is a stand-in that
-keeps values and expiries; the last tests, marked integration, read the keys
-from the migrated database.
+keeps values and expiries; the visitors' records are the user store's, against
+the stand-in Redis of test_user_store.py. The last tests, marked integration,
+read the keys from the migrated database.
 """
 import ast
 import base64
@@ -22,10 +23,15 @@ import sqlalchemy as sa
 
 from app.config import settings
 from app.integrations import channel_identity
+from app.services import language
+from app.services import user_store as us
 from app.services import webchat_identity as identity
-from app.tenancy import db, service
+from app.services import webchat_visitor as visitor
+from app.services.user_store import UserStore
+from app.tenancy import db, resolve, service
 from tests.test_migrations import at_head, bot_row, insert, raw, tenant_row
 from tests.test_tenancy_web_channels import SITE_KEY, web_row
+from tests.test_user_store import FakeRedis as StoreRedis
 
 CURRENT_KEY = "fake-web-identity-key-current"
 PREVIOUS_KEY = "fake-web-identity-key-previous"
@@ -311,17 +317,27 @@ class FakeRedis:
         self.values: dict[str, str] = {}
         self.ttls: dict[str, int] = {}
         self.broken = False
+        # A key prefix whose writes fail, the rest written.
+        self.refused: str | None = None
+        self.reads = 0
         self._lock = threading.Lock()
 
     def set(self, key, value, nx=False, ex=None):
         with self._lock:
-            if self.broken:
+            if self.broken or (self.refused is not None and key.startswith(self.refused)):
                 raise ConnectionError(f"redis set {key} failed")
             if nx and key in self.values:
                 return None
             self.values[key] = value
             self.ttls[key] = ex
             return True
+
+    def get(self, key):
+        with self._lock:
+            self.reads += 1
+            if self.broken:
+                raise ConnectionError(f"redis get {key} failed")
+            return self.values.get(key)
 
 
 @pytest.fixture
@@ -461,6 +477,396 @@ def test_the_module_reads_no_clock_and_imports_no_jwt_library():
 
     assert not called & {"now", "utcnow", "today", "time", "monotonic"}
     assert not any(name and ("jwt" in name.lower() or "jose" in name.lower()) for name in imported)
+
+
+# -- opening, renewing, and who it is now (CHAT-TASK-193) -----------------------------------------
+
+
+OTHER_SUB = "member-9f8e7d6c-other-fake"
+OTHER_JTI = "jti-other-0a1b2c-fake"
+
+WEB = resolve.ResolvedChannel(
+    id=CHANNEL,
+    phone_number_id="",
+    status="active",
+    tenant_id=4,
+    tenant_slug="acme",
+    tenant_status="active",
+    app_id="",
+    business_token="",
+    app_secret="",
+    bot_selection="single",
+    bot_key="acme-support",
+    kind="webchat",
+    site_key=SITE_KEY,
+)
+
+
+@pytest.fixture
+def records():
+    """The visitors' records: the user store against its own stand-in Redis, on the web chat channel served."""
+    fake = StoreRedis()
+    store = UserStore("redis://stand-in:6379/0", client_factory=lambda url: fake)
+    with patch.object(visitor, "user_store", store), resolve.serving(WEB):
+        yield store, fake
+
+
+def _record_key(visitor_id: str) -> str:
+    return f"{us.KEY_PREFIX}{CHANNEL}:{visitor_id}"
+
+
+def _valid_key(credential: str) -> str:
+    return f"chat:web-identity:demo:{CHANNEL}:{visitor.visitor_id(credential)}"
+
+
+def _open(connection, token, at=UNIX) -> identity.Opened:
+    return identity.open_member(
+        connection, channel_id=CHANNEL, token=token, language="en", bot_id=WEB.bot_key, unix_now=at
+    )
+
+
+def _renew(connection, credential, token, at=UNIX) -> str:
+    return identity.renew(connection, channel_id=CHANNEL, credential=credential, token=token, unix_now=at)
+
+
+def _who(credential, at=UNIX) -> identity.Now:
+    return identity.who(visitor.find(credential), channel_id=CHANNEL, unix_now=at)
+
+
+def _anonymous() -> str:
+    return visitor.start(language="en", bot_id=WEB.bot_key)
+
+
+def test_a_members_conversation_is_filed_with_the_member_and_until_when(connection, redis, records):
+    _, fake = records
+
+    opened = _open(connection, sign())
+
+    assert (opened.outcome, opened.expires) == (identity.PASSED, UNIX + 600)
+    profile = visitor.find(opened.credential)
+    assert profile.web_member == SUB
+    assert (profile.language, profile.bot_id) == ("en", WEB.bot_key)
+    assert json.loads(redis.values[_valid_key(opened.credential)]) == {"exp": UNIX + 600, "verified_at": UNIX}
+    assert redis.ttls[_valid_key(opened.credential)] == 600
+    assert f"chat:web-identity-used:demo:{CHANNEL}:{_digest(JTI)}" in redis.values
+    assert list(fake.values) == [_record_key(visitor.visitor_id(opened.credential))]
+
+
+def test_an_anonymous_conversation_has_no_member(redis, records):
+    assert visitor.find(_anonymous()).web_member is None
+
+
+@pytest.mark.parametrize(
+    "token", [sign(claims(aud="acuven-workbench")), sign(key=OTHER_KEY), "", None], ids=["aud", "key", "empty", "none"]
+)
+def test_a_token_that_does_not_pass_opens_nothing(connection, redis, records, token):
+    _, fake = records
+
+    assert _open(connection, token).outcome == identity.REJECTED
+    assert fake.values == {} and redis.values == {}
+
+
+def test_a_token_used_before_opens_nothing(connection, redis, records):
+    _, fake = records
+    first = _open(connection, sign())
+
+    assert _open(connection, sign()).outcome == identity.REJECTED
+    assert list(fake.values) == [_record_key(visitor.visitor_id(first.credential))]
+
+
+def test_until_when_not_written_leaves_no_record_and_is_unavailable(connection, redis, records):
+    store, fake = records
+    redis.refused = "chat:web-identity:"
+
+    opened = _open(connection, sign())
+
+    assert (opened.outcome, opened.credential) == (identity.UNAVAILABLE, None)
+    assert fake.values == {} and store._memory == {}
+    assert list(redis.values) == [f"chat:web-identity-used:demo:{CHANNEL}:{_digest(JTI)}"]
+
+
+def test_a_record_the_store_cannot_take_is_unavailable(connection, redis, records):
+    store, fake = records
+    fake.fail = True
+
+    assert _open(connection, sign()).outcome == identity.UNAVAILABLE
+    assert store._memory == {}
+    assert not [key for key in redis.values if key.startswith("chat:web-identity:")]
+
+
+def test_without_redis_no_members_conversation_is_opened(connection, monkeypatch, records):
+    store, _ = records
+    identity.reset()
+    monkeypatch.setattr(identity, "_client_factory", lambda url: pytest.fail("connected without a url"))
+    with patch.object(settings, "redis_url", ""):
+        assert _open(connection, sign()).outcome == identity.UNAVAILABLE
+    assert store._memory == {}
+    identity.reset()
+
+
+def test_a_conversation_is_opened_only_on_the_channel_being_served(connection, redis, records):
+    with pytest.raises(ValueError):
+        identity.open_member(
+            connection, channel_id=OTHER_CHANNEL, token=sign(), language="en", bot_id=None, unix_now=UNIX
+        )
+    with pytest.raises(ValueError):
+        identity.renew(connection, channel_id=OTHER_CHANNEL, credential=_anonymous(), token="", unix_now=UNIX)
+
+
+# renewing
+
+
+def test_the_same_members_token_renews_and_until_when_is_replaced(connection, redis, records):
+    _, fake = records
+    credential = _open(connection, sign()).credential
+    filed = dict(fake.values)
+
+    later = sign(claims(iat=UNIX + 300, exp=UNIX + 900, jti=OTHER_JTI), key=PREVIOUS_KEY)
+    assert _renew(connection, credential, later, at=UNIX + 300) == identity.PASSED
+
+    assert json.loads(redis.values[_valid_key(credential)]) == {"exp": UNIX + 900, "verified_at": UNIX + 300}
+    assert redis.ttls[_valid_key(credential)] == 600
+    # The record is not written: whose it is stays as it was opened.
+    assert fake.values == filed
+    assert visitor.find(credential).web_member == SUB
+    # A renewed token is used.
+    assert _renew(connection, credential, later, at=UNIX + 301) == identity.REJECTED
+
+
+def test_a_members_conversation_expired_is_renewed_by_the_same_member(connection, redis, records):
+    credential = _open(connection, sign(claims(exp=UNIX + 60))).credential
+    del redis.values[_valid_key(credential)]
+    assert _who(credential, at=UNIX + 30).kind == identity.EXPIRED
+
+    renewed = sign(claims(iat=UNIX + 100, exp=UNIX + 700, jti=OTHER_JTI))
+    assert _renew(connection, credential, renewed, at=UNIX + 100) == identity.PASSED
+    assert _who(credential, at=UNIX + 100).kind == identity.MEMBER
+
+
+def test_another_members_token_is_not_this_member_and_still_opens_a_conversation(connection, redis, records):
+    credential = _open(connection, sign()).credential
+    valid = redis.values[_valid_key(credential)]
+    another = sign(claims(sub=OTHER_SUB, jti=OTHER_JTI))
+
+    assert _renew(connection, credential, another) == identity.NOT_THIS_MEMBER
+
+    assert f"chat:web-identity-used:demo:{CHANNEL}:{_digest(OTHER_JTI)}" not in redis.values
+    assert redis.values[_valid_key(credential)] == valid
+    assert visitor.find(credential).web_member == SUB
+    opened = _open(connection, another)
+    assert opened.outcome == identity.PASSED
+    assert visitor.find(opened.credential).web_member == OTHER_SUB
+
+
+def test_a_members_token_for_an_anonymous_conversation_is_not_this_member(connection, redis, records):
+    credential = _anonymous()
+
+    assert _renew(connection, credential, sign()) == identity.NOT_THIS_MEMBER
+
+    assert redis.values == {}
+    assert visitor.find(credential).web_member is None
+    assert _open(connection, sign()).outcome == identity.PASSED
+
+
+@pytest.mark.parametrize("empty", ["", None], ids=["empty", "none"])
+def test_an_empty_token_is_nobody_signed_in(connection, redis, records, empty):
+    anonymous = _anonymous()
+    member = _open(connection, sign()).credential
+
+    assert _renew(connection, anonymous, empty) == identity.PASSED
+    assert _renew(connection, member, empty) == identity.NOT_THIS_MEMBER
+    assert visitor.find(member).web_member == SUB
+
+
+def test_a_conversation_not_there_is_gone(connection, redis, records):
+    ended = _open(connection, sign()).credential
+    visitor.end(ended)
+
+    for credential in (ended, visitor.new_credential(), "not-a-credential"):
+        assert _renew(connection, credential, sign(claims(jti=OTHER_JTI))) == identity.GONE
+    assert f"chat:web-identity-used:demo:{CHANNEL}:{_digest(OTHER_JTI)}" not in redis.values
+
+
+def test_a_record_whose_member_cannot_be_read_is_gone_not_anonymous(connection, redis, records):
+    _, fake = records
+    credential = visitor.new_credential()
+    filed_as = visitor.visitor_id(credential)
+    fake.values[_record_key(filed_as)] = json.dumps({"key_id": filed_as, "language": "en", "web_member": 42})
+
+    assert _renew(connection, credential, "") == identity.GONE
+    assert _renew(connection, credential, sign()) == identity.GONE
+
+
+def test_a_record_the_store_cannot_read_is_unavailable(connection, redis, records):
+    _, fake = records
+    credential = _open(connection, sign()).credential
+    fake.fail = True
+
+    assert _renew(connection, credential, sign(claims(jti=OTHER_JTI))) == identity.UNAVAILABLE
+    assert f"chat:web-identity-used:demo:{CHANNEL}:{_digest(OTHER_JTI)}" not in redis.values
+
+
+def test_a_renewal_whose_token_does_not_pass_changes_nothing(connection, redis, records):
+    credential = _open(connection, sign()).credential
+    valid = redis.values[_valid_key(credential)]
+
+    assert _renew(connection, credential, sign(claims(aud="acuven-workbench", jti=OTHER_JTI))) == identity.REJECTED
+    assert redis.values[_valid_key(credential)] == valid
+
+
+def test_a_renewal_whose_until_when_is_not_written_is_unavailable(connection, redis, records):
+    credential = _open(connection, sign()).credential
+    redis.refused = "chat:web-identity:"
+
+    assert _renew(connection, credential, sign(claims(exp=UNIX + 300, jti=OTHER_JTI))) == identity.UNAVAILABLE
+    assert json.loads(redis.values[_valid_key(credential)])["exp"] == UNIX + 600
+
+
+# who it is now
+
+
+def test_an_anonymous_conversation_is_anonymous_without_asking_redis(redis, records):
+    credential = _anonymous()
+    redis.broken = True
+
+    now = _who(credential)
+
+    assert (now.kind, now.member, now.verified_at, now.seconds_left) == (identity.ANONYMOUS, None, None, None)
+    assert redis.reads == 0
+
+
+def test_a_members_conversation_is_the_member_with_when_and_seconds_left(connection, redis, records):
+    credential = _open(connection, sign()).credential
+
+    now = _who(credential, at=UNIX + 10)
+    assert (now.kind, now.member, now.verified_at, now.seconds_left) == (identity.MEMBER, SUB, UNIX, 590)
+    assert _who(credential, at=UNIX + 599.5).seconds_left == 1
+
+
+def test_until_when_gone_or_past_is_expired(connection, redis, records):
+    credential = _open(connection, sign()).credential
+
+    assert _who(credential, at=UNIX + 600).kind == identity.EXPIRED
+    del redis.values[_valid_key(credential)]
+    now = _who(credential)
+    assert (now.kind, now.member) == (identity.EXPIRED, None)
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "not json",
+        "[]",
+        json.dumps({"exp": UNIX + 600}),
+        json.dumps({"verified_at": UNIX}),
+        json.dumps({"exp": str(UNIX + 600), "verified_at": UNIX}),
+        json.dumps({"exp": float(UNIX + 600), "verified_at": UNIX}),
+        json.dumps({"exp": True, "verified_at": UNIX}),
+        json.dumps({"exp": UNIX + 600, "verified_at": "now"}),
+        json.dumps({"exp": UNIX + 600, "verified_at": True}),
+        '{"exp": 1797000600, "verified_at": NaN}',
+    ],
+    ids=["text", "a list", "no verified-at", "no exp", "exp-string", "exp-float", "exp-bool", "verified-string",
+         "verified-bool", "verified-nan"],
+)
+def test_until_when_not_readable_is_expired_not_valid(connection, redis, records, written):
+    credential = _open(connection, sign()).credential
+    redis.values[_valid_key(credential)] = written
+
+    assert _who(credential).kind == identity.EXPIRED
+
+
+def test_redis_not_answering_is_unavailable_not_expired_or_valid(connection, redis, records, caplog):
+    caplog.set_level(logging.DEBUG)
+    credential = _open(connection, sign()).credential
+    redis.broken = True
+
+    now = _who(credential)
+
+    assert (now.kind, now.member, now.seconds_left) == (identity.UNAVAILABLE, None, None)
+    [line] = [record for record in caplog.records if record.name == identity.__name__]
+    assert line.levelno == logging.ERROR
+    redis.broken = False
+    assert _who(credential).kind == identity.MEMBER
+
+
+def test_without_redis_who_a_member_is_is_unavailable(connection, redis, records):
+    credential = _open(connection, sign()).credential
+    profile = visitor.find(credential)
+    identity.reset()
+    with patch.object(settings, "redis_url", ""):
+        assert identity.who(profile, channel_id=CHANNEL, unix_now=UNIX).kind == identity.UNAVAILABLE
+
+
+def test_until_when_is_the_channels_own(connection, redis, records):
+    profile = visitor.find(_open(connection, sign()).credential)
+
+    assert identity.who(profile, channel_id=OTHER_CHANNEL, unix_now=UNIX).kind == identity.EXPIRED
+
+
+@pytest.mark.parametrize("profile", [None, us.UserProfile(key_id="60111222333", web_member=SUB)], ids=["none", "phone"])
+def test_who_is_asked_only_of_a_visitors_record(redis, profile):
+    with pytest.raises(TypeError):
+        identity.who(profile, channel_id=CHANNEL, unix_now=UNIX)
+
+
+# the member stays as it was opened
+
+
+def test_a_turn_written_back_and_a_language_changed_keep_the_member(connection, redis, records):
+    """As app.services.webchat_turn writes a sentence back: the record read, spoken in, saved over itself."""
+    store, _ = records
+    credential = _open(connection, sign()).credential
+
+    profile = visitor.find(credential)
+    language.remember(profile, "有没有电饭锅")
+    profile.add_message("user", "有没有电饭锅")
+    profile.add_message("assistant", "有的。")
+    profile.web_last = us.WebLast(message_id="m-1", reply="有的。")
+    assert store.save(profile, only_if_present=True) is True
+
+    again = visitor.find(credential)
+    assert (again.language, len(again.history), again.web_member) == ("zh", 2, SUB)
+    assert _renew(connection, credential, sign(claims(jti=OTHER_JTI))) == identity.PASSED
+    assert visitor.find(credential).web_member == SUB
+
+
+def test_an_anonymous_turn_written_back_stays_anonymous(redis, records):
+    store, _ = records
+    credential = _anonymous()
+
+    profile = visitor.find(credential)
+    language.remember(profile, "ada barang ini tak")
+    profile.add_message("user", "ada barang ini tak")
+    store.save(profile, only_if_present=True)
+
+    again = visitor.find(credential)
+    assert (again.language, again.web_member) == ("ms", None)
+
+
+# nothing in clear
+
+
+def test_the_member_and_credential_are_in_no_log_error_or_repr(connection, redis, records, caplog):
+    caplog.set_level(logging.DEBUG)
+    opened = _open(connection, sign())
+    profile = visitor.find(opened.credential)
+    _renew(connection, opened.credential, sign(claims(sub=OTHER_SUB, jti=OTHER_JTI)))
+    _renew(connection, opened.credential, "")
+    now = _who(opened.credential)
+    redis.broken = True
+    _who(opened.credential)
+    _renew(connection, opened.credential, sign(claims(jti="jti-third-fake")))
+    redis.broken = False
+    redis.refused = "chat:web-identity:"
+    _open(connection, sign(claims(jti="jti-fourth-fake")))
+
+    with pytest.raises(ValueError) as refused:
+        visitor.start(language="en", bot_id=None, member="has space " + SUB)
+
+    shown = " ".join([caplog.text, repr(opened), str(opened), repr(now), str(now), repr(profile), str(refused.value)])
+    for secret in (SUB, OTHER_SUB, opened.credential, GOOD, JTI, OTHER_JTI):
+        assert secret not in shown
 
 
 # -- against the migrated database ----------------------------------------------------------
