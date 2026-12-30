@@ -451,6 +451,18 @@ def _no_originals_kept():
         yield
 
 
+@pytest.fixture(autouse=True)
+def _no_business_systems():
+    """The business systems are off in every test, whatever the machine's .env says (CHAT-TASK-191).
+
+    On, every app a test starts would check three more settings and run a
+    thread fetching manifests. A test about it being on turns it on itself,
+    after this has run.
+    """
+    with patch.object(settings, "business_systems_enabled", False):
+        yield
+
+
 @functools.cache
 def _database_of(url, worker):
     """The URL of this process's own database, created the first time."""

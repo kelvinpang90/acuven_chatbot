@@ -4,12 +4,14 @@ What it decides from the database's migration revision is tested with the
 revision handed in, and again against a real MySQL (integration); how it
 reports, and that it runs the app's own startup checks, without one.
 """
+import base64
 from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from app import main, switch_check
+from app.integrations import refresh as business_systems
 from app.services import ai_client, message_media, person_notice, usage_report
 from app.tenancy import db
 from tests.test_migrations import HEAD, VERSION_TABLE, at_head, empty, migrate, raw
@@ -260,6 +262,83 @@ def test_an_ai_hub_set_wrongly_exits_non_zero_naming_the_variable(monkeypatch, c
     assert named in refused
     assert HUB_KEY not in refused
     assert "ai-billing-hub" not in refused
+
+
+# --- the business systems (CHAT-TASK-191) -----------------------------------------
+
+
+def test_the_business_systems_are_checked_after_the_ai_hub_and_before_the_usage_report():
+    calls = []
+    with _the_four_pass(calls), \
+            patch.object(ai_client, "check_configuration", lambda env: calls.append("ai hub")), \
+            patch.object(business_systems, "check_configuration", lambda: calls.append("business")), \
+            patch.object(business_systems, "check_keys", lambda: calls.append("keys")), \
+            patch.object(usage_report, "check_configuration", lambda env: calls.append("billing")):
+        assert switch_check.check("demo") == HEAD
+
+    assert calls == ["instance", "revision", "database", "bots", "ai hub", "business", "keys", "billing"]
+
+
+def test_switched_off_the_business_systems_read_nothing(capsys):
+    with _the_four_pass([]), \
+            patch.object(business_systems.vault, "load_keys", side_effect=AssertionError("read a key")), \
+            patch.object(business_systems, "unreadable_keys", side_effect=AssertionError("read the keys")):
+        assert switch_check.run() == 0
+
+    assert capsys.readouterr().out == f"the switch check passed: the database is at migration {HEAD}\n"
+
+
+def _business_on(monkeypatch):
+    monkeypatch.setattr(switch_check.settings, "business_systems_enabled", True)
+    monkeypatch.setattr(switch_check.settings, "web_chat_enabled", True)
+    monkeypatch.setattr(switch_check.settings, "chatbot_secrets_key", base64.b64encode(bytes([2]) * 32).decode())
+    monkeypatch.setattr(switch_check.settings, "chatbot_secrets_key_previous", "")
+    monkeypatch.setattr(switch_check.settings, "redis_url", "redis://cache.example:6379/0")
+
+
+@pytest.mark.parametrize(
+    "name, value, named",
+    [
+        ("web_chat_enabled", False, "WEB_CHAT_ENABLED"),
+        ("chatbot_secrets_key", "", "CHATBOT_SECRETS_KEY"),
+        ("chatbot_secrets_key", "plain-words-not-a-key", "CHATBOT_SECRETS_KEY"),
+        ("redis_url", "", "REDIS_URL"),
+    ],
+)
+def test_business_systems_on_without_what_they_need_exit_non_zero_naming_it(monkeypatch, capsys, name, value, named):
+    _business_on(monkeypatch)
+    monkeypatch.setattr(switch_check.settings, name, value)
+    with _the_four_pass([]), \
+            patch.object(business_systems, "check_keys", side_effect=AssertionError("checked past the refusal")):
+        assert switch_check.run() == 1
+
+    refused = capsys.readouterr().err
+    assert refused.startswith("the switch check refused: BUSINESS_SYSTEMS_ENABLED is on but ")
+    assert named in refused
+    assert "plain-words-not-a-key" not in refused
+    assert "cache.example" not in refused
+
+
+def test_a_key_that_does_not_open_exits_non_zero_naming_its_row(monkeypatch, capsys):
+    _business_on(monkeypatch)
+    with _the_four_pass([]), \
+            patch.object(db, "engine_from_url", MagicMock()), \
+            patch.object(business_systems, "unreadable_keys", return_value=["integration_key.secret_enc of the row id=4"]):
+        assert switch_check.run() == 1
+
+    refused = capsys.readouterr().err
+    assert refused.startswith("the switch check refused: ")
+    assert "integration_key.secret_enc of the row id=4" in refused
+
+
+def test_business_systems_on_and_every_key_opening_pass(monkeypatch, capsys):
+    _business_on(monkeypatch)
+    with _the_four_pass([]), \
+            patch.object(db, "engine_from_url", MagicMock()), \
+            patch.object(business_systems, "unreadable_keys", return_value=[]):
+        assert switch_check.run() == 0
+
+    assert "the switch check passed" in capsys.readouterr().out
 
 
 # --- the originals' directory (CHAT-TASK-147) -------------------------------------

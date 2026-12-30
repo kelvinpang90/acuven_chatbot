@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from app import instance
 from app.bots import registry as bots_registry
 from app.config import settings
+from app.integrations import refresh as business_systems
 from app.routers.internal_crm import router as internal_crm_router
 from app.routers.whatsapp_webhook import router as whatsapp_webhook_router
 from app.routers.widget import router as widget_router
@@ -57,14 +58,15 @@ def create_app() -> FastAPI:
     production with demo-only settings (CHAT-TASK-005), or a database that is
     not recorded as this instance's (CHAT-007), or bots this instance cannot
     serve (CHAT-TASK-028), or the AI hub switched on and set wrongly
-    (CHAT-TASK-175).
+    (CHAT-TASK-175), or the business systems switched on without what they
+    need (CHAT-TASK-191).
     """
     env = settings.chatbot_env
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         # The deploy's check before every switch runs these same
-        # four (app/switch_check.py); a fifth here belongs there too.
+        # five (app/switch_check.py); a sixth here belongs there too.
         # It also refuses a usage report configured wrongly, which here only
         # leaves the report off (DESIGN_BILLING_USAGE.md B-7).
         instance.check(env, settings)
@@ -76,6 +78,11 @@ def create_app() -> FastAPI:
         # started: a switch written wrong reads as off, and the model would be
         # called directly, past the billing (DESIGN_AI_INTERFACE.md 3.2, K-2).
         ai_client.check_configuration(env)
+        # Off, nothing; on, refused without WEB_CHAT_ENABLED, a well-formed
+        # CHATBOT_SECRETS_KEY or REDIS_URL (DESIGN_INTEGRATION.md 15.11). A key
+        # that does not open is the switch check's alone: one bad row must not
+        # keep the whole service down after a restart.
+        business_systems.check_configuration()
         # Does nothing unless CRM_EVENTS_ENABLED is on (task 40.1).
         crm_events.start()
         # Ends the takeovers that have lapsed, every 5 seconds (CHAT-TASK-034).
@@ -88,13 +95,19 @@ def create_app() -> FastAPI:
             # Does nothing unless MEDIA_STORE_ENABLED is on (CHAT-TASK-147):
             # fetches the originals registered as messages come and go.
             message_media.start()
+            # Does nothing unless BUSINESS_SYSTEMS_ENABLED is on: fetches the
+            # manifests due, every 5 minutes (CHAT-TASK-191).
+            business_systems.start()
             yield
         finally:
-            # Either one failing to stop still stops the other.
+            # Any one failing to stop still stops the others.
             try:
                 usage_report.stop()
             finally:
-                message_media.stop()
+                try:
+                    message_media.stop()
+                finally:
+                    business_systems.stop()
 
     app = FastAPI(title="AI Chatbot Demo", lifespan=lifespan)
     # Both instances: the WhatsApp channel, and the CRM's notice that a

@@ -412,6 +412,7 @@ def test_only_the_tenant_service_and_cli_use_the_vault():
     # CHAT-012's resolve only decrypts, for the senders; CHAT-184's integrations seal and open their keys.
     assert sorted(users) == [
         "app/integrations/channel_identity.py",
+        "app/integrations/refresh.py",
         "app/integrations/service.py",
         "app/tenancy/cli.py",
         "app/tenancy/resolve.py",

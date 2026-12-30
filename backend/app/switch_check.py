@@ -9,7 +9,13 @@ would start on the database as it is:
 - the app's own startup checks, as the lifespan runs them (`app.main`): the
   instance, the database's instance record, the bots, and with AI_HUB_ENABLED
   on, the standard interface's configuration (DESIGN_AI_INTERFACE.md 3.2,
-  K-2), which the lifespan refuses too;
+  K-2), which the lifespan refuses too, and with BUSINESS_SYSTEMS_ENABLED on,
+  WEB_CHAT_ENABLED, CHATBOT_SECRETS_KEY and REDIS_URL
+  (DESIGN_INTEGRATION.md 15.11), refused there as well;
+- with BUSINESS_SYSTEMS_ENABLED on, right after those, that every integration
+  key not revoked and every channel's identity key opens, which the lifespan
+  does not ask: one bad row must not keep the service down after a restart,
+  but it does stop the deploy, naming the table and the row;
 - before the database's own two, where the migrations have taken it. A
   revision this image does not know is what `migrate` is turned off for: a
   rollback to a commit older than the schema. Its head is a database with
@@ -28,7 +34,7 @@ would start on the database as it is:
 
 Nothing is written but that one trial file under MEDIA_DIR, deleted at once,
 and nothing is started beyond the reads: no billing client, no outbox opened
-or made, no thread fetching originals.
+or made, no thread fetching originals or manifests.
 """
 from __future__ import annotations
 
@@ -42,6 +48,7 @@ from alembic.script import ScriptDirectory
 
 from app import instance, main
 from app.config import settings
+from app.integrations import refresh as business_systems
 from app.services import ai_client, message_media, person_notice, usage_report
 from app.tenancy import db
 
@@ -98,6 +105,10 @@ def check(env: str) -> str:
     # Switched off, nothing; on, every rule of DESIGN_AI_INTERFACE.md 3.2,
     # the AI_HUB_TENANT_SLUG tenant read from the database included.
     ai_client.check_configuration(env)
+    # Off, nothing; on, what the lifespan refuses, and then that every key not
+    # revoked opens (DESIGN_INTEGRATION.md 15.11). No thread is started.
+    business_systems.check_configuration()
+    business_systems.check_keys()
     # The configuration only: no client, and no outbox opened or made, since
     # the running container still holds them.
     usage_report.check_configuration(env)

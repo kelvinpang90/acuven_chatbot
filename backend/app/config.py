@@ -242,6 +242,13 @@ class Settings(BaseSettings):
     # instances; off, none of its routes is mounted and every path is a 404.
     web_chat_enabled: bool = False
 
+    # The business systems a tenant is connected to (DESIGN_INTEGRATION.md
+    # I-10 and 15.11, `integrations/refresh.py`). Off by default on both
+    # instances; off, no thread fetches a manifest and nothing more is checked
+    # at startup or before a deploy. On, it needs WEB_CHAT_ENABLED,
+    # CHATBOT_SECRETS_KEY and REDIS_URL, or the app refuses to start.
+    business_systems_enabled: bool = False
+
     # Guards everything under /console: the live tool feed, and from task 37.1
     # the audit log behind it. Empty means the console is closed rather than
     # open -- the opposite of how the chat routes read an empty password, and
