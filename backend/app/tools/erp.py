@@ -35,11 +35,14 @@ UNAVAILABLE = (
     "say both things: that the system cannot be checked right now, and that a "
     "colleague will take it from here."
 )
+NOTHING_ON_THE_SHELVES = "The ERP system shows no category with anything in stock right now."
 NOT_FOUND = (
     "No matching product found in the ERP system. Product names there are mostly "
     "English, some Malay, none Chinese. If you have not yet, search again for "
     "less: the kind of product alone, without what it is like, in English and in "
-    "Malay, or the brand alone, before you tell the customer there is none."
+    "Malay, or the brand alone, before you tell the customer there is none. If they "
+    "named a kind of goods rather than a product, such as electronics or daily "
+    "necessities, call erp_browse_products instead: a kind is not in a product's name."
 )
 # What history keeps in place of it (`llm.KEPT_INSTEAD`): an order to search again
 # is for that turn, not for every one after the customer has had their answer.
@@ -171,6 +174,10 @@ PRODUCT_ROW_PREFIX = "sku:"
 PRODUCT_LIST_BUTTON = "View products"
 PRODUCT_LIST_SECTION = "Products"
 PRODUCT_LIST_BODY = "Tap the one you want and I'll take it from there."
+CATEGORY_ROW_PREFIX = "category:"
+CATEGORY_LIST_BUTTON = "View categories"
+CATEGORY_LIST_SECTION = "Categories"
+CATEGORY_LIST_BODY = "Tap a category to see what is in stock."
 
 # How many products one search brings back. The ERP's own default is five, which
 # is the right size for most of what it is asked, but a search is now the thing
@@ -254,14 +261,6 @@ def _offer_products(keyword: str, matches: erp_client.SkuMatches) -> None:
 
     stock = _stock_by_sku(keyword, matches.searched)
     shown = orderable[: whatsapp.MAX_LIST_ROWS]
-    rows = [
-        whatsapp.list_row(
-            f"{PRODUCT_ROW_PREFIX}{sku['id']}",
-            _row_title(sku),
-            _row_description(sku, stock.get(sku["id"])),
-        )
-        for sku in shown
-    ]
     body = PRODUCT_LIST_BODY
     if matches.total > len(shown):
         # The ERP's count, not the size of the page it sent us: the customer is
@@ -271,12 +270,25 @@ def _offer_products(keyword: str, matches: erp_client.SkuMatches) -> None:
             f"Showing {len(shown)} of {matches.total} matches -- tap one to order it, "
             "or tell me the brand or category and I'll narrow it down."
         )
+    _add_product_list(shown, stock, body)
+
+
+def _add_product_list(products: list[dict], stock: dict[int, float], body: str) -> None:
+    # The categories were how to get here, if this turn went through them.
+    outbox.withdraw(CATEGORY_LIST_SECTION)
     outbox.add(
         outbox.Choices(
             body=body,
             button=PRODUCT_LIST_BUTTON,
             section_title=PRODUCT_LIST_SECTION,
-            rows=rows,
+            rows=[
+                whatsapp.list_row(
+                    f"{PRODUCT_ROW_PREFIX}{sku['id']}",
+                    _row_title(sku),
+                    _row_description(sku, stock.get(sku["id"])),
+                )
+                for sku in products
+            ],
         )
     )
 
@@ -314,22 +326,186 @@ def erp_search_sku(keyword: str) -> str:
 
     _offer_products(keyword, matches)
 
-    # The catalogue row carries ~30 columns; the model needs the handful a customer
-    # would ask about, and the console screen has to stay readable.
+    return _as_json({"total_matches": matches.total, "products": [_product(sku) for sku in matches.items]})
+
+
+def _product(sku: dict) -> dict:
+    """The catalogue row carries ~30 columns; the model needs the handful a customer
+    would ask about, and the console screen has to stay readable."""
+    return {
+        "sku_id": sku.get("id"),
+        "code": sku.get("code"),
+        "name": sku.get("name"),
+        "name_zh": sku.get("name_zh"),
+        **_prices(sku),
+        "currency": sku.get("currency"),
+    }
+
+
+class _Shelves:
+    """The categories, and which of the products in stock each holds, those under it included."""
+
+    def __init__(self, categories: list[dict], products: list[dict]) -> None:
+        self.categories = {category["id"]: category for category in categories}
+        self.products = [sku for sku in products if sku["available"] > 0]
+
+    def under(self, category_id: int | None) -> list[dict]:
+        """The categories directly under this one, or at the top for None, with something in stock."""
+        return [
+            category
+            for category in self.categories.values()
+            if self._parent(category) == category_id and self.stocked(category["id"])
+        ]
+
+    def _parent(self, category: dict) -> int | None:
+        # One whose parent is no longer in use stands at the top rather than nowhere.
+        parent = category.get("parent_id")
+        return parent if parent in self.categories else None
+
+    def stocked(self, category_id: int) -> list[dict]:
+        inside = {category_id}
+        grew = True
+        while grew:
+            more = {key for key, category in self.categories.items() if self._parent(category) in inside}
+            grew = not more <= inside
+            inside |= more
+        return [sku for sku in self.products if sku.get("category_id") in inside]
+
+    def named(self, wanted: str) -> dict | None:
+        """The category called this in any of its names, or the only one with it in a name."""
+        wanted = wanted.strip().casefold()
+        names = {
+            key: [str(category.get(field) or "").casefold() for field in ("name", "name_zh", "code")] + [str(key)]
+            for key, category in self.categories.items()
+        }
+        exact = [key for key, called in names.items() if wanted in called]
+        # Not by its code or number: "1" is part of half of them.
+        part = [key for key, called in names.items() if any(wanted in name for name in called[:2])]
+        found = exact[:1] or (part if len(part) == 1 else [])
+        return self.categories[found[0]] if found else None
+
+    def described(self, category: dict) -> dict:
+        return {
+            "category": category.get("name"),
+            "category_zh": category.get("name_zh"),
+            "products_in_stock": len(self.stocked(category["id"])),
+        }
+
+
+def _offer_categories(shelves: _Shelves, categories: list[dict]) -> None:
+    """The categories as rows to tap, as `_offer_products` does for products."""
+    if len(categories) < 2 or not outbox.available():
+        return
+    shown = categories[: whatsapp.MAX_LIST_ROWS]
+    body = CATEGORY_LIST_BODY
+    if len(categories) > len(shown):
+        body = f"Showing {len(shown)} of {len(categories)} categories -- tap one, or tell me what you need."
+    outbox.withdraw(CATEGORY_LIST_SECTION)
+    outbox.add(
+        outbox.Choices(
+            body=body,
+            button=CATEGORY_LIST_BUTTON,
+            section_title=CATEGORY_LIST_SECTION,
+            rows=[
+                whatsapp.list_row(
+                    f"{CATEGORY_ROW_PREFIX}{category['id']}",
+                    str(category.get("name") or category.get("code") or category["id"]),
+                    " · ".join(
+                        filter(None, [category.get("name_zh"), f"{len(shelves.stocked(category['id']))} in stock"])
+                    ),
+                )
+                for category in shown
+            ],
+        )
+    )
+
+
+@beta_tool
+def erp_browse_products(category: str = "", page: int = 1) -> str:
+    """See what the shop sells, by category. Only products in stock are counted and listed.
+
+    Use this when the customer asks what you have or sell, or names a kind of
+    goods rather than a product ("electronics", "日用品", "snacks"). For a product
+    or a brand, use erp_search_sku.
+
+    Without a category it returns every category with the kinds of goods under
+    it: do this first unless the customer named one of them, then either answer
+    with the categories or call again with the one that fits what they asked for.
+    With a category it returns the products in it, or the kinds under it when it
+    holds too many to list.
+
+    `products_in_stock` is how many there are in all, and `products` is one page
+    of them. When there are more pages, say how many there are and offer the rest.
+    Quote `unit_price_incl_tax`. The customer also gets the same categories or
+    products as a list to tap, so name a few rather than all of them.
+
+    Args:
+        category: A category or a kind from the list this tool returns, by its
+            name or its number. Leave it out to see them all.
+        page: Which page of products, from 1.
+    """
+    try:
+        client = erp_client.client()
+        shelves = _Shelves(client.categories(), client.catalogue())
+    except ApiClientError:
+        logger.exception("erp_browse_products failed for %r", category)
+        return UNAVAILABLE
+
+    chosen = shelves.named(category) if category.strip() else None
+    stocked = shelves.stocked(chosen["id"]) if chosen else []
+    if not stocked:
+        top = shelves.under(None)
+        if not top:
+            return NOTHING_ON_THE_SHELVES
+        _offer_categories(shelves, top)
+        answer = {
+            "categories": [
+                {
+                    **shelves.described(each),
+                    "kinds": [shelves.described(kind) for kind in shelves.under(each["id"])],
+                }
+                for each in top
+            ]
+        }
+        if chosen:
+            answer = {"note": f"Nothing in {chosen.get('name')} is in stock. These are what is.", **answer}
+        elif category.strip():
+            answer = {
+                "note": "No category is called that. These are all there are: if one fits what the customer "
+                "asked for, call again with it; if none does, say so and tell them what there is.",
+                **answer,
+            }
+        return _as_json(answer)
+
+    kinds = shelves.under(chosen["id"])
+    if (
+        len(stocked) > PRODUCT_SEARCH_LIMIT
+        and len(kinds) > 1
+        # A product filed under the category itself would be in none of its kinds.
+        and not any(sku.get("category_id") == chosen["id"] for sku in stocked)
+    ):
+        _offer_categories(shelves, kinds)
+        return _as_json({**shelves.described(chosen), "kinds": [shelves.described(kind) for kind in kinds]})
+
+    pages = -(-len(stocked) // PRODUCT_SEARCH_LIMIT)
+    page = min(max(page, 1), pages)
+    first = (page - 1) * PRODUCT_SEARCH_LIMIT
+    shown = stocked[first : first + PRODUCT_SEARCH_LIMIT]
+    tappable = [sku for sku in shown if sku.get("id") is not None and _row_title(sku)]
+    if len(tappable) > 1 and outbox.available():
+        body = PRODUCT_LIST_BODY
+        if pages > 1:
+            body = (
+                f"Showing {first + 1}-{first + len(shown)} of {len(stocked)} in {chosen.get('name')} -- "
+                "tap one to order it, or ask me for more."
+            )
+        _add_product_list(tappable, {sku["id"]: sku["available"] for sku in tappable}, body)
     return _as_json(
         {
-            "total_matches": matches.total,
-            "products": [
-                {
-                    "sku_id": sku.get("id"),
-                    "code": sku.get("code"),
-                    "name": sku.get("name"),
-                    "name_zh": sku.get("name_zh"),
-                    **_prices(sku),
-                    "currency": sku.get("currency"),
-                }
-                for sku in matches.items
-            ],
+            **shelves.described(chosen),
+            "page": page,
+            "pages": pages,
+            "products": [{**_product(sku), "available": sku["available"]} for sku in shown],
         }
     )
 
@@ -1716,6 +1892,7 @@ def erp_create_credit_note(
 
 
 TOOLS = [
+    erp_browse_products,
     erp_search_sku,
     erp_get_inventory,
     erp_find_customer,

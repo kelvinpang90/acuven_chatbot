@@ -507,6 +507,7 @@ def test_the_client_is_shared_so_the_cached_token_is_too():
 def test_every_tool_is_declared_with_a_schema_the_model_can_read():
     names = {tool.name for tool in erp.TOOLS}
     assert names == {
+        "erp_browse_products",
         "erp_search_sku",
         "erp_get_inventory",
         "erp_find_customer",
@@ -3085,3 +3086,187 @@ def test_the_account_opened_for_a_walk_in_is_theirs_to_order_from(_credentials):
 
     with patch.object(erp_client.ErpClient, "find_customers", return_value=[walk_in]):
         assert erp._refuse_unless_theirs(erp_client.client(), opened["customer_id"]) == ""
+
+
+# --- Browsing by category (2026-12-30) ----------------------------------------
+#
+# "What do you have", "electronics" and "日用品" are in no product's name, so a
+# customer who asked was told to come back with a keyword.
+
+
+def _category(key: int, name: str, name_zh: str, parent: int | None = None) -> dict:
+    return {"id": key, "parent_id": parent, "code": f"C-{key}", "name": name, "name_zh": name_zh}
+
+
+_CATEGORIES = [
+    _category(1, "Food & Beverages", "食品饮料"),
+    _category(2, "Office Supplies", "办公用品"),
+    _category(3, "Electronics", "电子产品"),
+    _category(4, "Beverages", "饮料", 1),
+    _category(5, "Snacks", "零食", 1),
+    _category(6, "Paper", "纸张", 2),
+    _category(7, "Laptops", "电脑", 3),
+    _category(8, "Peripherals", "外设配件", 3),
+]
+
+
+def _in(category_id: int, first: int, count: int) -> list[dict]:
+    return [
+        {**SKU_ROW, "id": n, "code": f"SKU-{n}", "name": f"Product {n}", "category_id": category_id}
+        for n in range(first, first + count)
+    ]
+
+
+# Twelve drinks and three snacks, one laptop sold out, two peripherals; no paper.
+_SHELVES = [*_in(4, 100, 12), *_in(5, 200, 3), *_in(7, 300, 1), *_in(8, 400, 2)]
+_SOLD_OUT = {300}
+
+
+def _shop(products: list[dict] = _SHELVES, categories: list[dict] = _CATEGORIES):
+    """erp_os answering the three lists a page at a time."""
+
+    def get(path: str, params: dict | None = None, **_kwargs):
+        rows, field = {
+            "/api/categories": (categories, "items"),
+            "/api/skus": (products, "items"),
+            "/api/inventory/branch-matrix": (
+                [
+                    {"sku_id": sku["id"], "warehouses": [{"available": "0" if sku["id"] in _SOLD_OUT else "7.0000"}]}
+                    for sku in products
+                ],
+                "rows",
+            ),
+        }[path]
+        first = (params["page"] - 1) * params["page_size"]
+        return {field: rows[first : first + params["page_size"]]}
+
+    return patch.object(erp_client.ErpClient, "get", side_effect=get)
+
+
+def _tapped(to: str = "60123456789") -> list[tuple[str, list[str]]]:
+    """Each list queued: its body, and its rows' ids."""
+    return [
+        (
+            message["interactive"]["body"]["text"],
+            [row["id"] for section in message["interactive"]["action"]["sections"] for row in section["rows"]],
+        )
+        for message in outbox.drain(to)
+    ]
+
+
+def test_what_do_you_have_is_answered_with_the_categories_in_stock(_outbox):
+    with _shop():
+        found = json.loads(erp.erp_browse_products())
+
+    assert [(each["category"], each["products_in_stock"]) for each in found["categories"]] == [
+        ("Food & Beverages", 15),
+        ("Electronics", 2),
+    ]
+    assert found["categories"][0]["kinds"] == [
+        {"category": "Beverages", "category_zh": "饮料", "products_in_stock": 12},
+        {"category": "Snacks", "category_zh": "零食", "products_in_stock": 3},
+    ]
+    # The laptop is sold out and there is no paper: neither is offered.
+    assert [kind["category"] for kind in found["categories"][1]["kinds"]] == ["Peripherals"]
+    assert _tapped() == [(erp.CATEGORY_LIST_BODY, ["category:1", "category:3"])]
+
+
+@pytest.mark.parametrize("called", ["Electronics", "electronics", "电子产品", "3", "electron"])
+def test_a_category_answers_to_any_of_its_names(called, _outbox):
+    with _shop():
+        found = json.loads(erp.erp_browse_products(called))
+
+    assert (found["category"], found["products_in_stock"], found["pages"]) == ("Electronics", 2, 1)
+    assert [product["sku_id"] for product in found["products"]] == [400, 401]
+    assert (found["products"][0]["unit_price_incl_tax"], found["products"][0]["available"]) == ("94.34", 7)
+    assert _tapped() == [(erp.PRODUCT_LIST_BODY, ["sku:400", "sku:401"])]
+
+
+def test_a_category_too_big_to_list_is_answered_with_its_kinds(_outbox):
+    with _shop():
+        found = json.loads(erp.erp_browse_products("Food & Beverages"))
+
+    assert "products" not in found
+    assert [kind["category"] for kind in found["kinds"]] == ["Beverages", "Snacks"]
+    assert _tapped() == [(erp.CATEGORY_LIST_BODY, ["category:4", "category:5"])]
+
+
+def test_products_filed_under_the_category_itself_are_not_lost_behind_its_kinds():
+    with _shop([*_SHELVES, *_in(1, 500, 1)]):
+        found = json.loads(erp.erp_browse_products("Food & Beverages"))
+
+    assert (found["products_in_stock"], found["pages"], len(found["products"])) == (16, 2, 10)
+
+
+@pytest.mark.parametrize(("page", "shown", "read"), [(1, 1, 10), (2, 2, 2), (9, 2, 2), (0, 1, 10)])
+def test_a_long_category_is_read_a_page_at_a_time_and_says_so(page, shown, read, _outbox):
+    with _shop():
+        found = json.loads(erp.erp_browse_products("Beverages", page))
+
+    assert (found["page"], found["pages"], found["products_in_stock"]) == (shown, 2, 12)
+    assert len(found["products"]) == read
+    ((body, rows),) = _tapped()
+    assert len(rows) == read
+    assert ("1-10 of 12" if shown == 1 else "11-12 of 12") in body
+
+
+def test_a_name_no_category_has_brings_back_all_there_are():
+    with _shop():
+        found = json.loads(erp.erp_browse_products("日用品"))
+
+    assert "No category is called that" in found["note"]
+    assert len(found["categories"]) == 2
+
+
+def test_an_ambiguous_name_is_not_guessed():
+    with _shop():
+        assert "categories" in json.loads(erp.erp_browse_products("s"))
+
+
+def test_a_category_with_nothing_left_says_so_and_what_there_is():
+    with _shop():
+        found = json.loads(erp.erp_browse_products("Laptops"))
+
+    assert "Nothing in Laptops is in stock" in found["note"]
+    assert found["categories"]
+
+
+def test_the_list_that_goes_out_is_the_last_one_reached(_outbox):
+    """The categories first and then the one that fits, in one turn, is two lists and one of them stale."""
+    with _shop():
+        erp.erp_browse_products()
+        erp.erp_browse_products("Electronics")
+
+    assert [rows for _, rows in _tapped()] == [["sku:400", "sku:401"]]
+
+
+def test_every_page_of_the_erp_is_read():
+    with _shop(_in(4, 1000, 230)) as get:
+        found = json.loads(erp.erp_browse_products("Beverages"))
+
+    assert found["products_in_stock"] == 230
+    assert [call.args[0] for call in get.call_args_list].count("/api/skus") == 3
+
+
+def test_a_category_under_one_no_longer_in_use_stands_at_the_top():
+    with _shop(categories=[each for each in _CATEGORIES if each["id"] != 3]):
+        found = json.loads(erp.erp_browse_products())
+
+    assert [each["category"] for each in found["categories"]] == ["Food & Beverages", "Peripherals"]
+
+
+def test_nothing_in_stock_at_all_and_an_erp_that_is_down():
+    with _shop([]):
+        assert erp.erp_browse_products() == erp.NOTHING_ON_THE_SHELVES
+    with patch.object(erp_client.ErpClient, "get", side_effect=ApiClientError("boom")):
+        assert erp.erp_browse_products() == erp.UNAVAILABLE
+
+
+def test_the_web_demo_is_told_the_same_and_queues_no_list():
+    with _shop():
+        assert json.loads(erp.erp_browse_products("Electronics"))["products_in_stock"] == 2
+    assert outbox.drain("60123456789") == []
+
+
+def test_a_search_that_finds_nothing_points_at_the_categories():
+    assert "erp_browse_products" in erp.NOT_FOUND
