@@ -12,8 +12,9 @@ the characters that are not seen are given by code point.
 """
 import inspect
 import io
+from contextlib import contextmanager
 from datetime import datetime
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -27,7 +28,7 @@ SLUG = "acuven"
 NAMED = ("--slug", SLUG, "--kind", "shop")
 NAME = "shop_order_status"
 CODE = "0123456789ab"
-SITE_KEY = "site-key-example-0001"
+SITE_KEY = "ws_0123456789abcdef01234567"
 # Stands in for a key generated; no output but the one that shows it may carry it.
 SECRET = "example-identity-key-blue-lantern-sky"
 SCHEMA = '{"type": "object", "properties": {}, "additionalProperties": false}'
@@ -68,6 +69,21 @@ def _open(monkeypatch, *more, reviewed=None, opened=None, views=None, refused=No
             patch.object(capabilities, "list_capabilities", return_value=views or [_view(enabled=True)]):
         code, out, err = _cli(monkeypatch, cli.CAPABILITY, "open", "--actor", ACTOR, *NAMED, "--name", NAME, *more)
     return code, out, err, review, opening
+
+
+@contextmanager
+def _operation_replaced(group, name, **mocked):
+    """A `_write` command's operation replaced where its `run` holds it, the module's name being no longer read."""
+    command = next(command for command in cli.COMMANDS if (command.group, command.name) == (group, name))
+    cells = dict(zip(command.run.__code__.co_freevars, command.run.__closure__))
+    cell = cells["operation"]
+    assert cell.cell_contents is command.operation
+    replaced = Mock(**mocked)
+    cell.cell_contents = replaced
+    try:
+        yield replaced
+    finally:
+        cell.cell_contents = command.operation
 
 
 # --- the commands
@@ -320,7 +336,7 @@ def test_another_refusal_of_open_gives_no_such_hint(monkeypatch, engine):
 
 @pytest.mark.parametrize(("given", "tightened"), [("true", True), ("false", False)])
 def test_set_tightened_passes_the_flag(monkeypatch, engine, given, tightened):
-    with patch.object(capabilities, "set_tightened", return_value=service.Outcome(5, True)) as setting:
+    with _operation_replaced(cli.CAPABILITY, "set-tightened", return_value=service.Outcome(5, True)) as setting:
         code, out, err = _cli(
             monkeypatch, cli.CAPABILITY, "set-tightened", "--actor", ACTOR, *NAMED, "--name", NAME,
             "--tightened", given,
@@ -332,7 +348,7 @@ def test_set_tightened_passes_the_flag(monkeypatch, engine, given, tightened):
 
 
 def test_close_passes_the_capability(monkeypatch, engine):
-    with patch.object(capabilities, "close_capability", return_value=service.Outcome(5, False)) as closing:
+    with _operation_replaced(cli.CAPABILITY, "close", return_value=service.Outcome(5, False)) as closing:
         code, out, err = _cli(monkeypatch, cli.CAPABILITY, "close", "--actor", ACTOR, *NAMED, "--name", NAME)
 
     assert code == cli.OK and out.startswith("nothing changed")
@@ -411,7 +427,7 @@ def test_an_identity_key_that_cannot_be_opened_is_said_by_its_message(monkeypatc
 
 @pytest.mark.parametrize("which", ["current", "previous"])
 def test_revoking_passes_which_key(monkeypatch, engine, which):
-    with patch.object(channel_identity, "revoke_identity_key", return_value=service.Outcome(9, True)) as revoke:
+    with _operation_replaced(cli.WEB_CHANNEL, "revoke-identity-key", return_value=service.Outcome(9, True)) as revoke:
         code, out, err = _cli(
             monkeypatch, cli.WEB_CHANNEL, "revoke-identity-key", "--actor", ACTOR, "--site-key", SITE_KEY,
             "--which", which,
