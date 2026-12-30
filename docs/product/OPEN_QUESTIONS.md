@@ -264,7 +264,7 @@ coexistence 号上同事随时可以在手机 App 里直接回顾客。假设某
 | Q-14 | ① | 生产实例 `aicustomer.acuventech.com` + Redis db17 + 新库 `acuven_chatbot`；阶段 0 无公网入口，1a 切域名 |
 | Q-15 | ① | 新表用 Alembic；`verticals/` 旧表不动；审计三张表由基线迁移接管 |
 | Q-16 | ① | 对话保留期按租户配，默认 12 个月；停用本身不触发删除，保留期照常按期删，没到期的留到租户要求删除，提出后 30 天内人工删，不做成功能（Kelvin 2026-12-25 改；原为停用后 30 天内删除）。网页聊天的对话内容例外：永久保存，不按保留期删（Kelvin 2026-12-26 定，[DESIGN_WEB_CHAT.md](DESIGN_WEB_CHAT.md) K-3） |
-| Q-17 | ① | 网店样板只放网页聊天窗口 |
+| Q-17 | ① | 网店样板只放网页聊天窗口。不需要身份的只读能力 2026-12-30 起可以放开给 WhatsApp（DESIGN_CAPABILITY_PACKS K-3），网店样板照旧 |
 | Q-18 | ① | 删网关入口 `/internal/whatsapp/inbound`；企业微信保留、仅 Demo |
 | Q-19 | ① | `write_low` 新能力由代码强制顾客确认；Demo 旧工具不变 |
 | Q-20 | — | 已撤回（F-02） |
