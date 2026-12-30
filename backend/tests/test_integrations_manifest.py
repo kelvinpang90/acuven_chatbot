@@ -507,3 +507,91 @@ def test_a_new_description_is_not_looser():
 def test_an_unknown_recorded_level_raises():
     with pytest.raises(ValueError):
         manifest.loosened(_cap("read"), False, "write", False)
+
+
+# -- packs and roles (CHAT-TASK-198) -----------------------------------------------
+
+
+def test_a_manifest_without_packs_or_roles_reads_as_before():
+    result = read(EXAMPLE)
+    assert (result.packs, result.ignored) == ((), ())
+    assert all(c.role is None for c in result.capabilities)
+    # Built without the new fields, as code elsewhere does: the same.
+    assert result == manifest.Manifest(
+        contract_version="1.1", kind="shop", name="Acuven Shop Demo", version="<提交 SHA 或版本号>",
+        webchat_token=True,
+        capabilities=tuple(manifest.Capability(
+            name=c.name, title=c.title, description=c.description, risk=c.risk,
+            requires_customer=c.requires_customer, confirmable=c.confirmable,
+            input_schema=c.input_schema, verifies=c.verifies) for c in result.capabilities),
+    )
+
+
+def test_known_packs_are_kept_once_each_in_the_tables_order():
+    data = changed(_set("packs", ["refunds", "booking", "catalog", "catalog", "loyalty", "ordering"]))
+    assert read(data).packs == ("catalog", "refunds")
+    assert read(data).ignored == ()
+
+
+def test_an_empty_list_of_packs_is_no_pack_and_nothing_ignored():
+    result = read(changed(_set("packs", [])))
+    assert (result.packs, result.ignored) == ((), ())
+
+
+@pytest.mark.parametrize("packs", ["catalog", {"catalog": True}, ["catalog", 1], None, 3, [["orders"]]])
+def test_packs_of_the_wrong_type_are_as_not_written_and_their_place_noted(packs):
+    result = read(changed(_set("packs", packs)))
+    assert isinstance(result, manifest.Manifest)
+    assert (result.packs, result.ignored) == ((), ("packs",))
+    assert "catalog" not in repr(result.ignored) and "orders" not in repr(result.ignored)
+
+
+def test_a_known_role_is_kept_and_an_unknown_one_is_none():
+    data = changed(_set("capabilities", 1, "role", "catalog.search"))
+    data["capabilities"][2]["role"] = "orders.track"
+    data["capabilities"][3]["role"] = "Refunds.Request"
+    result = read(data)
+    assert [c.role for c in result.capabilities] == [None, "catalog.search", None, None]
+    assert result.ignored == ()
+
+
+@pytest.mark.parametrize("role", [5, True, None, ["catalog.search"], {"catalog.search": 1}])
+def test_a_role_not_text_is_none_and_its_place_noted(role):
+    result = read(changed(_set("capabilities", 2, "role", role)))
+    assert isinstance(result, manifest.Manifest)
+    assert result.capabilities[2].role is None
+    assert result.ignored == ("capabilities[2].role",)
+    for word in THEIR_WORDS + ["catalog"]:
+        assert word not in repr(result.ignored)
+
+
+def test_every_place_ignored_is_noted_in_order():
+    data = changed(_set("packs", "all"))
+    data["capabilities"][1]["role"] = 1
+    data["capabilities"][3]["role"] = []
+    assert read(data).ignored == ("packs", "capabilities[1].role", "capabilities[3].role")
+
+
+def test_a_verifiers_role_is_kept():
+    result = read(changed(_set("capabilities", 0, "role", "catalog.item")))
+    assert (result.capabilities[0].verifies, result.capabilities[0].role) == (True, "catalog.item")
+
+
+def test_packs_and_roles_never_refuse_what_was_taken_before():
+    def add(data):
+        data["packs"] = {"x": 1}
+        for index, written in enumerate(data["capabilities"]):
+            written["role"] = [index]
+    result = read(changed(add))
+    assert isinstance(result, manifest.Manifest)
+    before = read(EXAMPLE)
+    assert result.capabilities == before.capabilities
+    assert (result.contract_version, result.kind, result.name, result.version, result.webchat_token) == (
+        before.contract_version, before.kind, before.name, before.version, before.webchat_token)
+
+
+def test_a_role_does_not_change_what_loosening_compares():
+    before = read(EXAMPLE).capabilities[2]
+    after = read(changed(_set("capabilities", 2, "role", "orders.status"))).capabilities[2]
+    assert after.role == "orders.status"
+    assert manifest.loosened(after, False, manifest.effective_risk(before, False), before.requires_customer) is False
