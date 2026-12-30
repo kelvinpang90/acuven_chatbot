@@ -737,6 +737,7 @@ def test_making_a_card_waits_on_the_tenant_an_operator_holds_and_holds_no_integr
     assert not thread.is_alive() and errors == []
     # Closed first: no card.
     assert results == [actions.Made(actions.CHANGED)]
+    assert _cards(world) == []
 
 
 # --- cancelling (CHAT-TASK-195)
@@ -1099,7 +1100,9 @@ def test_the_model_is_told_of_the_last_five_newest_first_by_when_they_were_asked
 def test_an_anonymous_visitors_model_is_told_of_their_own_conversation_only(world, shop):
     _put(world, shop, "done", sent_at=NOW - timedelta(hours=1), subject=None, conversation=OTHER_CONVERSATION)
     _put(world, shop, "done", sent_at=NOW - timedelta(hours=1))
+    before = _cards(world)
 
     assert _recent(world, anonymous(world)) == []
     assert _recent(world, anonymous(world, OTHER_CONVERSATION)) == [actions.Recent(REFUND_NAME, "done", None, SUMMARY)]
-    assert _cards(world) == []
+    # Telling the model writes nothing.
+    assert len(before) == 2 and _cards(world) == before
