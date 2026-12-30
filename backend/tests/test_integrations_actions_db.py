@@ -1,6 +1,11 @@
-"""A write's card against a database: making it, pressing "confirm", and what an answer writes (CHAT-TASK-194).
+"""A write's card against a database (CHAT-TASK-194, 195).
 
-DESIGN_INTEGRATION.md 7 and 15.13, and the rules common to 15.7 to 15.14.
+Making it, pressing "confirm" and what an answer writes (194); cancelling, a
+callback's result, the window's list, "seen" and the last five the model is
+told of (195). Clearing the cards no one looks at is in
+test_integrations_refresh_db.py, with the thread it runs in.
+
+DESIGN_INTEGRATION.md 7, 8, 15.6 and 15.13, and the rules common to 15.7 to 15.14.
 Every test here is marked `integration` and starts, as
 test_integrations_capabilities_db.py's do, from a database migrated to head as
 the demo instance with a tenant, its web chat channel and bot; a shop is
@@ -14,6 +19,7 @@ The integration tests run in CI's integration job (see conftest's `mysql_url`).
 """
 import itertools
 import json
+import logging
 import threading
 from datetime import timedelta
 from unittest.mock import patch
@@ -732,3 +738,371 @@ def test_making_a_card_waits_on_the_tenant_an_operator_holds_and_holds_no_integr
     # Closed first: no card.
     assert results == [actions.Made(actions.CHANGED)]
     assert _cards(world) == []
+
+
+# --- cancelling (CHAT-TASK-195)
+
+
+def _cancel(world, invocation_id, who, now=NOW) -> actions.Cancelled | None:
+    return _in(world, actions.cancel, invocation_id=invocation_id, who=who, bot_id=_bot(world), now=now)
+
+
+def test_cancelling_a_draft_cancels_it_and_one_at_its_expiry_expires_it(world, shop):
+    card = _card(world, member(world))
+    late = _card(world, member(world, OTHER_CONVERSATION), name=CANCEL_NAME)
+
+    cancelled = _cancel(world, card.invocation_id, member(world), now=NOW + timedelta(minutes=10) - MS)
+    expired = _cancel(world, late.invocation_id, member(world, OTHER_CONVERSATION), now=NOW + timedelta(minutes=10))
+
+    assert (cancelled.before.status, cancelled.card.status) == ("draft", "cancelled")
+    row = _row(world, card.invocation_id)
+    assert (row["status"], row["error_code"], row["finished_at"], row["seen_at"], row["input"], row["preview_token"]) == (
+        "cancelled", None, NOW + timedelta(minutes=10) - MS, None, None, None
+    )
+    assert (expired.before.status, expired.card.status) == ("expired", "expired")
+    row = _row(world, late.invocation_id)
+    assert (row["status"], row["finished_at"], row["input"], row["preview_token"]) == (
+        "expired", NOW + timedelta(minutes=10), None, None
+    )
+    # Pressing "confirm" afterwards sends nothing.
+    assert _confirm(world, card.invocation_id, member(world)).send is None
+
+
+@pytest.mark.parametrize("status", ["sending", "unknown", "pending", "done", "failed", "approved", "cancelled",
+                                    "expired"])
+def test_cancelling_a_card_no_longer_a_draft_changes_nothing(world, shop, status):
+    sent_at = None if status in ("cancelled", "expired") else NOW - timedelta(seconds=5)
+    invocation_id = _put(world, shop, status, sent_at=sent_at)
+    before = _row(world, invocation_id)
+
+    cancelled = _cancel(world, invocation_id, member(world))
+
+    assert cancelled.before.status == cancelled.card.status == status
+    assert _row(world, invocation_id) == before
+
+
+def test_a_card_not_the_askers_is_no_card_to_cancel(world, shop):
+    card = _card(world, member(world))
+    before = _cards(world)
+
+    for who in (member(world, OTHER_CONVERSATION), member(world, subject=OTHER_MEMBER), anonymous(world)):
+        assert _cancel(world, card.invocation_id, who) is None
+    assert _cancel(world, "no-such-invocation", member(world)) is None
+    assert _cards(world) == before
+
+
+# --- a callback's result (CHAT-TASK-195)
+
+
+def _callback(world, shop, invocation_id, outcome="approved", *, callback_id="cb-1", pending_id=None, message=None,
+              integration_id=None, now=NOW) -> actions.Called | None:
+    return _in(
+        world, actions.record_callback, integration_id=shop.id if integration_id is None else integration_id,
+        invocation_id=invocation_id, outcome=outcome, callback_id=callback_id, pending_id=pending_id,
+        message=message, now=now,
+    )
+
+
+def test_a_callback_settles_a_card_waiting_for_staff(world, shop):
+    invocation_id = _sent(world)
+    _answer(world, invocation_id, PENDING)
+
+    called = _callback(world, shop, invocation_id, message="Approved \ud800", pending_id="RF-2",
+                       now=NOW + timedelta(hours=1))
+
+    assert (called.outcome, called.card.status) == (actions.WRITTEN, "approved")
+    row = _row(world, invocation_id)
+    assert (row["status"], row["callback_id"], row["result_text"], row["error_code"]) == (
+        "approved", "cb-1", "Approved �", None
+    )
+    # The number there already is kept.
+    assert (row["pending_id"], row["finished_at"], row["updated_at"]) == (
+        "RF-1", NOW + timedelta(hours=1), NOW + timedelta(hours=1)
+    )
+    assert (row["input"], row["preview_token"]) == (None, None)
+
+
+def test_a_callback_without_a_message_empties_the_result_text(world, shop):
+    """So that "approved" does not stand over "waiting for staff"."""
+    invocation_id = _sent(world)
+    _answer(world, invocation_id, PENDING)
+
+    _callback(world, shop, invocation_id, "rejected")
+
+    row = _row(world, invocation_id)
+    assert (row["status"], row["result_text"]) == ("rejected", None)
+
+
+def test_a_callback_before_the_answer_is_taken_and_fills_in_the_number(world, shop):
+    """Callback first (8.4): the row was there before the request went out; the answer then writes nothing back."""
+    invocation_id = _sent(world)
+
+    called = _callback(world, shop, invocation_id, "expired", pending_id="RF-1 \udfff", message="Lapsed")
+
+    assert called.card.status == "lapsed"
+    row = _row(world, invocation_id)
+    assert (row["status"], row["pending_id"], row["result_text"]) == ("lapsed", "RF-1 �", "Lapsed")
+    _answer(world, invocation_id, PENDING, now=NOW + timedelta(seconds=1))
+    assert _row(world, invocation_id) == row
+
+
+def test_a_callback_for_an_unknown_clears_its_code(world, shop):
+    invocation_id = _put(world, shop, "unknown", sent_at=NOW - timedelta(days=2), error_code="CLOSED")
+
+    _callback(world, shop, invocation_id, "approved")
+
+    row = _row(world, invocation_id)
+    assert (row["status"], row["error_code"], row["callback_id"]) == ("approved", None, "cb-1")
+
+
+def test_a_callback_for_the_same_result_again_changes_nothing(world, shop):
+    invocation_id = _sent(world)
+    _callback(world, shop, invocation_id, "approved", message="Approved")
+    before = _row(world, invocation_id)
+
+    called = _callback(world, shop, invocation_id, "approved", callback_id="cb-2", message="Approved again",
+                       now=NOW + timedelta(minutes=1))
+
+    assert (called.outcome, called.card.status) == (actions.SAME, "approved")
+    assert _row(world, invocation_id) == before
+
+
+@pytest.mark.parametrize("stored", ["approved", "done", "failed"])
+def test_a_callback_with_another_result_keeps_the_first_and_is_logged(world, shop, caplog, stored):
+    invocation_id = _put(world, shop, stored, sent_at=NOW - timedelta(minutes=5), result_text="First words",
+                         finished_at=_sql(NOW - timedelta(minutes=1)))
+    before = _row(world, invocation_id)
+
+    with caplog.at_level(logging.ERROR, logger=actions.logger.name):
+        called = _callback(world, shop, invocation_id, "rejected", message="Second words")
+
+    assert (called.outcome, called.card.status) == (actions.KEPT, stored)
+    assert _row(world, invocation_id) == before
+    said = [record.getMessage() for record in caplog.records if record.name == actions.logger.name]
+    assert said == [f"business action {invocation_id}: a callback said rejected, it is {stored} already; "
+                    "the first is kept"]
+    assert "Second words" not in said[0] and "cb-1" not in said[0]
+
+
+@pytest.mark.parametrize("status", ["draft", "cancelled", "expired"])
+def test_a_callback_for_a_card_never_sent_is_as_for_none(world, shop, status):
+    invocation_id = _put(world, shop, status, created_at=NOW - timedelta(minutes=1))
+    before = _cards(world)
+
+    assert _callback(world, shop, invocation_id) is None
+    assert _cards(world) == before
+
+
+def test_a_callback_from_another_integration_or_for_no_card_is_as_for_none(world, shop):
+    invocation_id = _sent(world)
+    before = _cards(world)
+
+    assert _callback(world, shop, invocation_id, integration_id=shop.id + 1000) is None
+    assert _callback(world, shop, "no-such-invocation") is None
+    assert _callback(world, shop, None) is None
+    assert _cards(world) == before
+
+
+def test_a_callbacks_outcome_out_of_the_contract_is_refused(world, shop):
+    invocation_id = _sent(world)
+
+    with pytest.raises(ValueError):
+        _callback(world, shop, invocation_id, "lapsed")
+
+
+# --- the window's list (CHAT-TASK-195)
+
+
+def _list(world, who, now=NOW) -> list[actions.Shown]:
+    return _in(world, actions.window_cards, who=who, bot_id=_bot(world), now=now)
+
+
+def _ids(shown) -> list[str]:
+    return [card.invocation_id for card in shown]
+
+
+def test_a_member_sees_cards_sent_from_any_conversation_but_those_never_sent_only_in_their_own(world, shop):
+    here = _card(world, member(world))
+    there = _card(world, member(world, OTHER_CONVERSATION), name=CANCEL_NAME)
+    sent_there = _put(world, shop, "pending", sent_at=NOW - timedelta(days=1), conversation=OTHER_CONVERSATION)
+    cancelled_there = _put(world, shop, "cancelled", conversation=OTHER_CONVERSATION,
+                           finished_at=_sql(NOW - timedelta(minutes=1)))
+    _put(world, shop, "pending", sent_at=NOW - timedelta(days=1), subject=OTHER_MEMBER)
+    anonymous_here = _put(world, shop, "pending", sent_at=NOW - timedelta(days=1), subject=None)
+
+    assert _ids(_list(world, member(world))) == [here.invocation_id, sent_there]
+    assert _ids(_list(world, member(world, OTHER_CONVERSATION))) == [there.invocation_id, sent_there, cancelled_there]
+    # An anonymous visitor's, only in their own conversation.
+    assert _ids(_list(world, anonymous(world))) == [anonymous_here]
+    assert _list(world, anonymous(world, OTHER_CONVERSATION)) == []
+
+
+def test_the_window_lists_each_card_for_30_minutes_or_30_days_and_not_once_they_have_passed(world, shop):
+    minutes, days = timedelta(minutes=30), timedelta(days=30)
+    expected = {
+        # A draft still in the database at its expiry is expired then.
+        _put(world, shop, "draft", created_at=NOW - timedelta(minutes=40) + MS): True,
+        _put(world, shop, "draft", created_at=NOW - timedelta(minutes=40)): False,
+        _put(world, shop, "cancelled", finished_at=_sql(NOW - minutes + MS)): True,
+        _put(world, shop, "expired", finished_at=_sql(NOW - minutes), seen_at=_sql(NOW - MS)): False,
+        _put(world, shop, "pending", sent_at=NOW - days + MS): True,
+        _put(world, shop, "unknown", sent_at=NOW - days): False,
+        _put(world, shop, "done", sent_at=NOW - days - MS, finished_at=_sql(NOW - days + MS)): True,
+        _put(world, shop, "failed", sent_at=NOW - days - MS, finished_at=_sql(NOW - days)): False,
+        _put(world, shop, "approved", sent_at=NOW - timedelta(days=1), finished_at=_sql(NOW - timedelta(days=1)),
+             seen_at=_sql(NOW - minutes + MS)): True,
+        _put(world, shop, "rejected", sent_at=NOW - timedelta(days=1), finished_at=_sql(NOW - timedelta(hours=1)),
+             seen_at=_sql(NOW - minutes)): False,
+        # Done long ago and only just told, in another conversation: another tab open at once is updated.
+        _put(world, shop, "done", sent_at=NOW - timedelta(days=90), finished_at=_sql(NOW - timedelta(days=90)),
+             seen_at=_sql(NOW - timedelta(minutes=1)), conversation=OTHER_CONVERSATION): True,
+    }
+
+    assert _ids(_list(world, member(world))) == [invocation_id for invocation_id, kept in expected.items() if kept]
+
+
+def test_each_card_carries_what_15_6_lists_worked_out_here(world, shop):
+    shown_at = NOW + timedelta(seconds=1)
+    draft = _card(world, member(world), name=CANCEL_NAME)
+    same = _put(world, shop, "pending", sent_at=NOW - timedelta(hours=1), conversation=OTHER_CONVERSATION,
+                pending_id="RF-1", result_text=SUMMARY)
+    differs = _put(world, shop, "pending", sent_at=NOW - timedelta(hours=1), pending_id="RF-2",
+                   result_text="Refund RM 59.00, waiting for staff")
+    told = _put(world, shop, "failed", sent_at=NOW - timedelta(hours=1), finished_at=_sql(NOW - timedelta(hours=1)),
+                error_code="NOT_ALLOWED", result_text="Not yours", seen_at=_sql(NOW - timedelta(minutes=1)))
+    # Sending 30 seconds, exactly: unsure, and it can be checked again.
+    sending = _put(world, shop, "sending", sent_at=shown_at - timedelta(seconds=30))
+
+    shown = {card.invocation_id: card for card in _list(world, member(world), now=shown_at)}
+
+    assert shown == {
+        draft.invocation_id: actions.Shown(draft.invocation_id, "draft", None, SUMMARY, None, 599, False, True, False),
+        same: actions.Shown(same, "pending", None, SUMMARY, None, None, False, True, False),
+        differs: actions.Shown(differs, "pending", None, SUMMARY, "Refund RM 59.00, waiting for staff", None, False,
+                               True, False),
+        told: actions.Shown(told, "failed", "NOT_ALLOWED", SUMMARY, "Not yours", None, False, True, True),
+        sending: actions.Shown(sending, "unknown", None, SUMMARY, None, None, True, True, False),
+    }
+    anonymous_draft = _card(world, anonymous(world, OTHER_CONVERSATION))
+    assert _list(world, anonymous(world, OTHER_CONVERSATION)) == [
+        actions.Shown(anonymous_draft.invocation_id, "draft", None, SUMMARY, None, 600, False, False, False)
+    ]
+
+
+def test_a_card_checked_again_while_closed_can_be_checked_again_once_open_again(world, shop):
+    invocation_id = _sent(world)
+    _answer(world, invocation_id, UNSURE)
+    _close(world, REFUND_NAME)
+    assert _confirm(world, invocation_id, member(world), now=NOW + timedelta(minutes=1)).card.error_code == "CLOSED"
+
+    [shut] = _list(world, member(world), now=NOW + timedelta(minutes=2))
+    _open(world, REFUND_NAME)
+    [opened] = _list(world, member(world), now=NOW + timedelta(minutes=3))
+    [late] = _list(world, member(world), now=NOW + timedelta(hours=23))
+
+    assert (shut.status, shut.error_code, shut.can_recheck) == ("unknown", "CLOSED", False)
+    assert (opened.status, opened.error_code, opened.can_recheck) == ("unknown", "CLOSED", True)
+    assert (late.status, late.can_recheck) == ("unknown", False)
+
+
+# --- "seen" (CHAT-TASK-195)
+
+
+def _seen(world, invocation_id, who, now=NOW) -> actions.Seen | None:
+    return _in(world, actions.report_seen, invocation_id=invocation_id, who=who, bot_id=_bot(world), now=now)
+
+
+@pytest.mark.parametrize(
+    ("status", "wrote"),
+    [("approved", True), ("rejected", True), ("lapsed", True), ("done", True), ("failed", True), ("expired", True),
+     ("pending", False), ("unknown", False), ("sending", False), ("cancelled", False)],
+)
+def test_seen_is_written_the_first_time_and_only_for_a_result(world, shop, status, wrote):
+    sent_at = None if status in ("cancelled", "expired") else NOW - timedelta(seconds=5)
+    finished_at = _sql(NOW - timedelta(seconds=1)) if status not in ("pending", "unknown", "sending") else None
+    invocation_id = _put(world, shop, status, sent_at=sent_at, finished_at=finished_at,
+                         created_at=NOW - timedelta(minutes=1))
+    before = _row(world, invocation_id)
+
+    seen = _seen(world, invocation_id, member(world))
+
+    assert seen.wrote is wrote
+    row = _row(world, invocation_id)
+    if wrote:
+        assert (row["seen_at"], row["updated_at"], seen.card.seen_at) == (NOW, NOW, NOW)
+        assert {**row, "seen_at": None, "updated_at": before["updated_at"]} == before
+        again = _seen(world, invocation_id, member(world), now=NOW + timedelta(minutes=1))
+        assert again.wrote is False and _row(world, invocation_id) == row
+    else:
+        assert row == before
+
+
+def test_seen_on_a_draft_still_in_the_database_at_its_expiry_expires_it_in_the_same_step(world, shop):
+    card = _card(world, member(world))
+    before = _row(world, card.invocation_id)
+
+    early = _seen(world, card.invocation_id, member(world), now=NOW + timedelta(minutes=10) - MS)
+    assert early.wrote is False and _row(world, card.invocation_id) == before
+
+    seen = _seen(world, card.invocation_id, member(world), now=NOW + timedelta(minutes=11))
+
+    assert (seen.wrote, seen.card.status, seen.card.stored) == (True, "expired", "expired")
+    row = _row(world, card.invocation_id)
+    assert (row["status"], row["finished_at"], row["seen_at"], row["input"], row["preview_token"]) == (
+        "expired", NOW + timedelta(minutes=10), NOW + timedelta(minutes=11), None, None
+    )
+
+
+def test_a_member_reports_seen_from_another_conversation_but_not_for_another_persons_card(world, shop):
+    invocation_id = _put(world, shop, "approved", sent_at=NOW - timedelta(hours=1),
+                         finished_at=_sql(NOW - timedelta(minutes=1)), conversation=OTHER_CONVERSATION)
+    draft = _card(world, member(world, OTHER_CONVERSATION), name=CANCEL_NAME)
+    before = _cards(world)
+
+    assert _seen(world, invocation_id, member(world, subject=OTHER_MEMBER)) is None
+    assert _seen(world, invocation_id, anonymous(world, OTHER_CONVERSATION)) is None
+    assert _seen(world, draft.invocation_id, member(world), now=NOW + timedelta(minutes=11)) is None
+    assert _cards(world) == before
+    assert _seen(world, invocation_id, member(world)).wrote is True
+
+
+# --- the last five the model is told of (CHAT-TASK-195)
+
+
+def _recent(world, who, now=NOW) -> list[actions.Recent]:
+    return _in(world, actions.recent, who=who, now=now)
+
+
+def test_the_model_is_told_of_the_last_five_newest_first_by_when_they_were_asked_for(world, shop):
+    _put(world, shop, "done", sent_at=NOW - timedelta(hours=6))
+    _put(world, shop, "failed", sent_at=NOW - timedelta(hours=5), error_code="NOT_ALLOWED", result_text="Not yours")
+    # Sent from another conversation of theirs: counted.
+    _put(world, shop, "pending", sent_at=NOW - timedelta(hours=4), conversation=OTHER_CONVERSATION, pending_id="RF-1",
+         result_text="Waiting for staff")
+    # Never sent, in another conversation, or another member's: not.
+    _put(world, shop, "draft", conversation=OTHER_CONVERSATION, created_at=NOW - timedelta(hours=3))
+    _put(world, shop, "done", sent_at=NOW - timedelta(hours=2), subject=OTHER_MEMBER)
+    # Taken the place of by a new card: counted.
+    _put(world, shop, "cancelled", created_at=NOW - timedelta(hours=2))
+    _put(world, shop, "sending", sent_at=NOW - timedelta(minutes=1))
+    _card(world, member(world), name=CANCEL_NAME)
+
+    assert _recent(world, member(world)) == [
+        actions.Recent(CANCEL_NAME, "draft", None, SUMMARY),
+        # Sending a minute: unsure, as everywhere else.
+        actions.Recent(REFUND_NAME, "unknown", None, SUMMARY),
+        actions.Recent(REFUND_NAME, "cancelled", None, SUMMARY),
+        actions.Recent(REFUND_NAME, "pending", None, SUMMARY),
+        actions.Recent(REFUND_NAME, "failed", "NOT_ALLOWED", SUMMARY),
+    ]
+
+
+def test_an_anonymous_visitors_model_is_told_of_their_own_conversation_only(world, shop):
+    _put(world, shop, "done", sent_at=NOW - timedelta(hours=1), subject=None, conversation=OTHER_CONVERSATION)
+    _put(world, shop, "done", sent_at=NOW - timedelta(hours=1))
+    before = _cards(world)
+
+    assert _recent(world, anonymous(world)) == []
+    assert _recent(world, anonymous(world, OTHER_CONVERSATION)) == [actions.Recent(REFUND_NAME, "done", None, SUMMARY)]
+    # Telling the model writes nothing.
+    assert len(before) == 2 and _cards(world) == before
