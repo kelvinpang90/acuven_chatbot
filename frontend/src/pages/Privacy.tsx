@@ -77,14 +77,14 @@ const COPY: Record<Lang, Copy> = {
     htmlLang: 'zh-CN',
     title: '隐私与个人资料说明',
     subtitle: 'Acuven Technology · WhatsApp AI 客服演示（chatbot.acuventech.com）',
-    updated: '更新：2026-12-25',
+    updated: '更新：2026-12-29',
     askText: `要查阅、更正或删除您的资料，请在 WhatsApp 上给 ${WHATSAPP_NUMBER} 发一条消息。`,
     askButton: '在 WhatsApp 上联系我们',
     sections: [
       {
         title: '一句话',
         body: [
-          '您的资料存放在 Acuven 托管、位于马来西亚的服务器上。只有在需要 AI 生成回复时，才会把对话内容发给 AI 服务商；按服务商的商业条款，这些内容默认不用于训练模型。',
+          '您的资料存放在 Acuven 托管、位于马来西亚的服务器上；数据库每晚另备份一份到云存储（Cloudflare R2），可能在马来西亚境外。只有在需要 AI 生成回复时，才会把对话内容发给 AI 服务商；按服务商的商业条款，这些内容默认不用于训练模型。',
           '这是一套演示系统，用来向客户展示 WhatsApp AI 客服能做什么。请不要在对话里输入真实的客户资料或敏感个人资料。',
         ],
       },
@@ -109,19 +109,19 @@ const COPY: Record<Lang, Copy> = {
           },
           {
             term: '您发来的图片、PDF、语音',
-            text: '不写入硬盘。图片只在当轮回复中使用；PDF 暂存在内存里（每人最多 5 份），您发 menu 重新开始或服务器重启即消失；语音转成文字后原音频丢弃。',
+            text: '不写入硬盘。图片只在当轮回复中使用；PDF 暂存在内存里，每人只留最近的一份，整台服务器最多存 5 个人的，超过就挤掉最久没用的；您发 menu 重新开始或服务器重启即消失；语音转成文字后原音频丢弃。',
           },
         ],
       },
       {
         title: '资料去了哪里',
         body: [
-          '您的消息先经过 Meta（WhatsApp 官方接口）到达我们的服务器，再由服务器按需要调用下面这些服务。这三家服务商的服务器不属于本系统，可能位于马来西亚境外。',
+          '您的消息先经过 Meta（WhatsApp 官方接口）到达我们的服务器，再由服务器按需要调用下面这些服务。Anthropic、OpenAI、Meta、Cloudflare 的服务器不属于本系统，可能位于马来西亚境外。',
         ],
         items: [
           {
             term: 'Anthropic（Claude）',
-            text: '理解问题、生成回复。收到：对话记录、您的资料摘要（号码、称呼等）、后台查询结果、您发来的图片和 PDF。其政策：API 数据默认不用于训练，输入输出 30 天内删除，被判定违反使用政策的内容最长保留 2 年。',
+            text: '理解问题、生成回复。收到：对话记录、您的资料摘要（号码、称呼等）、后台查询结果、您发来的图片和 PDF。开了对话分配时，还判断要转人工的对话该归哪一类，这时只给您最近几条消息和转人工的原因，不带号码和称呼。其政策：API 数据默认不用于训练，输入输出 30 天内删除，被判定违反使用政策的内容最长保留 2 年。',
           },
           {
             term: 'OpenAI（Whisper）',
@@ -130,6 +130,10 @@ const COPY: Record<Lang, Copy> = {
           {
             term: 'Meta（WhatsApp）',
             text: '收发消息。收到：WhatsApp 上的所有消息和媒体。其政策：消息和媒体在 Meta 侧最长保留 30 天。',
+          },
+          {
+            term: 'Cloudflare（R2）',
+            text: '存数据库的备份。收到：每晚一份数据库备份，含下面「存多久」里存在我们数据库中的全部内容。',
           },
           {
             term: '演示用的 ERP / CRM 系统',
@@ -146,7 +150,7 @@ const COPY: Record<Lang, Copy> = {
             text: '最后一次对话后 7 天自动删除。',
           },
           {
-            term: '完整对话记录（包括位置和名片的内容）、AI 每次调用后台的输入输出',
+            term: '完整对话记录（包括位置和名片的内容）、AI 每次调用后台的输入输出、每次调用 AI 的用量记录（含您的号码，不含对话内容）、对话由谁在回的接手记录',
             text: '存在我们服务器的数据库里，目前不会自动删除，只能由我们人工删除。',
           },
           {
@@ -165,6 +169,10 @@ const COPY: Record<Lang, Copy> = {
             term: '服务器运行日志（含手机号，个别情况含原话）',
             text: '按大小滚动覆盖（最多约 30MB），每次系统更新时清空。',
           },
+          {
+            term: '数据库备份（上面存在我们数据库里的全部）',
+            text: '服务器上的留 7 天；Cloudflare 上那份的保留期限我们还在确认。人工删掉的内容，在备份里会留到备份自己过期。',
+          },
         ],
       },
       {
@@ -182,7 +190,7 @@ const COPY: Record<Lang, Copy> = {
             term: 'Acuven 的演示人员',
             text: '凭管理后台的访问密钥，可以查看对话记录和 AI 的调用过程，也可以人工接管、代为回复。同一把密钥能打开演示后台，看到订单、预约、预订和工单连同上面的姓名电话。网页版聊天同样需要这把密钥才能打开。',
           },
-          { term: '服务器管理员', text: '能直接访问服务器上的数据库和日志。' },
+          { term: '服务器管理员', text: '能直接访问服务器上的数据库、日志与备份。' },
           {
             term: '在后台给您回复的 Acuven 同事',
             text: '能看到您的对话和号码。每位同事只看得到自己负责的客人，主管看得到所有客人。',
@@ -204,11 +212,11 @@ const COPY: Record<Lang, Copy> = {
         items: [
           {
             term: '删除会覆盖',
-            text: '我们服务器上的对话记忆、完整对话记录和相关日志，您在演示中下的餐饮订单、看房预约、酒店预订和支持工单，以及演示 ERP / CRM 里由这次演示产生的客户、订单和联系人记录，还有 CRM 里的对话副本。',
+            text: '我们服务器上的对话记忆、完整对话记录、用量与接手记录和相关日志，您在演示中下的餐饮订单、看房预约、酒店预订和支持工单，以及演示 ERP / CRM 里由这次演示产生的客户、订单和联系人记录，还有 CRM 里的对话副本。',
           },
           {
             term: '删除不覆盖',
-            text: 'Meta、Anthropic、OpenAI 各自服务器上的副本——那些按上面列出的各家政策自行过期。您在自己手机 WhatsApp 里的聊天记录也由您自己删除。',
+            text: 'Meta、Anthropic、OpenAI 各自服务器上的副本——那些按上面列出的各家政策自行过期。数据库备份里的副本留到备份自己过期。您在自己手机 WhatsApp 里的聊天记录也由您自己删除。',
           },
         ],
         note: '说明：本系统的客人是通过 WhatsApp 联系我们的，没有账号、也不用 Facebook 登录，所以数据删除只走这条人工渠道。',
@@ -238,14 +246,14 @@ const COPY: Record<Lang, Copy> = {
     htmlLang: 'en',
     title: 'Privacy and Personal Data Notice',
     subtitle: 'Acuven Technology · WhatsApp AI customer service demo (chatbot.acuventech.com)',
-    updated: 'Updated: 2026-12-25',
+    updated: 'Updated: 2026-12-29',
     askText: `To see, correct or delete your data, send a message to ${WHATSAPP_NUMBER} on WhatsApp.`,
     askButton: 'Message us on WhatsApp',
     sections: [
       {
         title: 'In one sentence',
         body: [
-          'Your data is stored on servers in Malaysia hosted by Acuven. Conversations are sent to an AI provider only when AI processing is needed to write a reply, and under those providers’ commercial terms that content is not used to train their models by default.',
+          'Your data is stored on servers in Malaysia hosted by Acuven, and the database is backed up every night to cloud storage (Cloudflare R2), which may be outside Malaysia. Conversations are sent to an AI provider only when AI processing is needed to write a reply, and under those providers’ commercial terms that content is not used to train their models by default.',
           'This is a demo system that shows clients what a WhatsApp AI assistant can do. Please do not type real customer records or sensitive personal data into the chat.',
         ],
       },
@@ -270,19 +278,19 @@ const COPY: Record<Lang, Copy> = {
           },
           {
             term: 'Photos, PDFs and voice messages you send',
-            text: 'Not written to disk. A photo is used for that reply only; a PDF is held in memory (up to 5 per person) until you send “menu” to start over or the server restarts; voice audio is discarded once transcribed.',
+            text: 'Not written to disk. A photo is used for that reply only; a PDF is held in memory, only the latest one per person and for at most 5 people across the server, the least recently used giving way first, until you send “menu” to start over or the server restarts; voice audio is discarded once transcribed.',
           },
         ],
       },
       {
         title: 'Where it goes',
         body: [
-          'Your message reaches our server through Meta (the official WhatsApp API), and our server then calls the services below as needed. None of these providers’ servers are part of our system, and they may be located outside Malaysia.',
+          'Your message reaches our server through Meta (the official WhatsApp API), and our server then calls the services below as needed. The servers of Anthropic, OpenAI, Meta and Cloudflare are not part of our system, and they may be located outside Malaysia.',
         ],
         items: [
           {
             term: 'Anthropic (Claude)',
-            text: 'Understands the question and writes the reply. Receives: the conversation, a summary of your record (number, name), back-office lookup results, and any photo or PDF you sent. Their policy: API data is not used for training by default; inputs and outputs are deleted within 30 days; content flagged for usage policy violations is kept for up to 2 years.',
+            text: 'Understands the question and writes the reply. Receives: the conversation, a summary of your record (number, name), back-office lookup results, and any photo or PDF you sent. Where conversation routing is on, it also decides which team a conversation handed to a person belongs to, and for that it gets only your last few messages and the reason for the handover, without your number or name. Their policy: API data is not used for training by default; inputs and outputs are deleted within 30 days; content flagged for usage policy violations is kept for up to 2 years.',
           },
           {
             term: 'OpenAI (Whisper)',
@@ -291,6 +299,10 @@ const COPY: Record<Lang, Copy> = {
           {
             term: 'Meta (WhatsApp)',
             text: 'Delivers the messages. Receives: everything sent over WhatsApp, including media. Their policy: messages and media are kept by Meta for at most 30 days.',
+          },
+          {
+            term: 'Cloudflare (R2)',
+            text: 'Stores the database backups. Receives: a nightly backup of the database, holding everything listed below as kept in our database.',
           },
           {
             term: 'The demo ERP and CRM',
@@ -307,7 +319,7 @@ const COPY: Record<Lang, Copy> = {
             text: 'Deleted automatically 7 days after your last message.',
           },
           {
-            term: 'Full conversation log (including locations and contact cards) and the input and output of every back-office call',
+            term: 'Full conversation log (including locations and contact cards), the input and output of every back-office call, the usage record of every AI call (with your number, without the conversation), and the record of who is answering your conversation',
             text: 'Held in a database on our server. Not deleted automatically at present; it can only be deleted by us, by hand.',
           },
           {
@@ -325,6 +337,10 @@ const COPY: Record<Lang, Copy> = {
           {
             term: 'Server logs (contain phone numbers, and in some cases your own words)',
             text: 'Rotated by size (about 30 MB at most) and cleared on every system update.',
+          },
+          {
+            term: 'Database backups (everything above that is kept in our database)',
+            text: 'Kept for 7 days on our server; how long the copy at Cloudflare is kept we are still confirming. Anything we delete by hand stays in the backups until those backups expire.',
           },
         ],
       },
@@ -345,7 +361,7 @@ const COPY: Record<Lang, Copy> = {
           },
           {
             term: 'Server administrators',
-            text: 'Have direct access to the databases and logs on the server.',
+            text: 'Have direct access to the databases, logs and backups on the server.',
           },
           {
             term: 'Acuven staff who reply to you',
@@ -368,11 +384,11 @@ const COPY: Record<Lang, Copy> = {
         items: [
           {
             term: 'Deletion covers',
-            text: 'The conversation memory, the full conversation log and the related logs on our server, the food orders, property viewings, hotel bookings and support tickets you made in the demo, and the customer, order and contact records this demo created in the demo ERP and CRM, including the CRM’s copy of your conversation.',
+            text: 'The conversation memory, the full conversation log, the usage and handover records and the related logs on our server, the food orders, property viewings, hotel bookings and support tickets you made in the demo, and the customer, order and contact records this demo created in the demo ERP and CRM, including the CRM’s copy of your conversation.',
           },
           {
             term: 'Deletion does not cover',
-            text: 'Copies held by Meta, Anthropic and OpenAI on their own servers — those expire under the policies listed above. The chat history on your own phone is yours to delete in WhatsApp.',
+            text: 'Copies held by Meta, Anthropic and OpenAI on their own servers — those expire under the policies listed above. Copies in our database backups stay until those backups expire. The chat history on your own phone is yours to delete in WhatsApp.',
           },
         ],
         note: 'Note: people reach this demo over WhatsApp. There are no accounts here and no Facebook Login, so deletion runs through this one human channel.',
