@@ -6,6 +6,7 @@ Redis of test_user_store.py, on a web chat channel served as the turn's.
 import base64
 import dataclasses
 import hashlib
+import json
 import logging
 import time
 from unittest.mock import patch
@@ -273,6 +274,53 @@ def test_without_redis_ending_a_conversation_is_done(memory_only):
 
     assert memory_only._memory == {}
     assert visitor.find(credential) is None
+
+
+# --- whose the conversation is (DESIGN_INTEGRATION.md 15.12, CHAT-TASK-193)
+
+
+MEMBER = "member-0b6a3f7e-2c1d-4e5f-fake"
+
+
+def test_a_new_conversation_is_anonymous_unless_a_member_is_given(store):
+    assert visitor.find(visitor.start(language="en", bot_id=WEB.bot_key)).web_member is None
+
+    profile = visitor.find(visitor.start(language="en", bot_id=WEB.bot_key, member=MEMBER))
+    assert profile.web_member == MEMBER
+    assert profile.history == []
+
+
+@pytest.mark.parametrize(
+    "member", ["", "has space", "x" * 129, "café", 42, b"member"],
+    ids=["empty", "a space", "129 characters", "not ascii", "a number", "bytes"],
+)
+def test_a_member_in_another_form_opens_nothing_and_is_not_quoted(store, fake, member):
+    with pytest.raises(ValueError) as refused:
+        visitor.start(language="en", bot_id=WEB.bot_key, member=member)
+
+    assert fake.values == {} and store._memory == {}
+    if isinstance(member, str) and member:
+        assert member not in _shown(refused.value)
+
+
+def test_the_member_is_written_on_the_record_but_not_in_its_repr(store, fake):
+    credential = visitor.start(language="en", bot_id=WEB.bot_key, member=MEMBER)
+
+    [raw] = fake.values.values()
+    assert json.loads(raw)["web_member"] == MEMBER
+    assert MEMBER not in repr(visitor.find(credential))
+
+
+def test_the_member_stays_as_it_was_opened_when_the_record_is_written_back(store):
+    credential = visitor.start(language="en", bot_id=WEB.bot_key, member=MEMBER)
+
+    profile = visitor.find(credential)
+    profile.language = "zh"
+    profile.add_message("user", "我的订单到哪了")
+    assert store.save(profile, only_if_present=True) is True
+
+    again = visitor.find(credential)
+    assert (again.language, again.web_member) == ("zh", MEMBER)
 
 
 # --- the credential is not shown
