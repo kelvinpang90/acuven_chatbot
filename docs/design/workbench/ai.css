@@ -144,3 +144,10 @@ button.tag { min-height: 44px; }
 .phone .confirm { flex-direction: column; align-items: stretch; padding: 14px; }
 .phone .confirm .acts { flex-direction: column; align-items: stretch; gap: 4px; }
 .flag { display: block; font-weight: 600; color: var(--wb-warn-text); }
+/* 核对：每一页整理出几项 */
+.tally { padding: 14px 16px 16px; border: 1px solid var(--wb-line); border-radius: 12px; background: var(--wb-panel); }
+.tally h3 { margin: 0; font-size: 16px; line-height: 1.5; }
+.tally p { margin: 2px 0 12px; font-size: 14px; line-height: 1.5; color: var(--wb-dim); }
+.tally ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(122px, 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
+.tally li { display: flex; justify-content: space-between; gap: 8px; padding: 6px 10px; border: 1px solid var(--wb-line); border-radius: 8px; font-size: 14px; line-height: 20px; white-space: nowrap; }
+.tally li.none { border-color: var(--wb-warn-line); background: var(--wb-warn-bg); color: var(--wb-warn-text); }
