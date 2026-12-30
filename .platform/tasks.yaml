@@ -6809,7 +6809,7 @@ tasks:
     purpose: >-
       照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md（下称设计）13.2 与 docs/product/SUPPORT_CONTRACT_V1.md（下称契约）12.4 到 12.6，改 CHAT-TASK-199 做好的 backend/app/integrations/answers.py：照 13.2「CHAT-TASK-199 做好的与要补的」那张表逐条补齐检查，再加照限制类别拿掉的函数。只有规则，没有别的代码调用它。
       一、检查与拿掉是两个函数：验收要看拿掉之前的答案。
-      二、表里没有列的检查照现在的写法，不重写；现有的测试除了与那张表相冲突的，断言不动；冲突的（例如测试里单个商品的价钱与规格不同、不带分类而看商品）照新规则改资料。
+      二、表里没有列的检查照现在的写法，不重写；现有的测试除了与那张表相冲突的，断言不动；冲突的（例如测试里单个商品的价钱与规格不同、不带分类而看商品）照新规则改资料。backend/tests/test_integrations_trim.py 的资料也先过这个检查，与新规则冲突的资料与调用同样照改，断言不动；减完之后总数还在的测试放在这个文件。
       明确不碰：减到 2,000 字的模块（backend/app/integrations/trim.py，由 CHAT-TASK-202 做，它合并后本任务才开始；测试调用它，不改它）、问模型的循环、契约客户端、数据库、文档。含测试预计约 700 行。
     status: ready
     depends_on:
@@ -6826,6 +6826,7 @@ tasks:
     allowed_change_paths:
       - backend/app/integrations/answers.py
       - backend/tests/test_integrations_answers.py
+      - backend/tests/test_integrations_trim.py
     allowed_commands:
       - lint.check
     creates_branch: true
