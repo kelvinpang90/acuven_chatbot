@@ -68,7 +68,8 @@ SIGNATURE_REFUSED = "signature_refused"
 NO_CAPABILITY = "no_capability"
 UNSURE = "unsure"
 
-CONTRACT_VERSION = "1.1"
+# Every request says 1.2, which no system implemented 1.1 before (DESIGN_CAPABILITY_PACKS.md 8 and 13.6).
+CONTRACT_VERSION = "1.2"
 SERVICE = "acuven-chatbot"
 PATH_PREFIX = "/acuven-support/v1"
 
