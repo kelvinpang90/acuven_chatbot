@@ -1,8 +1,11 @@
 """Opening, closing and tightening capabilities, stopping one that grew looser, and what a bot may use now,
-against a database (CHAT-TASK-186, 187).
+against a database (CHAT-TASK-186, 187); packs, roles and acceptance on opening (CHAT-TASK-207).
 
-DESIGN_INTEGRATION.md 3.2 (I-2, I-3, I-8) and 15.8, and the rules common to
-15.7 to 15.14. Every test here is marked `integration` and starts, as
+DESIGN_INTEGRATION.md 3.2 (I-2, I-3, I-8) and 15.8, the rules common to 15.7
+to 15.14, and DESIGN_CAPABILITY_PACKS.md 3.2 and 13.4. A pack's acceptance run
+is written straight in, as storing one is CHAT-TASK-206's.
+
+Every test here is marked `integration` and starts, as
 test_integrations_service_db.py's do, from a database migrated to head as the
 demo instance with a tenant and its web chat channel written straight in; the
 clock is held at `NOW`. A manifest is stored by fetching it from the client
@@ -22,9 +25,11 @@ import sqlalchemy as sa
 
 from app.integrations import capabilities
 from app.integrations import manifest as manifests
+from app.integrations import packs
 from app.integrations import service as integrations
 from app.tenancy import service
 from tests.test_business_systems_migration import action_row
+from tests.test_capability_packs_migration import acceptance_row
 from tests.test_integrations_client import Recorder, reply
 from tests.test_integrations_service_db import (
     ACTOR,
@@ -144,9 +149,13 @@ def _code(world, name, kind="shop") -> str:
     return _views(world, kind)[name].review_code
 
 
-def _open(world, name, kind="shop", code=None, **options) -> service.Outcome:
+def _open(world, name, kind="shop", code=None, outside_packs=True, **options) -> service.Outcome:
+    """Opened with its review code; `outside_packs` said unless told not to, as these capabilities take no role."""
     code = _code(world, name, kind) if code is None else code
-    return _run(world, capabilities.open_capability, slug=SLUG, kind=kind, name=name, review_code=code, **options)
+    return _run(
+        world, capabilities.open_capability, slug=SLUG, kind=kind, name=name, review_code=code,
+        outside_packs=outside_packs, **options,
+    )
 
 
 def _close(world, name, kind="shop") -> service.Outcome:
@@ -220,6 +229,7 @@ def test_opening_records_the_level_and_identity_in_effect_and_who_opened_it(worl
         "opened_risk": {"from": None, "to": "write_low"},
         "opened_requires_customer": {"from": None, "to": False},
         "review_code": code,
+        "outside_packs": True,
     }
 
 
@@ -239,6 +249,7 @@ def test_open_again_tighten_let_go_and_close_each_record_only_a_change(world):
         "tightened": {"from": False, "to": True},
         "opened_risk": {"from": "write_low", "to": "write_confirm"},
         "review_code": code,
+        "outside_packs": True,
     }
 
     # Let go, and tightened again: the recorded level follows.
@@ -1169,3 +1180,296 @@ def test_a_locking_read_after_a_plain_one_sees_what_was_committed_since(world, c
         assert locked is not None and locked.capability.sends_customer is False
     else:
         assert locked is None
+
+
+# --- packs, roles and acceptance on opening (CHAT-TASK-207)
+
+
+TEXT = {"type": "string", "maxLength": 100}
+PAGE = {"type": "integer", "minimum": 1}
+
+
+def _schema(properties, required=()) -> dict:
+    return {"type": "object", "properties": properties, "required": list(required), "additionalProperties": False}
+
+
+BROWSE = {
+    "name": "shop_browse_catalog", "role": "catalog.browse", "description": "The categories, or one's products.",
+    "risk": "read", "requires_customer": False, "input_schema": _schema({"category": TEXT, "page": PAGE}),
+}
+FIND = {
+    "name": "shop_find_products", "role": "catalog.search", "description": "Products matching some words.",
+    "risk": "read", "requires_customer": False, "input_schema": _schema({"query": TEXT, "page": PAGE}, ["query"]),
+}
+ITEM = {
+    "name": "shop_product_detail", "role": "catalog.item", "description": "One product.",
+    "risk": "read", "requires_customer": False, "input_schema": _schema({"item": TEXT}, ["item"]),
+}
+CATALOG = (BROWSE, FIND, ITEM)
+BROWSE_NAME, FIND_NAME = BROWSE["name"], FIND["name"]
+NO_ROLE = {key: value for key, value in BROWSE.items() if key != "role"}
+
+
+def _definition(raw_manifest: bytes) -> str | None:
+    read = manifests.read_manifest(raw_manifest, "shop")
+    return packs.definition(read, capabilities.as_written(raw_manifest.decode("utf-8")), "catalog")
+
+
+def _catalog(world, *more, **run) -> integrations.Created:
+    """The catalog pack ready, with `more`, and its last run, against the manifest as it is, passed unless `run` says."""
+    made = _connect(world, *CATALOG, *more)
+    _insert(world.url, "integration_acceptance", acceptance_row(
+        made.id, definition=_definition(manifest(*CATALOG, *more)), **run
+    ))
+    return made
+
+
+def _open_role(world, name=BROWSE_NAME, **options) -> service.Outcome:
+    return _open(world, name, outside_packs=False, **options)
+
+
+def _run_set(world, made, sql, params=()) -> None:
+    _execute(world.url, f"UPDATE integration_acceptance SET {sql} WHERE integration_id = %s", (*params, made.id))
+
+
+def test_one_with_a_role_opens_once_its_pack_passed_an_acceptance_that_counts(world):
+    made = _catalog(world)
+    view = _views(world)[BROWSE_NAME]
+    assert (view.role, view.pack, view.unopenable) == ("catalog.browse", "catalog", ())
+
+    outcome = _open_role(world, code=view.review_code)
+
+    row = _capabilities(world.url)[BROWSE_NAME]
+    assert outcome == service.Outcome(row["id"], True)
+    assert (row["enabled"], row["opened_risk"], row["opened_role"]) == (1, "read", "catalog.browse")
+    record = _ours(world.url)[-1]
+    assert (record["actor"], record["action"]) == (ACTOR, "integration_capability.open")
+    assert record["changes"] == {
+        "integration_id": {"from": None, "to": made.id},
+        "name": {"from": None, "to": BROWSE_NAME},
+        "enabled": {"from": None, "to": True},
+        "tightened": {"from": None, "to": False},
+        "opened_risk": {"from": None, "to": "read"},
+        "opened_requires_customer": {"from": None, "to": False},
+        "opened_role": {"from": None, "to": "catalog.browse"},
+        "review_code": view.review_code,
+    }
+    # The same again writes nothing.
+    assert _open_role(world).changed is False
+
+
+def _pack_not_ready(world, made):
+    _store(world, made.id, manifest(BROWSE, FIND))
+
+
+def _not_run(world, made):
+    _execute(world.url, "DELETE FROM integration_acceptance WHERE integration_id = %s", (made.id,))
+
+
+def _failed(world, made):
+    _run_set(world, made, "result = 'failed'")
+
+
+def _unverified(world, made):
+    _run_set(world, made, "result = 'unverified'")
+
+
+def _another_address(world, made):
+    _run_set(world, made, "base_url = %s", ("https://old-shop.example.com",))
+
+
+def _another_tenant_ref(world, made):
+    _run_set(world, made, "tenant_ref = %s", ("tenant-pear",))
+
+
+def _definition_changed(world, made):
+    _store(world, made.id, manifest(BROWSE, FIND, {**ITEM, "input_schema": _schema({"item": TEXT, "store": TEXT},
+                                                                                     ["item"])}))
+
+
+@pytest.mark.parametrize(
+    ("change", "reason", "says"),
+    [
+        (_pack_not_ready, capabilities.PACK_NOT_READY, "catalog pack is not ready"),
+        (_not_run, capabilities.NOT_RUN, "has not been through acceptance"),
+        (_failed, capabilities.ACCEPTANCE_FAILED, "failed its acceptance"),
+        (_unverified, capabilities.ACCEPTANCE_UNVERIFIED, "could not be verified"),
+        (_another_address, capabilities.ADDRESS_CHANGED, "another address"),
+        (_another_tenant_ref, capabilities.TENANT_REF_CHANGED, "another tenant_ref"),
+        (_definition_changed, capabilities.DEFINITION_CHANGED, "roles in the manifest have changed"),
+    ],
+    ids=["pack not ready", "not run", "failed", "unverified", "address", "tenant_ref", "definition"],
+)
+def test_one_with_a_role_is_refused_saying_which_condition_fails(world, change, reason, says):
+    made = _catalog(world)
+    change(world, made)
+    view = _views(world)[BROWSE_NAME]
+    assert view.unopenable[0] == reason
+
+    message = _refused(world, rf"cannot be opened now \({reason}\): .*{says}", name=BROWSE_NAME,
+                       code=view.review_code, outside_packs=False)
+
+    # Nothing the business system wrote.
+    assert BROWSE["description"] not in message and "old-shop" not in message and "tenant-pear" not in message
+    assert BROWSE_NAME not in _capabilities(world.url)
+
+
+def test_a_pack_not_ready_says_why_its_run_does_not_count_too(world):
+    made = _catalog(world)
+    _not_run(world, made)
+    _pack_not_ready(world, made)
+
+    assert _views(world)[BROWSE_NAME].unopenable == (capabilities.PACK_NOT_READY, capabilities.NOT_RUN)
+
+
+def test_one_with_no_role_is_opened_only_with_outside_packs_said_and_its_record_says_so(world):
+    _connect(world, SEARCH)
+    code = _code(world, SEARCH_NAME)
+    assert _views(world)[SEARCH_NAME].unopenable == (capabilities.NEEDS_OUTSIDE_PACKS,)
+    before = _everything(world.url)
+
+    with pytest.raises(capabilities.OutsidePacksUnsaid, match=r"takes no role in a pack.*\(outside_packs\)") as asked:
+        _open(world, SEARCH_NAME, code=code, outside_packs=False)
+
+    assert "records who said so and when" in str(asked.value)
+    assert _everything(world.url) == before
+    assert _open(world, SEARCH_NAME, code=code).changed
+    row = _capabilities(world.url)[SEARCH_NAME]
+    assert (row["enabled"], row["opened_role"]) == (1, None)
+    record = _ours(world.url)[-1]
+    assert (record["actor"], record["created_at"], record["changes"]["outside_packs"]) == (ACTOR, NOW, True)
+    assert "opened_role" not in record["changes"]
+
+
+def test_outside_packs_said_of_one_with_a_role_is_refused(world):
+    _catalog(world)
+
+    _refused(world, "takes the role catalog.browse of the catalog pack: outside_packs is said only of",
+             name=BROWSE_NAME, code=_code(world, BROWSE_NAME), outside_packs=True)
+
+
+def test_only_the_role_changed_the_old_review_code_is_refused(world):
+    made = _connect(world, NO_ROLE)
+    old = _code(world, BROWSE_NAME)
+    # An unknown role is no role: opened as before, outside the packs, but its code is another.
+    _store(world, made.id, manifest({**NO_ROLE, "role": "catalog.list"}))
+
+    _refused(world, f"review code {old} is not that of {BROWSE_NAME}", name=BROWSE_NAME, code=old)
+    assert _code(world, BROWSE_NAME) != old
+    assert _open(world, BROWSE_NAME).changed
+
+
+@pytest.mark.parametrize(
+    ("now", "to"),
+    [(NO_ROLE, None), ({**BROWSE, "role": "catalog.item"}, "catalog.item")],
+    ids=["role gone", "another role"],
+)
+def test_a_role_gone_or_another_suspends_it_and_records_why(world, now, to):
+    made = _catalog(world, SEARCH)
+    _open_role(world)
+    _open(world, SEARCH_NAME)
+
+    checked = _store(world, made.id, manifest(now, FIND, ITEM, SEARCH))
+
+    assert checked.suspended == (BROWSE_NAME,)
+    rows = _capabilities(world.url)
+    assert (rows[BROWSE_NAME]["enabled"], rows[BROWSE_NAME]["suspended_at"]) == (0, NOW)
+    assert rows[SEARCH_NAME]["enabled"] == 1
+    record = _ours(world.url)[-1]
+    assert (record["actor"], record["action"]) == ("system", "integration_capability.suspend")
+    assert record["changes"]["loosened"]["role"] == {"from": "catalog.browse", "to": to}
+    assert capabilities.SUSPENDED in _views(world)[BROWSE_NAME].unusable
+
+
+def test_a_role_other_than_recorded_is_not_used_before_a_manifest_is_stored(world):
+    made = _catalog(world)
+    _open_role(world)
+    _enable(world, made.id)
+    _lists(world, BROWSE_NAME)
+    assert _names(world) == [BROWSE_NAME]
+
+    # Recorded as another, without a storing that suspended it.
+    _execute(world.url, "UPDATE integration_capability SET opened_role = 'catalog.item' WHERE name = %s",
+             (BROWSE_NAME,))
+
+    assert _names(world) == []
+    assert _one(world, BROWSE_NAME) is None and _one(world, BROWSE_NAME, lock=True) is None
+
+
+def test_a_role_taken_since_or_none_recorded_suspends_nothing(world):
+    made = _catalog(world, SEARCH)
+    _open(world, SEARCH_NAME)
+    _open_role(world)
+    _enable(world, made.id)
+    _lists(world, SEARCH_NAME, BROWSE_NAME)
+    # Stands for one opened before roles were recorded.
+    _execute(world.url, "UPDATE integration_capability SET opened_role = NULL WHERE name = %s", (BROWSE_NAME,))
+    records = len(_records(world.url))
+
+    # The one opened without a role takes one; the one with none recorded loses its own.
+    checked = _store(world, made.id, manifest(NO_ROLE, FIND, ITEM, {**SEARCH, "role": "catalog.browse"}))
+
+    assert checked.suspended == ()
+    assert len(_records(world.url)) == records
+    assert _names(world) == [SEARCH_NAME, BROWSE_NAME]
+
+
+def test_an_open_one_carries_on_once_its_pack_is_not_ready_or_its_run_no_longer_counts(world):
+    made = _catalog(world)
+    _open_role(world)
+    _enable(world, made.id)
+    _lists(world, BROWSE_NAME)
+
+    _not_run(world, made)
+    assert _names(world) == [BROWSE_NAME]
+    checked = _store(world, made.id, manifest(BROWSE, FIND))
+    assert checked.suspended == ()
+    assert _names(world) == [BROWSE_NAME] and _one(world, BROWSE_NAME, lock=True) is not None
+
+    view = _views(world)[BROWSE_NAME]
+    assert view.unusable == ()
+    assert view.unopenable == (capabilities.PACK_NOT_READY, capabilities.NOT_RUN)
+    # Letting it go, and closing it, look at neither.
+    assert _tighten(world, BROWSE_NAME, False).changed is False
+    assert _names(world) == [BROWSE_NAME]
+    # Opening one anew is what they stop.
+    with pytest.raises(service.Refused, match=r"\(pack_not_ready\)"):
+        _open_role(world, FIND_NAME)
+
+
+def test_tightening_and_letting_go_look_at_no_pack_nor_acceptance(world):
+    refund = {**REFUND, "role": "refunds.request"}
+    made = _connect(world, refund)
+    # Opened before roles were recorded, as written straight in; its pack is not ready and never ran.
+    _insert(world.url, "integration_capability", {
+        "integration_id": made.id, "name": REFUND_NAME, "enabled": 1, "tightened": 0, "opened_risk": "write_low",
+        "opened_requires_customer": 0, "created_at": NOW_SQL, "updated_at": NOW_SQL,
+    })
+    assert _views(world)[REFUND_NAME].unopenable[0] == capabilities.PACK_NOT_READY
+
+    assert _tighten(world, REFUND_NAME, True).changed
+    assert _tighten(world, REFUND_NAME, False).changed
+    row = _capabilities(world.url)[REFUND_NAME]
+    assert (row["enabled"], row["tightened"], row["opened_risk"], row["opened_role"]) == (1, 0, "write_low", None)
+
+
+def test_the_list_gives_the_role_its_pack_and_why_it_cannot_be_opened_apart_from_why_unusable(world):
+    made = _catalog(world, SEARCH, GONE, result="failed")
+    _open(world, SEARCH_NAME)
+    _open(world, GONE_NAME)
+    _store(world, made.id, manifest(*CATALOG, SEARCH))
+
+    views = _views(world, lock=True)
+
+    browse = views[BROWSE_NAME]
+    assert (browse.role, browse.pack, browse.opened_role) == ("catalog.browse", "catalog", None)
+    assert browse.unopenable == (capabilities.ACCEPTANCE_FAILED,)
+    assert browse.unusable == (capabilities.INTEGRATION_DISABLED, capabilities.NOT_OPEN)
+    search = views[SEARCH_NAME]
+    assert (search.role, search.pack, search.enabled) == (None, None, True)
+    assert search.unopenable == (capabilities.NEEDS_OUTSIDE_PACKS,)
+    assert search.unusable == (capabilities.INTEGRATION_DISABLED,)
+    assert views[GONE_NAME].unopenable == ()
+    reviewed = _read(world, capabilities.review, SLUG, "shop", BROWSE_NAME).capability
+    assert (reviewed.role, reviewed.pack, reviewed.unopenable) == ("catalog.browse", "catalog",
+                                                                   (capabilities.ACCEPTANCE_FAILED,))

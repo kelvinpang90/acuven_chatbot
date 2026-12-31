@@ -26,7 +26,16 @@ from app.config import settings
 from app.integrations import capabilities, client
 from app.tenancy import cli, vault
 from tests.test_business_systems_migration import action_row
-from tests.test_integrations_capabilities_db import ORDERS, ORDERS_NAME, REFUND, REFUND_NAME, SEARCH, SEARCH_NAME
+from tests.test_integrations_capabilities_db import (
+    BROWSE_NAME,
+    CATALOG,
+    ORDERS,
+    ORDERS_NAME,
+    REFUND,
+    REFUND_NAME,
+    SEARCH,
+    SEARCH_NAME,
+)
 from tests.test_integrations_capabilities_db import manifest as manifest_of
 from tests.test_integrations_cli import _cli
 from tests.test_integrations_client import Recorder, reply
@@ -139,8 +148,10 @@ def _connect(run, business, kind, *listed) -> str:
     return _line(out, "public id")
 
 
-def _open(run, kind, name, *more):
-    return run(cli.CAPABILITY, "open", "--actor", ACTOR, *_named(kind), "--name", name, *more)
+def _open(run, kind, name, *more, outside_packs=True):
+    """`capability open`; with a review code, --outside-packs said unless told not to, as these take no role."""
+    said = ("--outside-packs",) if outside_packs and "--review-code" in more else ()
+    return run(cli.CAPABILITY, "open", "--actor", ACTOR, *_named(kind), "--name", name, *more, *said)
 
 
 def _review(run, kind, name) -> tuple[str, str]:
@@ -265,6 +276,44 @@ def test_a_new_member_system_after_members_wrote_needs_same_members(world, run, 
     out = _ok(_open(run, "shop", ORDERS_NAME, "--review-code", code, "--same-members"))
     assert capabilities.TOKEN_REMINDER in out
     assert json.loads(_records(world.url, "integration_capability")[-1]["changes"])["same_members"] is True
+
+
+def test_one_with_no_role_is_opened_from_the_command_line_only_with_outside_packs(world, run, business):
+    _connect(run, business, "shop", SEARCH)
+
+    shown, code = _review(run, "shop", SEARCH_NAME)
+    assert "role: -" in shown.splitlines() and "pack: -" in shown.splitlines()
+    assert "--outside-packs: say that this capability is a function" in " ".join(shown.split())
+    before = _everything(world.url)
+
+    code_, out, err = _open(run, "shop", SEARCH_NAME, "--review-code", code, outside_packs=False)
+
+    assert code_ == cli.FAILED and out == ""
+    said = " ".join(err.split())
+    assert "(outside_packs)" in said and "run the command again with --outside-packs" in said
+    assert _everything(world.url) == before
+
+    out = _ok(_open(run, "shop", SEARCH_NAME, "--review-code", code))
+    assert f"config_change records that {ACTOR} said so" in out
+    [record] = _records(world.url, "integration_capability")
+    assert record["actor"] == ACTOR and json.loads(record["changes"])["outside_packs"] is True
+    assert _capabilities(world.url)[SEARCH_NAME]["opened_role"] is None
+
+
+def test_one_with_a_role_whose_pack_never_ran_is_listed_and_refused_from_the_command_line(world, run, business):
+    _connect(run, business, "shop", *CATALOG)
+
+    lines = _ok(run(cli.CAPABILITY, "list", *_named("shop"))).splitlines()
+    assert "    role=catalog.browse  pack=catalog  opened_role=-" in lines
+    assert any(line.startswith(f"    cannot be opened now: {capabilities.NOT_RUN} (") for line in lines)
+    _, code = _review(run, "shop", BROWSE_NAME)
+    before = _everything(world.url)
+
+    code_, out, err = _open(run, "shop", BROWSE_NAME, "--review-code", code, outside_packs=False)
+    assert code_ == cli.FAILED and out == "" and f"cannot be opened now ({capabilities.NOT_RUN})" in err
+    code_, out, err = _open(run, "shop", BROWSE_NAME, "--review-code", code)
+    assert code_ == cli.FAILED and "outside_packs is said only of a capability that takes no role" in err
+    assert _everything(world.url) == before
 
 
 def _opened(sealed, column) -> str:

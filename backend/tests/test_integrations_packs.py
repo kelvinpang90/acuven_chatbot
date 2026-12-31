@@ -1,8 +1,8 @@
-"""Capability packs and roles, and whether a pack is ready (CHAT-TASK-198).
+"""Capability packs and roles, and whether a pack is ready (CHAT-TASK-198); whether its acceptance counts (207).
 
-DESIGN_CAPABILITY_PACKS.md 3.1 and 13.1. `READY` has the three packs, every
-role right; each problem changes it in one place only, and the other packs
-stay ready.
+DESIGN_CAPABILITY_PACKS.md 3.1, 13.1 and 13.4. `READY` has the three packs,
+every role right; each problem changes it in one place only, and the other
+packs stay ready.
 """
 import copy
 import hashlib
@@ -405,3 +405,77 @@ def test_a_lone_surrogate_in_a_description_is_replaced_not_raised():
     lone = of("shop_item")({"input_schema": schema({"item": {**TEXT, "description": "a\ud800"}}, ["item"])})
     replaced = of("shop_item")({"input_schema": schema({"item": {**TEXT, "description": "a�"}}, ["item"])})
     assert definition(changed(lone)) == definition(changed(replaced))
+
+
+# -- whether an acceptance run counts (CHAT-TASK-207) ------------------------------
+
+
+ADDRESS = "https://shop.example.com"
+TENANT_REF = "tenant-apple"
+NOW_DEFINITION = "a" * 64
+
+
+def run(result="passed", base_url=ADDRESS, tenant_ref=TENANT_REF, definition=NOW_DEFINITION):
+    return packs.Run(result, base_url, tenant_ref, definition)
+
+
+def test_the_codes_are_those_of_13_4_in_its_order():
+    assert packs.VOID == ("not_run", "address_changed", "tenant_ref_changed", "definition_changed")
+    assert packs.UNOPENABLE == ("pack_not_ready", *packs.VOID, "acceptance_failed", "acceptance_unverified",
+                                "needs_outside_packs")
+
+
+VOIDED = [
+    ("not run", None, NOW_DEFINITION, "not_run"),
+    ("another address", run(base_url="https://new-shop.example.com"), NOW_DEFINITION, "address_changed"),
+    ("another tenant_ref", run(tenant_ref="tenant-pear"), NOW_DEFINITION, "tenant_ref_changed"),
+    ("another definition", run(definition="b" * 64), NOW_DEFINITION, "definition_changed"),
+    # The first that holds is said.
+    ("address and tenant_ref", run(base_url="https://x.example.com", tenant_ref="t"), NOW_DEFINITION,
+     "address_changed"),
+    ("tenant_ref and definition", run(tenant_ref="t", definition="b" * 64), NOW_DEFINITION, "tenant_ref_changed"),
+    # A pack not ready has no definition, which is then not compared.
+    ("no definition now", run(definition="b" * 64), None, None),
+    ("no definition, another address", run(base_url="https://x.example.com"), None, "address_changed"),
+    ("counts", run(), NOW_DEFINITION, None),
+]
+
+
+@pytest.mark.parametrize("ran, now, why", [r[1:] for r in VOIDED], ids=[r[0] for r in VOIDED])
+def test_a_run_counts_unless_the_first_reason_it_does_not(ran, now, why):
+    assert packs.void(ran, ADDRESS, TENANT_REF, now) == why
+
+
+@pytest.mark.parametrize("result", ["passed", "failed", "unverified"])
+def test_whether_a_run_counts_does_not_look_at_its_result(result):
+    assert packs.void(run(result), ADDRESS, TENANT_REF, NOW_DEFINITION) is None
+
+
+UNOPENABLE = [
+    ("no role", None, run(), NOW_DEFINITION, ("needs_outside_packs",)),
+    ("passed", "catalog.item", run(), NOW_DEFINITION, ()),
+    ("failed", "catalog.item", run("failed"), NOW_DEFINITION, ("acceptance_failed",)),
+    ("unverified", "catalog.item", run("unverified"), NOW_DEFINITION, ("acceptance_unverified",)),
+    ("not run", "catalog.item", None, NOW_DEFINITION, ("not_run",)),
+    ("another address, failed", "catalog.item", run("failed", base_url="https://x.example.com"), NOW_DEFINITION,
+     ("address_changed",)),
+    ("another tenant_ref", "catalog.item", run(tenant_ref="tenant-pear"), NOW_DEFINITION, ("tenant_ref_changed",)),
+    ("another definition", "catalog.item", run(definition="b" * 64), NOW_DEFINITION, ("definition_changed",)),
+    ("not ready", "catalog.item", run(definition="b" * 64), None, ("pack_not_ready",)),
+    ("not ready, failed: the result is not looked at", "catalog.item", run("failed"), None, ("pack_not_ready",)),
+    ("not ready, not run", "catalog.item", None, None, ("pack_not_ready", "not_run")),
+    ("not ready, another tenant_ref", "catalog.item", run(tenant_ref="t"), None,
+     ("pack_not_ready", "tenant_ref_changed")),
+]
+
+
+@pytest.mark.parametrize("role, ran, now, reasons", [r[1:] for r in UNOPENABLE], ids=[r[0] for r in UNOPENABLE])
+def test_why_a_capability_cannot_be_opened_now(role, ran, now, reasons):
+    assert packs.unopenable(role, ran, ADDRESS, TENANT_REF, now) == reasons
+
+
+def test_a_run_against_the_definition_of_the_manifest_counts_and_one_changed_since_does_not():
+    ran = run(definition=definition(READY))
+    assert packs.void(ran, ADDRESS, TENANT_REF, definition(READY)) is None
+    other = definition(changed(of("shop_item")({"input_schema": schema({"item": TEXT, "store": TEXT}, ["item"])})))
+    assert packs.void(ran, ADDRESS, TENANT_REF, other) == "definition_changed"
