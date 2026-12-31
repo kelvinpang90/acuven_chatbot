@@ -216,7 +216,7 @@ PDF、Word ─ AI 整理 ─► 逐条核对 ┘   ▲                │
 
 - **模板**由程序写，英文，照现有机器人的写法：你是谁、为哪家公司、用什么语气、只照资料回答、哪些话题要转给同事（照这个渠道的转人工方式：WhatsApp 用 `request_human_help`，网页请访客按 WhatsApp 按钮）、不许诺资料里没有的折扣与日期、资料里说法不一时不许自己挑（3.4）、不提资料里列为「不提」的类别（C-15）、奶粉与保健品不说功效。
 - 「不许编」「个人资料要求转给同事」这些公用规则不变，照旧加在每个机器人上。
-- **开场声明**由程序写，中、英、马来三种：「您正在与 <公司名> 的 AI 助理对话，重要事项请与我们的同事确认。」三种写法在 15.4，登记的 PR 合并前给 Kelvin 看。
+- **开场声明**由程序写，中、英、马来三种：「您正在与 <公司名> 的 AI 助理对话。」（Kelvin 2026-12-31 改，不写「重要事项请与同事确认」）后面由现有程序接一句「有什么可以帮你的吗？」。三种写法在 15.4，登记的 PR 合并前给 Kelvin 看。
 - 空着的不写进去，免得 AI 把「空」当成「没有」。
 - 模板有版本号，记在拼好的配置旁边。以后改模板，不会自动改动已经发布的机器人：用运营命令 `bot-content rebuild` 逐家拿**现在用的那一版资料**（不是草稿）重新拼，存成新的一版，不好就退回。
 
@@ -504,13 +504,13 @@ R-8.2 不变：第一家客户真的用上之前，对外不说已支持。
 | `persona_prompt` | 模板，只填公司名与语气 |
 | `context_data` | 下面的 JSON |
 
-**开场声明**（顾客第一句会看到，Kelvin 合并前看）：
+**开场声明**（Kelvin 2026-12-31 定中文；网页窗口一打开就看到，程序会自动在后面接现有的招呼「有什么可以帮你的吗？」，所以这里不写，免得问两遍；只有一个机器人的 WhatsApp 渠道现在不发开场白，这句只在给 AI 的指示里）：
 
 | 语言 | 写法 |
 | --- | --- |
-| 中文 | 您正在与 {公司名} 的 AI 助理对话，重要事项请与我们的同事确认。 |
-| English | You're chatting with {公司名}'s AI assistant. Please confirm anything important with our team. |
-| Bahasa Melayu | Anda sedang berbual dengan pembantu AI {公司名}. Sila sahkan perkara penting dengan pasukan kami. |
+| 中文 | 您正在与 {公司名} 的 AI 助理对话。 |
+| English | You're chatting with {公司名}'s AI assistant. |
+| Bahasa Melayu | Anda sedang berbual dengan pembantu AI {公司名}. |
 
 公司名还空着时只有试聊会拼到（发布会挡）：三种开场声明里换成「本公司」、`our company`、`syarikat kami`，名称、说明与选单标题照语言用同一个写法（选单标题用英文），模板里用 `this business`。
 
