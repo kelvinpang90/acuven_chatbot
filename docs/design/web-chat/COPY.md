@@ -97,6 +97,7 @@
 | `either` | 电邮下面的小字 | Give us a phone number, an email, or both. | 电话和电邮至少填一样。 | Beri nombor telefon, e-mel, atau kedua-duanya. |
 | `faddr` | 栏：地址 | Address | 地址 | Alamat |
 | `faddropt` | 栏：地址，对方说可填的：换掉 `faddr` | Address (optional) | 地址（可不填） | Alamat (pilihan) |
+| `addrnote` | 地址可填的：地址上面的小字 | If you don’t want to give an address, leave all of these blank. | 不想留地址的话，下面几栏都留空就行。 | Jika tidak mahu beri alamat, biarkan semua ruangan di bawah kosong. |
 | `faddr2` | 栏：地址第二行 | Unit, floor or building (optional) | 单位、楼层或大厦（可不填） | Unit, tingkat atau bangunan (pilihan) |
 | `fpost` | 栏：邮编 | Postcode (optional) | 邮编（可不填） | Poskod (pilihan) |
 | `ftown` | 栏：城镇 | Town or city | 城镇 | Bandar |
