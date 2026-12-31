@@ -1,7 +1,8 @@
-"""Checking a capability pack's answer before it goes to the model (CHAT-TASK-199, CHAT-TASK-200).
+"""Checking a capability pack's answer before it goes to the model (CHAT-TASK-199, CHAT-TASK-200, CHAT-TASK-208).
 
-DESIGN_CAPABILITY_PACKS.md 4 and 13.2, SUPPORT_CONTRACT_V1.md 12.4 to 12.6. Pure:
-no database, no network, no clock; nothing calls this yet.
+DESIGN_CAPABILITY_PACKS.md 4 and 13.2, DESIGN_MORE_PACKS.md 12.2,
+SUPPORT_CONTRACT_V1.md 12.4 to 12.8. Pure: no database, no network, no clock;
+nothing calls this yet.
 
 `check_answer` takes a role, the `data` of an `ok` answer and the inputs sent,
 and gives a `Checked`: the answer with only the fields the contract names, or a
@@ -19,6 +20,11 @@ page with no orders. A catalog page with no items still has `suggestions`.
 a checked answer and the restricted kinds the tenant opened, and gives the
 answer without what cannot be sold in the chat, with counts of what was taken
 out. The acceptance run looks at the answer before this step, never after.
+
+A cart link (SUPPORT_CONTRACT_V1.md 12.8) is checked here too, but its `url` is
+for the button only: `link_host_allowed` says whether the url's host is one the
+operator registered, and `without_link` gives the share the model, the console
+and the history get, with neither `url` nor `link` in it.
 """
 from __future__ import annotations
 
@@ -28,7 +34,7 @@ import re
 import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 
 # The roles answered here; `refunds.request` answers a `pending_id`, see `valid_ref`.
@@ -38,6 +44,8 @@ CATALOG_ITEM = "catalog.item"
 ORDERS_LIST = "orders.list"
 ORDERS_STATUS = "orders.status"
 REFUNDS_STATUS = "refunds.status"
+DELIVERY_QUOTE = "delivery.quote"
+ORDERING_LINK = "ordering.link"
 
 PAGE_SIZE = 10
 MAX_SUGGESTIONS = 5
@@ -46,12 +54,18 @@ DESCRIPTION_CHARS = 500
 OFFER_CHARS = 100
 TEXT_CHARS = 200
 RESTRICTED_CHARS = 50
+MAX_OPTIONS = 5
+URL_CHARS = 500
 
 LANGUAGES = ("en", "zh", "ms")
 TAX = frozenset({"included", "excluded", "none"})
 STOCK = frozenset({"in", "low", "out", "bookable"})
 ORDER_STATUS = frozenset({"pending_payment", "preparing", "partly_shipped", "shipped", "completed", "cancelled"})
 REFUND_STATUS = frozenset({"submitted", "approved", "rejected", "expired"})
+LINK_PROBLEMS = frozenset({"out_of_stock", "too_many", "unknown_item", "variant_needed", "wrong_variant",
+                           "not_sold_here"})
+# The five fields of a cart link that are all there with no problems and all null with some.
+LINK_FIELDS = ("link", "url", "expires_at", "pay_within_minutes", "subtotal")
 
 # SUPPORT_CONTRACT_V1.md 12.5: never sold in the chat; only these two may be opened; kept without its sales words.
 FORBIDDEN = frozenset({"tobacco", "prescription"})
@@ -62,6 +76,8 @@ _REF = re.compile(r"[A-Za-z0-9._:\-]{1,100}")
 _AMOUNT = re.compile(r"(0|[1-9][0-9]{0,11})(\.[0-9]{1,2})?")
 _CURRENCY = re.compile(r"[A-Z]{3}")
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_MOMENT = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})Z")
+_HOST = re.compile(r"[A-Za-z0-9.\-]+")
 
 
 @dataclass(frozen=True)
@@ -103,7 +119,9 @@ def check_answer(role: str, data: object, inputs: object = None) -> Checked:
 
     `inputs` are the inputs sent with the call; a `catalog.browse` with a
     `category` (not `None` nor empty) is answered with products, one without
-    with categories.
+    with categories. The `lines` sent count for `delivery.quote` (none sent,
+    a free fee has no threshold) and `ordering.link` (none sent, its problems
+    cannot be checked, so it is a problem itself).
     """
     try:
         if role in (ORDERS_LIST, ORDERS_STATUS, REFUNDS_STATUS) and (data is None or data == {}):
@@ -131,6 +149,10 @@ def check_answer(role: str, data: object, inputs: object = None) -> Checked:
             return Checked(_order_detail(data, "answer"))
         if role == REFUNDS_STATUS:
             return Checked(_refund(data, "answer"))
+        if role == DELIVERY_QUOTE:
+            return Checked(_delivery(data, _lines_sent(inputs)))
+        if role == ORDERING_LINK:
+            return Checked(_link(data, _lines_sent(inputs)))
         return Checked(problem="role: is not one answered here")
     except _Bad as bad:
         return Checked(problem=str(bad))
@@ -138,6 +160,20 @@ def check_answer(role: str, data: object, inputs: object = None) -> Checked:
 
 def _has_category(inputs: object) -> bool:
     return isinstance(inputs, dict) and inputs.get("category") not in (None, "")
+
+
+def _lines_sent(inputs: object) -> list | None:
+    """The `lines` sent, or None when there are none or one has no text `item` or no `quantity` from 1.
+
+    How many lines and how many of each is not checked here; the caller sent them.
+    """
+    lines = inputs.get("lines") if isinstance(inputs, dict) else None
+    if not isinstance(lines, list) or not lines:
+        return None
+    for line in lines:
+        if not isinstance(line, dict) or not isinstance(line.get("item"), str) or not _from_one(line.get("quantity")):
+            return None
+    return lines
 
 
 # -- the common rules --------------------------------------------------------------
@@ -164,6 +200,27 @@ def _list(value: object, where: str) -> list:
 def _count(value: object, where: str) -> int:
     if not isinstance(value, int) or isinstance(value, bool) or value < 0:
         raise _Bad(where, "is not a whole number from 0")
+    return value
+
+
+def _from_one(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
+def _count_from_one(value: object, where: str) -> int:
+    if not _from_one(value):
+        raise _Bad(where, "is not a whole number from 1")
+    return value
+
+
+def _nullable_count(data: dict, key: str, where: str) -> int | None:
+    value = _field(data, key, where)
+    return None if value is None else _count(value, f"{where}.{key}")
+
+
+def _boolean(value: object, where: str) -> bool:
+    if not isinstance(value, bool):
+        raise _Bad(where, "is not true or false")
     return value
 
 
@@ -225,6 +282,11 @@ def _money(value: object, where: str) -> dict:
     if not isinstance(currency, str) or _CURRENCY.fullmatch(currency) is None:
         raise _Bad(f"{where}.currency", "is not a three-letter currency code")
     return {"amount": amount, "currency": currency}
+
+
+def _nullable_money(data: dict, key: str, where: str) -> dict | None:
+    value = _field(data, key, where)
+    return None if value is None else _money(value, f"{where}.{key}")
 
 
 def _same_money(one: dict, other: dict) -> bool:
@@ -445,6 +507,168 @@ def _order_detail(value: object, where: str) -> dict:
             "carrier": _optional_line(data, "carrier", where, TEXT_CHARS),
             "tracking": _optional_line(data, "tracking", where, TEXT_CHARS),
             "delivered_on": _optional_date(data, "delivered_on", where)}
+
+
+# -- the delivery pack (SUPPORT_CONTRACT_V1.md 12.7) --------------------------------
+
+
+def _delivery(value: object, lines: list | None) -> dict:
+    data = _object(value, "answer")
+    delivers = _boolean(_field(data, "delivers", "answer"), "answer.delivers")
+    pickup = _boolean(_field(data, "pickup", "answer"), "answer.pickup")
+    options = _list(_field(data, "options", "answer"), "answer.options")
+    if len(options) > MAX_OPTIONS:
+        raise _Bad("answer.options", f"has more than {MAX_OPTIONS} items")
+    # Empty for "not delivered there" only, so it cannot be read as an error.
+    if delivers and not options:
+        raise _Bad("answer.options", "is empty when delivers is true")
+    if not delivers and options:
+        raise _Bad("answer.options", "is not empty when delivers is false")
+    kept = [_option(option, f"answer.options[{index}]", lines) for index, option in enumerate(options)]
+    refs = set()
+    for index, option in enumerate(kept):
+        if option["ref"] in refs:
+            raise _Bad(f"answer.options[{index}].ref", "is the ref of an earlier option")
+        refs.add(option["ref"])
+    return {"delivers": delivers, "pickup": pickup, "options": kept}
+
+
+def _option(value: object, where: str, lines: list | None) -> dict:
+    data = _object(value, where)
+    option = {"ref": _ref(_field(data, "ref", where), f"{where}.ref"),
+              "name": _name(_field(data, "name", where), f"{where}.name"),
+              "fee": _nullable_money(data, "fee", where),
+              "free_from": _nullable_money(data, "free_from", where),
+              "estimated_days_min": _nullable_count(data, "estimated_days_min", where),
+              "estimated_days_max": _nullable_count(data, "estimated_days_max", where)}
+    fee, free_from = option["fee"], option["free_from"]
+    if fee is not None and free_from is not None and fee["currency"] != free_from["currency"]:
+        raise _Bad(f"{where}.free_from.currency", "is not the currency of fee")
+    # Asked without lines, a free fee is always free, so there is no threshold.
+    if lines is None and fee is not None and Decimal(fee["amount"]) == 0 and free_from is not None:
+        raise _Bad(f"{where}.free_from", "is not null when fee is 0 and no lines were sent")
+    low, high = option["estimated_days_min"], option["estimated_days_max"]
+    if (low is None) != (high is None):
+        raise _Bad(f"{where}.estimated_days_min", "and estimated_days_max are not both given or both null")
+    if low is not None and low > high:
+        raise _Bad(f"{where}.estimated_days_min", "is more than estimated_days_max")
+    return option
+
+
+# -- the ordering pack (SUPPORT_CONTRACT_V1.md 12.8) --------------------------------
+
+
+def _link(value: object, lines: list | None) -> dict:
+    if lines is None:
+        raise _Bad("inputs.lines", "are not given, so the lines of the problems cannot be checked")
+    data = _object(value, "answer")
+    fields = {key: _field(data, key, "answer") for key in LINK_FIELDS}
+    problems = _list(_field(data, "problems", "answer"), "answer.problems")
+    kept = [_link_problem(problem, f"answer.problems[{index}]", lines) for index, problem in enumerate(problems)]
+    seen = set()
+    for index, problem in enumerate(kept):
+        if problem["line"] in seen:
+            raise _Bad(f"answer.problems[{index}].line", "is the line of an earlier problem")
+        seen.add(problem["line"])
+    if kept:
+        for key in LINK_FIELDS:
+            if fields[key] is not None:
+                raise _Bad(f"answer.{key}", "is not null when there are problems")
+        return {**fields, "problems": kept}
+    for key in LINK_FIELDS:
+        if key != "pay_within_minutes" and fields[key] is None:
+            raise _Bad(f"answer.{key}", "is null when there are no problems")
+    minutes = fields["pay_within_minutes"]
+    return {"link": _ref(fields["link"], "answer.link"),
+            "url": _url(fields["url"], "answer.url"),
+            "expires_at": _moment(fields["expires_at"], "answer.expires_at"),
+            "pay_within_minutes": None if minutes is None else _count_from_one(minutes, "answer.pay_within_minutes"),
+            "subtotal": _money(fields["subtotal"], "answer.subtotal"),
+            "problems": []}
+
+
+def _link_problem(value: object, where: str, lines: list) -> dict:
+    data = _object(value, where)
+    line = _count_from_one(_field(data, "line", where), f"{where}.line")
+    if line > len(lines):
+        raise _Bad(f"{where}.line", "is past the lines sent")
+    problem = {"line": line, "reason": _one_of(_field(data, "reason", where), LINK_PROBLEMS, f"{where}.reason")}
+    available = data.get("available")
+    if available is not None:
+        if problem["reason"] != "too_many":
+            raise _Bad(f"{where}.available", "is given for a reason other than too_many")
+        available = _count_from_one(available, f"{where}.available")
+        # The limit is on the item, whatever the variant, so the lines of the same item add up.
+        item = lines[line - 1]["item"]
+        wanted = sum(sent["quantity"] for sent in lines if sent["item"] == item)
+        if available >= wanted:
+            raise _Bad(f"{where}.available", "is not fewer than the lines of this item ask for")
+        problem["available"] = available
+    return problem
+
+
+def _moment(value: object, where: str) -> str:
+    match = _MOMENT.fullmatch(value) if isinstance(value, str) else None
+    if match is not None:
+        try:
+            datetime(*(int(part) for part in match.groups()))
+            return value
+        except ValueError:
+            pass
+    raise _Bad(where, "is not a UTC time YYYY-MM-DDTHH:MM:SSZ")
+
+
+def _url(value: object, where: str) -> str:
+    """`https`, a host and no account or port, visible ASCII without a backslash, at most `URL_CHARS`."""
+    if not isinstance(value, str) or not value:
+        raise _Bad(where, "is not text")
+    if len(value) > URL_CHARS:
+        raise _Bad(where, f"is longer than {URL_CHARS} characters")
+    if any(not "!" <= char <= "~" for char in value):
+        raise _Bad(where, "has a character that is not visible ASCII")
+    if "\\" in value:
+        raise _Bad(where, "has a backslash")
+    if not value.startswith("https://"):
+        raise _Bad(where, "is not https")
+    host = _host(value)
+    if "@" in host:
+        raise _Bad(where, "has an account")
+    if ":" in host:
+        raise _Bad(where, "has a port")
+    if not host:
+        raise _Bad(where, "has no host")
+    if _HOST.fullmatch(host) is None:
+        raise _Bad(where, "has a host that is not a domain name")
+    return value
+
+
+def _host(url: str) -> str:
+    # What comes after `https://` up to the path, the query or the fragment.
+    return re.split(r"[/?#]", url[len("https://"):], maxsplit=1)[0]
+
+
+def link_host_allowed(url: object, hosts: Iterable[str] | None) -> bool:
+    """Whether `url` keeps the rules and its host is one of `hosts`, letter for letter but for case.
+
+    A subdomain of a host is not that host; no hosts allows none.
+    """
+    try:
+        _url(url, "url")
+    except _Bad:
+        return False
+    host = _host(url).lower()
+    return any(isinstance(allowed, str) and allowed.lower() == host for allowed in hosts or ())
+
+
+def without_link(data: dict) -> dict:
+    """The share of a checked cart link the model, the console and the history get; `data` is left as it was.
+
+    `url` and `link` are taken out and `link_ready` says whether there was a
+    link; the subtotal, the expiry, the time to pay and the problems stay.
+    """
+    share = {key: copy.deepcopy(value) for key, value in data.items() if key not in ("link", "url")}
+    share["link_ready"] = data.get("link") is not None
+    return share
 
 
 # -- restricted kinds (SUPPORT_CONTRACT_V1.md 12.5) --------------------------------

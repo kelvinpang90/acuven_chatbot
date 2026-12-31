@@ -1,6 +1,6 @@
-"""The share of a capability pack's answer the console and the history keep (CHAT-TASK-202).
+"""The share of a capability pack's answer the console and the history keep (CHAT-TASK-202, CHAT-TASK-208).
 
-DESIGN_CAPABILITY_PACKS.md 4.1 and SUPPORT_CONTRACT_V1.md 12.4. Pure: no
+DESIGN_CAPABILITY_PACKS.md 4.1, DESIGN_MORE_PACKS.md 12.2 and SUPPORT_CONTRACT_V1.md 12.4. Pure: no
 database, no network, no clock; nothing calls this yet.
 
 `trim_answer` takes a role and an answer that `answers.check_answer` passed and
@@ -12,7 +12,10 @@ Nothing is cut in the middle. A page loses whole entries from the end and says
 in `items_not_kept` how many; `total`, `page` and `pages` stay, so page 2 still
 starts at entry 11. One product loses its `description` first
 (`description_not_kept`), then variants from the end (`variants_not_kept`); one
-order loses lines from the end (`lines_not_kept`). At least one entry of each
+order loses lines from the end (`lines_not_kept`). A delivery quote loses
+options from the end (`options_not_kept`); a cart link, given here already
+without its url (`answers.without_link`), loses problems from the end
+(`problems_not_kept`). At least one entry of each
 list is kept while that is enough; only an answer whose smallest whole form is
 still too long gives up the last one, and the count says so, so a kept answer
 never reads as "none". An answer that fits is kept as it came.
@@ -26,6 +29,8 @@ from app.integrations.answers import (
     CATALOG_BROWSE,
     CATALOG_ITEM,
     CATALOG_SEARCH,
+    DELIVERY_QUOTE,
+    ORDERING_LINK,
     ORDERS_LIST,
     ORDERS_STATUS,
 )
@@ -56,6 +61,12 @@ def trim_answer(role: str, data: dict | None, limit: int = MAX_KEPT_CHARS) -> di
         _item(kept, limit)
     elif role == ORDERS_STATUS:
         _order(kept, limit)
+    elif role == DELIVERY_QUOTE:
+        _drop(kept, kept, "options", "options_not_kept", 1, limit)
+        _drop(kept, kept, "options", "options_not_kept", 0, limit)
+    elif role == ORDERING_LINK:
+        _drop(kept, kept, "problems", "problems_not_kept", 1, limit)
+        _drop(kept, kept, "problems", "problems_not_kept", 0, limit)
     # Any other role (a refund) is small enough by its own rules and kept whole.
     return kept
 
