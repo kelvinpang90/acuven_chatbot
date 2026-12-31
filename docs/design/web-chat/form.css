@@ -1,0 +1,14 @@
+/* 填联系方式的画板另加的样式，接在 action.css 后面，变量全部沿用前两份。
+   实现时并进窗口自己的 chat.css。 */
+.fields { display: flex; flex-direction: column; gap: 12px; margin: 0 14px; padding: 12px 0; border-top: 1px solid var(--wc-line); }
+.field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.field label, .field-name { font-size: 14px; line-height: 1.4; font-weight: 650; }
+.field input, .field select { width: 100%; min-width: 0; height: 44px; padding: 0 12px; border: 1px solid var(--wc-field-line); border-radius: 10px; background: var(--wc-panel); color: var(--wc-text); font: inherit; font-size: 16px; }
+.field.wrong input, .field.wrong select { border-color: var(--wc-error); box-shadow: inset 0 0 0 1px var(--wc-error); }
+.field input:disabled, .field select:disabled { background: var(--wc-gone-row); color: var(--wc-dim); }
+.wrong-text { margin: 0; font-size: 14px; line-height: 1.4; color: var(--wc-error); }
+.hint { margin: 0; font-size: 14px; line-height: 1.4; color: var(--wc-dim); }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.given { margin: 0 14px; padding: 12px 0; border-top: 1px solid var(--wc-line); display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; }
+.given dt { color: var(--wc-dim); }
+.given dd { margin: 0; overflow-wrap: anywhere; white-space: pre-line; }
