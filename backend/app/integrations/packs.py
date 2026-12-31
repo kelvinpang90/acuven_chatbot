@@ -2,7 +2,7 @@
 
 DESIGN_CAPABILITY_PACKS.md 3, 3.1 and 13.1; SUPPORT_CONTRACT_V1.md 12. Pure:
 no database, no network, no clock. app.integrations.manifest reads `packs` and
-`role` with the names here; nothing else calls this yet.
+`role` with the names here, and app.integrations.capabilities opens by them.
 
 `ROLES` is the one table of roles: each one's pack, level, whether it needs a
 customer and its inputs. `judge` answers, for each pack the manifest declares
@@ -18,6 +18,12 @@ digits, of each role's name with its capability's name, level, whether it
 needs a customer and input schema as the manifest's text has them, by role
 name. The capability's own title and description are not in it; its order in
 the manifest does not matter.
+
+`void` is whether a pack's last acceptance run still counts (13.4,
+CHAT-TASK-207): the first reason it does not, or None. Only a run that counts
+has its result looked at, by `unopenable`, which says every reason a
+capability cannot be opened now; app.integrations.capabilities opens by it,
+and the packs' status (CHAT-TASK-203) says the same `void`.
 """
 from __future__ import annotations
 
@@ -65,6 +71,25 @@ WRONG_LEVEL = "wrong_level"
 WRONG_CUSTOMER = "wrong_customer"
 INPUT_MISSING = "input_missing"
 INPUT_EXTRA = "input_extra"
+
+# An acceptance run's results (13.3).
+PASSED = "passed"
+FAILED = "failed"
+UNVERIFIED = "unverified"
+
+# Why a pack's last acceptance run no longer counts (13.4), in the order they are looked at.
+NOT_RUN = "not_run"
+ADDRESS_CHANGED = "address_changed"
+TENANT_REF_CHANGED = "tenant_ref_changed"
+DEFINITION_CHANGED = "definition_changed"
+VOID = (NOT_RUN, ADDRESS_CHANGED, TENANT_REF_CHANGED, DEFINITION_CHANGED)
+
+# Why a capability cannot be opened now (13.4), in this order.
+PACK_NOT_READY = "pack_not_ready"
+ACCEPTANCE_FAILED = "acceptance_failed"
+ACCEPTANCE_UNVERIFIED = "acceptance_unverified"
+NEEDS_OUTSIDE_PACKS = "needs_outside_packs"
+UNOPENABLE = (PACK_NOT_READY, *VOID, ACCEPTANCE_FAILED, ACCEPTANCE_UNVERIFIED, NEEDS_OUTSIDE_PACKS)
 
 
 @dataclass(frozen=True)
@@ -120,6 +145,16 @@ class PackResult:
     pack: str
     ready: bool
     problems: tuple[Problem, ...]
+
+
+@dataclass(frozen=True)
+class Run:
+    """A pack's last acceptance run: its result, and the address, tenant_ref and definition it ran against."""
+
+    result: str
+    base_url: str
+    tenant_ref: str
+    definition: str
 
 
 # -- judging -----------------------------------------------------------------------
@@ -223,3 +258,48 @@ def definition(manifest: Manifest, as_written: dict[str, dict[str, Any]], pack: 
         fields.append({"role": role, "name": name, **{key: written.get(key) for key in DEFINITION_FIELDS}})
     encoded = json.dumps(_clean(fields), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+# -- acceptance --------------------------------------------------------------------
+
+
+def void(run: Run | None, base_url: str, tenant_ref: str, definition: str | None) -> str | None:
+    """Why the pack's last run no longer counts, the first of `VOID` that holds; None while it counts.
+
+    `base_url` and `tenant_ref` are the integration's now, `definition` the
+    pack's now: None for a pack not ready, which has none, and then the
+    definition is not compared.
+    """
+    if run is None:
+        return NOT_RUN
+    if run.base_url != base_url:
+        return ADDRESS_CHANGED
+    if run.tenant_ref != tenant_ref:
+        return TENANT_REF_CHANGED
+    if definition is not None and run.definition != definition:
+        return DEFINITION_CHANGED
+    return None
+
+
+def unopenable(
+    role: str | None, run: Run | None, base_url: str, tenant_ref: str, definition: str | None
+) -> tuple[str, ...]:
+    """Every reason a capability taking `role` cannot be opened now, in `UNOPENABLE` order; empty for none.
+
+    One with no role needs `outside_packs` said, and only that. With a role,
+    `run` is its pack's last acceptance run and `definition` its pack's now,
+    None while the pack is not ready: then only `pack_not_ready` and why the
+    run does not count, without the definition, are said. A run that counts
+    is looked at for its result.
+    """
+    if role is None:
+        return (NEEDS_OUTSIDE_PACKS,)
+    reasons = [] if definition is not None else [PACK_NOT_READY]
+    why = void(run, base_url, tenant_ref, definition)
+    if why is not None:
+        reasons.append(why)
+    elif definition is not None and run.result == FAILED:
+        reasons.append(ACCEPTANCE_FAILED)
+    elif definition is not None and run.result != PASSED:
+        reasons.append(ACCEPTANCE_UNVERIFIED)
+    return tuple(reasons)

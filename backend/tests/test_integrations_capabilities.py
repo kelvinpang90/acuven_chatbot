@@ -73,6 +73,21 @@ def test_any_of_the_seven_fields_changed_changes_the_code(changed):
     assert capabilities.code_of(changed) != capabilities.code_of(REFUND)
 
 
+@pytest.mark.parametrize(
+    "role",
+    ["catalog.item", "refunds.request", "orders.track", ["refunds.request"]],
+    ids=["a role", "another role", "an unknown one", "one not text"],
+)
+def test_the_role_as_written_is_in_the_code(role):
+    """DESIGN_CAPABILITY_PACKS.md 13.4: only the role changed, the old code is no longer the one."""
+    assert "role" in capabilities.REVIEWED_FIELDS
+    with_role = {**REFUND, "role": role}
+
+    assert capabilities.code_of(with_role) != capabilities.code_of(REFUND)
+    assert capabilities.code_of(with_role) != capabilities.code_of({**REFUND, "role": "catalog.search"})
+    assert capabilities.code_of({**REFUND, "role": None}) == capabilities.code_of(REFUND)
+
+
 def test_a_field_not_reviewed_key_order_and_spacing_keep_the_code():
     reordered = json.loads(json.dumps(dict(reversed(list(REFUND.items())))))
 
@@ -235,7 +250,7 @@ def test_every_write_checks_its_names_first(operation, arguments):
             operation(None, actor=ACTOR, **{**arguments, **overrides})
 
 
-@pytest.mark.parametrize("flag", ["tightened", "same_members"])
+@pytest.mark.parametrize("flag", ["tightened", "same_members", "outside_packs"])
 @pytest.mark.parametrize("value", [1, "yes", None])
 def test_the_flags_are_said_as_true_or_false(flag, value):
     with pytest.raises(service.Refused, match=flag):
@@ -243,6 +258,13 @@ def test_the_flags_are_said_as_true_or_false(flag, value):
     if flag == "tightened":
         with pytest.raises(service.Refused, match=flag):
             capabilities.set_tightened(None, actor=ACTOR, **NAMED, tightened=value)
+
+
+def test_each_reason_one_with_a_role_is_refused_is_said_and_names_its_pack():
+    """DESIGN_CAPABILITY_PACKS.md 13.4: every reason but the one a capability with no role has."""
+    assert set(capabilities.UNOPENABLE_SAID) == set(capabilities.UNOPENABLE) - {capabilities.NEEDS_OUTSIDE_PACKS}
+    for said in capabilities.UNOPENABLE_SAID.values():
+        assert "catalog pack" in said.format(pack="catalog")
 
 
 # --- the module's place in the app

@@ -595,3 +595,32 @@ def test_a_role_does_not_change_what_loosening_compares():
     after = read(changed(_set("capabilities", 2, "role", "orders.status"))).capabilities[2]
     assert after.role == "orders.status"
     assert manifest.loosened(after, False, manifest.effective_risk(before, False), before.requires_customer) is False
+
+
+# -- a role recorded on opening (CHAT-TASK-207) ------------------------------------
+
+
+def _with_role(role):
+    data = changed(_set("capabilities", 2, "role", role))
+    return read(data).capabilities[2]
+
+
+@pytest.mark.parametrize("now, opened_role, looser", [
+    ("orders.status", "orders.status", False),
+    (None, "orders.status", True),
+    ("orders.list", "orders.status", True),
+    # Unknown now is as none.
+    ("orders.track", "orders.status", True),
+    # None recorded: opened without one, or before roles were.
+    ("orders.status", None, False),
+    (None, None, False),
+], ids=["the same", "gone", "another", "unknown now", "taken since", "none either"])
+def test_a_role_gone_or_another_since_it_was_opened_is_looser(now, opened_role, looser):
+    capability = _with_role(now) if now is not None else read(EXAMPLE).capabilities[2]
+    level = manifest.effective_risk(capability, False)
+    assert manifest.loosened(capability, False, level, capability.requires_customer, opened_role) is looser
+
+
+def test_a_role_unchanged_does_not_hide_a_lower_level():
+    before = _with_role("orders.status")
+    assert manifest.loosened(before, False, "write_confirm", before.requires_customer, "orders.status") is True

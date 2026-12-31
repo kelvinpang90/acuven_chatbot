@@ -89,7 +89,10 @@ capability named by its integration's --slug and --kind and its --name.
 `open` without --review-code only prints what the model will read -- the
 title, description, level, whether a member is needed, the input schema as
 written -- with the review code and what the operator must be told, changes
-nothing and exits 1; with the code it opens. `web-channel generate-identity-key`
+nothing and exits 1; with the code it opens. `list` and that printing say each
+capability's role and pack and why it cannot be opened now, apart from why it
+cannot be used (DESIGN_CAPABILITY_PACKS.md 13.4); one with no role is opened
+only with --outside-packs. `web-channel generate-identity-key`
 and `revoke-identity-key` are app.integrations.channel_identity's two writes;
 generating shows the key as `integration generate-key` does.
 
@@ -1747,12 +1750,26 @@ SAME_MEMBERS_HINT = (
     "never add it for a system whose member numbers are another set or start again, or a new member could see "
     f"an old member's requests: connect that one under a new tenant; {NOTHING_WRITTEN}"
 )
+OUTSIDE_PACKS_HELP = (
+    "say that this capability is a function of the business system's own, outside the packs (catalog, orders, "
+    "refunds): needed to open one that takes no role in a pack, and refused for one that does; config_change "
+    "records who said so and when. Never for one that should fill a pack's role: the business system puts that "
+    "right in its manifest"
+)
+OUTSIDE_PACKS_HINT = (
+    "if it is a function of this system's own that no pack covers, run the command again with --outside-packs, "
+    "which records who said so and when; if it should fill a pack's role, the business system must say so; "
+    f"{NOTHING_WRITTEN}"
+)
 OPEN_DESCRIPTION = (
     "Without --review-code it opens nothing: it prints the capability's title, description, level, whether it "
-    "needs a member and its input schema as the manifest wrote them, all of which the model reads, with the "
-    "review code and what must be known before opening it, and exits 1. Read them, then run it again with that "
-    "code: a code that is not the one of the manifest stored now is refused. Opening records the level in "
-    "effect; a manifest that later makes it looser suspends it until it is opened again."
+    "needs a member, its role and pack and its input schema as the manifest wrote them, all of which the model "
+    "reads, with the review code, why it cannot be opened now and what must be known before opening it, and "
+    "exits 1. Read them, then run it again with that code: a code that is not the one of the manifest stored now "
+    "is refused. One with a role is opened only while its pack is ready and passed an acceptance that still "
+    "counts; one with none only with --outside-packs. Opening records the level in effect and the role; a "
+    "manifest that later makes it looser, or takes its role away or changes it, suspends it until it is opened "
+    "again."
 )
 SET_TIGHTENED_DESCRIPTION = (
     f"Only on an open capability; tightening only a {manifests.WRITE_LOW} one the business system can confirm. "
@@ -1775,6 +1792,17 @@ UNUSABLE = {
         "it needs a member, and the manifest does not say it issues web chat tokens (identity.webchat_token)"
     ),
 }
+# What each reason a capability cannot be opened now means (DESIGN_CAPABILITY_PACKS.md 13.4).
+UNOPENABLE = {
+    capabilities.PACK_NOT_READY: "its pack is not ready in the manifest",
+    capabilities.NOT_RUN: "its pack has not been through acceptance",
+    capabilities.ADDRESS_CHANGED: "its pack's acceptance ran against another address",
+    capabilities.TENANT_REF_CHANGED: "its pack's acceptance ran against another tenant_ref",
+    capabilities.DEFINITION_CHANGED: "its pack's roles have changed since its acceptance ran",
+    capabilities.ACCEPTANCE_FAILED: "its pack failed its acceptance",
+    capabilities.ACCEPTANCE_UNVERIFIED: "part of its pack's acceptance could not be verified",
+    capabilities.NEEDS_OUTSIDE_PACKS: "it takes no role in a pack: it is opened only with --outside-packs",
+}
 
 
 def _capability_arguments(parser: argparse.ArgumentParser) -> None:
@@ -1787,6 +1815,7 @@ def _capability_open_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--review-code", default=None, help=REVIEW_CODE_HELP)
     parser.add_argument("--tightened", action="store_true", help=TIGHTENED_HELP)
     parser.add_argument("--same-members", action="store_true", help=SAME_MEMBERS_HELP)
+    parser.add_argument("--outside-packs", action="store_true", help=OUTSIDE_PACKS_HELP)
 
 
 def _capability_named(args: argparse.Namespace) -> str:
@@ -1814,6 +1843,21 @@ def _unusable_line(view: capabilities.CapabilityView) -> str:
     return "cannot be used now: " + "; ".join(f"{reason} ({UNUSABLE[reason]})" for reason in view.unusable)
 
 
+def _role_line(view: capabilities.CapabilityView) -> str:
+    def said(value: str | None) -> str:
+        return "-" if value is None else transcribed(value)
+
+    return f"role={said(view.role)}  pack={said(view.pack)}  opened_role={said(view.opened_role)}"
+
+
+def _unopenable_line(view: capabilities.CapabilityView) -> str:
+    if not view.unopenable:
+        return "nothing stops opening it now"
+    return "cannot be opened now: " + "; ".join(
+        f"{reason} ({UNOPENABLE[reason]})" for reason in view.unopenable
+    )
+
+
 def _capability_lines(view: capabilities.CapabilityView) -> list[str]:
     if view.enabled:
         state = "open"
@@ -1821,7 +1865,7 @@ def _capability_lines(view: capabilities.CapabilityView) -> list[str]:
         state = f"suspended {view.suspended_at}"
     else:
         state = "not open"
-    return [
+    lines = [
         f"{transcribed(view.name)}  {state}  tightened={_said(view.tightened)}",
         f"    risk={view.risk or '-'}  effective_risk={view.effective_risk or '-'}  "
         f"requires_customer={_said(view.requires_customer)}  opened_risk={view.opened_risk or '-'}  "
@@ -1831,7 +1875,12 @@ def _capability_lines(view: capabilities.CapabilityView) -> list[str]:
         f"    input_schema: {'-' if view.input_schema is None else transcribed(view.input_schema)}",
         f"    review_code: {view.review_code or '-'}",
         f"    {_unusable_line(view)}",
+        f"    {_role_line(view)}",
     ]
+    if view.risk is not None:
+        # Apart from why it cannot be used: an open one is used whatever this says.
+        lines.append(f"    {_unopenable_line(view)}")
+    return lines
 
 
 def _list_capabilities(connection: Connection, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
@@ -1850,13 +1899,18 @@ def _review_lines(args: argparse.Namespace, reviewed: capabilities.Review) -> li
         f"description: {transcribed(view.description)}",
         f"risk: {view.risk}",
         f"requires_customer: {_said(view.requires_customer)}",
+        f"role: {'-' if view.role is None else transcribed(view.role)}",
+        f"pack: {'-' if view.pack is None else transcribed(view.pack)}",
         f"input_schema: {transcribed(view.input_schema)}",
         f"review_code: {view.review_code}",
         _unusable_line(view),
+        _unopenable_line(view),
         *reviewed.notes,
     ]
     if reviewed.asks_same_members:
         lines.append(f"--same-members: {SAME_MEMBERS_HELP}")
+    if capabilities.NEEDS_OUTSIDE_PACKS in view.unopenable:
+        lines.append(f"--outside-packs: {OUTSIDE_PACKS_HELP}")
     lines.append(
         f"read the above as the model will read it; to open it as it is now: {PROG} {CAPABILITY} open "
         f"--actor ACTOR --slug {args.slug} --kind {args.kind} --name {args.name} --review-code {view.review_code}"
@@ -1877,6 +1931,7 @@ def _capability_open(connection: Connection, args: argparse.Namespace, inputs: d
         review_code=args.review_code,
         tightened=args.tightened,
         same_members=args.same_members,
+        outside_packs=args.outside_packs,
     )
     view = next(
         view for view in capabilities.list_capabilities(connection, args.slug, args.kind) if view.name == args.name
@@ -1884,6 +1939,12 @@ def _capability_open(connection: Connection, args: argparse.Namespace, inputs: d
     tightened = "tightened" if view.tightened else "not tightened"
     says = f"{_capability_named(args)}: open, {tightened}, level {view.effective_risk}"
     lines = _reported(outcome, says, creates=False).lines
+    if view.role is not None:
+        lines.append(f"{args.name} takes the role {transcribed(view.role)} of the {transcribed(view.pack)} pack")
+    elif outcome.changed:
+        lines.append(
+            f"{args.name} is opened as a function outside the packs: config_change records that {transcribed(args.actor)} said so"
+        )
     if view.requires_customer:
         lines.append(f"{args.name} needs a member: {capabilities.TOKEN_REMINDER}")
     lines.append(_unusable_line(view))
@@ -2537,6 +2598,8 @@ def _refusal(error: Exception) -> str:
         return f"{error}; {SAME_SYSTEM_HINT}"
     if isinstance(error, capabilities.SameMembersUnsaid):
         return f"{error}; {SAME_MEMBERS_HINT}"
+    if isinstance(error, capabilities.OutsidePacksUnsaid):
+        return f"{error}; {OUTSIDE_PACKS_HINT}"
     return str(error)
 
 

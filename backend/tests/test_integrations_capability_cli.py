@@ -134,7 +134,7 @@ def test_the_commands_are_the_operations_they_say():
     [
         ([cli.CAPABILITY, "list"], ["--slug", "--kind", "why"]),
         ([cli.CAPABILITY, "open"], ["--review-code", "--tightened", "--same-members", "new tenant", "Never",
-                                    "exits 1", "--actor"]),
+                                    "exits 1", "--actor", "--outside-packs", "outside the packs"]),
         ([cli.CAPABILITY, "close"], ["--name", "--actor"]),
         ([cli.CAPABILITY, "set-tightened"], ["--tightened", "true or false", "write_low"]),
         ([cli.WEB_CHANNEL, "generate-identity-key"], ["--site-key", "terminal", "once", "iss"]),
@@ -289,7 +289,7 @@ def test_open_with_the_review_code_opens_and_reminds_of_the_token(monkeypatch, e
     review.assert_not_called()
     assert opening.call_args.kwargs == {
         "actor": ACTOR, "slug": SLUG, "kind": "shop", "name": NAME, "review_code": CODE,
-        "tightened": False, "same_members": True,
+        "tightened": False, "same_members": True, "outside_packs": False,
     }
     assert engine.events == ["begin", "commit"]
     assert out.startswith("changed capability shop_order_status") and "(id 5)" in out
@@ -331,7 +331,125 @@ def test_another_refusal_of_open_gives_no_such_hint(monkeypatch, engine):
     code, out, err, _, _ = _open(monkeypatch, "--review-code", CODE, refused=refused)
 
     assert code == cli.FAILED
-    assert "is not that of" in err and "--same-members" not in err
+    assert "is not that of" in err and "--same-members" not in err and "--outside-packs" not in err
+
+
+# --- packs and roles (CHAT-TASK-207)
+
+
+def test_the_list_says_the_role_its_pack_and_why_it_cannot_be_opened_apart_from_why_unusable(monkeypatch, engine):
+    views = [
+        _view(name="shop_browse", role="catalog.browse", pack="catalog", enabled=True, opened_role="catalog.browse",
+              unusable=(), unopenable=capabilities.UNOPENABLE[:-1]),
+        _view(name="shop_search", unopenable=(capabilities.NEEDS_OUTSIDE_PACKS,)),
+        _view(name="shop_item", role="catalog.item", pack="catalog", unopenable=()),
+        _view(name="shop_gift_cards", risk=None, effective_risk=None, requires_customer=None, title=None,
+              description=None, input_schema=None, review_code=None, unusable=(capabilities.NOT_IN_MANIFEST,)),
+    ]
+
+    with patch.object(capabilities, "list_capabilities", return_value=views):
+        code, out, err = _cli(monkeypatch, cli.CAPABILITY, "list", *NAMED)
+
+    assert (code, err) == (cli.OK, "")
+    assert set(cli.UNOPENABLE) == set(capabilities.UNOPENABLE)
+    lines = out.splitlines()
+    browse = lines[:9]
+    assert browse[6] == "    nothing stops it now: a bot uses it once the bot's configuration lists it"
+    assert browse[7] == "    role=catalog.browse  pack=catalog  opened_role=catalog.browse"
+    assert browse[8].startswith("    cannot be opened now: ")
+    for reason in capabilities.UNOPENABLE[:-1]:
+        assert f"{reason} ({cli.UNOPENABLE[reason]})" in browse[8]
+    search = lines[9:18]
+    assert search[7] == "    role=-  pack=-  opened_role=-"
+    assert search[8] == (f"    cannot be opened now: {capabilities.NEEDS_OUTSIDE_PACKS} "
+                         f"({cli.UNOPENABLE[capabilities.NEEDS_OUTSIDE_PACKS]})")
+    assert "--outside-packs" in search[8]
+    assert lines[18 + 8] == "    nothing stops opening it now"
+    # One the manifest does not list says nothing of opening.
+    assert len(lines) == 27 + 8
+    assert not any("opened now" in line or "opening" in line for line in lines[27:])
+
+
+def test_the_role_and_pack_are_listed_transcribed(monkeypatch, engine):
+    view = _view(role=_joined("catalog", 0x202E, ".browse"), pack="catalog\x1b[2J",
+                 opened_role=_joined("catalog", 0x2028, ".item"))
+
+    with patch.object(capabilities, "list_capabilities", return_value=[view]):
+        code, out, err = _cli(monkeypatch, cli.CAPABILITY, "list", *NAMED)
+
+    assert "\x1b" not in out and chr(0x202E) not in out and chr(0x2028) not in out
+    assert "    role=catalog\\u202e.browse  pack=catalog\\u001b[2J  opened_role=catalog\\u2028.item" in out.splitlines()
+
+
+def test_the_review_says_the_role_its_pack_and_why_it_cannot_be_opened(monkeypatch, engine):
+    view = _view(role="orders.status", pack="orders", unopenable=(capabilities.NOT_RUN,))
+
+    code, out, err, _, _ = _open(monkeypatch, reviewed=_review(view))
+
+    assert code == cli.FAILED
+    lines = out.splitlines()
+    assert "role: orders.status" in lines and "pack: orders" in lines
+    assert f"cannot be opened now: {capabilities.NOT_RUN} ({cli.UNOPENABLE[capabilities.NOT_RUN]})" in lines
+    assert "--outside-packs" not in out
+
+
+def test_a_review_of_one_with_no_role_says_what_outside_packs_means(monkeypatch, engine):
+    view = _view(unopenable=(capabilities.NEEDS_OUTSIDE_PACKS,))
+
+    code, out, err, _, _ = _open(monkeypatch, reviewed=_review(view))
+
+    lines = out.splitlines()
+    assert "role: -" in lines and "pack: -" in lines
+    said = " ".join(out.split())
+    assert "--outside-packs: say that this capability is a function of the business system's own" in said
+    assert "config_change records who said so and when" in said
+    # The command it suggests never adds it for the operator.
+    assert "--outside-packs" not in lines[-1] and f"--review-code {CODE}" in lines[-1]
+
+
+def test_open_with_outside_packs_passes_it_and_says_it_was_recorded(monkeypatch, engine):
+    view = _view(enabled=True, requires_customer=False, unusable=(), unopenable=(capabilities.NEEDS_OUTSIDE_PACKS,))
+
+    code, out, err, _, opening = _open(
+        monkeypatch, "--review-code", CODE, "--outside-packs", opened=service.Outcome(5, True), views=[view],
+    )
+
+    assert (code, err) == (cli.OK, "")
+    assert opening.call_args.kwargs["outside_packs"] is True
+    assert f"{NAME} is opened as a function outside the packs: config_change records that {ACTOR} said so" in out
+
+
+def test_opening_one_with_a_role_says_its_role_and_pack(monkeypatch, engine):
+    view = _view(enabled=True, role="orders.status", pack="orders", opened_role="orders.status", unusable=())
+
+    code, out, err, _, opening = _open(monkeypatch, "--review-code", CODE, opened=service.Outcome(5, True),
+                                       views=[view])
+
+    assert code == cli.OK
+    assert opening.call_args.kwargs["outside_packs"] is False
+    assert f"{NAME} takes the role orders.status of the orders pack" in out.splitlines()
+    assert "outside the packs" not in out
+
+
+def test_outside_packs_unsaid_is_refused_with_the_argument_and_what_it_means(monkeypatch, engine):
+    refused = capabilities.OutsidePacksUnsaid(capabilities._outside_packs_asked(NAME))
+
+    code, out, err, _, _ = _open(monkeypatch, "--review-code", CODE, refused=refused)
+
+    assert code == cli.FAILED and out == ""
+    said = " ".join(err.split())
+    assert "(outside_packs)" in said and "records who said so and when" in said
+    assert "run the command again with --outside-packs" in said and "no pack covers" in said
+    assert "nothing was written" in said and "--same-members" not in said
+
+
+def test_a_refusal_for_the_pack_gives_no_hint(monkeypatch, engine):
+    refused = service.Refused("shop_browse of the shop integration cannot be opened now (acceptance_failed): x")
+
+    code, out, err, _, _ = _open(monkeypatch, "--review-code", CODE, refused=refused)
+
+    assert code == cli.FAILED
+    assert "(acceptance_failed)" in err and "--outside-packs" not in err
 
 
 @pytest.mark.parametrize(("given", "tightened"), [("true", True), ("false", False)])

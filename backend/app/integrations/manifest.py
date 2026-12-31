@@ -317,15 +317,19 @@ def effective_risk(capability: Capability, tightened: bool) -> str:
 
 
 def loosened(capability: Capability, tightened: bool, opened_risk: str,
-             opened_requires_customer: bool) -> bool:
+             opened_requires_customer: bool, opened_role: str | None = None) -> bool:
     """Whether the capability now is looser than when it was opened (I-3).
 
     Compares the effective level now with the effective level recorded on
     opening, and whether a customer was needed then and is not now. So a
     tightened capability whose `confirmable` went away has loosened too.
+    A role recorded on opening that is gone or another now is looser as well
+    (DESIGN_CAPABILITY_PACKS.md 3.2); none recorded -- opened without one, or
+    before roles were -- never is, a role taken since included.
     """
     if opened_risk not in RISKS:
         raise ValueError("the recorded level is not one of read, write_low, write_confirm")
     now = effective_risk(capability, tightened)
     return (RISKS.index(now) < RISKS.index(opened_risk)
-            or (opened_requires_customer and not capability.requires_customer))
+            or (opened_requires_customer and not capability.requires_customer)
+            or (opened_role is not None and capability.role != opened_role))

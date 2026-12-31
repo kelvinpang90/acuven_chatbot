@@ -17,13 +17,21 @@ changes nothing writes anything. Moments are the application's.
 
 A capability new in a manifest is off (I-2): it has no row until it is opened.
 Opening needs its review code, the first 12 hexadecimal digits of the SHA-256
-of seven of its fields as the manifest's text has them -- the text, because
-the parsed input schema has lost its properties' descriptions, which the model
-reads too -- and is refused unless that is the code of the manifest stored
-now. It records the level in effect and whether a customer is needed (I-3);
-tightened or not is what this opening says, never what an earlier one did.
-The levels and loosening are app.integrations.manifest's `effective_risk` and
-`loosened`.
+of eight of its fields, its `role` among them, as the manifest's text has them
+-- the text, because the parsed input schema has lost its properties'
+descriptions, which the model reads too -- and is refused unless that is the
+code of the manifest stored now. It records the level in effect, whether a
+customer is needed and its role (I-3); tightened or not is what this opening
+says, never what an earlier one did. The levels and loosening are
+app.integrations.manifest's `effective_risk` and `loosened`.
+
+DESIGN_CAPABILITY_PACKS.md 3.2 and 13.4 (CHAT-TASK-207): one with a role is
+opened only while its pack is ready and the pack's last acceptance run counts
+and passed, app.integrations.packs' `unopenable`; one with none only with
+`outside_packs` said, which its opening's config_change records, and never
+said of one with a role. Neither is looked at again once it is open: a pack
+gone not ready or a run no longer counting stops no open capability, nor its
+tightening or letting go; only its role gone or changed is looser.
 
 One integration in a tenant is sent a customer's identity: the one with a
 capability opened as needing a member that is open now or was suspended for
@@ -60,13 +68,15 @@ from sqlalchemy.engine import Connection
 
 from app.integrations import client
 from app.integrations import manifest as manifests
+from app.integrations import packs as pack_rules
 from app.integrations import service as integrations
 from app.tenancy import service
-from app.tenancy.models import Bot, IntegrationCapability
+from app.tenancy.models import Bot, IntegrationAcceptance, IntegrationCapability
 
 logger = logging.getLogger(__name__)
 
 CAPABILITY = IntegrationCapability.__table__
+ACCEPTANCE = IntegrationAcceptance.__table__
 BOT = Bot.__table__
 TENANT = integrations.TENANT
 INTEGRATION = integrations.INTEGRATION
@@ -78,7 +88,9 @@ SYSTEM = "system"
 ACTIVE = integrations.ACTIVE
 
 # What the review code is made from, as the manifest's text has them (15.8); one not written is null.
-REVIEWED_FIELDS = ("name", "title", "description", "risk", "requires_customer", "confirmable", "input_schema")
+REVIEWED_FIELDS = (
+    "name", "title", "description", "risk", "requires_customer", "confirmable", "input_schema", "role",
+)
 REVIEW_CODE_DIGITS = 12
 REVIEW_CODE = re.compile(rf"[0-9a-f]{{{REVIEW_CODE_DIGITS}}}")
 # The contract's capability name (SUPPORT_CONTRACT_V1.md section 3), its column's length at most.
@@ -106,11 +118,43 @@ LOCAL_TOOL = "local_tool"
 NOT_MEMBER_SYSTEM = "not_member_system"
 NO_WEBCHAT_TOKEN = "no_webchat_token"
 
+# Why a capability cannot be opened now (DESIGN_CAPABILITY_PACKS.md 13.4), apart from why it cannot be used.
+PACK_NOT_READY = pack_rules.PACK_NOT_READY
+NOT_RUN = pack_rules.NOT_RUN
+ADDRESS_CHANGED = pack_rules.ADDRESS_CHANGED
+TENANT_REF_CHANGED = pack_rules.TENANT_REF_CHANGED
+DEFINITION_CHANGED = pack_rules.DEFINITION_CHANGED
+ACCEPTANCE_FAILED = pack_rules.ACCEPTANCE_FAILED
+ACCEPTANCE_UNVERIFIED = pack_rules.ACCEPTANCE_UNVERIFIED
+NEEDS_OUTSIDE_PACKS = pack_rules.NEEDS_OUTSIDE_PACKS
+UNOPENABLE = pack_rules.UNOPENABLE
+
+# What opening one with a role is refused with, by the first reason; `{pack}` is its pack.
+UNOPENABLE_SAID = {
+    PACK_NOT_READY: "the manifest's {pack} pack is not ready: a role is missing, twice or not as the contract has "
+                    "it, and the business system must put it right",
+    NOT_RUN: "the {pack} pack has not been through acceptance: run it, and open this once it passes",
+    ADDRESS_CHANGED: "the {pack} pack's acceptance ran against another address: run it again",
+    TENANT_REF_CHANGED: "the {pack} pack's acceptance ran against another tenant_ref: run it again",
+    DEFINITION_CHANGED: "the {pack} pack's roles in the manifest have changed since its acceptance ran: run it again",
+    ACCEPTANCE_FAILED: "the {pack} pack failed its acceptance: the business system must put it right, and it run "
+                       "again",
+    ACCEPTANCE_UNVERIFIED: "part of the {pack} pack's acceptance could not be verified, which is not passing: "
+                           "give what it needs and run it again",
+}
+
 
 class SameMembersUnsaid(service.Refused):
     """A member capability opened on a system that would know the tenant's members now, `same_members` unsaid.
 
     Its own kind only so that the operator commands can say which argument says so (15.10); refused as any other.
+    """
+
+
+class OutsidePacksUnsaid(service.Refused):
+    """A capability with no role opened without `outside_packs` said (DESIGN_CAPABILITY_PACKS.md 3.2).
+
+    Its own kind only so that the operator commands can say which argument says so; refused as any other.
     """
 
 
@@ -123,6 +167,12 @@ class CapabilityView:
     text, as written) and review code, are None when the manifest does not list
     it. `unusable` is every reason it cannot be used now, empty for none; a bot
     listing it or not is not said, as the list is no bot's.
+
+    `role` is the role the manifest gives it and `pack` that role's pack, None
+    for none; `opened_role` the one it was opened with. `unopenable` is every
+    reason it cannot be opened now (DESIGN_CAPABILITY_PACKS.md 13.4), empty
+    when the manifest does not list it: apart from `unusable`, as an open one
+    is used whatever it says.
     """
 
     name: str
@@ -139,6 +189,10 @@ class CapabilityView:
     input_schema: str | None
     review_code: str | None
     unusable: tuple[str, ...]
+    role: str | None = None
+    pack: str | None = None
+    opened_role: str | None = None
+    unopenable: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -287,6 +341,41 @@ def _find(manifest: manifests.Manifest, name: str) -> manifests.Capability | Non
     return next((capability for capability in manifest.capabilities if capability.name == name), None)
 
 
+def _pack_of(capability: manifests.Capability) -> str | None:
+    return pack_rules.ROLES[capability.role].pack if capability.role is not None else None
+
+
+def _runs(connection: Connection, integration_id: int, lock: bool) -> dict[str, pack_rules.Run]:
+    """The integration's last acceptance run of each pack, by pack; with `lock`, read under shared locks."""
+    query = sa.select(ACCEPTANCE).where(ACCEPTANCE.c.integration_id == integration_id).order_by(ACCEPTANCE.c.pack)
+    return {
+        run.pack: pack_rules.Run(run.result, run.base_url, run.tenant_ref, run.definition)
+        for run in connection.execute(integrations._shared(query, lock))
+    }
+
+
+def _unopenable(
+    row: sa.Row, manifest: manifests.Manifest, written: dict[str, dict[str, Any]],
+    capability: manifests.Capability, runs: dict[str, pack_rules.Run],
+) -> tuple[str, ...]:
+    """Every reason the capability cannot be opened now as its role and its pack go (13.4); empty for none."""
+    pack = _pack_of(capability)
+    if pack is None:
+        return pack_rules.unopenable(None, None, row.base_url, row.tenant_ref, None)
+    return pack_rules.unopenable(
+        capability.role, runs.get(pack), row.base_url, row.tenant_ref,
+        pack_rules.definition(manifest, written, pack),
+    )
+
+
+def _outside_packs_asked(name: str) -> str:
+    return (
+        f"{name} takes no role in a pack: say that it is a function of this system's own, outside the packs "
+        "(outside_packs), which records who said so and when; one that should fill a pack's role is put right by "
+        "the business system instead"
+    )
+
+
 def _holders(connection: Connection, tenant_id: int, lock: bool) -> list[_Holder]:
     """The tenant's integrations that know its members (15.8), by id; with `lock`, read under shared locks."""
     query = (
@@ -403,16 +492,21 @@ def open_capability(
     review_code: str,
     tightened: bool = False,
     same_members: bool = False,
+    outside_packs: bool = False,
 ) -> service.Outcome:
     """The capability opened as the manifest stored now has it, once its review code is that manifest's (15.8).
 
     Refused when the integration has no manifest that can be read or its last
     check did not succeed, the manifest does not list it, it verifies, a local
-    tool has its name, it is to be tightened and cannot be, or it needs a
+    tool has its name, it is to be tightened and cannot be; when it has no role
+    and `outside_packs` is not said, or has one and it is, or its pack is not
+    ready or its pack's last acceptance run does not count or did not pass
+    (DESIGN_CAPABILITY_PACKS.md 13.4), the first reason said; or it needs a
     member and the manifest issues no web chat token, another integration knows
     the tenant's members, or this one would know them now in a tenant members
     have written in and `same_members` is not said. Opened, it records the
-    level in effect and whether a member is needed, and clears its suspension.
+    level in effect, whether a member is needed and its role, and clears its
+    suspension; `outside_packs` goes into its config_change.
     """
     actor = service.check_actor(actor)
     slug = service.check_slug(slug)
@@ -421,6 +515,7 @@ def open_capability(
     code = check_review_code(review_code)
     tightened = service.check_flag(tightened, "tightened")
     same_members = service.check_flag(same_members, "same_members")
+    outside_packs = service.check_flag(outside_packs, "outside_packs")
     tenant, row = integrations._lock_integration(connection, slug, kind)
     whose = f"the {kind} integration of the tenant {slug!r}"
     listed = _listed(row)
@@ -450,6 +545,21 @@ def open_capability(
             "confirmable can"
         )
     noted: dict[str, Any] = {}
+    pack = _pack_of(capability)
+    if pack is None:
+        if not outside_packs:
+            raise OutsidePacksUnsaid(_outside_packs_asked(name))
+        noted["outside_packs"] = True
+    else:
+        if outside_packs:
+            raise service.Refused(
+                f"{name} takes the role {capability.role} of the {pack} pack: outside_packs is said only of a "
+                "capability that takes no role"
+            )
+        reasons = _unopenable(row, manifest, written, capability, _runs(connection, row.id, lock=True))
+        if reasons:
+            said = UNOPENABLE_SAID[reasons[0]].format(pack=pack)
+            raise service.Refused(f"{name} of {whose} cannot be opened now ({reasons[0]}): {said}")
     if capability.requires_customer:
         if not manifest.webchat_token:
             raise service.Refused(_no_token(name, whose))
@@ -471,6 +581,7 @@ def open_capability(
         "tightened": tightened,
         "opened_risk": manifests.effective_risk(capability, tightened),
         "opened_requires_customer": capability.requires_customer,
+        "opened_role": capability.role,
         "suspended_at": None,
     }
     current = _lock_capability(connection, row.id, name)
@@ -518,7 +629,8 @@ def set_tightened(
     """An open capability tightened or let go, its recorded level moved to the one now in effect.
 
     Refused when it is not open, the manifest stored now does not list it, or
-    it is to be tightened and is not a confirmable `write_low`.
+    it is to be tightened and is not a confirmable `write_low`. Its pack and
+    the pack's acceptance are not looked at (DESIGN_CAPABILITY_PACKS.md 13.4).
     """
     actor = service.check_actor(actor)
     slug = service.check_slug(slug)
@@ -566,7 +678,8 @@ def suspend_loosened(connection: Connection, row: sa.Row, manifest: manifests.Ma
     for current in opened:
         capability = listed.get(current.name)
         if capability is None or not manifests.loosened(
-            capability, current.tightened, current.opened_risk, current.opened_requires_customer
+            capability, current.tightened, current.opened_risk, current.opened_requires_customer,
+            current.opened_role,
         ):
             continue
         connection.execute(
@@ -574,17 +687,19 @@ def suspend_loosened(connection: Connection, row: sa.Row, manifest: manifests.Ma
             .where(CAPABILITY.c.id == current.id)
             .values(enabled=False, suspended_at=at, updated_at=at)
         )
+        loosened = {
+            "risk": {"from": current.opened_risk, "to": manifests.effective_risk(capability, current.tightened)},
+            "requires_customer": {"from": current.opened_requires_customer, "to": capability.requires_customer},
+        }
+        if current.opened_role is not None and capability.role != current.opened_role:
+            # A role gone or another (DESIGN_CAPABILITY_PACKS.md 3.2).
+            loosened["role"] = {"from": current.opened_role, "to": capability.role}
         _record(
             connection, actor=SYSTEM, operation="suspend", tenant_id=row.tenant_id, capability_id=current.id,
             changes={
                 "enabled": {"from": True, "to": False},
                 "suspended_at": {"from": None, "to": at},
-                "loosened": {
-                    "risk": {"from": current.opened_risk,
-                             "to": manifests.effective_risk(capability, current.tightened)},
-                    "requires_customer": {"from": current.opened_requires_customer,
-                                          "to": capability.requires_customer},
-                },
+                "loosened": loosened,
             },
             at=at,
         )
@@ -598,7 +713,8 @@ def suspend_loosened(connection: Connection, row: sa.Row, manifest: manifests.Ma
 def list_capabilities(connection: Connection, slug: str, kind: str, *, lock: bool = False) -> list[CapabilityView]:
     """Every capability the stored manifest lists, in its order, and then each only in the database, by name.
 
-    Read now; with `lock`, the tenant, the integration and the capabilities under shared locks, in that order.
+    Read now; with `lock`, the tenant, the integration, the capabilities and the
+    acceptance runs under shared locks, in that order.
     """
     slug = service.check_slug(slug)
     kind = integrations.check_kind(kind)
@@ -623,6 +739,7 @@ def list_capabilities(connection: Connection, slug: str, kind: str, *, lock: boo
     knows_members = any(holder.integration_id == row.id for holder in _holders(connection, tenant.id, lock))
     listed = _listed(row)
     manifest, written = listed if listed is not None else (None, {})
+    runs = _runs(connection, row.id, lock) if manifest is not None else {}
     names = [capability.name for capability in manifest.capabilities] if manifest is not None else []
     names += [name for name in stored if name not in names]
     tools = local_tools()
@@ -671,6 +788,12 @@ def list_capabilities(connection: Connection, slug: str, kind: str, *, lock: boo
                 input_schema=schema_text(written[name]) if capability is not None else None,
                 review_code=code_of(written[name]) if capability is not None else None,
                 unusable=tuple(unusable),
+                role=capability.role if capability is not None else None,
+                pack=_pack_of(capability) if capability is not None else None,
+                opened_role=current.opened_role if current is not None else None,
+                unopenable=(
+                    _unopenable(row, manifest, written, capability, runs) if capability is not None else ()
+                ),
             )
         )
     return views
@@ -776,7 +899,9 @@ def _judge(
     capability = _find(manifest, current.name)
     if capability is None or capability.verifies or current.name in tools:
         return None
-    if manifests.loosened(capability, current.tightened, current.opened_risk, current.opened_requires_customer):
+    if manifests.loosened(
+        capability, current.tightened, current.opened_risk, current.opened_requires_customer, current.opened_role
+    ):
         return None
     sends_customer = row.id == member_system and manifest.webchat_token
     if capability.requires_customer and not sends_customer:
