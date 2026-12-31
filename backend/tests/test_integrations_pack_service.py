@@ -12,7 +12,7 @@ from datetime import datetime
 
 import pytest
 
-from app.integrations import capabilities, pack_service, packs
+from app.integrations import acceptance, capabilities, pack_service, packs
 from app.integrations.pack_service import Issue
 from app.tenancy import service
 from tests.test_integrations_packs import READY, READY_ALL, as_written, changed, of, read
@@ -406,8 +406,14 @@ TABLE_13_6 = {
     "other_order_seen": (), "wrong_error": ("expected", "found"), "needs_orders": (), "needs_refund": (),
     "preview_refused": ("error",), "request_created": (), "slow": ("seconds",),
 }
+# DESIGN_MORE_PACKS.md 12.5's table, as written there, and check 11's result `not_applicable` as its own code.
+TABLE_12_5 = {
+    "no_places": (), "not_served": (), "served": (), "needs_catalog": (), "no_link": ("count", "of"),
+    "link_host": ("count", "of"), "link_not_opened": ("count", "of"), "link_expiry": ("count", "of"),
+    "link_given": (), "not_applicable": (),
+}
 ALL_CODES = sorted({
-    *TABLE_13_6, *packs.UNOPENABLE, *capabilities.UNOPENABLE, *pack_service.STATUS_CODES,
+    *TABLE_13_6, *TABLE_12_5, *packs.UNOPENABLE, *capabilities.UNOPENABLE, *pack_service.STATUS_CODES,
     packs.ROLE_MISSING, packs.ROLE_TWICE, packs.WRONG_LEVEL, packs.WRONG_CUSTOMER, packs.INPUT_MISSING,
     packs.INPUT_EXTRA,
 })
@@ -421,15 +427,38 @@ HOSTILE = {
 TECHNICAL = re.compile(r"_|\b(role|schema|manifest|json|api|pack|tenant|ref)\b", re.IGNORECASE)
 
 
-def test_the_acceptance_codes_are_those_of_13_6_with_their_parameters():
-    assert pack_service.ACCEPTANCE_PARAMS == TABLE_13_6
+def test_the_acceptance_codes_are_those_of_13_6_and_12_5_with_their_parameters():
+    assert pack_service.ACCEPTANCE_PARAMS == {**TABLE_13_6, **TABLE_12_5}
+    # Every code an acceptance run can give, and no other.
+    assert sorted(pack_service.ACCEPTANCE_PARAMS) == sorted(acceptance.CODES)
 
 
 def test_every_code_has_a_chinese_and_an_english_explanation():
     assert sorted(pack_service.EXPLANATIONS) == sorted(pack_service.CODES) == ALL_CODES
+    assert len(pack_service.CODES) == len(set(pack_service.CODES))
     for code in ALL_CODES:
         zh, en = pack_service.EXPLANATIONS[code]
         assert zh.strip() and en.strip(), code
+
+
+@pytest.mark.parametrize("code", sorted(TABLE_12_5))
+def test_each_code_and_result_of_the_delivery_and_ordering_checks_is_explained_in_both_languages(code):
+    zh, en = pack_service.EXPLANATIONS[code]
+    assert zh.strip() and en.strip()
+    explained = pack_service.explain(Issue(code, {"check": "13", "count": 2, "of": 3}))
+    if "count" in TABLE_12_5[code]:
+        assert ("2" in explained.zh and "3" in explained.zh) and ("2" in explained.en and "3" in explained.en)
+    for text in (explained.zh, explained.en):
+        for word in ("https", "example", "MY-", "SKU", "13"):
+            assert word not in text
+
+
+def test_a_stored_not_applicable_is_listed_with_its_explanation():
+    checks = [{"check": "11", "result": "not_applicable", "code": "not_applicable", "params": {}},
+              {"check": "13", "result": "failed", "code": "link_expiry", "params": {"count": 1, "of": 3}}]
+    assert pack_service._checks(checks) == [Issue("not_applicable", {"check": "11"}),
+                                            Issue("link_expiry", {"check": "13", "count": 1, "of": 3})]
+    assert "所有地方都送" in pack_service.explain(Issue("not_applicable")).zh
 
 
 @pytest.mark.parametrize("code", ALL_CODES)
