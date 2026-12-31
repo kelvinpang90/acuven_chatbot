@@ -125,7 +125,7 @@ def _view(kind="shop", id=7):
 def test_the_integration_commands_are_those_of_section_15_10():
     assert [command.name for command in INTEGRATION_COMMANDS] == [
         "create", "update", "set-status", "generate-key", "switch-key", "revoke-key", "check", "list",
-        "set-packs", "set-restricted", "packs", "accept",
+        "set-packs", "set-restricted", "set-link-hosts", "packs", "accept",
     ]
 
 
@@ -151,7 +151,8 @@ def test_every_write_of_the_integration_service_is_exactly_one_command():
 
 
 def test_every_write_of_the_pack_service_is_exactly_one_command():
-    """CHAT-TASK-203's two writes, and storing an acceptance run (CHAT-TASK-206), which `accept` is."""
+    """CHAT-TASK-203's two writes, storing an acceptance run (CHAT-TASK-206), which `accept` is, and the link hosts
+    (CHAT-TASK-211)."""
     operations = {
         function
         for name, function in inspect.getmembers(pack_service, inspect.isfunction)
@@ -164,7 +165,7 @@ def test_every_write_of_the_pack_service_is_exactly_one_command():
         if command.operation is not None and command.operation.__module__ == pack_service.__name__
     ]
 
-    assert len(commands) == len(set(commands)) == 3
+    assert len(commands) == len(set(commands)) == 4
     assert set(commands) == operations
     assert all(command.group == cli.INTEGRATION for command in cli.COMMANDS if command.operation in operations)
     # The status is a read: it takes no --actor.
