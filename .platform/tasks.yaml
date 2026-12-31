@@ -6934,7 +6934,7 @@ tasks:
       一、测试用一个放在内存里的假网店，数目可以调：几个分类、几款商品、故意犯哪一种错。放在新的测试辅助文件里，CHAT-TASK-205、206 也用它。
       二、每次问到的答案先用 CHAT-TASK-199 与 200 的检查，看的是拿掉限制商品之前的答案。
       明确不碰：订单与退款（CHAT-TASK-205）、命令与存结果（CHAT-TASK-206）、文档。含测试预计约 900 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-200
     acceptance_criteria:
