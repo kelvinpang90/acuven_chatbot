@@ -7075,7 +7075,7 @@ tasks:
       照已批准的 docs/product/DESIGN_MORE_PACKS.md（下称设计）第 12.4 节，在 packs.py 的角色表加两个角色与两种输入要求，在 pack_service.py 加两个包的中文与英文名字。
       一、现有测试里拿下单包当作不认识的包的地方，改用预约包；对名单里每个包都要指纹的那条测试，资料加上两个新包；别的断言不动。另放一份还不能在对话里用的角色名单，照设计 12.1。二、验收命令在 CHAT-TASK-213 之前还验不了这两个包：默认要跑的名单跳过它们，跳过后一个都不剩就照没有合格的包处理；点名时整次不跑、写明现在还不能验，这句说明只放在 acceptance_run.py。
       程序收哪些包只看 packs.py 的名单，不看库的 CHECK。命令的帮助若写了包名，跟着加。明确不碰：打开的条件与链接域名（CHAT-TASK-211）、验收规则（CHAT-TASK-212）、文档。含测试预计约 500 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-206
       - CHAT-TASK-208
