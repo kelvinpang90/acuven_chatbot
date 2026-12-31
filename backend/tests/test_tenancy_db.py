@@ -17,8 +17,16 @@ from alembic.migration import MigrationContext
 from sqlalchemy import CheckConstraint
 
 from app import instance
+from app.integrations import answers, packs
 from app.tenancy import db
-from app.tenancy.models import INSTANCES, META_COLUMNS, WEBCHAT_COLUMNS, Base
+from app.tenancy.models import (
+    INSTANCES,
+    META_COLUMNS,
+    OPENABLE_RESTRICTED,
+    PACKS,
+    WEBCHAT_COLUMNS,
+    Base,
+)
 from tests.test_migrations import (
     AUDIT_TABLES,
     LATER,
@@ -52,6 +60,7 @@ from tests.test_business_systems_migration import (
     integration_row,
     key_row,
 )
+from tests.test_capability_packs_migration import acceptance_row
 from tests.test_crm_link_migration import CRM_USER_CHECK
 from tests.test_webchat_channel_migration import OTHER_SITE_KEY, webchat_row
 
@@ -94,6 +103,9 @@ REFUSED = [
     # A read is never a write.
     ("business_action", "risk", "read"),
     ("business_action", "status", "queued"),
+    # DESIGN_CAPABILITY_PACKS.md section 13.3's: a pack only named so far, and a check's own result.
+    ("integration_acceptance", "pack", "ordering"),
+    ("integration_acceptance", "result", "slow"),
 ]
 # What keeps a second active reminder of a channel out: no CHECK, so autogenerate
 # does not see what it holds.
@@ -148,6 +160,12 @@ def test_chatbot_env_must_name_an_instance(value):
 
 def test_the_instances_are_the_ones_the_app_knows():
     assert INSTANCES == instance.INSTANCES
+
+
+def test_the_packs_and_restricted_categories_are_the_ones_the_integrations_know():
+    assert PACKS == packs.PACKS
+    assert set(OPENABLE_RESTRICTED) == answers.OPENABLE
+    assert len(OPENABLE_RESTRICTED) == len(answers.OPENABLE)
 
 
 @pytest.mark.parametrize("url", [None, "", "postgres://user:s3cret%21@host/db", "mysql://user:s3cret@host"])
@@ -322,6 +340,7 @@ def test_a_value_outside_a_check_is_refused(migrated, table, column, value):
             "integration_capability": capability_row(shop),
             # Sent, so a status refused is clear of ck_business_action_sent_at.
             "business_action": action_row(tenant, shop, channel, status="sending", sent_at=MOMENT),
+            "integration_acceptance": acceptance_row(shop),
         }
         # What keeps a second row clear of the first one's unique key.
         second = {
@@ -340,6 +359,7 @@ def test_a_value_outside_a_check_is_refused(migrated, table, column, value):
             "integration_key": {"key_version": 2},
             "integration_capability": {"name": "shop_second"},
             "business_action": {"invocation_id": "invocation-second"},
+            "integration_acceptance": {"pack": "orders"},
         }
         # The row with a value the CHECK allows goes in, so the refusal below
         # is the CHECK's and nothing else's.
