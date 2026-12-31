@@ -15,7 +15,9 @@ DESIGN_WEB_CHAT.md section 4.1 and section 13, rule 1; 0016 the business
 systems' integrations, keys, capabilities and writes, and the channel's
 identity keys, from DESIGN_INTEGRATION.md sections 4 and 15.1; 0017 the
 packs an integration should have, its acceptance results and the role a
-capability was opened with, from DESIGN_CAPABILITY_PACKS.md section 13.3), and
+capability was opened with, from DESIGN_CAPABILITY_PACKS.md section 13.3;
+0018 the ordering links' hosts and every pack an acceptance result may be
+of, from DESIGN_MORE_PACKS.md section 12.3), and
 tests/test_tenancy_db.py compares them with Alembic's autogenerate so neither
 can drift from the other unnoticed. The
 migration does not import this module: a migration is frozen once it has run,
@@ -150,6 +152,25 @@ UNSENT_ACTION_STATUSES = ("draft", "cancelled", "expired")
 # everywhere. The same as `app.integrations.packs.PACKS`, copied for the reason
 # INSTANCES is; tests/test_tenancy_db.py keeps them equal.
 PACKS = ("catalog", "orders", "refunds")
+# The packs `integration_acceptance.pack`'s CHECK takes, since migration 0018:
+# all of DESIGN_MORE_PACKS.md section 2's, in its order, so that no later
+# batch has to change the database. Only that CHECK reads it. Which packs the
+# code takes is `app.integrations.packs.PACKS`'s alone, never this list's.
+STORABLE_PACKS = (
+    *PACKS,
+    "delivery",
+    "outlets",
+    "ordering",
+    "ordering_direct",
+    "enquiry",
+    "quotes",
+    "service",
+    "documents",
+    "billing",
+    "membership",
+    "booking",
+    "stay",
+)
 # An acceptance run's result for a pack (section 13.6).
 ACCEPTANCE_RESULTS = ("passed", "failed", "unverified")
 # The restricted categories a tenant may open (section 13.5), as
@@ -984,6 +1005,10 @@ class Integration(Base):
     # of `PACKS` and `OPENABLE_RESTRICTED`. Empty: not written yet.
     expected_packs: Mapped[list[str] | None] = mapped_column(NULLABLE_JSON)
     allowed_restricted: Mapped[list[str] | None] = mapped_column(NULLABLE_JSON)
+    # The hosts an ordering link may be on (DESIGN_MORE_PACKS.md section 12.3),
+    # added by migration 0018: a list of text. Empty: none registered, or
+    # cleared; never an empty list.
+    link_hosts: Mapped[list[str] | None] = mapped_column(NULLABLE_JSON)
 
 
 class IntegrationKey(Base):
@@ -1060,7 +1085,7 @@ class IntegrationAcceptance(Base):
     __tablename__ = "integration_acceptance"
     __table_args__ = (
         UniqueConstraint("integration_id", "pack", name="uq_integration_acceptance_integration_id_pack"),
-        CheckConstraint(one_of("pack", PACKS), name="ck_integration_acceptance_pack"),
+        CheckConstraint(one_of("pack", STORABLE_PACKS), name="ck_integration_acceptance_pack"),
         CheckConstraint(one_of("result", ACCEPTANCE_RESULTS), name="ck_integration_acceptance_result"),
         TABLE_OPTIONS,
     )
