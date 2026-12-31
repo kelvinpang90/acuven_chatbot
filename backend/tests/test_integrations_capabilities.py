@@ -15,9 +15,13 @@ import pytest
 from app.integrations import capabilities
 from app.integrations import client
 from app.integrations import manifest as manifests
+from app.integrations import packs
 from app.tenancy import service
+from tests.test_integrations_packs import READY_ALL, as_written, read
 
 ACTOR = "kelvin"
+BASE_URL = "https://shop.example.com"
+TENANT_REF = "tenant-apple"
 NAMED = {"slug": "acuven", "kind": "shop", "name": "shop_request_refund"}
 REFUND = {
     "name": "shop_request_refund",
@@ -265,6 +269,44 @@ def test_each_reason_one_with_a_role_is_refused_is_said_and_names_its_pack():
     assert set(capabilities.UNOPENABLE_SAID) == set(capabilities.UNOPENABLE) - {capabilities.NEEDS_OUTSIDE_PACKS}
     for said in capabilities.UNOPENABLE_SAID.values():
         assert "catalog pack" in said.format(pack="catalog")
+
+
+def test_the_ordering_packs_two_reasons_come_after_pack_not_ready_and_before_the_runs():
+    """DESIGN_MORE_PACKS.md 12.4; the rest are 13.4's, in their order."""
+    assert capabilities.UNOPENABLE[:3] == (
+        capabilities.PACK_NOT_READY, capabilities.NEEDS_CATALOG, capabilities.NEEDS_LINK_HOSTS
+    )
+    assert tuple(reason for reason in capabilities.UNOPENABLE if reason not in capabilities.ORDERING_NEEDS) == (
+        packs.UNOPENABLE
+    )
+    assert "set-link-hosts" in capabilities.UNOPENABLE_SAID[capabilities.NEEDS_LINK_HOSTS]
+
+
+def _needs(data, runs=(), link_hosts=None, base_url=BASE_URL):
+    listed = read(data)
+    written = as_written(data)
+    made = {
+        pack: packs.Run(result, BASE_URL, TENANT_REF, packs.definition(listed, written, pack))
+        for pack, result in runs
+    }
+    return capabilities.ordering_needs(listed, written, made, base_url, TENANT_REF, link_hosts)
+
+
+def test_the_ordering_pack_needs_its_integrations_catalog_passed_and_a_link_host():
+    assert _needs(READY_ALL) == capabilities.ORDERING_NEEDS
+    assert _needs(READY_ALL, [("catalog", "passed")]) == (capabilities.NEEDS_LINK_HOSTS,)
+    assert _needs(READY_ALL, [("catalog", "passed")], ["shop.example.com"]) == ()
+    assert _needs(READY_ALL, [("catalog", "passed")], ("shop.example.com",)) == ()
+    for result in ("failed", "unverified"):
+        assert _needs(READY_ALL, [("catalog", result)], ["shop.example.com"]) == (capabilities.NEEDS_CATALOG,)
+    # Run against another address: it does not count.
+    assert _needs(READY_ALL, [("catalog", "passed")], ["shop.example.com"], base_url="https://new.example.com") == (
+        capabilities.NEEDS_CATALOG,
+    )
+    # Another pack passed is not the catalog.
+    assert _needs(READY_ALL, [("orders", "passed"), ("ordering", "passed")], ["shop.example.com"]) == (
+        capabilities.NEEDS_CATALOG,
+    )
 
 
 # --- the module's place in the app

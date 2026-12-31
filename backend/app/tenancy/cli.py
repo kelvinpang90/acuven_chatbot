@@ -85,7 +85,9 @@ wrote is printed only through `transcribed`. `set-packs`, `set-restricted` and
 `packs` (CHAT-TASK-203, DESIGN_CAPABILITY_PACKS.md 13.5) are
 app.integrations.pack_service's two writes and its status, each problem printed
 by its code and parameters with the module's Chinese and English explanation;
-a manifest that cannot be read is said there, and exits 0. `accept`
+a manifest that cannot be read is said there, and exits 0. `set-link-hosts`
+(CHAT-TASK-211, DESIGN_MORE_PACKS.md 12.4) is its write of the hosts order
+links may use, --host once for each or --clear. `accept`
 (CHAT-TASK-206, 13.6) is app.integrations.acceptance_run's three steps, its
 operation pack_service's `store_acceptance`, once for each pack: it holds no
 transaction while the business system is asked, and reads test members a and
@@ -1754,6 +1756,13 @@ SET_RESTRICTED_DESCRIPTION = (
     f"{' and '.join(pack_service.FORBIDDEN)} are never opened. Repeats and order do not matter; the same list "
     "again writes nothing."
 )
+SET_LINK_HOSTS_DESCRIPTION = (
+    f"Give --host once for each, 1 to {pack_service.MAX_LINK_HOSTS} without repeats, or --clear for none. A host "
+    "is a whole lowercase domain name, as shop.example.com: no web address, port, IP address or wildcard; a name in "
+    "other letters in its xn-- form. Repeats and order do not matter; the same list again writes nothing. A change "
+    "voids the ordering pack's acceptance, which is to be run again; the other packs' are kept. Shown by "
+    "integration packs."
+)
 PACKS_DESCRIPTION = (
     "For each pack the integration should have or its manifest has: whether it should, whether the manifest has "
     "it, its problems, its last acceptance run and whether that still counts, and its open capabilities. Each "
@@ -1771,6 +1780,20 @@ def _listed_arguments(parser: argparse.ArgumentParser, name: str, help: str, non
 
 def _listed(values: list[str] | None) -> list[str]:
     return [] if values is None else values
+
+
+def _link_hosts_arguments(parser: argparse.ArgumentParser) -> None:
+    _integration_arguments(parser)
+    given = parser.add_mutually_exclusive_group(required=True)
+    given.add_argument(
+        "--host", action="append", default=None,
+        help="a host the integration's order links may use, as shop.example.com; give it once for each",
+    )
+    given.add_argument("--clear", action="store_true", help="register no host")
+
+
+def _said_hosts(args: argparse.Namespace) -> str:
+    return "cleared" if args.clear else f"registered {', '.join(sorted(set(args.host)))}"
 
 
 def _said_list(values: tuple[str, ...] | list[str] | None) -> str:
@@ -1819,6 +1842,7 @@ def _integration_packs(connection: Connection, args: argparse.Namespace, inputs:
         f"the packs of {_integration_named(args)} (public id {status.public_id})",
         f"packs it should have: {_said_list(status.expected_packs)}",
         f"restricted categories opened: {_said_list(status.allowed_restricted)}",
+        f"link hosts: {', '.join(status.link_hosts) if status.link_hosts else 'none registered'}",
         f"manifest: {'read' if status.manifest_read else 'cannot be read now'}",
     ]
     for issue in status.issues:
@@ -1883,6 +1907,8 @@ def _integration_accept(engine: Engine, args: argparse.Namespace, inputs: dict[s
     runs = acceptance_run.ask(plan, members)
     stored = {done.pack: done for done in acceptance_run.store(engine, plan, runs)}
     lines = [f"the acceptance of {_integration_named(args)} (public id {plan.public_id}): {', '.join(plan.packs)}"]
+    if plan.skipped_said is not None:
+        lines.append(plan.skipped_said)
     code = OK
     for run in runs:
         done = stored[run.pack]
@@ -1922,7 +1948,7 @@ SAME_MEMBERS_HINT = (
 )
 OUTSIDE_PACKS_HELP = (
     "say that this capability is a function of the business system's own, outside the packs (catalog, orders, "
-    "refunds): needed to open one that takes no role in a pack, and refused for one that does; config_change "
+    "refunds, delivery, ordering): needed to open one that takes no role in a pack, and refused for one that does; config_change "
     "records who said so and when. Never for one that should fill a pack's role: the business system puts that "
     "right in its manifest"
 )
@@ -1965,6 +1991,10 @@ UNUSABLE = {
 # What each reason a capability cannot be opened now means (DESIGN_CAPABILITY_PACKS.md 13.4).
 UNOPENABLE = {
     capabilities.PACK_NOT_READY: "its pack is not ready in the manifest",
+    capabilities.NEEDS_CATALOG: (
+        "the same integration's catalog pack is not ready, or its acceptance does not count or did not pass"
+    ),
+    capabilities.NEEDS_LINK_HOSTS: "no host its links may use is registered: integration set-link-hosts",
     capabilities.NOT_RUN: "its pack has not been through acceptance",
     capabilities.ADDRESS_CHANGED: "its pack's acceptance ran against another address",
     capabilities.TENANT_REF_CHANGED: "its pack's acceptance ran against another tenant_ref",
@@ -2649,6 +2679,17 @@ COMMANDS: list[Command] = [
             f"{_integration_named(args)}: restricted categories opened {_said_list(_listed(args.category))}"
         ),
         description=SET_RESTRICTED_DESCRIPTION,
+    ),
+    _write(
+        INTEGRATION, "set-link-hosts",
+        "register the hosts an integration's order links may use, or clear them; a change voids the ordering "
+        "pack's acceptance",
+        pack_service.set_link_hosts, _link_hosts_arguments,
+        lambda args, inputs: {
+            "slug": args.slug, "kind": args.kind, "hosts": _listed(args.host), "clear": args.clear,
+        },
+        lambda args: f"{_integration_named(args)}: link hosts {_said_hosts(args)}",
+        description=SET_LINK_HOSTS_DESCRIPTION,
     ),
     Command(
         INTEGRATION, "packs",

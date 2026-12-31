@@ -8,7 +8,8 @@ while the business system is asked:
   current outbound key and its stored manifest, and which packs to run: the
   manifest's ready ones, or those named, each of which must be ready. No key, a
   manifest that cannot be read or no pack to run is refused, saying which, and
-  nothing is sent. Whether the integration is enabled, or any capability open,
+  nothing is sent. Until CHAT-TASK-213, `NOT_VERIFIABLE_YET` are skipped among
+  the ready ones, and said so, and a run naming one is refused. Whether the integration is enabled, or any capability open,
   is not asked: a pack is run so that its capabilities can be opened.
 - `ask` runs app.integrations.acceptance's checks through the contract's
   client, with no database at all.
@@ -60,6 +61,12 @@ CALL_SECONDS = 10.0
 # Packs that ask as the test members.
 MEMBER_PACKS = (pack_rules.ORDERS, pack_rules.REFUNDS)
 MEMBERS_FORM = '{"a": {"customer": "...", "order": "..."}, "b": {"customer": "...", "order": "..."}}'
+# Packs app.integrations.acceptance has no checks for until CHAT-TASK-213 (DESIGN_MORE_PACKS.md 12.4), and what
+# is said of them: a run skips them, and one naming them is refused.
+NOT_VERIFIABLE_YET = (pack_rules.DELIVERY, pack_rules.ORDERING)
+NOT_VERIFIABLE_SAID = (
+    "cannot be verified yet: the acceptance has no checks for the delivery and ordering packs until CHAT-TASK-213"
+)
 # A member as the client sends one, and an order's `ref` (SUPPORT_CONTRACT_V1.md 12.4).
 _CUSTOMER = re.compile(r"[\x21-\x7e]{1,128}")
 _ORDER = re.compile(r"[A-Za-z0-9._:\-]{1,100}")
@@ -81,10 +88,17 @@ class Plan:
     # Each pack's definition fingerprint when the run started (13.1).
     definitions: dict[str, str] = field(repr=False)
     ran_at: datetime
+    # Ready packs left out, being `NOT_VERIFIABLE_YET`.
+    skipped: tuple[str, ...] = ()
 
     @property
     def needs_members(self) -> bool:
         return any(pack in MEMBER_PACKS for pack in self.packs)
+
+    @property
+    def skipped_said(self) -> str | None:
+        """What to say of the packs skipped; None for none."""
+        return f"skipped: {', '.join(self.skipped)} {NOT_VERIFIABLE_SAID}" if self.skipped else None
 
 
 # --- before asking, in a transaction of its own
@@ -123,8 +137,14 @@ def _plan(connection: Connection, actor: str, slug: str, kind: str, named: Seque
                 f"the manifest of {whose} has no ready {', '.join(missing)} pack: see what it lacks with "
                 "integration packs; nothing was sent"
             )
+        # Not ready is said first: that is for the business system to put right.
+        not_yet = [pack for pack in wanted if pack in NOT_VERIFIABLE_YET]
+        if not_yet:
+            raise service.Refused(f"{', '.join(not_yet)} {NOT_VERIFIABLE_SAID}; nothing was sent")
+        skipped: tuple[str, ...] = ()
     else:
-        wanted = ready
+        wanted = [pack for pack in ready if pack not in NOT_VERIFIABLE_YET]
+        skipped = tuple(pack for pack in ready if pack in NOT_VERIFIABLE_YET)
     if not wanted:
         raise service.Refused(
             f"the manifest of {whose} has no ready pack to run: see what each lacks with integration packs; "
@@ -142,6 +162,7 @@ def _plan(connection: Connection, actor: str, slug: str, kind: str, named: Seque
         packs=tuple(wanted),
         definitions={pack: pack_rules.definition(manifest, written, pack) for pack in wanted},
         ran_at=integrations._now(),
+        skipped=skipped,
     )
 
 

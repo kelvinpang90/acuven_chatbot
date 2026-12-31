@@ -4,20 +4,28 @@ DESIGN_CAPABILITY_PACKS.md 13.6, without a database: the plan is made here as
 `prepare` would make it, and the business system is the fake shop behind
 fake_business_system's `Signed`, the client's stand-in transport, which checks
 every signature and touches no network. Reading the plan from the database and
-storing the results is test_integrations_acceptance_run_db.py's.
+storing the results is test_integrations_acceptance_run_db.py's; which packs a
+plan takes while the delivery and ordering packs cannot be verified yet
+(CHAT-TASK-210) is read here from stand-ins for the database.
 """
 import json
 import logging
+from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
 from app.config import settings
-from app.integrations import acceptance, acceptance_run, client
+from app.integrations import acceptance, acceptance_run, capabilities, client, pack_service
 from app.integrations import manifest as manifests
-from app.tenancy import service
+from app.integrations import service as integrations
+from app.tenancy import cli, db, service
 from tests import fake_business_system as fake
+from tests.test_integrations_cli import NAMED, URL, _cli
+from tests.test_integrations_packs import READY, READY_ALL, as_written, read
 
 SECRET = "example-key-orange-river-paper-window"
 PUBLIC_ID = "ig_" + "b" * 24
@@ -145,6 +153,154 @@ def test_nothing_logged_or_kept_in_the_results_carries_a_key_a_member_an_order_o
     kept = caplog.text + json.dumps([run.as_list() for run in runs]) + repr(runs) + repr(_plan())
     for private in PRIVATE:
         assert private not in kept
+
+
+# --- the delivery and ordering packs, not verifiable until CHAT-TASK-213 (DESIGN_MORE_PACKS.md 12.4)
+
+
+class _Found:
+    def __init__(self, row):
+        self.row = row
+
+    def first(self):
+        return self.row
+
+
+class _Connection:
+    """Answers the tenant's and the integration's reads with one row; anything else is a mistake here."""
+
+    def __init__(self):
+        self.reads = 0
+
+    def execute(self, statement):
+        self.reads += 1
+        assert self.reads <= 2, "only the tenant and the integration are read"
+        return _Found(SimpleNamespace(id=7, public_id=PUBLIC_ID, tenant_ref="tenant-apple"))
+
+
+class _Engine:
+    def __init__(self):
+        self.connection = _Connection()
+
+    @contextmanager
+    def begin(self):
+        yield self.connection
+
+    def dispose(self):
+        pass
+
+
+@pytest.fixture
+def stored_manifest(monkeypatch):
+    """The integration's key and manifest as `prepare` reads them; set `data` to the manifest's text as JSON."""
+    held = SimpleNamespace(data=READY_ALL)
+    endpoint = client.Endpoint("https://shop.example.com", PUBLIC_ID, 1, SECRET)
+    monkeypatch.setattr(integrations, "outbound_key", lambda connection, integration_id: SimpleNamespace(
+        endpoint=endpoint))
+    monkeypatch.setattr(capabilities, "_listed", lambda row: (read(held.data), as_written(held.data)))
+    return held
+
+
+def _prepare(packs=None, engine=None) -> acceptance_run.Plan:
+    return acceptance_run.prepare(engine or _Engine(), actor="kelvin", slug="acuven", kind="shop", packs=packs)
+
+
+def test_the_packs_not_verifiable_yet_are_the_delivery_and_ordering_packs():
+    assert acceptance_run.NOT_VERIFIABLE_YET == ("delivery", "ordering")
+
+
+def test_every_ready_pack_but_those_not_verifiable_yet_is_run_and_the_skipped_said(stored_manifest):
+    plan = _prepare()
+
+    assert plan.packs == ("catalog", "orders", "refunds")
+    assert set(plan.definitions) == {"catalog", "orders", "refunds"}
+    assert plan.skipped == ("delivery", "ordering")
+    assert plan.skipped_said == f"skipped: delivery, ordering {acceptance_run.NOT_VERIFIABLE_SAID}"
+
+
+def test_nothing_is_said_skipped_when_nothing_is():
+    assert _plan().skipped == () and _plan().skipped_said is None
+
+
+def test_only_a_ready_pack_not_verifiable_yet_is_skipped(stored_manifest):
+    stored_manifest.data = {**READY_ALL, "packs": ["catalog", "delivery"],
+                            "capabilities": [c for c in READY_ALL["capabilities"] if c["name"] != "shop_cart"]}
+
+    plan = _prepare()
+
+    assert (plan.packs, plan.skipped) == (("catalog", "orders", "refunds"), ("delivery",))
+
+
+def test_nothing_left_once_they_are_skipped_is_no_ready_pack_to_run(stored_manifest):
+    stored_manifest.data = {**READY_ALL, "packs": ["delivery", "ordering"],
+                            "capabilities": [c for c in READY_ALL["capabilities"]
+                                             if c.get("role") in (None, "delivery.quote", "ordering.link")]}
+
+    with pytest.raises(service.Refused) as refused:
+        _prepare()
+
+    assert "has no ready pack to run" in str(refused.value) and "nothing was sent" in str(refused.value)
+
+
+@pytest.mark.parametrize("named", [["delivery"], ["ordering"], ["catalog", "ordering"], ["delivery", "ordering"]])
+def test_a_run_naming_a_pack_not_verifiable_yet_is_refused_saying_so(stored_manifest, named):
+    with pytest.raises(service.Refused) as refused:
+        _prepare(named)
+
+    said = str(refused.value)
+    assert acceptance_run.NOT_VERIFIABLE_SAID in said and "nothing was sent" in said
+    assert ", ".join(pack for pack in ("delivery", "ordering") if pack in named) in said
+
+
+def test_a_pack_named_not_ready_is_said_before_that_it_cannot_be_verified_yet(stored_manifest):
+    stored_manifest.data = READY
+
+    with pytest.raises(service.Refused) as refused:
+        _prepare(["ordering"])
+
+    assert "has no ready ordering pack" in str(refused.value)
+    assert acceptance_run.NOT_VERIFIABLE_SAID not in str(refused.value)
+
+
+def test_the_command_naming_one_asks_nothing_says_why_and_exits_1(stored_manifest, monkeypatch):
+    monkeypatch.setenv("CHATBOT_ENV", "demo")
+    monkeypatch.setenv("MYSQL_URL", URL)
+    monkeypatch.setattr(client, "_default_transport", lambda *args, **kwargs: pytest.fail("nothing is sent"))
+    engine = _Engine()
+
+    with patch.object(db, "engine_from_url", return_value=engine), patch.object(cli, "_check_instance"):
+        code, out, err = _cli(monkeypatch, cli.INTEGRATION, "accept", "--actor", "kelvin", *NAMED,
+                              "--pack", "delivery")
+
+    assert code == cli.FAILED
+    assert acceptance_run.NOT_VERIFIABLE_SAID in err and "nothing was sent" in err
+    assert engine.connection.reads == 2
+
+
+def test_the_command_prints_the_packs_skipped(monkeypatch):
+    plan = replace(_plan(packs=("catalog",)), skipped=("delivery", "ordering"))
+    run = acceptance.PackRun("catalog", "passed", ())
+    monkeypatch.setenv("CHATBOT_ENV", "demo")
+    monkeypatch.setenv("MYSQL_URL", URL)
+
+    with patch.object(db, "engine_from_url", return_value=_Engine()), patch.object(cli, "_check_instance"), \
+            patch.object(acceptance_run, "prepare", return_value=plan), \
+            patch.object(acceptance_run, "ask", return_value=(run,)), \
+            patch.object(acceptance_run, "store", return_value=(pack_service.Stored(7, "catalog"),)):
+        code, out, err = _cli(monkeypatch, cli.INTEGRATION, "accept", "--actor", "kelvin", *NAMED)
+
+    assert code == cli.OK, err
+    lines = out.splitlines()
+    assert lines[1] == plan.skipped_said
+    assert "delivery" not in lines[0] and "ordering" not in lines[0]
+
+
+def test_the_commands_help_names_the_new_packs(monkeypatch):
+    for name in ("accept", "set-packs"):
+        code, out, err = _cli(monkeypatch, cli.INTEGRATION, name, "--help")
+        said = " ".join(out.split())
+        assert code == cli.OK
+        assert "catalog, orders, refunds, delivery, ordering" in said
 
 
 # --- the test members

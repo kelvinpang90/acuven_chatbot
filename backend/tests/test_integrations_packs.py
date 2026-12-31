@@ -2,7 +2,8 @@
 
 DESIGN_CAPABILITY_PACKS.md 3.1, 13.1 and 13.4. `READY` has the three packs,
 every role right; each problem changes it in one place only, and the other
-packs stay ready.
+packs stay ready. `READY_ALL` adds DESIGN_MORE_PACKS.md 12.4's delivery and
+ordering packs (CHAT-TASK-210), judged the same way.
 """
 import copy
 import hashlib
@@ -66,6 +67,24 @@ READY = {
 INDEX = {written["name"]: index for index, written in enumerate(READY["capabilities"])}
 
 
+def items(required=("item", "quantity"), drop=(), **fields):
+    """A list of products as SUPPORT_CONTRACT_V1.md 12.8 has it, the fields in `drop` left out."""
+    line = {"item": TEXT, "quantity": {"type": "integer", "minimum": 1, "maximum": 9999}, "variant": TEXT, **fields}
+    return {"type": "array", "minItems": 1, "maxItems": 20,
+            "items": schema({key: value for key, value in line.items() if key not in drop}, list(required))}
+
+
+STATE = {"type": "string", "maxLength": 5}
+COUNTRY = {"type": "string", "minLength": 2, "maxLength": 2}
+DELIVERY = capability("shop_delivery", "delivery.quote", input_schema=schema(
+    {"state": STATE, "postcode": TEXT, "country": COUNTRY, "lines": items()}))
+ORDERING = capability("shop_cart", "ordering.link", input_schema=schema({"lines": items()}, ["lines"]))
+# READY and the two packs of 1.3, every role right.
+READY_ALL = {**READY, "contract_version": "1.3", "packs": [*READY["packs"], "delivery", "ordering"],
+             "capabilities": [*READY["capabilities"], DELIVERY, ORDERING]}
+INDEX_ALL = {written["name"]: index for index, written in enumerate(READY_ALL["capabilities"])}
+
+
 def encode(data) -> bytes:
     return json.dumps(data).encode("utf-8")
 
@@ -112,7 +131,8 @@ READY_PROBLEMS = {"catalog": [], "orders": [], "refunds": []}
 def test_the_role_table_uses_the_answers_names_and_adds_only_refunds_request():
     assert list(packs.ROLES) == [
         answers.CATALOG_BROWSE, answers.CATALOG_SEARCH, answers.CATALOG_ITEM,
-        answers.ORDERS_LIST, answers.ORDERS_STATUS, "refunds.request", answers.REFUNDS_STATUS]
+        answers.ORDERS_LIST, answers.ORDERS_STATUS, "refunds.request", answers.REFUNDS_STATUS,
+        answers.DELIVERY_QUOTE, answers.ORDERING_LINK]
     assert packs.REFUNDS_REQUEST == "refunds.request"
     assert {name: (role.pack, role.risk, role.requires_customer) for name, role in packs.ROLES.items()} == {
         "catalog.browse": ("catalog", "read", False),
@@ -122,9 +142,18 @@ def test_the_role_table_uses_the_answers_names_and_adds_only_refunds_request():
         "orders.status": ("orders", "read", True),
         "refunds.request": ("refunds", "write_confirm", True),
         "refunds.status": ("refunds", "read", True),
+        "delivery.quote": ("delivery", "read", False),
+        "ordering.link": ("ordering", "read", False),
     }
     assert all(role.name == name for name, role in packs.ROLES.items())
-    assert packs.PACKS == ("catalog", "orders", "refunds")
+    # DESIGN_MORE_PACKS.md 12.4's order.
+    assert packs.PACKS == ("catalog", "orders", "refunds", "delivery", "ordering")
+    assert packs.NAMED_ONLY == ("booking", "enquiry")
+
+
+def test_the_roles_not_in_conversations_yet_are_exactly_the_two_of_1_3():
+    assert packs.NOT_IN_CONVERSATION_YET == ("delivery.quote", "ordering.link")
+    assert {packs.ROLES[role].pack for role in packs.NOT_IN_CONVERSATION_YET} == {"delivery", "ordering"}
 
 
 # -- ready, and each problem alone -------------------------------------------------
@@ -279,7 +308,7 @@ def test_a_declared_pack_with_no_roles_is_judged_and_others_do_not_show():
 
 def test_unknown_packs_and_roles_are_as_not_written():
     def change(data):
-        data["packs"] = ["booking", "ordering", "enquiry", "loyalty"]
+        data["packs"] = ["booking", "booking", "enquiry", "loyalty"]
         data["capabilities"] = READY["capabilities"][:1] + [capability("shop_list", "catalog.list"),
                                                             capability("shop_book", "booking.slots")]
     result = read(changed(change))
@@ -328,6 +357,186 @@ def test_a_verifier_brings_in_no_pack():
     assert packs.judge(read(data)) == ()
 
 
+# -- the delivery and ordering packs (DESIGN_MORE_PACKS.md 12.4, CHAT-TASK-210) -----
+
+
+def changed_all(change):
+    data = copy.deepcopy(READY_ALL)
+    change(data)
+    return data
+
+
+def of_all(name):
+    """A change to one capability of READY_ALL, by its name."""
+    def change(fields):
+        def apply(data):
+            data["capabilities"][INDEX_ALL[name]].update(fields)
+        return apply
+    return change
+
+
+def _drop_all(name):
+    def change(data):
+        del data["capabilities"][INDEX_ALL[name]]
+    return change
+
+
+def delivery_inputs(**fields):
+    """shop_delivery's inputs, with `fields` in place of its own; one given as None is left out."""
+    given = {"state": STATE, "postcode": TEXT, "country": COUNTRY, "lines": items(), **fields}
+    return {key: value for key, value in given.items() if value is not None}
+
+
+def _delivery(required=(), **fields):
+    return of_all("shop_delivery")({"input_schema": schema(delivery_inputs(**fields), required)})
+
+
+def _ordering(lines, required=("lines",), **more):
+    return of_all("shop_cart")({"input_schema": schema({"lines": lines, **more}, required)})
+
+
+def test_the_five_packs_written_right_are_ready_in_the_designs_order():
+    results = packs.judge(read(READY_ALL))
+    assert [(r.pack, r.ready, r.problems) for r in results] == [
+        ("catalog", True, ()), ("orders", True, ()), ("refunds", True, ()), ("delivery", True, ()),
+        ("ordering", True, ())]
+
+
+ONE_PROBLEM_1_3 = [
+    ("no delivery quote", _drop_all("shop_delivery"), "delivery", Problem("role_missing", "delivery.quote", "")),
+    ("no cart link", _drop_all("shop_cart"), "ordering", Problem("role_missing", "ordering.link", "")),
+    ("a cart link twice", _add(capability("shop_cart_too", "ordering.link", input_schema=ORDERING["input_schema"])),
+     "ordering", Problem("role_twice", "ordering.link", "shop_cart_too")),
+    ("a delivery quote that writes", of_all("shop_delivery")({"risk": "write_low"}), "delivery",
+     Problem("wrong_level", "delivery.quote", "shop_delivery")),
+    ("a cart link that writes", of_all("shop_cart")({"risk": "write_confirm"}), "ordering",
+     Problem("wrong_level", "ordering.link", "shop_cart")),
+    ("a delivery quote needing a customer", of_all("shop_delivery")({"requires_customer": True}), "delivery",
+     Problem("wrong_customer", "delivery.quote", "shop_delivery")),
+    ("a cart link needing a customer", of_all("shop_cart")({"requires_customer": True}), "ordering",
+     Problem("wrong_customer", "ordering.link", "shop_cart")),
+    # delivery.quote's inputs
+    ("no state", _delivery(state=None), "delivery", Problem("input_missing", "delivery.quote", "shop_delivery")),
+    ("no postcode", _delivery(postcode=None), "delivery",
+     Problem("input_missing", "delivery.quote", "shop_delivery")),
+    ("a state as a number", _delivery(state=PAGE), "delivery",
+     Problem("input_missing", "delivery.quote", "shop_delivery")),
+    ("the state required", _delivery(["state"]), "delivery",
+     Problem("input_extra", "delivery.quote", "shop_delivery")),
+    ("the postcode required", _delivery(["postcode"]), "delivery",
+     Problem("input_extra", "delivery.quote", "shop_delivery")),
+    ("a country as a number", _delivery(country=PAGE), "delivery",
+     Problem("input_missing", "delivery.quote", "shop_delivery")),
+    ("the country required", _delivery(["country"]), "delivery",
+     Problem("input_extra", "delivery.quote", "shop_delivery")),
+    ("delivery lines as text", _delivery(lines=TEXT), "delivery",
+     Problem("input_missing", "delivery.quote", "shop_delivery")),
+    ("delivery lines as a refund's", _delivery(lines=lines()), "delivery",
+     Problem("input_missing", "delivery.quote", "shop_delivery")),
+    ("delivery lines without a variant", _delivery(lines=items(drop=("variant",))), "delivery",
+     Problem("input_missing", "delivery.quote", "shop_delivery")),
+    ("delivery lines required", _delivery(["lines"]), "delivery",
+     Problem("input_extra", "delivery.quote", "shop_delivery")),
+    ("a delivery line's variant required", _delivery(lines=items(("item", "quantity", "variant"))), "delivery",
+     Problem("input_extra", "delivery.quote", "shop_delivery")),
+    ("a delivery input outside the contract required", _delivery(["address"], address=TEXT), "delivery",
+     Problem("input_extra", "delivery.quote", "shop_delivery")),
+    # ordering.link's inputs
+    ("no lines", of_all("shop_cart")({"input_schema": schema({"items": items()})}), "ordering",
+     Problem("input_missing", "ordering.link", "shop_cart")),
+    ("cart lines without an item", _ordering(items(("quantity",), drop=("item",))), "ordering",
+     Problem("input_missing", "ordering.link", "shop_cart")),
+    ("cart lines without a quantity", _ordering(items(("item",), drop=("quantity",))), "ordering",
+     Problem("input_missing", "ordering.link", "shop_cart")),
+    ("cart lines without a variant", _ordering(items(drop=("variant",))), "ordering",
+     Problem("input_missing", "ordering.link", "shop_cart")),
+    ("an item as a number", _ordering(items(item=PAGE)), "ordering",
+     Problem("input_missing", "ordering.link", "shop_cart")),
+    ("a quantity as a number", _ordering(items(quantity={"type": "number", "minimum": 1})), "ordering",
+     Problem("input_missing", "ordering.link", "shop_cart")),
+    ("a variant as a number", _ordering(items(variant=PAGE)), "ordering",
+     Problem("input_missing", "ordering.link", "shop_cart")),
+    ("cart lines as a refund's", _ordering(lines()), "ordering",
+     Problem("input_missing", "ordering.link", "shop_cart")),
+    ("cart lines as text", _ordering(TEXT), "ordering", Problem("input_missing", "ordering.link", "shop_cart")),
+    ("a cart line's variant required", _ordering(items(("item", "quantity", "variant"))), "ordering",
+     Problem("input_extra", "ordering.link", "shop_cart")),
+    ("a cart line's field more required", _ordering(items(("item", "quantity", "note"), note=TEXT)), "ordering",
+     Problem("input_extra", "ordering.link", "shop_cart")),
+    ("a cart input outside the contract required", _ordering(items(), ("lines", "coupon"), coupon=TEXT),
+     "ordering", Problem("input_extra", "ordering.link", "shop_cart")),
+]
+
+
+@pytest.mark.parametrize("change, pack, problem", [r[1:] for r in ONE_PROBLEM_1_3],
+                         ids=[r[0] for r in ONE_PROBLEM_1_3])
+def test_one_thing_wrong_in_the_new_packs_makes_only_its_pack_not_ready(change, pack, problem):
+    results = judged(changed_all(change))
+    assert list(results) == ["catalog", "orders", "refunds", "delivery", "ordering"]
+    assert results[pack].ready is False
+    assert results[pack].problems == (problem,)
+    assert all(result.ready for other, result in results.items() if other != pack)
+
+
+def test_a_cart_link_with_every_problem_tells_them_in_order():
+    data = changed_all(of_all("shop_cart")({"risk": "write_low", "requires_customer": True, "input_schema": schema(
+        {"lines": items(drop=("variant",)), "coupon": TEXT}, ["lines", "coupon"])}))
+    assert problems(data)["ordering"] == [
+        Problem("wrong_level", "ordering.link", "shop_cart"),
+        Problem("wrong_customer", "ordering.link", "shop_cart"),
+        Problem("input_missing", "ordering.link", "shop_cart"),
+        Problem("input_extra", "ordering.link", "shop_cart"),
+    ]
+
+
+READY_STILL_1_3 = [
+    ("no country", _delivery(country=None)),
+    ("no delivery lines", _delivery(lines=None)),
+    ("neither country nor lines", _delivery(country=None, lines=None)),
+    ("a state as an enum", _delivery(state={"enum": ["MY-01", "MY-07"]})),
+    ("delivery lines' item and quantity not required", _delivery(lines=items(()))),
+    ("a delivery input more", _delivery(note=TEXT)),
+    ("cart lines not required", _ordering(items(), ())),
+    ("cart lines' item and quantity not required", _ordering(items(()))),
+    ("only a cart line's item required", _ordering(items(("item",)))),
+    ("a cart line's field more, not required", _ordering(items(note=TEXT))),
+    ("a cart input more", _ordering(items(), note=TEXT)),
+]
+
+
+@pytest.mark.parametrize("change", [r[1] for r in READY_STILL_1_3], ids=[r[0] for r in READY_STILL_1_3])
+def test_the_new_packs_still_ready(change):
+    assert all(result.ready for result in judged(changed_all(change)).values())
+
+
+@pytest.mark.parametrize("change, pack, problem", [r[1:] for r in ONE_PROBLEM], ids=[r[0] for r in ONE_PROBLEM])
+def test_the_three_packs_are_judged_as_before_beside_the_new_ones(change, pack, problem):
+    before, after = judged(changed(change)), judged(changed_all(change))
+    assert {name: after[name] for name in before} == before
+    assert after["delivery"].ready and after["ordering"].ready
+
+
+def test_the_three_packs_keep_their_definitions_beside_the_new_ones():
+    for pack in ("catalog", "orders", "refunds"):
+        assert definition(READY_ALL, pack) == definition(READY, pack)
+
+
+def test_the_new_packs_definitions_are_their_roles_as_written():
+    holders = (("delivery", "delivery.quote", "shop_delivery"), ("ordering", "ordering.link", "shop_cart"))
+    for pack, role, name in holders:
+        written = as_written(READY_ALL)[name]
+        fields = [{"role": role, "name": name, **{key: written[key] for key in packs.DEFINITION_FIELDS}}]
+        encoded = json.dumps(fields, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        assert definition(READY_ALL, pack) == hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def test_the_new_roles_are_kept_and_judged_when_their_packs_are_not_declared():
+    data = changed_all(lambda data: data.update(packs=[]))
+    result = read(data)
+    assert [c.role for c in result.capabilities][-2:] == ["delivery.quote", "ordering.link"]
+    assert [r.pack for r in packs.judge(result)] == list(packs.PACKS)
+
+
 # -- the definition ----------------------------------------------------------------
 
 
@@ -337,10 +546,10 @@ def definition(data, pack="catalog"):
 
 def test_a_ready_pack_has_a_definition_of_64_hexadecimal_digits():
     for pack in packs.PACKS:
-        found = definition(READY, pack)
+        found = definition(READY_ALL, pack)
         assert isinstance(found, str) and len(found) == 64
         assert set(found) <= set("0123456789abcdef")
-    assert len({definition(READY, pack) for pack in packs.PACKS}) == 3
+    assert len({definition(READY_ALL, pack) for pack in packs.PACKS}) == 5
 
 
 def test_the_definition_is_the_sha256_of_the_roles_as_written_by_role_name():

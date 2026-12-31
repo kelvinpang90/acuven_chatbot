@@ -528,9 +528,22 @@ def test_a_manifest_without_packs_or_roles_reads_as_before():
 
 
 def test_known_packs_are_kept_once_each_in_the_tables_order():
-    data = changed(_set("packs", ["refunds", "booking", "catalog", "catalog", "loyalty", "ordering"]))
+    data = changed(_set("packs", ["refunds", "booking", "catalog", "catalog", "loyalty", "booking"]))
     assert read(data).packs == ("catalog", "refunds")
     assert read(data).ignored == ()
+
+
+def test_the_delivery_and_ordering_packs_are_kept_and_booking_and_enquiry_still_ignored():
+    data = changed(_set("packs", ["ordering", "enquiry", "delivery", "booking", "catalog", "ordering"]))
+    assert read(data).packs == ("catalog", "delivery", "ordering")
+    assert read(data).ignored == ()
+
+
+def test_the_delivery_and_ordering_roles_are_kept():
+    data = changed(_set("capabilities", 1, "role", "delivery.quote"))
+    data["capabilities"][2]["role"] = "ordering.link"
+    data["capabilities"][3]["role"] = "booking.slots"
+    assert [c.role for c in read(data).capabilities] == [None, "delivery.quote", "ordering.link", None]
 
 
 def test_an_empty_list_of_packs_is_no_pack_and_nothing_ignored():
