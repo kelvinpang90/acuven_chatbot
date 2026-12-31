@@ -7108,7 +7108,7 @@ tasks:
       照已批准的 docs/product/DESIGN_MORE_PACKS.md（下称设计）第 12.4 节，在 pack_service.py 加写链接域名的函数与命令，在 capabilities.py 给下单链接加两个打不开的原因。
       一、写法照 pack_service.py 现有的函数：先锁租户再锁接入，改了才写库与记变更。二、两个原因排的位置照设计，列能力与打开前的说明都看得到，中文与英文说明都要有。
       三、逐个列出接入命令的现有测试加上新的一条，别的断言不动。明确不碰：发链接时的检查、验收规则（CHAT-TASK-212）、迁移与模型、文档。含测试预计约 650 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-210
     acceptance_criteria:
