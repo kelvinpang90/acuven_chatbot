@@ -7021,7 +7021,7 @@ tasks:
       照已批准的 docs/product/DESIGN_MORE_PACKS.md（下称设计）第 12.2 节与契约 docs/product/SUPPORT_CONTRACT_V1.md 第 12.7、12.8 节，改两个纯规则模块 answers.py 与 trim.py，没有别的代码调用新加的部分。
       一、两个新角色的答案检查，走原来的入口。二、网址的域名在不在名单里。三、给 AI、导演台与历史的那一份拿掉网址与链接编号。四、两种答案超过 2000 字时怎么减。
       原来七个角色的行为与现有测试的断言不变。明确不碰：包与角色的判断（CHAT-TASK-210）、验收、命令、文档。含测试预计约 600 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-200
     acceptance_criteria:
