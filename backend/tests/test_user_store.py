@@ -791,6 +791,54 @@ def test_a_web_last_person_flag_is_true_only_when_written_true(store, fake):
     assert store.get(VISITOR).web_last == WebLast(message_id="m1", reply="r", person=False)
 
 
+# --- the card a last answer made, and whether one was held back (DESIGN_INTEGRATION.md 15.17, CHAT-TASK-216)
+
+CARD_ID = "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"
+
+
+@pytest.mark.parametrize("backend", ["redis", "memory"])
+@pytest.mark.parametrize(("action", "held"), [(CARD_ID, False), (None, True)], ids=["a card", "held back"])
+def test_a_last_answers_card_and_held_are_saved_and_read_back(backend, action, held):
+    store = _two_stores()[backend]
+    profile = store.get_or_create(VISITOR)
+    profile.web_last = WebLast(message_id="m1", reply="Please check below.", action=action, held=held)
+    store.save(profile)
+
+    assert store.get(VISITOR).web_last == WebLast(
+        message_id="m1", reply="Please check below.", person=False, action=action, held=held
+    )
+
+
+def test_a_last_answer_written_without_the_two_is_no_card_and_not_held(store, fake):
+    fake.values[_key(VISITOR)] = json.dumps(
+        {"key_id": VISITOR, "web_last": {"message_id": "m1", "reply": "r", "person": True}}
+    )
+
+    last = store.get(VISITOR).web_last
+    assert last == WebLast(message_id="m1", reply="r", person=True)
+    assert (last.action, last.held) == (None, False)
+
+
+@pytest.mark.parametrize(
+    ("action", "held"), [(7, "yes"), ("", 1), ({"id": CARD_ID}, None), ([CARD_ID], "true")],
+)
+def test_a_last_answers_card_or_held_in_another_form_is_none_and_the_answer_kept(store, fake, action, held):
+    fake.values[_key(VISITOR)] = json.dumps(
+        {"key_id": VISITOR, "web_last": {"message_id": "m1", "reply": "r", "action": action, "held": held}}
+    )
+
+    assert store.get(VISITOR).web_last == WebLast(message_id="m1", reply="r")
+
+
+def test_a_record_with_the_two_is_read_by_a_build_that_knows_only_the_three():
+    """What an older build keeps of a last answer: its three fields, the two after them dropped."""
+    written = dataclasses.asdict(WebLast(message_id="m1", reply="r", person=True, action=CARD_ID, held=True))
+    older = {name: written[name] for name in ("message_id", "reply", "person")}
+
+    assert set(written) - set(older) == {"action", "held"}
+    assert us._web_last(older) == WebLast(message_id="m1", reply="r", person=True)
+
+
 # --- the conversation the model last failed in (DESIGN_AI_INTERFACE.md 4.3, CHAT-TASK-177)
 
 

@@ -61,6 +61,9 @@ the card was made in.
   `rejected` has its line filed, `lapsed` and `expired` theirs with `again`,
   only when `seen_at` was written this time; `done` and `failed` none.
 - The window's list is read without a lock.
+- A sentence sent again that made a card is given it as it is now
+  (`card_now`, 15.17), read without a lock; whose the conversation is the
+  sentence has looked at already.
 
 Words are filed twice, as the assistant's: in the conversation's rows
 (`chat_messages`, through app.services.audit) and in the record's context for
@@ -669,3 +672,34 @@ def window_cards(channel: resolve.ResolvedChannel, credential: object) -> Listed
             logger.error("web chat channel %s: its cards could not be read (%s)", channel.id, type(error).__name__)
             return Listed(UNAVAILABLE)
     return Listed(OK, tuple(cards))
+
+
+# --- one card, for a sentence sent again
+
+
+def card_now(channel: resolve.ResolvedChannel, profile: UserProfile, invocation_id: str) -> actions.Shown | None:
+    """The card `invocation_id`, which the conversation of `profile` made, as it is now (15.17).
+
+    In a turn on the web chat channel; whose the conversation is the caller
+    has looked at, and `profile` is the record it read. None when the card
+    cannot be read, is not there, is not the asker's or the bot is gone:
+    the window then asks for its cards itself. Read without a lock; never
+    raises.
+    """
+    unix = _clock()
+    now = _moment(unix)
+    who = actions.Who(channel.id, profile.conversation_id or "", profile.web_member)
+    try:
+        bot_id = _bot_id(channel) if channel.bot_key else None
+        if bot_id is None:
+            return None
+        with _engine().connect() as connection:
+            card = actions.read_card(connection, invocation_id=invocation_id, who=who, bot_id=bot_id, now=now)
+    except Exception as error:  # noqa: BLE001 - not given, whatever it was; the type alone is logged
+        logger.error("business action %s: it could not be read for a sentence sent again (%s)", invocation_id,
+                     type(error).__name__)
+        return None
+    if card is None:
+        logger.info("business action %s: not found for a sentence sent again", invocation_id)
+        return None
+    return actions.shown(card, now)
