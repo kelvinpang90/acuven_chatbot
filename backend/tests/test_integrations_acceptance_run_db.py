@@ -204,25 +204,35 @@ def test_a_disabled_integration_with_nothing_open_is_run_all_the_same(world):
 
 
 def test_no_transaction_or_connection_is_held_while_the_business_system_is_asked(world):
-    _made, signed = _connected(world)
+    made, signed = _connected(world)
     seen = []
 
     def watching(request):
+        # Another connection takes the tenant's and the integration's rows for update, waiting at most a
+        # second: it gets them only if no transaction holds them. Any error is kept, not left to the client.
         if len(seen) < 3:
-            other = raw(world.url)
             try:
-                with other.cursor() as cursor:
-                    cursor.execute(
-                        "SELECT COUNT(*) FROM information_schema.innodb_trx WHERE trx_mysql_thread_id <> CONNECTION_ID()"
-                    )
-                    seen.append((cursor.fetchone()[0], world.engine.pool.checkedout()))
-            finally:
-                other.close()
+                other = raw(world.url)
+                try:
+                    with other.cursor() as cursor:
+                        cursor.execute("SET SESSION innodb_lock_wait_timeout = 1")
+                        cursor.execute("SELECT id FROM tenant WHERE id = %s FOR UPDATE", (world.tenant,))
+                        tenant = cursor.fetchall()
+                        cursor.execute("SELECT id FROM integration WHERE id = %s FOR UPDATE", (made.id,))
+                        integration = cursor.fetchall()
+                    other.rollback()
+                finally:
+                    other.close()
+                seen.append((len(tenant), len(integration), world.engine.pool.checkedout()))
+            except Exception as error:  # noqa: BLE001 - shown in the assertion below
+                seen.append(repr(error))
 
     signed.watch = watching
-    _accept(world, signed)
+    _plan, runs, stored = _accept(world, signed)
 
-    assert seen == [(0, 0)] * 3
+    assert seen == [(1, 1, 0)] * 3
+    assert [(run.pack, run.result) for run in runs] == [(pack, "passed") for pack in PACKS]
+    assert all(done.stored for done in stored)
 
 
 @pytest.mark.parametrize(
