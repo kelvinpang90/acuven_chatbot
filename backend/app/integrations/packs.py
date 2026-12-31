@@ -5,7 +5,9 @@ no database, no network, no clock. app.integrations.manifest reads `packs` and
 `role` with the names here, and app.integrations.capabilities opens by them.
 
 `ROLES` is the one table of roles: each one's pack, level, whether it needs a
-customer and its inputs. `judge` answers, for each pack the manifest declares
+customer and its inputs; the delivery and ordering packs are DESIGN_MORE_PACKS.md
+12.4's (CHAT-TASK-210), and their roles are `NOT_IN_CONVERSATION_YET`. Which
+packs the program takes is `PACKS` alone, never the database's CHECK. `judge` answers, for each pack the manifest declares
 or one of its capabilities takes a role in, whether it is ready and, if not,
 its problems: a code, a role and a capability's name (empty for none). A pack
 not ready is only that pack; the manifest is taken all the same.
@@ -41,10 +43,12 @@ if TYPE_CHECKING:
 CATALOG = "catalog"
 ORDERS = "orders"
 REFUNDS = "refunds"
-# The packs known, in this order everywhere.
-PACKS = (CATALOG, ORDERS, REFUNDS)
+DELIVERY = "delivery"
+ORDERING = "ordering"
+# The packs known, in this order everywhere (DESIGN_MORE_PACKS.md 12.4).
+PACKS = (CATALOG, ORDERS, REFUNDS, DELIVERY, ORDERING)
 # Only named so far (3): declared, they are not known and are ignored.
-NAMED_ONLY = ("ordering", "booking", "enquiry")
+NAMED_ONLY = ("booking", "enquiry")
 
 CATALOG_BROWSE = answers.CATALOG_BROWSE
 CATALOG_SEARCH = answers.CATALOG_SEARCH
@@ -53,6 +57,11 @@ ORDERS_LIST = answers.ORDERS_LIST
 ORDERS_STATUS = answers.ORDERS_STATUS
 REFUNDS_REQUEST = "refunds.request"
 REFUNDS_STATUS = answers.REFUNDS_STATUS
+DELIVERY_QUOTE = answers.DELIVERY_QUOTE
+ORDERING_LINK = answers.ORDERING_LINK
+# Roles the loop that asks the model must not offer yet, even opened, until the batch that puts them into
+# conversations (DESIGN_MORE_PACKS.md 12.1): the model would see the links and make up products' refs.
+NOT_IN_CONVERSATION_YET = (DELIVERY_QUOTE, ORDERING_LINK)
 
 # app.integrations.manifest's levels, written out: that module imports this one.
 _READ = "read"
@@ -63,6 +72,11 @@ TEXT = "string"
 INTEGER = "integer"
 # An array of objects, each with `line` as text and `quantity` as an integer or a number.
 LINES = "lines"
+# An array of objects with every one of `ITEM_FIELDS` of its type; `variant` may not be required, nor any other
+# field (DESIGN_MORE_PACKS.md 12.4).
+ITEMS = "items"
+ITEM_FIELDS = (("item", TEXT), ("quantity", INTEGER), ("variant", TEXT))
+ITEM_OPTIONAL = "variant"
 
 # Problems, in the order they are told within a role.
 ROLE_MISSING = "role_missing"
@@ -94,11 +108,15 @@ UNOPENABLE = (PACK_NOT_READY, *VOID, ACCEPTANCE_FAILED, ACCEPTANCE_UNVERIFIED, N
 
 @dataclass(frozen=True)
 class Input:
-    """One input a role's schema must have; `needed` is "must be taken", the others may not be required."""
+    """One input a role's schema must have; `needed` is "must be taken", the others may not be required.
+
+    One that `may_be_absent` need not be in the schema at all; written, it is held to the same.
+    """
 
     name: str
     type: str
     needed: bool
+    may_be_absent: bool = False
 
 
 @dataclass(frozen=True)
@@ -114,7 +132,8 @@ def _role(name: str, pack: str, risk: str, requires_customer: bool, *role_inputs
     return name, Role(name, pack, risk, requires_customer, role_inputs)
 
 
-# Every role of a pack is needed (3); the inputs are 4.2, 4.3 and 13.1. In the order problems are told.
+# Every role of a pack is needed (3); the inputs are 4.2, 4.3 and 13.1, and SUPPORT_CONTRACT_V1.md 12.7 and 12.8
+# for the last two. In the order problems are told.
 ROLES: dict[str, Role] = dict([
     _role(CATALOG_BROWSE, CATALOG, _READ, False, Input("category", TEXT, False), Input("page", INTEGER, False)),
     _role(CATALOG_SEARCH, CATALOG, _READ, False, Input("query", TEXT, True), Input("page", INTEGER, False)),
@@ -124,6 +143,9 @@ ROLES: dict[str, Role] = dict([
     _role(REFUNDS_REQUEST, REFUNDS, _WRITE_CONFIRM, True, Input("order", TEXT, True),
           Input("lines", LINES, False), Input("reason", TEXT, False)),
     _role(REFUNDS_STATUS, REFUNDS, _READ, True, Input("refund", TEXT, True)),
+    _role(DELIVERY_QUOTE, DELIVERY, _READ, False, Input("state", TEXT, False), Input("postcode", TEXT, False),
+          Input("country", TEXT, False, may_be_absent=True), Input("lines", ITEMS, False, may_be_absent=True)),
+    _role(ORDERING_LINK, ORDERING, _READ, False, Input("lines", ITEMS, True)),
 ])
 
 DEFINITION_FIELDS = ("risk", "requires_customer", "input_schema")
@@ -206,9 +228,14 @@ def _inputs(role: Role, schema: inputs.Schema) -> list[str]:
     missing = extra = False
     for wanted in role.inputs:
         found = properties.get(wanted.name)
+        if found is None and wanted.may_be_absent:
+            continue
         if found is None or not _of_type(found, wanted.type):
             missing = True
-        elif not wanted.needed and wanted.name in required:
+            continue
+        if not wanted.needed and wanted.name in required:
+            extra = True
+        if wanted.type == ITEMS and _items_required_extra(found):
             extra = True
     if required - {wanted.name for wanted in role.inputs}:
         extra = True
@@ -216,15 +243,23 @@ def _inputs(role: Role, schema: inputs.Schema) -> list[str]:
 
 
 def _of_type(schema: inputs.Schema, kind: str) -> bool:
-    if kind != LINES:
+    if kind not in (LINES, ITEMS):
         return schema.type == kind
     if schema.type != "array" or schema.items is None or schema.items.type != "object":
         return False
-    # Only these two are looked at; the line's other fields may be anything.
     fields = dict(schema.items.properties)
+    if kind == ITEMS:
+        return all(fields.get(name) is not None and fields[name].type == of for name, of in ITEM_FIELDS)
+    # Only these two are looked at; the line's other fields may be anything.
     line, quantity = fields.get("line"), fields.get("quantity")
     return (line is not None and line.type == TEXT
             and quantity is not None and quantity.type in (INTEGER, "number"))
+
+
+def _items_required_extra(schema: inputs.Schema) -> bool:
+    """Whether a list of products, of its type, requires `variant` or a field of its lines outside `ITEM_FIELDS`."""
+    required = set(schema.items.required)
+    return ITEM_OPTIONAL in required or bool(required - {name for name, _type in ITEM_FIELDS})
 
 
 # -- the definition ----------------------------------------------------------------
