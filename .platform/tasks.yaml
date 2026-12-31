@@ -6904,7 +6904,7 @@ tasks:
       二、每个问题是稳定的代码加参数，另有中文与英文的说明，写给不懂程序的店家看：说清缺什么、谁要去补。不出现英文技术词与内部代码。
       三、backend/tests/test_workbench_account_cli.py 里操作来源模块的名单、test_tenancy_service.py 里引用租户服务的名单，各加上新模块，test_integrations_cli.py 里逐个列出的接入命令加上新的三条，别的断言不动。
       验收的每个代码照 13.6 的表，说明在这里一次写完。明确不碰：打开能力的条件、验收怎么跑（CHAT-TASK-204 到 206）、页面、迁移与模型、文档。含测试预计约 900 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-207
     acceptance_criteria:
