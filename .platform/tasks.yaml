@@ -6960,7 +6960,7 @@ tasks:
       一、退款永远只预览。收到的只有读与预览两个函数，测试核对假的业务系统没有收到过送出。
       二、没有给测试会员与订单的，写没验，不算过。
       明确不碰：商品包的规则、命令与存结果（CHAT-TASK-206）、文档。含测试预计约 700 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-204
     acceptance_criteria:
