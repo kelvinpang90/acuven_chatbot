@@ -17,13 +17,23 @@ has a refund request (`RF-0088`). `members` gives them as the acceptance run
 takes them. The shop knows who asks only as `a`, `b` or no one. It has a
 `send` too, the way a write would reach it, kept in `sent`: the acceptance run
 is never given it, so `sent` stays empty.
+
+`Signed` puts a shop behind the contract's HTTP (CHAT-TASK-206), as the
+client's stand-in transport: it answers 401 to a request not signed with its
+key, serves the manifest's text, and hands each invoke and preview to the
+shop, a write invoked to `send`. It knows test members a and b only when
+`verified_via` is `acceptance`, and keeps every request body it was sent.
 """
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
+import httpx
+
 from app.integrations import manifest as manifests
+from app.integrations import signing
 from app.integrations.acceptance import A, B, Members, Reply
 
 PAGE = 10
@@ -430,10 +440,14 @@ TEXT = {"type": "string", "maxLength": 100}
 PAGE_INPUT = {"type": "integer", "minimum": 1}
 
 
-def _manifest(declared: list[str], capabilities: list[dict]) -> manifests.Manifest:
+def _text(declared: list[str], capabilities: list[dict]) -> bytes:
     written = {"contract_version": "1.2", "system": {"kind": "shop", "name": "Shop"}, "packs": declared,
                "capabilities": capabilities}
-    read = manifests.read_manifest(json.dumps(written).encode("utf-8"), "shop")
+    return json.dumps(written).encode("utf-8")
+
+
+def _manifest(declared: list[str], capabilities: list[dict]) -> manifests.Manifest:
+    read = manifests.read_manifest(_text(declared, capabilities), "shop")
     assert isinstance(read, manifests.Manifest), read
     return read
 
@@ -454,6 +468,15 @@ def catalog_manifest(query_chars: int = 100) -> manifests.Manifest:
 
 def shop_manifest(orders_ready: bool = True) -> manifests.Manifest:
     """A shop's manifest with all three packs ready; not `orders_ready`, it has no orders.status."""
+    return _manifest(["catalog", "orders", "refunds"], _shop(orders_ready, 100))
+
+
+def shop_manifest_text(orders_ready: bool = True, query_chars: int = 100) -> bytes:
+    """`shop_manifest`'s text, as the business system serves it; `query_chars` as `catalog_manifest`'s."""
+    return _text(["catalog", "orders", "refunds"], _shop(orders_ready, query_chars))
+
+
+def _shop(orders_ready: bool, query_chars: int) -> list[dict]:
     lines = {"type": "array", "maxItems": 50,
              "items": {"type": "object", "properties": {"line": TEXT, "quantity": {"type": "number", "minimum": 0}},
                        "required": ["line", "quantity"], "additionalProperties": False}}
@@ -466,4 +489,80 @@ def shop_manifest(orders_ready: bool = True) -> manifests.Manifest:
                     risk="write_confirm", requires_customer=True),
         _capability("shop_refund_status", REFUNDS_STATUS, {"refund": TEXT}, ["refund"], requires_customer=True),
     ]
-    return _manifest(["catalog", "orders", "refunds"], _catalog(100) + orders + refunds)
+    return _catalog(query_chars) + orders + refunds
+
+
+PREFIX = "/acuven-support/v1"
+# How the shop's not reached becomes the contract's HTTP.
+_UNREACHED = {"no_capability": 404, "signature_refused": 401, "unsure": 500}
+
+
+class Signed:
+    """`shop` behind the contract's HTTP, signed with `secret`; a transport factory for the client.
+
+    `bodies` is every request body it took, `refused` how many it answered 401;
+    `watch`, when set, is called with each request before it is answered.
+    """
+
+    def __init__(self, shop: FakeShop, manifest: bytes, public_id: str = "", secret: str = "") -> None:
+        self.shop = shop
+        self.manifest = manifest
+        self.public_id = public_id
+        self.secret = secret
+        self.roles = {written["name"]: written.get("role") for written in json.loads(manifest)["capabilities"]}
+        self.bodies: list[dict] = []
+        self.refused = 0
+        self.watch: Callable[[httpx.Request], None] | None = None
+
+    def __call__(self) -> httpx.BaseTransport:
+        return httpx.MockTransport(self.handle)
+
+    def _signed(self, request: httpx.Request) -> bool:
+        headers = request.headers
+        if not self.secret or headers.get(signing.API_KEY_HEADER) != self.public_id:
+            return False
+        canonical = signing.canonical_string(
+            request.method, request.url.raw_path.decode("ascii"), headers.get(signing.TIMESTAMP_HEADER, ""),
+            headers.get(signing.REQUEST_ID_HEADER, ""), request.content,
+        )
+        return headers.get(signing.SIGNATURE_HEADER) == signing.signature(self.secret, canonical)
+
+    @staticmethod
+    def _member(customer: object) -> str | None:
+        if not isinstance(customer, dict) or customer.get("verified_via") != "acceptance":
+            return None
+        return {MEMBER_A: A, MEMBER_B: B}.get(customer.get("subject"))
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        if self.watch is not None:
+            self.watch(request)
+        if not self._signed(request):
+            self.refused += 1
+            return httpx.Response(401)
+        path = request.url.path
+        if path == f"{PREFIX}/manifest":
+            return httpx.Response(200, content=self.manifest)
+        body = json.loads(request.content)
+        self.bodies.append(body)
+        action, _, name = path[len(PREFIX) + 1:].partition("/")
+        role = self.roles.get(name)
+        if role is None:
+            return httpx.Response(404)
+        member = self._member(body.get("customer"))
+        if action == "preview":
+            answer = self.shop.preview(role, body["input"], member)
+        elif body["risk"] == "read":
+            answer = self.shop.read(role, body["input"], member)
+        else:
+            answer = self.shop.send(role, body["input"], member)
+        if answer.unreached is not None:
+            if answer.unreached == "not_sent":
+                raise httpx.ConnectError("not reached")
+            return httpx.Response(_UNREACHED[answer.unreached])
+        if answer.error is not None:
+            written = {"status": "error", "error": {"code": answer.error, "message": "No.", "retryable": False}}
+        elif action == "preview" or body["risk"] != "read":
+            written = answer.data
+        else:
+            written = {"status": "ok", "data": answer.data}
+        return httpx.Response(200, content=json.dumps(written, ensure_ascii=False).encode("utf-8"))

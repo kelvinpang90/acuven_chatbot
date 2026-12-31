@@ -1,6 +1,6 @@
-"""Checking a capability pack's answer before it goes to the model (CHAT-TASK-199, CHAT-TASK-200).
+"""Checking a capability pack's answer before it goes to the model (CHAT-TASK-199, CHAT-TASK-200, CHAT-TASK-208).
 
-DESIGN_CAPABILITY_PACKS.md 4 and 13.2, SUPPORT_CONTRACT_V1.md 12.4 to 12.6. The
+DESIGN_CAPABILITY_PACKS.md 4 and 13.2, DESIGN_MORE_PACKS.md 12.2, SUPPORT_CONTRACT_V1.md 12.4 to 12.8. The
 values put in the answers are words that must never come back in a problem.
 """
 import copy
@@ -977,3 +977,418 @@ def test_the_answer_kept_is_not_the_answer_given():
 def test_orders_and_refunds_come_back_as_they_were(role, data):
     result = withhold(role, data, opened=["alcohol"])
     assert result.data == data and result.forbidden_seen is False
+
+
+# -- the delivery pack (SUPPORT_CONTRACT_V1.md 12.7, CHAT-TASK-208) ------------------
+
+
+def option(ref="standard", **more):
+    return {"ref": ref, "name": {"en": "Standard delivery"}, "fee": money("8.00"), "free_from": money("150.00"),
+            "estimated_days_min": 2, "estimated_days_max": 5, **more}
+
+
+def quote(*entries, **more):
+    entries = entries or (option(),)
+    return {"delivers": True, "pickup": False, "options": list(entries), **more}
+
+
+SOME_LINES = {"lines": [{"item": "301", "quantity": 2}]}
+
+
+def test_the_contract_delivery_example():
+    raw = {"delivers": True, "pickup": False,
+           "options": [
+               {"ref": "standard", "name": {"en": "Standard delivery"},
+                "fee": {"amount": "8.00", "currency": "MYR"}, "free_from": {"amount": "150.00", "currency": "MYR"},
+                "estimated_days_min": 2, "estimated_days_max": 5}
+           ]}
+    assert ok(answers.DELIVERY_QUOTE, copy.deepcopy(raw)) == raw
+    assert ok(answers.DELIVERY_QUOTE, copy.deepcopy(raw), {"state": "MY-07"}) == raw
+    assert ok(answers.DELIVERY_QUOTE, copy.deepcopy(raw), SOME_LINES) == raw
+
+
+def test_a_quote_keeps_what_is_used_and_drops_the_rest():
+    raw = quote(option(carrier_id=SECRET), extra=SECRET)
+    raw["options"][0]["name"]["fr"] = SECRET
+    assert ok(answers.DELIVERY_QUOTE, raw) == quote()
+
+
+def test_not_delivered_there():
+    assert ok(answers.DELIVERY_QUOTE, {"delivers": False, "pickup": True, "options": []}) == \
+        {"delivers": False, "pickup": True, "options": []}
+
+
+def test_a_fee_and_days_not_known():
+    raw = quote(option(fee=None, free_from=None, estimated_days_min=None, estimated_days_max=None))
+    assert ok(answers.DELIVERY_QUOTE, raw)["options"][0] == {
+        "ref": "standard", "name": {"en": "Standard delivery"}, "fee": None, "free_from": None,
+        "estimated_days_min": None, "estimated_days_max": None}
+
+
+def test_five_options_on_the_same_day():
+    raw = quote(*(option(f"o{index}", estimated_days_min=0, estimated_days_max=0) for index in range(5)))
+    assert len(ok(answers.DELIVERY_QUOTE, raw)["options"]) == 5
+
+
+@pytest.mark.parametrize("key", ["delivers", "pickup", "options"])
+def test_a_quote_field_missing(key):
+    raw = quote()
+    del raw[key]
+    assert bad(answers.DELIVERY_QUOTE, raw) == f"answer.{key}: is missing"
+
+
+@pytest.mark.parametrize("key", ["ref", "name", "fee", "free_from", "estimated_days_min", "estimated_days_max"])
+def test_an_option_field_missing(key):
+    raw = quote()
+    del raw["options"][0][key]
+    assert bad(answers.DELIVERY_QUOTE, raw) == f"answer.options[0].{key}: is missing"
+
+
+@pytest.mark.parametrize("key, value, problem", [
+    ("delivers", "true", "answer.delivers: is not true or false"),
+    ("delivers", 1, "answer.delivers: is not true or false"),
+    ("pickup", None, "answer.pickup: is not true or false"),
+    ("options", {"ref": SECRET}, "answer.options: is not an array"),
+])
+def test_a_quote_field_of_the_wrong_type(key, value, problem):
+    assert bad(answers.DELIVERY_QUOTE, quote(**{key: value})) == problem
+
+
+@pytest.mark.parametrize("key, value, problem", [
+    ("ref", SECRET + " x", "answer.options[0].ref: is not 1 to 100 letters, digits or . _ : -"),
+    ("name", SECRET, "answer.options[0].name: is not an object"),
+    ("fee", 8.0, "answer.options[0].fee: is not an object"),
+    ("fee", {"amount": 8, "currency": "MYR"}, "answer.options[0].fee.amount: is not a decimal written as text"),
+    ("free_from", SECRET, "answer.options[0].free_from: is not an object"),
+    ("estimated_days_min", "2", "answer.options[0].estimated_days_min: is not a whole number from 0"),
+    ("estimated_days_min", -1, "answer.options[0].estimated_days_min: is not a whole number from 0"),
+    ("estimated_days_max", True, "answer.options[0].estimated_days_max: is not a whole number from 0"),
+    ("estimated_days_max", 5.0, "answer.options[0].estimated_days_max: is not a whole number from 0"),
+])
+def test_an_option_field_of_the_wrong_type(key, value, problem):
+    assert bad(answers.DELIVERY_QUOTE, quote(option(**{key: value}))) == problem
+
+
+def test_delivered_without_options():
+    assert bad(answers.DELIVERY_QUOTE, quote() | {"options": []}) == "answer.options: is empty when delivers is true"
+
+
+def test_not_delivered_with_options():
+    assert bad(answers.DELIVERY_QUOTE, quote(delivers=False)) == "answer.options: is not empty when delivers is false"
+
+
+def test_more_than_five_options():
+    raw = quote(*(option(f"o{index}") for index in range(6)))
+    assert bad(answers.DELIVERY_QUOTE, raw) == "answer.options: has more than 5 items"
+
+
+def test_two_options_with_the_same_ref():
+    raw = quote(option("a"), option("b"), option("a"))
+    assert bad(answers.DELIVERY_QUOTE, raw) == "answer.options[2].ref: is the ref of an earlier option"
+
+
+@pytest.mark.parametrize("low, high", [(2, None), (None, 5)])
+def test_only_one_of_the_days(low, high):
+    raw = quote(option(estimated_days_min=low, estimated_days_max=high))
+    assert bad(answers.DELIVERY_QUOTE, raw) == \
+        "answer.options[0].estimated_days_min: and estimated_days_max are not both given or both null"
+
+
+def test_the_fewest_days_more_than_the_most():
+    raw = quote(option(estimated_days_min=6, estimated_days_max=5))
+    assert bad(answers.DELIVERY_QUOTE, raw) == "answer.options[0].estimated_days_min: is more than estimated_days_max"
+
+
+def test_a_fee_and_a_threshold_in_two_currencies():
+    raw = quote(option(free_from={"amount": "150.00", "currency": "SGD"}))
+    assert bad(answers.DELIVERY_QUOTE, raw) == "answer.options[0].free_from.currency: is not the currency of fee"
+    assert bad(answers.DELIVERY_QUOTE, raw, SOME_LINES) == \
+        "answer.options[0].free_from.currency: is not the currency of fee"
+
+
+@pytest.mark.parametrize("fee", ["0.00", "0", "0.0"])
+def test_free_with_a_threshold_and_no_lines(fee):
+    raw = quote(option(fee=money(fee)))
+    for inputs in (None, {}, {"lines": []}, {"lines": [{"item": "301"}]}):
+        assert bad(answers.DELIVERY_QUOTE, copy.deepcopy(raw), inputs) == \
+            "answer.options[0].free_from: is not null when fee is 0 and no lines were sent"
+
+
+def test_free_with_a_threshold_for_the_lines_sent():
+    raw = quote(option(fee=money("0.00")))
+    assert ok(answers.DELIVERY_QUOTE, raw, SOME_LINES)["options"][0]["free_from"] == money("150.00")
+
+
+def test_free_without_a_threshold_and_no_lines():
+    assert ok(answers.DELIVERY_QUOTE, quote(option(fee=money("0.00"), free_from=None)))["options"][0]["fee"] == \
+        money("0.00")
+
+
+# -- the ordering pack (SUPPORT_CONTRACT_V1.md 12.8, CHAT-TASK-208) ------------------
+
+
+URL = "https://shop.example.com/cart?c=c_5f0c9b7e2a4d4c1f8e3b6a9d7c2e1f40"
+TWO_LINES = {"lines": [{"item": "301", "quantity": 2}, {"item": "302", "variant": "302-S", "quantity": 1}]}
+
+
+def ready(**more):
+    return {"link": "c_5f0c9b7e2a4d4c1f8e3b6a9d7c2e1f40", "url": URL, "expires_at": "2027-01-06T08:00:00Z",
+            "pay_within_minutes": 15, "subtotal": money("25.80"), "problems": [], **more}
+
+
+def refused(*problems, **more):
+    problems = problems or ({"line": 2, "reason": "too_many", "available": 3},)
+    return {"link": None, "url": None, "expires_at": None, "pay_within_minutes": None, "subtotal": None,
+            "problems": list(problems), **more}
+
+
+def lines(*sent):
+    return {"lines": [{"item": item, "quantity": quantity} for item, quantity in sent]}
+
+
+def test_the_contract_link_examples():
+    raw = {"link": "c_5f0c9b7e2a4d4c1f8e3b6a9d7c2e1f40",
+           "url": "https://shop.example.com/cart?c=c_5f0c9b7e2a4d4c1f8e3b6a9d7c2e1f40",
+           "expires_at": "2027-01-06T08:00:00Z", "pay_within_minutes": 15,
+           "subtotal": {"amount": "25.80", "currency": "MYR"}, "problems": []}
+    assert ok(answers.ORDERING_LINK, copy.deepcopy(raw), TWO_LINES) == raw
+    raw = {"link": None, "url": None, "expires_at": None, "pay_within_minutes": None, "subtotal": None,
+           "problems": [{"line": 2, "reason": "too_many", "available": 3}]}
+    assert ok(answers.ORDERING_LINK, copy.deepcopy(raw), lines(("301", 1), ("302", 4))) == raw
+
+
+def test_a_link_keeps_what_is_used_and_drops_the_rest():
+    assert ok(answers.ORDERING_LINK, ready(display=SECRET, cart_items=[SECRET]), TWO_LINES) == ready()
+    raw = refused({"line": 1, "reason": "out_of_stock", "note": SECRET}, extra=SECRET)
+    assert ok(answers.ORDERING_LINK, raw, TWO_LINES) == refused({"line": 1, "reason": "out_of_stock"})
+
+
+def test_a_link_without_a_time_to_pay():
+    assert ok(answers.ORDERING_LINK, ready(pay_within_minutes=None), TWO_LINES)["pay_within_minutes"] is None
+
+
+@pytest.mark.parametrize("reason", sorted(answers.LINK_PROBLEMS))
+def test_every_reason(reason):
+    raw = refused({"line": 1, "reason": reason}, {"line": 2, "reason": reason, "available": None})
+    assert [problem["reason"] for problem in ok(answers.ORDERING_LINK, raw, TWO_LINES)["problems"]] == [reason] * 2
+
+
+@pytest.mark.parametrize("key", list(answers.LINK_FIELDS) + ["problems"])
+def test_a_link_field_missing(key):
+    for raw in (ready(), refused()):
+        del raw[key]
+        assert bad(answers.ORDERING_LINK, raw, lines(("301", 1), ("302", 4))) == f"answer.{key}: is missing"
+
+
+@pytest.mark.parametrize("key, value", [("link", "c_1"), ("url", URL), ("expires_at", "2027-01-06T08:00:00Z"),
+                                        ("pay_within_minutes", 15), ("subtotal", money())])
+def test_problems_and_a_link_too(key, value):
+    assert bad(answers.ORDERING_LINK, refused(**{key: value}), lines(("301", 1), ("302", 4))) == \
+        f"answer.{key}: is not null when there are problems"
+
+
+@pytest.mark.parametrize("key", ["link", "url", "expires_at", "subtotal"])
+def test_no_problems_and_one_missing(key):
+    assert bad(answers.ORDERING_LINK, ready(**{key: None}), TWO_LINES) == f"answer.{key}: is null when there are no problems"
+
+
+@pytest.mark.parametrize("key, value, problem", [
+    ("link", SECRET + " x", "answer.link: is not 1 to 100 letters, digits or . _ : -"),
+    ("url", 5, "answer.url: is not text"),
+    ("subtotal", "25.80", "answer.subtotal: is not an object"),
+    ("pay_within_minutes", 0, "answer.pay_within_minutes: is not a whole number from 1"),
+    ("pay_within_minutes", "15", "answer.pay_within_minutes: is not a whole number from 1"),
+    ("pay_within_minutes", True, "answer.pay_within_minutes: is not a whole number from 1"),
+    ("pay_within_minutes", 15.0, "answer.pay_within_minutes: is not a whole number from 1"),
+    ("problems", SECRET, "answer.problems: is not an array"),
+])
+def test_a_link_field_of_the_wrong_type(key, value, problem):
+    assert bad(answers.ORDERING_LINK, ready(**{key: value}), TWO_LINES) == problem
+
+
+@pytest.mark.parametrize("value", ["2027-01-06 08:00:00Z", "2027-01-06T08:00:00", "2027-01-06T08:00:00+00:00",
+                                   "2027-01-06T08:00Z", "2027-02-30T08:00:00Z", "2027-01-06T24:00:00Z",
+                                   "2027-01-06T08:00:60Z", "2027-01-06T08:00:00.5Z", "2027-01-06", 1799222400])
+def test_an_expiry_that_is_not_one(value):
+    assert bad(answers.ORDERING_LINK, ready(expires_at=value), TWO_LINES) == \
+        "answer.expires_at: is not a UTC time YYYY-MM-DDTHH:MM:SSZ"
+
+
+@pytest.mark.parametrize("line", [0, -1, "2", True, 1.0, None])
+def test_a_problem_line_that_is_not_one(line):
+    assert bad(answers.ORDERING_LINK, refused({"line": line, "reason": "out_of_stock"}), TWO_LINES) == \
+        "answer.problems[0].line: is not a whole number from 1"
+
+
+def test_a_problem_line_past_the_lines_sent():
+    assert bad(answers.ORDERING_LINK, refused({"line": 3, "reason": "out_of_stock"}), TWO_LINES) == \
+        "answer.problems[0].line: is past the lines sent"
+
+
+def test_two_problems_on_one_line():
+    raw = refused({"line": 2, "reason": "out_of_stock"}, {"line": 1, "reason": "unknown_item"},
+                  {"line": 2, "reason": "wrong_variant"})
+    assert bad(answers.ORDERING_LINK, raw, TWO_LINES) == "answer.problems[2].line: is the line of an earlier problem"
+
+
+@pytest.mark.parametrize("reason", ["sold_out", "Too_many", "", SECRET, None])
+def test_a_reason_not_known(reason):
+    assert bad(answers.ORDERING_LINK, refused({"line": 1, "reason": reason}), TWO_LINES) == \
+        "answer.problems[0].reason: is not one of the allowed values"
+
+
+def test_available_with_another_reason():
+    assert bad(answers.ORDERING_LINK, refused({"line": 1, "reason": "out_of_stock", "available": 1}), TWO_LINES) == \
+        "answer.problems[0].available: is given for a reason other than too_many"
+
+
+@pytest.mark.parametrize("available", [0, "1", True])
+def test_available_that_is_not_from_1(available):
+    raw = refused({"line": 1, "reason": "too_many", "available": available})
+    assert bad(answers.ORDERING_LINK, raw, TWO_LINES) == "answer.problems[0].available: is not a whole number from 1"
+
+
+@pytest.mark.parametrize("available", [2, 3])
+def test_available_not_fewer_than_asked(available):
+    raw = refused({"line": 1, "reason": "too_many", "available": available})
+    assert bad(answers.ORDERING_LINK, raw, TWO_LINES) == \
+        "answer.problems[0].available: is not fewer than the lines of this item ask for"
+
+
+def test_two_variants_of_one_item_add_up_to_the_limit():
+    sent = {"lines": [{"item": "301", "variant": "301-S", "quantity": 2},
+                      {"item": "302", "quantity": 1},
+                      {"item": "301", "variant": "301-L", "quantity": 2}]}
+    raw = refused({"line": 3, "reason": "too_many", "available": 3})
+    assert ok(answers.ORDERING_LINK, raw, sent)["problems"] == [{"line": 3, "reason": "too_many", "available": 3}]
+    raw = refused({"line": 3, "reason": "too_many", "available": 4})
+    assert bad(answers.ORDERING_LINK, raw, sent) == \
+        "answer.problems[0].available: is not fewer than the lines of this item ask for"
+
+
+@pytest.mark.parametrize("inputs", [None, {}, {"lines": None}, {"lines": []}, {"lines": SECRET},
+                                    {"lines": [SECRET]}, {"lines": [{"quantity": 1}]},
+                                    {"lines": [{"item": 301, "quantity": 1}]},
+                                    {"lines": [{"item": "301", "quantity": 1}, {"item": "302"}]},
+                                    {"lines": [{"item": "301", "quantity": 0}]},
+                                    {"lines": [{"item": "301", "quantity": "1"}]},
+                                    {"lines": [{"item": "301", "quantity": True}]},
+                                    {"lines": [{"item": "301", "quantity": 1.5}]}])
+def test_a_link_without_the_lines_sent(inputs):
+    for raw in (ready(), refused({"line": 1, "reason": "out_of_stock"})):
+        assert bad(answers.ORDERING_LINK, raw, inputs) == \
+            "inputs.lines: are not given, so the lines of the problems cannot be checked"
+
+
+def test_the_line_limits_are_not_checked_here():
+    sent = lines(*((str(index), 99_999) for index in range(30)))
+    assert ok(answers.ORDERING_LINK, refused({"line": 30, "reason": "too_many", "available": 9_999}), sent)
+
+
+# -- the url -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("url", [URL, "https://shop.example.com", "https://shop.example.com/",
+                                 "https://shop.example.com?c=1", "https://xn--fsq.example.com/cart#top",
+                                 "https://shop.example.com/a@b:c",
+                                 "https://shop.example.com/" + "c" * (500 - len("https://shop.example.com/"))])
+def test_a_url_may_be(url):
+    assert ok(answers.ORDERING_LINK, ready(url=url), TWO_LINES)["url"] == url
+
+
+@pytest.mark.parametrize("url, rule", [
+    ("http://shop.example.com/cart", "is not https"),
+    ("HTTPS://shop.example.com/cart", "is not https"),
+    ("ftp://shop.example.com/cart", "is not https"),
+    ("//shop.example.com/cart", "is not https"),
+    ("javascript:alert(1)", "is not https"),
+    ("https://" + SECRET + ":pw@shop.example.com/cart", "has an account"),
+    ("https://" + SECRET + "@shop.example.com/cart", "has an account"),
+    ("https://shop.example.com:443/cart", "has a port"),
+    ("https://shop.example.com:/cart", "has a port"),
+    ("https://[::1]/cart", "has a port"),
+    ("https:///cart", "has no host"),
+    ("https://?c=1", "has no host"),
+    ("https://shop_example.com/cart", "has a host that is not a domain name"),
+    ("https://shop.example.com/" + "c" * 500, "is longer than 500 characters"),
+    ("https://shop.example.com/cart\x00" + SECRET, "has a character that is not visible ASCII"),
+    ("https://shop.example.com/cart\n", "has a character that is not visible ASCII"),
+    ("https://shop.example.com/cart\x7f", "has a character that is not visible ASCII"),
+    ("https://shop.example.com/my cart", "has a character that is not visible ASCII"),
+    ("https://shop.example.com/购物车", "has a character that is not visible ASCII"),
+    ("https://shop.example.com/cart\ud800", "has a character that is not visible ASCII"),
+    (" https://shop.example.com/cart", "has a character that is not visible ASCII"),
+    ("https://shop.example.com\\@evil.example/cart", "has a backslash"),
+    ("https://shop.example.com/cart\\" + SECRET, "has a backslash"),
+    ("", "is not text"),
+])
+def test_a_url_may_not_be(url, rule):
+    assert bad(answers.ORDERING_LINK, ready(url=url), TWO_LINES) == f"answer.url: {rule}"
+
+
+@pytest.mark.parametrize("url, hosts", [
+    (URL, ["shop.example.com"]),
+    (URL, ["other.example.com", "shop.example.com"]),
+    (URL, ("SHOP.Example.com",)),
+    ("https://Shop.EXAMPLE.com/cart", ["shop.example.com"]),
+    ("https://shop.example.com", {"shop.example.com"}),
+])
+def test_a_host_registered(url, hosts):
+    assert answers.link_host_allowed(url, hosts) is True
+
+
+@pytest.mark.parametrize("url, hosts", [
+    ("https://www.shop.example.com/cart", ["shop.example.com"]),
+    (URL, ["example.com"]),
+    (URL, ["shop.example.co"]),
+    (URL, ["shop.example.com."]),
+    (URL, ["shop-example.com"]),
+    (URL, ["hop.example.com"]),
+    ("https://shop.example.com.evil.example/cart", ["shop.example.com"]),
+    ("https://shop-example.com/cart", ["shop.example.com"]),
+    ("https://shop.example.com@evil.example/cart", ["shop.example.com", "evil.example"]),
+    ("https://shop.example.com:8443/cart", ["shop.example.com"]),
+    ("http://shop.example.com/cart", ["shop.example.com"]),
+    (URL, []),
+    (URL, None),
+    (URL, [None, 5]),
+    (None, ["shop.example.com"]),
+])
+def test_a_host_not_registered(url, hosts):
+    assert answers.link_host_allowed(url, hosts) is False
+
+
+# -- the share the model gets ------------------------------------------------------
+
+
+def test_a_ready_link_without_url_or_link():
+    data = ok(answers.ORDERING_LINK, ready(), TWO_LINES)
+    before = copy.deepcopy(data)
+    share = answers.without_link(data)
+    assert data == before
+    assert share == {"expires_at": "2027-01-06T08:00:00Z", "pay_within_minutes": 15, "subtotal": money("25.80"),
+                     "problems": [], "link_ready": True}
+    assert "shop.example.com" not in repr(share) and data["link"] not in repr(share)
+
+
+def test_a_refused_link_says_it_is_not_ready():
+    data = ok(answers.ORDERING_LINK, refused(), lines(("301", 1), ("302", 4)))
+    before = copy.deepcopy(data)
+    share = answers.without_link(data)
+    assert data == before
+    assert share == {"expires_at": None, "pay_within_minutes": None, "subtotal": None,
+                     "problems": [{"line": 2, "reason": "too_many", "available": 3}], "link_ready": False}
+
+
+def test_the_share_is_not_the_answer_itself():
+    data = ok(answers.ORDERING_LINK, ready(), TWO_LINES)
+    share = answers.without_link(data)
+    share["subtotal"]["amount"] = "0.00"
+    assert data["subtotal"] == money("25.80")
+
+
+@pytest.mark.parametrize("data", [None, {}, [], "text", 5, {"options": SECRET}, {"problems": SECRET}])
+@pytest.mark.parametrize("inputs", [None, {"lines": SECRET}, {"lines": [SECRET]}, TWO_LINES])
+def test_the_new_roles_never_raise(data, inputs):
+    for role in (answers.DELIVERY_QUOTE, answers.ORDERING_LINK):
+        assert not answers.check_answer(role, data, inputs).ok

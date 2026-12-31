@@ -85,7 +85,13 @@ wrote is printed only through `transcribed`. `set-packs`, `set-restricted` and
 `packs` (CHAT-TASK-203, DESIGN_CAPABILITY_PACKS.md 13.5) are
 app.integrations.pack_service's two writes and its status, each problem printed
 by its code and parameters with the module's Chinese and English explanation;
-a manifest that cannot be read is said there, and exits 0.
+a manifest that cannot be read is said there, and exits 0. `accept`
+(CHAT-TASK-206, 13.6) is app.integrations.acceptance_run's three steps, its
+operation pack_service's `store_acceptance`, once for each pack: it holds no
+transaction while the business system is asked, and reads test members a and
+b from standard input, one line of JSON, only when a pack it runs needs them,
+after the database is let go and before anything is asked. It exits 1 when a
+pack is not stored, or did not pass.
 
 The `capability` commands (CHAT-TASK-190, DESIGN_INTEGRATION.md 3.3, 15.8 and
 15.10) are app.integrations.capabilities' three writes and its list, a
@@ -131,8 +137,9 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
-from app.integrations import capabilities, channel_identity, pack_service
+from app.integrations import acceptance, acceptance_run, capabilities, channel_identity, pack_service
 from app.integrations import manifest as manifests
+from app.integrations import packs as pack_rules
 from app.integrations import service as integrations
 from app.tenancy import db, seed_acceptance, seed_demo, service, vault, whatsapp_onboard
 from app.workbench import accounts, crm_link, followup, switch, templates
@@ -1823,6 +1830,75 @@ def _integration_packs(connection: Connection, args: argparse.Namespace, inputs:
     return Result(lines)
 
 
+# --- running an acceptance (CHAT-TASK-206)
+
+ACCEPT_DESCRIPTION = (
+    "Runs the program's acceptance checks against the business system, for every pack the manifest has ready, or "
+    "those given with --pack, once for each; costs no AI. Refused, with nothing sent, without a current outbound "
+    "key, a manifest that can be read, or a ready pack to run. A disabled integration is run too: a pack passes "
+    "before its capabilities are opened. Writes are only previewed, never sent. For the orders and refunds packs, "
+    f"test members a and b are read from standard input as one line of JSON, {acceptance_run.MEMBERS_FORM}; an "
+    "empty line for none, which leaves those checks unverified. They are never an argument, and never printed, "
+    "logged or stored. Each pack's result is stored unless the address, the tenant_ref or the pack's roles "
+    "changed while it ran. Exits 1 when a pack is not stored, or did not pass."
+)
+# Why a pack's run was not stored.
+NOT_STORED = {
+    pack_rules.ADDRESS_CHANGED: "the integration's address changed while it ran: run it again",
+    pack_rules.TENANT_REF_CHANGED: "the integration's tenant_ref changed while it ran: run it again",
+    pack_rules.DEFINITION_CHANGED: (
+        "the pack's roles in the manifest changed while it ran, or it is no longer ready: run it again"
+    ),
+    pack_service.NEWER_RUN: "a run of this pack that started later is stored already",
+}
+
+
+def _accept_arguments(parser: argparse.ArgumentParser) -> None:
+    _integration_arguments(parser)
+    parser.add_argument(
+        "--pack", action="append", default=None,
+        help=f"a pack to run: {', '.join(pack_service.PACKS)}; give it once for each; every ready one without it",
+    )
+
+
+def _members_line() -> str:
+    """The test members' one line, a prompt first at a terminal; the end of standard input is an empty line."""
+    if sys.stdin.isatty():
+        print(f"test members, one line: {acceptance_run.MEMBERS_FORM}, or an empty line for none", file=sys.stderr)
+    return sys.stdin.readline()
+
+
+def _check_lines(check: acceptance.Check) -> list[str]:
+    if check.code is None:
+        params = "  ".join(f"{key}={transcribed(str(value))}" for key, value in check.params.items())
+        return [f"    check {check.check}: {check.result}" + (f"  {params}" if params else "")]
+    issue = pack_service.Issue(check.code, dict(check.params))
+    return [f"    check {check.check}: {check.result}", *_issue_lines(issue, "        ")]
+
+
+def _integration_accept(engine: Engine, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
+    plan = acceptance_run.prepare(engine, actor=args.actor, slug=args.slug, kind=args.kind, packs=args.pack)
+    # Read once the database is let go, and before anything is asked.
+    members = acceptance_run.read_members(_members_line()) if plan.needs_members else None
+    runs = acceptance_run.ask(plan, members)
+    stored = {done.pack: done for done in acceptance_run.store(engine, plan, runs)}
+    lines = [f"the acceptance of {_integration_named(args)} (public id {plan.public_id}): {', '.join(plan.packs)}"]
+    code = OK
+    for run in runs:
+        done = stored[run.pack]
+        if done.stored:
+            said = "stored; recorded in config_change"
+        else:
+            said = f"not stored ({done.why}): {NOT_STORED[done.why]}"
+        lines.append(f"{run.pack}: {run.result}; {said}")
+        for check in run.checks:
+            lines += _check_lines(check)
+        if run.result != pack_rules.PASSED or not done.stored:
+            code = FAILED
+    lines.append(f"see the packs with {PROG} {INTEGRATION} packs --slug {args.slug} --kind {args.kind}")
+    return Result(lines, code)
+
+
 # --- a business system's capabilities (CHAT-TASK-190)
 
 REVIEW_CODE_HELP = (
@@ -2578,6 +2654,13 @@ COMMANDS: list[Command] = [
         INTEGRATION, "packs",
         "show an integration's packs: what it should have, what is missing or wrong, and its acceptance",
         _integration_arguments, _integration_packs, description=PACKS_DESCRIPTION,
+    ),
+    Command(
+        INTEGRATION, "accept",
+        "run the acceptance of an integration's packs against its business system and store each result; exits 1 "
+        "when one is not stored or did not pass",
+        _accept_arguments, _integration_accept,
+        operation=pack_service.store_acceptance, own_transactions=True, description=ACCEPT_DESCRIPTION,
     ),
     # capability
     Command(

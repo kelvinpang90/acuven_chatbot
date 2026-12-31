@@ -1,11 +1,21 @@
 """Which packs an integration should have, which restricted categories it opens, and its packs' status.
 
 CHAT-TASK-203. DESIGN_CAPABILITY_PACKS.md 3.2, 13.5 and 13.6; SUPPORT_CONTRACT_V1.md
-12.5. Two writes -- the packs it should have and the restricted categories
-opened -- and `pack_status`, the read the `integration packs` command and the
-self-service pages to come both show (DESIGN_INDUSTRIES.md 13): what to judge
-and what to say is here, never in a command. Storing an acceptance run is
-CHAT-TASK-206's, and joins these.
+12.5. Three writes -- the packs it should have, the restricted categories
+opened and one pack's acceptance run (CHAT-TASK-206) -- and `pack_status`, the
+read the `integration packs` command and the self-service pages to come both
+show (DESIGN_INDUSTRIES.md 13): what to judge and what to say is here, never in
+a command.
+
+`store_acceptance` is given what the run started from: the address, the
+tenant_ref and the pack's definition then, and when it started. Under the
+locks it compares them with the integration's now, never `manifest_at`, which
+every hourly fetch moves: one that differs, a manifest that cannot be read or
+a pack no longer ready, is not stored, and said to need running again. Nor is
+a run older than the one stored. Otherwise the pack's one row is written over,
+and one config_change says only the pack and its result. A pack not stored is
+an answer, not a refusal, so that the run's other packs are stored all the
+same.
 
 As app.integrations.service: every write runs on the caller's Connection, in
 the caller's transaction, neither commits nor rolls back, locks the tenant's
@@ -31,6 +41,7 @@ business system wrote, no place, no code, no technical word. Every code of
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -67,6 +78,12 @@ VALIDITY_UNKNOWN = "validity_unknown"
 STATUS_CODES = (EXPECTED_UNSET, NO_MANIFEST, IGNORED, PACK_MISSING, PACK_UNEXPECTED, VALIDITY_UNKNOWN)
 # What `PackStatus.void` is while the manifest cannot be read.
 UNKNOWN = "unknown"
+
+# An acceptance run's results, and why one is not stored: those of `pack_rules.void`, or a later run stored.
+RESULTS = (pack_rules.PASSED, pack_rules.FAILED, pack_rules.UNVERIFIED)
+NEWER_RUN = "newer_run"
+NOT_STORED = (pack_rules.ADDRESS_CHANGED, pack_rules.TENANT_REF_CHANGED, pack_rules.DEFINITION_CHANGED, NEWER_RUN)
+DEFINITION = re.compile(r"[0-9a-f]{64}")
 
 # 13.1's problems, in their order.
 PROBLEM_CODES = (
@@ -130,6 +147,19 @@ class Ran:
     ran_by: str
     ran_at: datetime
     checks: Any
+
+
+@dataclass(frozen=True)
+class Stored:
+    """What storing one pack's run came to: `why` is one of `NOT_STORED` when it was not stored, else None."""
+
+    integration_id: int
+    pack: str
+    why: str | None = None
+
+    @property
+    def stored(self) -> bool:
+        return self.why is None
 
 
 @dataclass(frozen=True)
@@ -246,6 +276,76 @@ def set_allowed_restricted(
     kind = integrations.check_kind(kind)
     value = check_restricted(categories)
     return _set(connection, actor, slug, kind, ALLOWED_RESTRICTED, value, "set_allowed_restricted")
+
+
+def _not_stored(row: sa.Row, pack: str, base_url: str, tenant_ref: str, definition: str) -> str | None:
+    """Why a run started from these is no longer the integration's now; None while it still is."""
+    if row.base_url != base_url:
+        return pack_rules.ADDRESS_CHANGED
+    if row.tenant_ref != tenant_ref:
+        return pack_rules.TENANT_REF_CHANGED
+    listed = capabilities._listed(row)
+    # A manifest that cannot be read, or a pack no longer ready, has no definition: changed too.
+    now = pack_rules.definition(*listed, pack) if listed is not None else None
+    return None if now == definition else pack_rules.DEFINITION_CHANGED
+
+
+def store_acceptance(
+    connection: Connection,
+    *,
+    actor: str,
+    slug: str,
+    kind: str,
+    pack: str,
+    result: str,
+    checks: list[dict[str, Any]],
+    base_url: str,
+    tenant_ref: str,
+    definition: str,
+    ran_at: datetime,
+) -> Stored:
+    """One pack's acceptance run (13.5), written over the pack's row unless what it started from has changed.
+
+    `base_url`, `tenant_ref` and `definition` are the integration's and the
+    pack's when the run started at `ran_at`. Not stored, and said why, when one
+    of them is not the integration's now, or the row has a later run.
+    """
+    actor = service.check_actor(actor)
+    slug = service.check_slug(slug)
+    kind = integrations.check_kind(kind)
+    pack = service.check_choice(pack, PACKS, "pack")
+    result = service.check_choice(result, RESULTS, "acceptance result")
+    if not isinstance(checks, list):
+        raise service.Refused("an acceptance run's checks are a list")
+    if not isinstance(definition, str) or not DEFINITION.fullmatch(definition):
+        raise service.Refused("a pack's definition is 64 lowercase hexadecimal digits")
+    if not isinstance(ran_at, datetime):
+        raise service.Refused("when the run started is a moment")
+    _tenant, row = integrations._lock_integration(connection, slug, kind)
+    why = _not_stored(row, pack, base_url, tenant_ref, definition)
+    if why is not None:
+        return Stored(row.id, pack, why)
+    started = integrations._sql(ran_at)
+    current = connection.execute(
+        sa.select(ACCEPTANCE)
+        .where(ACCEPTANCE.c.integration_id == row.id, ACCEPTANCE.c.pack == pack)
+        .with_for_update()
+    ).first()
+    if current is not None and integrations._sql(current.ran_at) > started:
+        return Stored(row.id, pack, NEWER_RUN)
+    values = {
+        "result": result, "checks": checks, "base_url": base_url, "tenant_ref": tenant_ref,
+        "definition": definition, "ran_by": actor, "ran_at": started,
+    }
+    if current is None:
+        connection.execute(ACCEPTANCE.insert().values(integration_id=row.id, pack=pack, **values))
+    else:
+        connection.execute(ACCEPTANCE.update().where(ACCEPTANCE.c.id == current.id).values(**values))
+    integrations._record(
+        connection, actor=actor, operation="store_acceptance", integration_id=row.id, tenant_id=row.tenant_id,
+        changes={"pack": pack, "result": result}, at=integrations._sql(integrations._now()),
+    )
+    return Stored(row.id, pack)
 
 
 # --- the status
