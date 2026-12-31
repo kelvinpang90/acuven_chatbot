@@ -148,16 +148,14 @@ ACTION_STATUSES = (
 )
 # Never sent: these have no `sent_at`, and every other one has.
 UNSENT_ACTION_STATUSES = ("draft", "cancelled", "expired")
-# The packs known (DESIGN_CAPABILITY_PACKS.md section 3), in this order
-# everywhere. The same as `app.integrations.packs.PACKS`, copied for the reason
-# INSTANCES is; tests/test_tenancy_db.py keeps them equal.
-PACKS = ("catalog", "orders", "refunds")
 # The packs `integration_acceptance.pack`'s CHECK takes, since migration 0018:
 # all of DESIGN_MORE_PACKS.md section 2's, in its order, so that no later
 # batch has to change the database. Only that CHECK reads it. Which packs the
 # code takes is `app.integrations.packs.PACKS`'s alone, never this list's.
 STORABLE_PACKS = (
-    *PACKS,
+    "catalog",
+    "orders",
+    "refunds",
     "delivery",
     "outlets",
     "ordering",
@@ -1002,7 +1000,8 @@ class Integration(Base):
     updated_at: Mapped[datetime] = mapped_column(MOMENT)
     # The packs it should have, and the restricted categories opened
     # (DESIGN_CAPABILITY_PACKS.md section 13.3), added by migration 0017: lists
-    # of `PACKS` and `OPENABLE_RESTRICTED`. Empty: not written yet.
+    # of `app.integrations.packs.PACKS` and `OPENABLE_RESTRICTED`. Empty: not
+    # written yet.
     expected_packs: Mapped[list[str] | None] = mapped_column(NULLABLE_JSON)
     allowed_restricted: Mapped[list[str] | None] = mapped_column(NULLABLE_JSON)
     # The hosts an ordering link may be on (DESIGN_MORE_PACKS.md section 12.3),

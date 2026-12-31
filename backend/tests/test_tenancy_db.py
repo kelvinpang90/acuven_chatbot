@@ -23,7 +23,6 @@ from app.tenancy.models import (
     INSTANCES,
     META_COLUMNS,
     OPENABLE_RESTRICTED,
-    PACKS,
     STORABLE_PACKS,
     WEBCHAT_COLUMNS,
     Base,
@@ -164,8 +163,7 @@ def test_the_instances_are_the_ones_the_app_knows():
     assert INSTANCES == instance.INSTANCES
 
 
-def test_the_packs_and_restricted_categories_are_the_ones_the_integrations_know():
-    assert PACKS == packs.PACKS
+def test_the_restricted_categories_are_the_ones_the_integrations_know():
     assert set(OPENABLE_RESTRICTED) == answers.OPENABLE
     assert len(OPENABLE_RESTRICTED) == len(answers.OPENABLE)
 
@@ -173,7 +171,6 @@ def test_the_packs_and_restricted_categories_are_the_ones_the_integrations_know(
 def test_every_pack_the_integrations_know_may_be_stored():
     """The CHECK's list is wider than the code's, never narrower (DESIGN_MORE_PACKS.md section 12.3)."""
     assert set(packs.PACKS) <= set(STORABLE_PACKS)
-    assert STORABLE_PACKS[: len(PACKS)] == PACKS
     assert len(set(STORABLE_PACKS)) == len(STORABLE_PACKS) == 15
 
 
