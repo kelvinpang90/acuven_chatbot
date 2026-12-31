@@ -1,4 +1,4 @@
-"""Accepting a business system's packs: the checks the program runs (CHAT-TASK-204, CHAT-TASK-205).
+"""Accepting a business system's packs: the checks the program runs (CHAT-TASK-204, CHAT-TASK-205, CHAT-TASK-212).
 
 DESIGN_CAPABILITY_PACKS.md 6.1 and 13.6. Pure: no database, no network, no
 clock; nothing calls this yet.
@@ -25,11 +25,23 @@ All the packs of one run ask at most MAX_CALLS times together. At that the run
 stops: the check on its way and every later one that still has to ask fail
 `too_many_calls`, check 9 is said from the calls made. A pack whose first call
 is not reached asks nothing more.
+
+The delivery and ordering packs (CHAT-TASK-212, DESIGN_MORE_PACKS.md 12.5) run
+after the first three, checks 10 to 12 and 13 to 15, each with check 9. They
+take more, all with defaults so that a call for the first three is as before:
+the operator's `Places`, the hosts registered, `now` and `open_link`. Still no
+network and no clock here: `now` is asked each time a link comes back, and
+`open_link` opens one and says `OPENED`, `NOT_OPENED` or `ELSEWHERE`; neither
+is a call to count, nor its time check 9's. Checking the ordering pack without
+them is a mistake of the program, and raises. Check 11 of a shop delivering
+everywhere is `not_applicable`, a result that leaves the pack's as it is. No
+result holds a place, a link, a host or a product.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from app.integrations import answers, packs
@@ -43,6 +55,8 @@ PASSED = packs.PASSED
 FAILED = packs.FAILED
 UNVERIFIED = packs.UNVERIFIED
 SLOW = "slow"
+# Check 11 only, of a shop delivering everywhere: neither passed nor not (12.5).
+NOT_APPLICABLE = "not_applicable"
 
 MAX_CALLS = 2000
 SLOW_SECONDS = 3.0
@@ -60,6 +74,7 @@ ERRORS = ("INVALID_INPUT", "NOT_FOUND", "NOT_ALLOWED", "CUSTOMER_REQUIRED", "VER
 OTHER = "other"
 NOT_FOUND = "NOT_FOUND"
 CUSTOMER_REQUIRED = "CUSTOMER_REQUIRED"
+INVALID_INPUT = "INVALID_INPUT"
 # A preview may say no to a's order without being wrong: past the time to refund, or already asked (13.6).
 REFUSED = ("NOT_ALLOWED", "CONFLICT")
 # Not reached, as app.integrations.client says it.
@@ -91,19 +106,62 @@ NEEDS_REFUND = "needs_refund"
 PREVIEW_REFUSED = "preview_refused"
 REQUEST_CREATED = "request_created"
 SLOW_CODE = "slow"
+# DESIGN_MORE_PACKS.md 12.5's; check 11's `not_applicable` has its result's name as its code, as `slow` does.
+NO_PLACES = "no_places"
+NOT_SERVED = "not_served"
+SERVED = "served"
+NEEDS_CATALOG = "needs_catalog"
+NO_LINK = "no_link"
+LINK_HOST = "link_host"
+LINK_NOT_OPENED = "link_not_opened"
+LINK_EXPIRY = "link_expiry"
+LINK_GIVEN = "link_given"
 CODES = (BAD_ANSWER, ERROR_ANSWER, UNREACHABLE, NOT_REACHED, TOO_MANY_CALLS, DUPLICATES, COUNT_MISMATCH,
          FORBIDDEN_GOODS, INCOMPLETE, ITEM_WRONG, SEARCH_MISSED, NO_SUGGESTIONS, UNCATEGORISED, NO_STOCK,
          NO_TEST_MEMBERS, IDENTITY_NOT_ASKED, OWN_ORDER_MISSING, OTHER_ORDER_MISSING, OTHER_ORDER_SEEN,
-         WRONG_ERROR, NEEDS_ORDERS, NEEDS_REFUND, PREVIEW_REFUSED, REQUEST_CREATED, SLOW_CODE)
+         WRONG_ERROR, NEEDS_ORDERS, NEEDS_REFUND, PREVIEW_REFUSED, REQUEST_CREATED, SLOW_CODE,
+         NO_PLACES, NOT_SERVED, SERVED, NEEDS_CATALOG, NO_LINK, LINK_HOST, LINK_NOT_OPENED, LINK_EXPIRY, LINK_GIVEN,
+         NOT_APPLICABLE)
 
-# What `wrong_error` found when it was no error: an empty answer, or one with something in it.
+# What `wrong_error` found when it was no error: an empty answer, or one with something in it; check 12's
+# quote.
 EMPTY = "empty"
 ANSWERED = "answer"
+OK = "ok"
 
 # Each pack's checks, in the order they run.
 CATALOG_CHECKS = ("2", "2b", "3", "4", "5", "2a", "9")
 ORDERS_CHECKS = ("6", "7", "9")
 REFUNDS_CHECKS = ("6", "7", "8", "9")
+DELIVERY_CHECKS = ("10", "11", "12", "9")
+ORDERING_CHECKS = ("13", "14", "15", "9")
+
+DELIVERY_QUOTE = answers.DELIVERY_QUOTE
+ORDERING_LINK = answers.ORDERING_LINK
+# Check 13 judges this many products, of at most PICKS tried; check 14 asks for TOO_MANY of the first given a
+# link, more than the contract's 9,999; check 15 for a product no one has.
+LINK_PICKS = 3
+TOO_MANY = 999_999
+NO_ITEM = "ACCEPTANCE-NONE"
+# A link lasts at most 7 days, give or take 5 minutes of clocks apart.
+LINK_DAYS = timedelta(days=7)
+LINK_SLACK = timedelta(minutes=5)
+MOMENT = "%Y-%m-%dT%H:%M:%SZ"
+# A cart link's reasons (SUPPORT_CONTRACT_V1.md 12.8) that check 13 looks at.
+OUT_OF_STOCK = "out_of_stock"
+NOT_SOLD_HERE = "not_sold_here"
+# What checks 14 and 15 take as said no: these reasons, the first the one expected, or these errors.
+TOO_MANY_REFUSED = (("too_many", OUT_OF_STOCK), (INVALID_INPUT,))
+NO_ITEM_REFUSED = (("unknown_item",), (INVALID_INPUT, NOT_FOUND))
+# Each product's first wrong, in this order; the check says the first of them any product had.
+LINK_ORDER = (BAD_ANSWER, ERROR_ANSWER, UNREACHABLE, NO_LINK, LINK_HOST, LINK_NOT_OPENED, LINK_EXPIRY)
+COUNTED = (NO_LINK, LINK_HOST, LINK_NOT_OPENED, LINK_EXPIRY)
+
+# What opening a link came to.
+OPENED = "opened"
+NOT_OPENED = "not_opened"
+ELSEWHERE = "elsewhere"
+OPENINGS = (OPENED, NOT_OPENED, ELSEWHERE)
 
 BROWSE = answers.CATALOG_BROWSE
 SEARCH = answers.CATALOG_SEARCH
@@ -178,12 +236,30 @@ class Members:
                    for value in (self.a_customer, self.a_order, self.b_customer, self.b_order))
 
 
+@dataclass(frozen=True)
+class Places:
+    """The places of checks 10 and 11 (12.5), each a `delivery.quote`'s `state`, `postcode` and `country` as the
+    operator gave them; None for not given. `everywhere` is "delivered everywhere": there is no place not
+    delivered to, and check 11 is not applicable. None of it is ever written out."""
+
+    served: Mapping[str, str] | None = field(default=None, repr=False)
+    unserved: Mapping[str, str] | None = field(default=None, repr=False)
+    everywhere: bool = False
+
+
+# Opens a link, given the hosts registered, and says one of OPENINGS.
+OpenLink = Callable[[str, "tuple[str, ...]"], str]
+
+
 def accept(manifest: Manifest, to_check: Iterable[str], read: Ask, preview: Ask,
-           members: Members | None = None) -> tuple[PackRun, ...]:
+           members: Members | None = None, *, places: Places | None = None,
+           link_hosts: Iterable[str] | None = None, now: Callable[[], datetime] | None = None,
+           open_link: OpenLink | None = None) -> tuple[PackRun, ...]:
     """Each pack asked for, in app.integrations.packs' order, with its checks; never sends a write.
 
     Test members a and b that are one member, or have one order, are refused
-    before anything is asked.
+    before anything is asked; so is a place not delivered to beside
+    "everywhere", and the ordering pack without `now` or `open_link`.
     """
     to_check = set(to_check)
     for pack in to_check:
@@ -192,12 +268,20 @@ def accept(manifest: Manifest, to_check: Iterable[str], read: Ask, preview: Ask,
     given = members if members is not None and members.given else None
     if given is not None and (given.a_customer == given.b_customer or given.a_order == given.b_order):
         raise ValueError("test members a and b must be two members, each with an order of their own")
-    # The refunds pack's checks 7 and 8 read orders by orders.status.
-    orders_ready = any(judged.pack == packs.ORDERS and judged.ready for judged in packs.judge(manifest))
+    if places is not None and places.everywhere and places.unserved is not None:
+        raise ValueError("a place not delivered to cannot be given for a shop delivering everywhere")
+    if packs.ORDERING in to_check and (now is None or open_link is None):
+        raise ValueError("checking the ordering pack needs the time now and a way to open a link")
+    hosts = tuple(link_hosts or ())
+    judged = {result.pack: result.ready for result in packs.judge(manifest)}
     run = {
         packs.CATALOG: lambda ask: _catalog(manifest, ask),
+        # The refunds pack's checks 7 and 8 read orders by orders.status.
         packs.ORDERS: lambda ask: _orders(ask, given),
-        packs.REFUNDS: lambda ask: _refunds(ask, given, orders_ready),
+        packs.REFUNDS: lambda ask: _refunds(ask, given, judged.get(packs.ORDERS, False)),
+        packs.DELIVERY: lambda ask: _delivery(ask, places),
+        # Ready by 13.1 whether it runs this time or not.
+        packs.ORDERING: lambda ask: _ordering(ask, judged.get(packs.CATALOG, False), hosts, now, open_link),
     }
     calls = _Calls()
     return tuple(run[pack](_Asker(read, preview, calls)) for pack in packs.PACKS if pack in to_check)
@@ -741,3 +825,240 @@ def _previewed(ask: _Asker, members: Members | None, orders_ready: bool, judge: 
     elif len(after["refunds"]) > len(before["refunds"]):
         judge.fail(REQUEST_CREATED, {})
     return verdict
+
+
+# -- the delivery pack (DESIGN_MORE_PACKS.md 12.5) ---------------------------------
+
+
+def _delivery(ask: _Asker, places: Places | None) -> PackRun:
+    served = places.served if places is not None else None
+    checks = [
+        _run("10", ask, lambda judge: _quoted(ask, served, True)),
+        _run("11", ask, lambda judge: _not_delivered(ask, places)),
+        _run("12", ask, lambda judge: _no_place(ask)),
+        _slow("9", ask),
+    ]
+    return PackRun(packs.DELIVERY, _result(checks), tuple(checks))
+
+
+def _quoted(ask: _Asker, place: Mapping[str, str] | None, delivers: bool) -> Verdict:
+    """Checks 10 and 11: the place given answers `delivers` as it should."""
+    if place is None:
+        return _unverified(NO_PLACES)
+    if ask.answer(DELIVERY_QUOTE, dict(place))["delivers"] != delivers:
+        return _failed(NOT_SERVED if delivers else SERVED)
+    return _passed()
+
+
+def _not_delivered(ask: _Asker, places: Places | None) -> Verdict:
+    if places is not None and places.everywhere:
+        return NOT_APPLICABLE, NOT_APPLICABLE, {}
+    return _quoted(ask, places.unserved if places is not None else None, False)
+
+
+def _no_place(ask: _Asker) -> Verdict:
+    """Check 12: no state, postcode nor country answers INVALID_INPUT."""
+    reply = ask(DELIVERY_QUOTE, {})
+    if reply.error is None:
+        return _failed(WRONG_ERROR, expected=INVALID_INPUT, found=OK)
+    if reply.error != INVALID_INPUT:
+        return _failed(WRONG_ERROR, expected=INVALID_INPUT, found=_error(reply.error))
+    return _passed()
+
+
+# -- the ordering pack (DESIGN_MORE_PACKS.md 12.5) ---------------------------------
+
+
+@dataclass
+class _Cart:
+    """What check 13 leaves check 14: the line of the first product given a link, and how reading ended."""
+
+    first: dict | None = field(default=None, repr=False)
+    # The products could not be read: an error or an answer out of form.
+    unread: bool = False
+    # Stopped at MAX_CALLS.
+    cut: bool = False
+
+
+# A product passed over, not wrong: sold out or taken off on the way, only sold in the shop, not to be bought.
+_SKIP = "skip"
+_GONE = "gone"
+
+
+def _ordering(ask: _Asker, catalog_ready: bool, hosts: tuple[str, ...], now: Callable[[], datetime],
+              open_link: OpenLink) -> PackRun:
+    cart = _Cart()
+    checks = [
+        _run("13", ask, lambda judge: _links(ask, cart, catalog_ready, hosts, now, open_link)),
+        _run("14", ask, lambda judge: _too_many(ask, cart, catalog_ready)),
+        _run("15", ask, lambda judge: _refused(ask, {"lines": [{"item": NO_ITEM, "quantity": 1}]},
+                                               *NO_ITEM_REFUSED)),
+        _slow("9", ask),
+    ]
+    return PackRun(packs.ORDERING, _result(checks), tuple(checks))
+
+
+def _buyable(product: dict) -> bool:
+    return product["stock"] not in ("out", "bookable") and product["restricted"] is None
+
+
+def _candidates(ask: _Asker) -> list[dict]:
+    """Up to PICKS products in stock that may be bought, read and picked as check 2 and check 3 do."""
+    shelf = _Shelf()
+    _categories(ask, shelf, _Judge())
+    groups = [[product for product, _, _ in shelf.products[category["ref"]] if _buyable(product)]
+              for category in shelf.listing if category["ref"] in shelf.products]
+    return pick(groups, key=lambda product: product["ref"])
+
+
+def _item_now(ask: _Asker, ref: str) -> dict | str | None:
+    """The product as catalog.item answers it now: its data, `_GONE` when not found, None when the call failed."""
+    try:
+        reply = ask(ITEM, {"item": ref})
+        if reply.error == NOT_FOUND:
+            return _GONE
+        if reply.error is not None:
+            return None
+        return ask.checked(ITEM, reply, {"item": ref})
+    except _Stop as stop:
+        if stop.code not in (UNREACHABLE, BAD_ANSWER):
+            raise
+        return None
+
+
+def _line(item: dict) -> dict | str:
+    """One of the product to ask a link for: of its first variant not sold out, if it has variants; else `_SKIP`."""
+    if item["stock"] == "bookable" or item["restricted"] is not None:
+        return _SKIP
+    if item["variants"]:
+        variant = next((variant for variant in item["variants"] if variant["stock"] != "out"), None)
+        return _SKIP if variant is None else {"item": item["ref"], "quantity": 1, "variant": variant["ref"]}
+    return _SKIP if item["stock"] == "out" else {"item": item["ref"], "quantity": 1}
+
+
+def _sold_out(item: dict | str | None, line: dict) -> bool:
+    """Whether the product or the variant asked for is sold out or gone; a call that failed is not."""
+    if item is None:
+        return False
+    if item == _GONE:
+        return True
+    if "variant" in line:
+        variant = next((variant for variant in item["variants"] if variant["ref"] == line["variant"]), None)
+        return variant is None or variant["stock"] == "out"
+    return item["stock"] == "out"
+
+
+def _in_time(expires_at: str, at: datetime) -> bool:
+    expires = datetime.strptime(expires_at, MOMENT).replace(tzinfo=timezone.utc)
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    return at < expires <= at + LINK_DAYS + LINK_SLACK
+
+
+def _link_wrong(ask: _Asker, line: dict, cart: _Cart, hosts: tuple[str, ...], now: Callable[[], datetime],
+                open_link: OpenLink) -> tuple[str, dict] | str | None:
+    """The first thing wrong with the link of one product: a code and its parameters, None for nothing, `_SKIP`."""
+    input = {"lines": [line]}
+    try:
+        reply = ask(ORDERING_LINK, input)
+    except _Stop as stop:
+        if stop.code != UNREACHABLE:
+            raise
+        return UNREACHABLE, stop.params
+    if reply.error is not None:
+        return ERROR_ANSWER, {"error": _error(reply.error)}
+    # Taken as each link comes back, never once at the start: the run may take long.
+    at = now()
+    checked = answers.check_answer(ORDERING_LINK, reply.data, input)
+    if not checked.ok:
+        return BAD_ANSWER, {"where": checked.problem.split(": ", 1)[0]}
+    data = checked.data
+    if data["problems"]:
+        reason = data["problems"][0]["reason"]
+        if reason == NOT_SOLD_HERE:
+            return _SKIP
+        if reason == OUT_OF_STOCK and _sold_out(_item_now(ask, line["item"]), line):
+            return _SKIP
+        return NO_LINK, {}
+    if cart.first is None:
+        cart.first = line
+    if not answers.link_host_allowed(data["url"], hosts):
+        return LINK_HOST, {}
+    if open_link(data["url"], hosts) != OPENED:
+        return LINK_NOT_OPENED, {}
+    if not _in_time(data["expires_at"], at):
+        return LINK_EXPIRY, {}
+    return None
+
+
+def _links(ask: _Asker, cart: _Cart, catalog_ready: bool, hosts: tuple[str, ...], now: Callable[[], datetime],
+           open_link: OpenLink) -> Verdict:
+    """Check 13: three products in stock, one link each, of one apiece: given, on a host registered, opened, and
+    lasting from now to at most 7 days."""
+    if not catalog_ready:
+        return _unverified(NEEDS_CATALOG)
+    try:
+        try:
+            candidates = _candidates(ask)
+        except _Stop as stop:
+            # Not reached at the first call, or at MAX_CALLS: said as 13.6 says; else nothing to pick from.
+            if stop.code == TOO_MANY_CALLS or ask.not_reached:
+                raise
+            cart.unread = True
+            return _unverified(INCOMPLETE)
+        judged: list[tuple[str, dict] | None] = []
+        failed = 0
+        for product in candidates:
+            if len(judged) == LINK_PICKS:
+                break
+            item = _item_now(ask, product["ref"])
+            if item is None:
+                failed += 1
+                continue
+            line = _SKIP if item == _GONE else _line(item)
+            if line == _SKIP:
+                continue
+            wrong = _link_wrong(ask, line, cart, hosts, now, open_link)
+            if wrong != _SKIP:
+                judged.append(wrong)
+    except _Stop as stop:
+        cart.cut = stop.code == TOO_MANY_CALLS
+        raise
+    if not judged:
+        return _unverified(INCOMPLETE if candidates and failed == len(candidates) else NO_STOCK)
+    wrongs = [wrong for wrong in judged if wrong is not None]
+    if not wrongs:
+        return _passed(of=len(judged))
+    code = min((found for found, _ in wrongs), key=LINK_ORDER.index)
+    if code in COUNTED:
+        return _failed(code, count=sum(1 for found, _ in wrongs if found == code), of=len(judged))
+    return _failed(code, **next(params for found, params in wrongs if found == code))
+
+
+def _too_many(ask: _Asker, cart: _Cart, catalog_ready: bool) -> Verdict:
+    """Check 14: the first product given a link in check 13, asked for TOO_MANY, is not given one."""
+    if not catalog_ready:
+        return _unverified(NEEDS_CATALOG)
+    if cart.cut:
+        raise _Stop(TOO_MANY_CALLS)
+    if cart.unread:
+        return _unverified(INCOMPLETE)
+    if cart.first is None:
+        return _unverified(NO_STOCK)
+    return _refused(ask, {"lines": [{**cart.first, "quantity": TOO_MANY}]}, *TOO_MANY_REFUSED)
+
+
+def _refused(ask: _Asker, input: dict, reasons: tuple[str, ...], errors: tuple[str, ...]) -> Verdict:
+    """Checks 14 and 15: no link, for one of `reasons` or `errors`; anything else is said with the first reason."""
+    reply = ask(ORDERING_LINK, input)
+    if reply.error is not None:
+        if reply.error in errors:
+            return _passed()
+        return _failed(WRONG_ERROR, expected=reasons[0], found=_error(reply.error))
+    data = ask.checked(ORDERING_LINK, reply, input)
+    if not data["problems"]:
+        return _failed(LINK_GIVEN)
+    reason = data["problems"][0]["reason"]
+    if reason in reasons:
+        return _passed()
+    return _failed(WRONG_ERROR, expected=reasons[0], found=reason)

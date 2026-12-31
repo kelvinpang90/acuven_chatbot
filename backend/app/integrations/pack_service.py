@@ -47,7 +47,10 @@ is missing and who is to put it right. An explanation is built only from this
 module's own words, the roles' and packs' plain names and numbers: nothing the
 business system wrote, no place, no code, no technical word. Every code of
 13.1, 13.4 and 13.6's table has both, written here once; 204 to 206 add none,
-211 the two reasons the ordering pack's capability cannot be opened.
+211 the two reasons the ordering pack's capability cannot be opened, 212
+DESIGN_MORE_PACKS.md 12.5's codes and check 11's `not_applicable`. A code
+said both as a reason and by a check, `needs_catalog`, is one code with one
+explanation.
 """
 from __future__ import annotations
 
@@ -134,9 +137,23 @@ ACCEPTANCE_PARAMS: dict[str, tuple[str, ...]] = {
     "preview_refused": ("error",),
     "request_created": (),
     "slow": ("seconds",),
+    # DESIGN_MORE_PACKS.md 12.5's table (CHAT-TASK-212); `needs_catalog` is also why the ordering pack's
+    # capability cannot be opened, one code with one explanation.
+    "no_places": (),
+    "not_served": (),
+    "served": (),
+    "needs_catalog": (),
+    "no_link": ("count", "of"),
+    "link_host": ("count", "of"),
+    "link_not_opened": ("count", "of"),
+    "link_expiry": ("count", "of"),
+    "link_given": (),
+    # Check 11's result for a shop delivering everywhere, its own code.
+    "not_applicable": (),
 }
 ACCEPTANCE_CODES = tuple(ACCEPTANCE_PARAMS)
-CODES = (*STATUS_CODES, *PROBLEM_CODES, *capabilities.UNOPENABLE, *ACCEPTANCE_CODES)
+# Each once, in this order.
+CODES = tuple(dict.fromkeys((*STATUS_CODES, *PROBLEM_CODES, *capabilities.UNOPENABLE, *ACCEPTANCE_CODES)))
 
 
 @dataclass(frozen=True)
@@ -795,12 +812,13 @@ EXPLANATIONS: dict[str, tuple[str, str]] = {
         "your own system.",
     ),
     # why the ordering pack's capability cannot be opened (DESIGN_MORE_PACKS.md 12.4)
+    # Said by an acceptance check too, which names no pack: it is only ever the ordering pack's.
     capabilities.NEEDS_CATALOG: (
-        f"「{{pack}}」这组功能要等同一个系统的「商品」那组功能合格、检查通过，才能检查与打开。"
-        f"{_ZH_BUILDER}先把商品那组功能补好，再联系我们检查。",
-        "The {pack} functions can be checked and switched on only once the product functions of the same system "
-        f"are right and have passed their check. {_EN_BUILDER} put the product functions right first, then ask us "
-        "to check again.",
+        f"「{PACK_NAMES[ZH][pack_rules.ORDERING]}」这组功能要等同一个系统的「商品」那组功能合格，才能检查；"
+        f"商品那组还要检查通过，才能打开。{_ZH_BUILDER}先把商品那组功能补好，再联系我们检查。",
+        f"The {PACK_NAMES[EN][pack_rules.ORDERING]} functions can be checked only once the product functions of "
+        "the same system are right, and switched on only once those have passed their check too. "
+        f"{_EN_BUILDER} put the product functions right first, then ask us to check again.",
     ),
     capabilities.NEEDS_LINK_HOSTS: (
         "还没有登记付款链接用的网站域名，「{pack}」这组功能打不开。请联系我们登记贵店网店的域名。",
@@ -866,8 +884,9 @@ EXPLANATIONS: dict[str, tuple[str, str]] = {
         "into categories.",
     ),
     "no_stock": (
-        "没有有货的商品可以拿来检查。请店家先上架有货的商品。",
-        "There is no product in stock to check with. Please put products in stock on sale first.",
+        "没有有货、能在网上买的商品可以拿来检查。请店家先上架有货的商品。",
+        "There is no product in stock that can be bought online to check with. Please put products in stock on "
+        "sale first.",
     ),
     "no_test_members": (
         "没有给两个测试会员与他们的订单，订单与退款没法检查。请准备好交给我们。",
@@ -922,6 +941,52 @@ EXPLANATIONS: dict[str, tuple[str, str]] = {
         f"最慢的一次花了 {{seconds}} 秒，超过三秒，顾客会等得久。{_ZH_BUILDER}看看能不能快一点。这一条只是提醒。",
         f"The slowest answer took {{seconds}} seconds, more than three: customers would wait long. {_EN_BUILDER} see "
         "whether it can be faster. This is only a reminder.",
+    ),
+    # the delivery and ordering packs' checks (DESIGN_MORE_PACKS.md 12.5)
+    "no_places": (
+        "没有给一个送得到、一个送不到的地方，运费没法检查。请准备好这两个地方交给我们。",
+        "No place you deliver to, or none you do not, was given, so delivery charges could not be checked. Please "
+        "get both ready and give them to us.",
+    ),
+    "not_served": (
+        f"问一个应该送得到的地方，系统却答不送。{_ZH_BUILDER}查看；如果其实不送那里，请联系我们换一个地方。",
+        f"Asked about a place you deliver to, your system said it does not deliver there. {_EN_BUILDER} look into "
+        "it; if you do not deliver there after all, ask us to check another place.",
+    ),
+    "served": (
+        f"问一个应该送不到的地方，系统却答可以送。{_ZH_BUILDER}查看；如果其实送得到，请联系我们换一个地方。",
+        f"Asked about a place you do not deliver to, your system said it delivers there. {_EN_BUILDER} look into "
+        "it; if you do deliver there, ask us to check another place.",
+    ),
+    "no_link": (
+        f"抽查的 {{of}} 款有货商品里，有 {{count}} 款没有给付款链接。{_ZH_BUILDER}查看。",
+        f"Of {{of}} products in stock picked, {{count}} were given no link to pay. {_EN_BUILDER} look into it.",
+    ),
+    "link_host": (
+        f"抽查的 {{of}} 款商品里，有 {{count}} 款的付款链接不在登记过的网站域名上。{_ZH_BUILDER}查看；"
+        "如果网店换了域名，请联系我们重新登记。",
+        f"Of {{of}} products picked, {{count}} had a link to pay on a web address not registered. {_EN_BUILDER} "
+        "look into it; if your online shop's address changed, ask us to register the new one.",
+    ),
+    "link_not_opened": (
+        f"抽查的 {{of}} 款商品里，有 {{count}} 款的付款链接打不开，或跳到没有登记过的网站。{_ZH_BUILDER}查看。",
+        f"Of {{of}} products picked, {{count}} had a link to pay that did not open, or went on to a web address "
+        f"not registered. {_EN_BUILDER} look into it.",
+    ),
+    "link_expiry": (
+        f"抽查的 {{of}} 款商品里，有 {{count}} 款的付款链接到期时间不对：已经过了，或超过七天。{_ZH_BUILDER}照约定改。",
+        f"Of {{of}} products picked, {{count}} had a link to pay whose end time is wrong: already past, or more "
+        f"than seven days away. {_EN_BUILDER} set it as agreed.",
+    ),
+    "link_given": (
+        f"该拒绝的时候，例如要的数量太多、或没有这款商品，系统却给了付款链接。{_ZH_BUILDER}马上改。",
+        f"Where it should have said no, such as to far too many or to a product that does not exist, your "
+        f"system gave a link to pay. {_EN_BUILDER} fix this at once.",
+    ),
+    "not_applicable": (
+        "说过所有地方都送，所以不用检查送不到的地方。如果不是这样，请联系我们改。",
+        "You said you deliver everywhere, so no place you do not deliver to was checked. If that is not so, ask "
+        "us to change it.",
     ),
 }
 
