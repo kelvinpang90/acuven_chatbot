@@ -124,7 +124,8 @@ def _checked() -> set[str]:
     ).scalar()
     if clause is None:
         raise CheckNotFound()
-    return set(re.findall(r"'(\w+)'", clause))
+    # MySQL shows the literals with their quotes escaped: `_utf8mb4\'catalog\'`.
+    return set(re.findall(r"'(\w+)'", clause.replace("\\'", "'")))
 
 
 def _replace(packs: tuple[str, ...]) -> None:

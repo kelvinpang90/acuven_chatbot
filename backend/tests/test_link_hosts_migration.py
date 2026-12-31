@@ -152,13 +152,24 @@ def _without_the_check(structure: str) -> list[str]:
 
 
 def _checked(url) -> set[str]:
+    return set(_named(url))
+
+
+def _named(url) -> list[str]:
+    """The packs the CHECK names, in its order."""
     [(clause,)] = _select(
         url,
         "SELECT CHECK_CLAUSE FROM information_schema.CHECK_CONSTRAINTS"
         " WHERE CONSTRAINT_SCHEMA = DATABASE() AND CONSTRAINT_NAME = %s",
         (PACK_CHECK,),
     )
-    return set(re.findall(r"'(\w+)'", clause))
+    # MySQL shows the literals with their quotes escaped: `_utf8mb4\'catalog\'`.
+    return re.findall(r"'(\w+)'", clause.replace("\\'", "'"))
+
+
+def _check_naming(url, packs) -> None:
+    named = ", ".join(f"'{pack}'" for pack in packs)
+    _execute(url, f"ALTER TABLE {ACCEPTANCE} DROP CHECK {PACK_CHECK}, ADD CONSTRAINT {PACK_CHECK} CHECK (pack IN ({named}))")
 
 
 @pytest.mark.integration
@@ -182,6 +193,18 @@ def test_run_again_once_done_it_ends_where_one_run_does(migrated, monkeypatch):
     migrate(monkeypatch, migrated, "demo", target=TARGET)
 
     assert _snapshot(migrated) == expected
+    assert _version(migrated) == [(TARGET,)]
+
+
+@pytest.mark.integration
+def test_run_again_a_check_naming_every_pack_is_left_as_it_is(migrated, monkeypatch):
+    # Every pack, in an order the migration does not write: replaced, it would be in the design's.
+    _check_naming(migrated, DESIGN_PACKS[::-1])
+    _execute(migrated, f"UPDATE {VERSION_TABLE} SET version_num = '{PREVIOUS}'")
+
+    migrate(monkeypatch, migrated, "demo", target=TARGET)
+
+    assert _named(migrated) == list(DESIGN_PACKS[::-1])
     assert _version(migrated) == [(TARGET,)]
 
 
@@ -311,6 +334,21 @@ def test_a_downgrade_run_again_once_done_ends_where_one_run_does(before, monkeyp
     migrate(monkeypatch, before, "demo", action="downgrade", target=PREVIOUS)
 
     assert _snapshot(before) == at_0017
+
+
+@pytest.mark.integration
+def test_a_downgrade_run_again_leaves_a_check_naming_the_three_as_it_is(before, monkeypatch):
+    migrate(monkeypatch, before, "demo", target=TARGET)
+    migrate(monkeypatch, before, "demo", action="downgrade", target=PREVIOUS)
+    assert _named(before) == list(DESIGN_PACKS[:3])
+    # The three, in an order the migration does not write: replaced, they would be in 0017's.
+    _check_naming(before, DESIGN_PACKS[2::-1])
+    _execute(before, f"UPDATE {VERSION_TABLE} SET version_num = '{TARGET}'")
+
+    migrate(monkeypatch, before, "demo", action="downgrade", target=PREVIOUS)
+
+    assert _named(before) == list(DESIGN_PACKS[2::-1])
+    assert _version(before) == [(PREVIOUS,)]
 
 
 # --- the packs and the JSON, at head ---------------------------------------------------------------
