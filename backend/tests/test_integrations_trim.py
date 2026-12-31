@@ -295,3 +295,78 @@ def test_a_refund_is_kept_whole():
     data = checked(answers.REFUNDS_STATUS, {"ref": "RF-88", "order": "SO-1024", "status": "submitted",
                                             "amount": money(), "submitted_on": "2026-12-30"})
     assert kept(answers.REFUNDS_STATUS, data) == data
+
+
+# -- a delivery quote and a cart link (CHAT-TASK-208) ----------------------------------
+
+
+def option(ref, length=20):
+    return {"ref": ref, "name": name(length), "fee": money("8.00"), "free_from": money("150.00"),
+            "estimated_days_min": 2, "estimated_days_max": 5}
+
+
+def quote(count=1, length=20):
+    return {"delivers": True, "pickup": True, "options": [option(f"o{index}", length) for index in range(count)]}
+
+
+LINES = {"lines": [{"item": str(300 + index), "quantity": 1} for index in range(20)]}
+
+
+def link_share(problems=0):
+    data = {"link": None, "url": None, "expires_at": None, "pay_within_minutes": None, "subtotal": None,
+            "problems": [{"line": index + 1, "reason": "variant_needed"} for index in range(problems)]}
+    if not problems:
+        data = {"link": "c_5f0c9b7e2a4d4c1f8e3b6a9d7c2e1f40",
+                "url": "https://shop.example.com/cart?c=c_5f0c9b7e2a4d4c1f8e3b6a9d7c2e1f40",
+                "expires_at": "2027-01-06T08:00:00Z", "pay_within_minutes": 15, "subtotal": money("25.80"),
+                "problems": []}
+    return answers.without_link(checked(answers.ORDERING_LINK, data, LINES))
+
+
+def test_a_quote_and_a_link_that_fit_are_kept_as_they_came():
+    for role, data in ((answers.DELIVERY_QUOTE, checked(answers.DELIVERY_QUOTE, quote(5))),
+                       (answers.DELIVERY_QUOTE, checked(answers.DELIVERY_QUOTE,
+                                                        {"delivers": False, "pickup": False, "options": []})),
+                       (answers.ORDERING_LINK, link_share()),
+                       (answers.ORDERING_LINK, link_share(20))):
+        assert len(trim.as_text(data)) <= trim.MAX_KEPT_CHARS
+        assert kept(role, data) == data
+
+
+def test_a_long_quote_loses_whole_options_from_the_end_and_says_how_many():
+    data = checked(answers.DELIVERY_QUOTE, quote(5, length=200))
+    assert len(trim.as_text(data)) > trim.MAX_KEPT_CHARS
+    result = kept(answers.DELIVERY_QUOTE, data)
+    count = len(result["options"])
+    assert 0 < count < 5
+    assert result["options"] == data["options"][:count]
+    assert result["options_not_kept"] == 5 - count
+    assert (result["delivers"], result["pickup"]) == (True, True)
+
+
+def test_as_few_options_as_possible_are_dropped():
+    data = checked(answers.DELIVERY_QUOTE, quote(5, length=200))
+    result = kept(answers.DELIVERY_QUOTE, data)
+    one_more = copy.deepcopy(result)
+    one_more["options"] = data["options"][:len(result["options"]) + 1]
+    one_more["options_not_kept"] -= 1
+    assert len(trim.as_text(one_more)) > trim.MAX_KEPT_CHARS
+
+
+def test_a_long_link_share_loses_whole_problems_from_the_end_and_says_how_many():
+    data = link_share(20)
+    before = copy.deepcopy(data)
+    result = trim.trim_answer(answers.ORDERING_LINK, data, limit=400)
+    assert data == before
+    assert len(trim.as_text(result)) <= 400
+    count = len(result["problems"])
+    assert 0 < count < 20
+    assert result["problems"] == data["problems"][:count]
+    assert result["problems_not_kept"] == 20 - count
+    assert result["link_ready"] is False and "url" not in result and "link" not in result
+
+
+def test_a_link_share_never_reads_as_no_problems():
+    result = trim.trim_answer(answers.ORDERING_LINK, link_share(20), limit=10)
+    assert result["problems"] == [] and result["problems_not_kept"] == 20
+    assert result["link_ready"] is False
