@@ -1,6 +1,8 @@
-"""Running an acceptance and storing its results, against a database (CHAT-TASK-206).
+"""Running an acceptance and storing its results, against a database (CHAT-TASK-206, CHAT-TASK-213).
 
-DESIGN_CAPABILITY_PACKS.md 13.3, 13.5 and 13.6. Every test here is marked
+DESIGN_CAPABILITY_PACKS.md 13.3, 13.5 and 13.6; DESIGN_MORE_PACKS.md 12.5 for
+the delivery and ordering packs, whose links the same `Signed` serves as the
+shop's web site. Every test here is marked
 `integration` and starts, as test_integrations_pack_service_db.py's do, from a
 database migrated to head as the demo instance with a tenant, its bot and its
 web chat channel written straight in; the clock is held at `NOW`. The business
@@ -16,13 +18,14 @@ import io
 import json
 import logging
 import sys
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 import pytest
 from sqlalchemy import event
 
 from app.config import settings
-from app.integrations import acceptance_run, client, pack_service, packs
+from app.integrations import acceptance_run, client, link_check, pack_service, packs, signing
 from app.integrations import service as integrations
 from app.tenancy import cli, service
 from tests import fake_business_system as fake
@@ -54,6 +57,9 @@ ACCEPT = (cli.INTEGRATION, "accept", "--actor", ACTOR, *NAMED)
 PACKS = ("catalog", "orders", "refunds")
 LATER = "2026-12-06 12:30:00.000"
 BROWSE, SEARCH_NAME = "shop_browse", "shop_search"
+FIVE = ("catalog", "orders", "refunds", "delivery", "ordering")
+QUOTE_NAME, CART_NAME = "shop_delivery", "shop_cart"
+PLACES = {"served": fake.SERVED_PLACE, "unserved": fake.UNSERVED_PLACE}
 
 
 @pytest.fixture(autouse=True)
@@ -96,10 +102,18 @@ def _connected(world, shop=None, text=None, *, key=True) -> tuple[integrations.C
     return made, signed
 
 
-def _accept(world, signed, members=..., named=None):
+def _linked(world, shop=None) -> tuple[integrations.Created, fake.Signed]:
+    """`_connected` with the five packs' manifest, and the shop's host registered for its links."""
+    made, signed = _connected(world, shop, fake.links_manifest_text())
+    _run(world, pack_service.set_link_hosts, slug=SLUG, kind="shop", hosts=[fake.HOST])
+    return made, signed
+
+
+def _accept(world, signed, members=..., named=None, places=None):
     plan = acceptance_run.prepare(world.engine, actor=ACTOR, slug=SLUG, kind="shop", packs=named)
     given = signed.shop.members() if members is ... else members
-    runs = acceptance_run.ask(plan, given, transport_factory=signed)
+    runs = acceptance_run.ask(plan, given, places=places, now=signed.shop.clock, transport_factory=signed,
+                              link_transport_factory=signed)
     return plan, runs, acceptance_run.store(world.engine, plan, runs)
 
 
@@ -157,7 +171,7 @@ def test_the_whole_way_from_connecting_to_opening_a_capability_with_a_role(world
     assert _views(world)[BROWSE].enabled
 
     # What the business system was sent.
-    assert {body["contract_version"] for body in signed.bodies} == {"1.2"}
+    assert {body["contract_version"] for body in signed.bodies} == {"1.3"}
     assert {body["customer"]["verified_via"] for body in signed.bodies if body["customer"]} == {"acceptance"}
     assert {body["conversation"]["id"][:len("acceptance-")] for body in signed.bodies} == {"acceptance-"}
     assert signed.shop.sent == [] and signed.refused == 0
@@ -170,7 +184,133 @@ def test_the_whole_way_from_connecting_to_opening_a_capability_with_a_role(world
         assert private not in kept
 
 
+def test_the_whole_way_with_the_delivery_and_ordering_packs_to_opening_both(world, monkeypatch, caplog):
+    # Its links last from the real time now, which the command judges them by.
+    signed = fake.Signed(fake.shop(time=datetime.now(timezone.utc)), fake.links_manifest_text())
+    monkeypatch.setattr(client, "_default_transport", signed)
+    monkeypatch.setattr(link_check, "_default_transport", signed)
+
+    def run(*argv, stdin=""):
+        code, out, err = _cli(monkeypatch, *argv, stdin=stdin)
+        assert "Traceback" not in out + err
+        return code, out, err
+
+    assert run(cli.INTEGRATION, "create", "--actor", ACTOR, *NAMED, "--name", "Example shop", "--base-url",
+               SHOP_URL, "--tenant-ref", "tenant-apple")[0] == cli.OK
+    code, out, err = run(cli.INTEGRATION, "generate-key", "--actor", ACTOR, *NAMED, "--direction", "outbound")
+    assert code == cli.OK, err
+    signed.public_id, signed.secret = _line(out, "public id"), _line(out, "key")
+    assert run(cli.INTEGRATION, "check", *NAMED)[0] == cli.OK
+    assert run(cli.INTEGRATION, "set-packs", "--actor", ACTOR, *NAMED, *(f"--pack={pack}" for pack in FIVE))[0] \
+        == cli.OK
+    code, out, err = run(cli.INTEGRATION, "set-link-hosts", "--actor", ACTOR, *NAMED, "--host", fake.HOST)
+    assert code == cli.OK, err
+
+    def opening(name):
+        return (cli.CAPABILITY, "open", "--actor", ACTOR, *NAMED, "--name", name, "--review-code", _code(world, name))
+
+    # Before the acceptance: refused, both.
+    for name in (QUOTE_NAME, CART_NAME):
+        code, out, err = run(*opening(name))
+        assert code == cli.FAILED, out
+    assert not any(view.enabled for view in _views(world).values())
+
+    stdin = json.dumps({**json.loads(MEMBERS), "delivery": PLACES}) + "\n"
+    with caplog.at_level(logging.DEBUG):
+        accepted, said, said_err = run(*ACCEPT, stdin=stdin)
+    assert accepted == cli.OK, said + said_err
+    for pack in FIVE:
+        assert f"{pack}: passed; stored; recorded in config_change" in said.splitlines()
+    assert "skipped" not in said
+
+    code, out, err = run(cli.INTEGRATION, "packs", *NAMED)
+    assert code == cli.OK and out.count("counts: yes") == 5
+
+    for name in (QUOTE_NAME, CART_NAME):
+        code, out, err = run(*opening(name))
+        assert code == cli.OK, err
+        assert _views(world)[name].enabled
+
+    # What the business system was sent, and what its web site was asked: three links, nothing of the contract.
+    assert {body["contract_version"] for body in signed.bodies} == {"1.3"}
+    assert signed.shop.sent == [] and signed.refused == 0
+    assert len(signed.opened_requests) == 3
+    for request in signed.opened_requests:
+        assert request.headers["user-agent"] == "AcuvenSupport-LinkCheck"
+        assert signing.SIGNATURE_HEADER.lower() not in request.headers and "cookie" not in request.headers
+
+    # Neither the output, the log, the records nor the runs carry a link, a place, a member or the key.
+    kept = said + said_err + caplog.text + json.dumps(_records(world.url), default=str) + json.dumps(
+        list(_runs(world).values()), default=str)
+    for private in (signed.secret, fake.MEMBER_A, fake.ORDER_A, "Widget", "SKU-", "/cart", "c_0000",
+                    fake.UNSERVED_PLACE["postcode"], fake.SERVED_PLACE["state"]):
+        assert private not in kept
+
+
+def test_only_the_delivery_pack_needs_no_test_members(world, monkeypatch):
+    _made, signed = _linked(world)
+    monkeypatch.setattr(client, "_default_transport", signed)
+
+    code, out, err = _cli(monkeypatch, *ACCEPT, "--pack", "delivery", stdin=json.dumps({"delivery": PLACES}) + "\n")
+
+    assert code == cli.OK, out + err
+    assert "delivery: passed; stored; recorded in config_change" in out.splitlines()
+    assert signed.bodies and all(body["customer"] is None for body in signed.bodies)
+    assert sorted(_runs(world)) == ["delivery"]
+
+
+def test_places_not_in_their_form_send_nothing_and_exit_1(world, monkeypatch):
+    _made, signed = _linked(world)
+    asked = _counting(signed)
+    monkeypatch.setattr(client, "_default_transport", signed)
+
+    code, out, err = _cli(monkeypatch, *ACCEPT, "--pack", "delivery",
+                          stdin='{"delivery": {"served": {"state": "MY-07"}}, "extra": 1}\n')
+
+    assert code == cli.FAILED and "one line of JSON" in err
+    assert asked == [] and _runs(world) == {}
+
+
 # --- what is stored
+
+
+def test_link_hosts_changed_while_asking_store_no_ordering_run_and_the_others_all_the_same(world):
+    _made, signed = _linked(world)
+    signed.watch = _once(lambda: _run(world, pack_service.set_link_hosts, slug=SLUG, kind="shop",
+                                      hosts=["pay.example.com"]))
+
+    _plan, runs, stored = _accept(world, signed, places=signed.shop.places())
+
+    # Judged against the hosts of the start, it passed; it is not stored, and is to be run again.
+    assert [(run.pack, run.result) for run in runs] == [(pack, "passed") for pack in FIVE]
+    assert [(done.pack, done.why) for done in stored] == [
+        *((pack, None) for pack in FIVE[:-1]), ("ordering", pack_service.LINK_HOSTS_CHANGED)]
+    assert sorted(_runs(world)) == sorted(FIVE[:-1])
+    assert _status(world)["ordering"].void == packs.NOT_RUN
+
+
+def test_the_same_link_hosts_store_the_ordering_run(world):
+    _made, signed = _linked(world)
+
+    _plan, _runs_made, stored = _accept(world, signed, named=["ordering"])
+
+    assert [(done.pack, done.why) for done in stored] == [("ordering", None)]
+    assert _runs(world)["ordering"]["result"] == "passed"
+
+
+def test_no_connection_is_held_while_the_business_system_is_asked_or_a_link_opened(world):
+    _made, signed = _linked(world)
+    out = {"connections": 0}
+    event.listen(world.engine, "checkout", lambda *args: out.__setitem__("connections", out["connections"] + 1))
+    event.listen(world.engine, "checkin", lambda *args: out.__setitem__("connections", out["connections"] - 1))
+    held = []
+    signed.watch = lambda request: held.append((request.url.path.startswith(fake.PREFIX), out["connections"]))
+
+    _plan, runs, stored = _accept(world, signed, places=signed.shop.places())
+
+    assert {contract for contract, _ in held} == {True, False}
+    assert {connections for _, connections in held} == {0}
+    assert all(done.stored for done in stored)
 
 
 def test_each_pack_keeps_one_row_written_over_and_one_record_each_time(world):

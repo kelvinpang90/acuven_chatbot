@@ -91,9 +91,10 @@ links may use, --host once for each or --clear. `accept`
 (CHAT-TASK-206, 13.6) is app.integrations.acceptance_run's three steps, its
 operation pack_service's `store_acceptance`, once for each pack: it holds no
 transaction while the business system is asked, and reads test members a and
-b from standard input, one line of JSON, only when a pack it runs needs them,
-after the database is let go and before anything is asked. It exits 1 when a
-pack is not stored, or did not pass.
+b and the delivery pack's places from standard input, one line of JSON, only
+when a pack it runs needs them, after the database is let go and before
+anything is asked (CHAT-TASK-213). It exits 1 when a pack is not stored, or
+did not pass.
 
 The `capability` commands (CHAT-TASK-190, DESIGN_INTEGRATION.md 3.3, 15.8 and
 15.10) are app.integrations.capabilities' three writes and its list, a
@@ -1860,11 +1861,14 @@ ACCEPT_DESCRIPTION = (
     "Runs the program's acceptance checks against the business system, for every pack the manifest has ready, or "
     "those given with --pack, once for each; costs no AI. Refused, with nothing sent, without a current outbound "
     "key, a manifest that can be read, or a ready pack to run. A disabled integration is run too: a pack passes "
-    "before its capabilities are opened. Writes are only previewed, never sent. For the orders and refunds packs, "
-    f"test members a and b are read from standard input as one line of JSON, {acceptance_run.MEMBERS_FORM}; an "
-    "empty line for none, which leaves those checks unverified. They are never an argument, and never printed, "
-    "logged or stored. Each pack's result is stored unless the address, the tenant_ref or the pack's roles "
-    "changed while it ran. Exits 1 when a pack is not stored, or did not pass."
+    "before its capabilities are opened. Writes are only previewed, never sent. For the orders and refunds packs "
+    "test members a and b, and for the delivery pack a place delivered to and one not, are read from standard "
+    f"input as one line of JSON, {acceptance_run.INPUT_FORM}; each left out when not given, unserved null for a "
+    "shop delivering everywhere, or an empty line for none, which leaves those checks unverified. They are never "
+    "an argument, and never printed, logged or stored. The ordering pack's links are opened on the hosts "
+    "registered, with nothing of the contract sent. Each pack's result is stored unless the address, the "
+    "tenant_ref or the pack's roles changed while it ran, or for the ordering pack the link hosts. Exits 1 when a "
+    "pack is not stored, or did not pass."
 )
 # Why a pack's run was not stored.
 NOT_STORED = {
@@ -1873,6 +1877,7 @@ NOT_STORED = {
     pack_rules.DEFINITION_CHANGED: (
         "the pack's roles in the manifest changed while it ran, or it is no longer ready: run it again"
     ),
+    pack_service.LINK_HOSTS_CHANGED: "the integration's link hosts changed while it ran: run it again",
     pack_service.NEWER_RUN: "a run of this pack that started later is stored already",
 }
 
@@ -1886,9 +1891,11 @@ def _accept_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def _members_line() -> str:
-    """The test members' one line, a prompt first at a terminal; the end of standard input is an empty line."""
+    """The test members' and places' one line, a prompt first at a terminal; the end of standard input is an empty
+    line."""
     if sys.stdin.isatty():
-        print(f"test members, one line: {acceptance_run.MEMBERS_FORM}, or an empty line for none", file=sys.stderr)
+        print(f"test members and places, one line: {acceptance_run.INPUT_FORM}, or an empty line for none",
+              file=sys.stderr)
     return sys.stdin.readline()
 
 
@@ -1903,12 +1910,11 @@ def _check_lines(check: acceptance.Check) -> list[str]:
 def _integration_accept(engine: Engine, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
     plan = acceptance_run.prepare(engine, actor=args.actor, slug=args.slug, kind=args.kind, packs=args.pack)
     # Read once the database is let go, and before anything is asked.
-    members = acceptance_run.read_members(_members_line()) if plan.needs_members else None
-    runs = acceptance_run.ask(plan, members)
+    given = acceptance_run.read_input(_members_line()) if plan.needs_input else acceptance_run.Given()
+    places = acceptance_run.places_for(plan, given)
+    runs = acceptance_run.ask(plan, given.members if plan.needs_members else None, places=places)
     stored = {done.pack: done for done in acceptance_run.store(engine, plan, runs)}
     lines = [f"the acceptance of {_integration_named(args)} (public id {plan.public_id}): {', '.join(plan.packs)}"]
-    if plan.skipped_said is not None:
-        lines.append(plan.skipped_said)
     code = OK
     for run in runs:
         done = stored[run.pack]

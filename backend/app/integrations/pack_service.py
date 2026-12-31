@@ -8,10 +8,11 @@ show (DESIGN_INDUSTRIES.md 13): what to judge and what to say is here, never in
 a command.
 
 `store_acceptance` is given what the run started from: the address, the
-tenant_ref and the pack's definition then, and when it started. Under the
-locks it compares them with the integration's now, never `manifest_at`, which
-every hourly fetch moves: one that differs, a manifest that cannot be read or
-a pack no longer ready, is not stored, and said to need running again. Nor is
+tenant_ref and the pack's definition then, and when it started; for the
+ordering pack the link hosts then too (CHAT-TASK-213). Under the locks it
+compares them with the integration's now, never `manifest_at`, which every
+hourly fetch moves: one that differs, a manifest that cannot be read or a pack
+no longer ready, is not stored, and said to need running again. Nor is
 a run older than the one stored. Otherwise the pack's one row is written over,
 and one config_change says only the pack and its result. A pack not stored is
 an answer, not a refusal, so that the run's other packs are stored all the
@@ -99,10 +100,13 @@ STATUS_CODES = (EXPECTED_UNSET, NO_MANIFEST, IGNORED, PACK_MISSING, PACK_UNEXPEC
 # What `PackStatus.void` is while the manifest cannot be read.
 UNKNOWN = "unknown"
 
-# An acceptance run's results, and why one is not stored: those of `pack_rules.void`, or a later run stored.
+# An acceptance run's results, and why one is not stored: those of `pack_rules.void`, the link hosts changed
+# (the ordering pack's only, DESIGN_MORE_PACKS.md 12.5), or a later run stored.
 RESULTS = (pack_rules.PASSED, pack_rules.FAILED, pack_rules.UNVERIFIED)
+LINK_HOSTS_CHANGED = "link_hosts_changed"
 NEWER_RUN = "newer_run"
-NOT_STORED = (pack_rules.ADDRESS_CHANGED, pack_rules.TENANT_REF_CHANGED, pack_rules.DEFINITION_CHANGED, NEWER_RUN)
+NOT_STORED = (pack_rules.ADDRESS_CHANGED, pack_rules.TENANT_REF_CHANGED, pack_rules.DEFINITION_CHANGED,
+              LINK_HOSTS_CHANGED, NEWER_RUN)
 DEFINITION = re.compile(r"[0-9a-f]{64}")
 
 # 13.1's problems, in their order.
@@ -414,7 +418,8 @@ def set_link_hosts(
     return service.Outcome(row.id, True)
 
 
-def _not_stored(row: sa.Row, pack: str, base_url: str, tenant_ref: str, definition: str) -> str | None:
+def _not_stored(row: sa.Row, pack: str, base_url: str, tenant_ref: str, definition: str,
+                link_hosts: tuple[str, ...] | None) -> str | None:
     """Why a run started from these is no longer the integration's now; None while it still is."""
     if row.base_url != base_url:
         return pack_rules.ADDRESS_CHANGED
@@ -423,7 +428,12 @@ def _not_stored(row: sa.Row, pack: str, base_url: str, tenant_ref: str, definiti
     listed = capabilities._listed(row)
     # A manifest that cannot be read, or a pack no longer ready, has no definition: changed too.
     now = pack_rules.definition(*listed, pack) if listed is not None else None
-    return None if now == definition else pack_rules.DEFINITION_CHANGED
+    if now != definition:
+        return pack_rules.DEFINITION_CHANGED
+    # Its links were judged against the hosts of the start (12.5).
+    if pack == pack_rules.ORDERING and _link_hosts(row.link_hosts) != link_hosts:
+        return LINK_HOSTS_CHANGED
+    return None
 
 
 def store_acceptance(
@@ -439,12 +449,15 @@ def store_acceptance(
     tenant_ref: str,
     definition: str,
     ran_at: datetime,
+    link_hosts: Sequence[str] | None = None,
 ) -> Stored:
     """One pack's acceptance run (13.5), written over the pack's row unless what it started from has changed.
 
     `base_url`, `tenant_ref` and `definition` are the integration's and the
-    pack's when the run started at `ran_at`. Not stored, and said why, when one
-    of them is not the integration's now, or the row has a later run.
+    pack's when the run started at `ran_at`, and for the ordering pack
+    `link_hosts` the hosts registered then, None for none. Not stored, and said
+    why, when one of them is not the integration's now, or the row has a later
+    run.
     """
     actor = service.check_actor(actor)
     slug = service.check_slug(slug)
@@ -458,7 +471,7 @@ def store_acceptance(
     if not isinstance(ran_at, datetime):
         raise service.Refused("when the run started is a moment")
     _tenant, row = integrations._lock_integration(connection, slug, kind)
-    why = _not_stored(row, pack, base_url, tenant_ref, definition)
+    why = _not_stored(row, pack, base_url, tenant_ref, definition, _link_hosts(list(link_hosts or ())))
     if why is not None:
         return Stored(row.id, pack, why)
     started = integrations._sql(ran_at)
