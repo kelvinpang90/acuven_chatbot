@@ -519,8 +519,14 @@ def pack_status(connection: Connection, slug: str, kind: str, *, lock: bool = Fa
 
 ZH, EN = "zh", "en"
 PACK_NAMES = {
-    ZH: {pack_rules.CATALOG: "商品", pack_rules.ORDERS: "订单查询", pack_rules.REFUNDS: "退款"},
-    EN: {pack_rules.CATALOG: "product", pack_rules.ORDERS: "order lookup", pack_rules.REFUNDS: "refund"},
+    ZH: {
+        pack_rules.CATALOG: "商品", pack_rules.ORDERS: "订单查询", pack_rules.REFUNDS: "退款",
+        pack_rules.DELIVERY: "运费与送达", pack_rules.ORDERING: "下单链接",
+    },
+    EN: {
+        pack_rules.CATALOG: "product", pack_rules.ORDERS: "order lookup", pack_rules.REFUNDS: "refund",
+        pack_rules.DELIVERY: "delivery charge", pack_rules.ORDERING: "order link",
+    },
 }
 ROLE_NAMES = {
     ZH: {
@@ -531,6 +537,8 @@ ROLE_NAMES = {
         pack_rules.ORDERS_STATUS: "看一张订单的内容与状态",
         pack_rules.REFUNDS_REQUEST: "申请退款",
         pack_rules.REFUNDS_STATUS: "看退款申请办到哪了",
+        pack_rules.DELIVERY_QUOTE: "查送到某地的运费与几天到",
+        pack_rules.ORDERING_LINK: "给商品与数量，拿回付款的链接",
     },
     EN: {
         pack_rules.CATALOG_BROWSE: "browsing products by category",
@@ -540,6 +548,8 @@ ROLE_NAMES = {
         pack_rules.ORDERS_STATUS: "showing one order and how it stands",
         pack_rules.REFUNDS_REQUEST: "asking for a refund",
         pack_rules.REFUNDS_STATUS: "showing how a refund request stands",
+        pack_rules.DELIVERY_QUOTE: "saying what delivery to a place costs and how many days it takes",
+        pack_rules.ORDERING_LINK: "giving a link to pay for the products and numbers chosen",
     },
 }
 # Said for a parameter that is missing or not known.

@@ -14,7 +14,7 @@ import pytest
 from app.integrations import pack_service, packs
 from app.integrations.pack_service import Issue
 from app.tenancy import service
-from tests.test_integrations_packs import READY, as_written, changed, of, read
+from tests.test_integrations_packs import READY, READY_ALL, as_written, changed, of, read
 
 BASE_URL = "https://shop.example.com"
 TENANT_REF = "tenant-apple"
@@ -73,6 +73,18 @@ def test_a_pack_not_known_is_refused(packs_given):
         pack_service.check_packs(packs_given)
 
 
+def test_the_delivery_and_ordering_packs_are_taken_in_the_designs_order():
+    assert pack_service.check_packs(["ordering", "refunds", "delivery", "catalog", "ordering"]) == [
+        "catalog", "refunds", "delivery", "ordering"]
+    assert pack_service.check_packs(list(packs.PACKS)) == list(packs.PACKS)
+
+
+@pytest.mark.parametrize("named_only", ["booking", "enquiry"])
+def test_booking_and_enquiry_are_still_only_named(named_only):
+    with pytest.raises(service.Refused, match="booking, enquiry are only named so far"):
+        pack_service.check_packs(["delivery", named_only])
+
+
 @pytest.mark.parametrize("given", ["catalog", None, {"catalog": True}, ["catalog", 1]])
 def test_packs_not_a_list_of_names_are_refused(given):
     with pytest.raises(service.Refused, match="a list of names"):
@@ -100,8 +112,9 @@ def test_any_other_restricted_category_is_refused(unknown):
 
 
 def test_every_pack_ready_and_passed_has_nothing_to_tell():
-    runs = {pack: _run(pack=pack) for pack in packs.PACKS}
-    status = _status(runs=runs, opened=[("shop_browse", "catalog.browse"), ("shop_order", None)])
+    runs = {pack: _run(READY_ALL, pack=pack) for pack in packs.PACKS}
+    status = _status(READY_ALL, expected=packs.PACKS, runs=runs,
+                     opened=[("shop_browse", "catalog.browse"), ("shop_order", None)])
 
     assert (status.expected_packs, status.manifest_read, status.issues) == (packs.PACKS, True, ())
     found = _packs(status)
@@ -115,6 +128,26 @@ def test_every_pack_ready_and_passed_has_nothing_to_tell():
     assert (found["catalog"].open, found["orders"].open, found["refunds"].open) == (
         ("shop_browse",), ("shop_order",), ()
     )
+
+
+def test_the_delivery_and_ordering_packs_are_shown_ready_and_not_run_in_the_designs_order():
+    status = _status(READY_ALL, expected=packs.PACKS)
+
+    found = _packs(status)
+    assert list(found) == ["catalog", "orders", "refunds", "delivery", "ordering"]
+    for pack in ("delivery", "ordering"):
+        assert (found[pack].expected, found[pack].in_manifest, found[pack].ready, found[pack].void) == (
+            True, True, True, packs.NOT_RUN)
+        assert found[pack].issues == (Issue(packs.NOT_RUN, {"pack": pack}),)
+
+
+def test_the_delivery_and_ordering_packs_missing_are_said():
+    found = _packs(_status(expected=packs.PACKS))
+
+    assert list(found) == list(packs.PACKS)
+    for pack in ("delivery", "ordering"):
+        assert (found[pack].in_manifest, found[pack].ready) == (False, False)
+        assert found[pack].issues[0] == Issue(pack_service.PACK_MISSING, {"pack": pack})
 
 
 def test_a_pack_that_should_be_there_and_is_not_is_missing_as_long_as_it_is_not():
@@ -299,6 +332,20 @@ def test_an_explanation_gives_the_numbers_and_the_plain_names():
     assert "看一款商品的规格、价钱与库存" in missing.zh
     assert "showing one product's options, price and stock" in missing.en
     assert "订单查询" in pack_service.explain(Issue(pack_service.PACK_MISSING, {"pack": "orders"})).zh
+
+
+def test_the_delivery_and_ordering_packs_and_roles_have_their_plain_names():
+    delivery = pack_service.explain(Issue(pack_service.PACK_MISSING, {"pack": "delivery"}))
+    ordering = pack_service.explain(Issue(packs.NOT_RUN, {"pack": "ordering"}))
+    assert ("「运费与送达」" in delivery.zh, "delivery charge functions" in delivery.en) == (True, True)
+    assert ("「下单链接」" in ordering.zh, "order link functions" in ordering.en) == (True, True)
+    quote = pack_service.explain(Issue(packs.INPUT_MISSING, {"role": "delivery.quote"}))
+    link = pack_service.explain(Issue(packs.ROLE_MISSING, {"role": "ordering.link"}))
+    assert "查送到某地的运费与几天到" in quote.zh and "what delivery to a place costs" in quote.en
+    assert "给商品与数量，拿回付款的链接" in link.zh and "a link to pay for the products" in link.en
+    for explained in (delivery, ordering, quote, link):
+        assert not re.search(r"[A-Za-z]", explained.zh), explained.zh
+        assert not TECHNICAL.search(explained.en), explained.en
 
 
 def test_every_role_and_pack_has_a_plain_name_in_both_languages():

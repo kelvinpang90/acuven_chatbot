@@ -1883,6 +1883,8 @@ def _integration_accept(engine: Engine, args: argparse.Namespace, inputs: dict[s
     runs = acceptance_run.ask(plan, members)
     stored = {done.pack: done for done in acceptance_run.store(engine, plan, runs)}
     lines = [f"the acceptance of {_integration_named(args)} (public id {plan.public_id}): {', '.join(plan.packs)}"]
+    if plan.skipped_said is not None:
+        lines.append(plan.skipped_said)
     code = OK
     for run in runs:
         done = stored[run.pack]
@@ -1922,7 +1924,7 @@ SAME_MEMBERS_HINT = (
 )
 OUTSIDE_PACKS_HELP = (
     "say that this capability is a function of the business system's own, outside the packs (catalog, orders, "
-    "refunds): needed to open one that takes no role in a pack, and refused for one that does; config_change "
+    "refunds, delivery, ordering): needed to open one that takes no role in a pack, and refused for one that does; config_change "
     "records who said so and when. Never for one that should fill a pack's role: the business system puts that "
     "right in its manifest"
 )

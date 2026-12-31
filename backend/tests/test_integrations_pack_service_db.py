@@ -119,7 +119,19 @@ def test_no_pack_is_written_and_told_apart_from_none_written(world):
     assert _ours(world)[-1]["changes"] == {"expected_packs": {"from": [], "to": ["orders"]}}
 
 
-@pytest.mark.parametrize("given", [["catalog", "loyalty"], ["ordering"], "catalog"])
+def test_the_delivery_and_ordering_packs_are_written_in_the_designs_order(world):
+    _connect(world, SEARCH)
+
+    assert _set_packs(world, ["ordering", "catalog", "delivery", "ordering"]).changed is True
+
+    assert _stored(world, "expected_packs") == ["catalog", "delivery", "ordering"]
+    assert _ours(world)[-1]["changes"] == {
+        "expected_packs": {"from": None, "to": ["catalog", "delivery", "ordering"]}
+    }
+    assert _status(world).expected_packs == ("catalog", "delivery", "ordering")
+
+
+@pytest.mark.parametrize("given", [["catalog", "loyalty"], ["booking"], "catalog"])
 def test_a_pack_not_known_is_refused_and_nothing_written(world, given):
     _connect(world, SEARCH)
     before = _everything(world.url)
