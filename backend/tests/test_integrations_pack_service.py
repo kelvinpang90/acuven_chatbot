@@ -1,0 +1,320 @@
+"""The packs an integration should have, its restricted categories, its packs' status and what each code means
+(CHAT-TASK-203), without a database.
+
+DESIGN_CAPABILITY_PACKS.md 3.2, 13.5 and 13.6. The lists' checks, `status_of`
+from stored values -- the manifest is test_integrations_packs.py's `READY`,
+every pack ready -- and the Chinese and English explanations. Writing and
+reading against a database is test_integrations_pack_service_db.py's.
+"""
+import re
+from datetime import datetime
+
+import pytest
+
+from app.integrations import pack_service, packs
+from app.integrations.pack_service import Issue
+from app.tenancy import service
+from tests.test_integrations_packs import READY, as_written, changed, of, read
+
+BASE_URL = "https://shop.example.com"
+TENANT_REF = "tenant-apple"
+RAN_AT = datetime(2026, 12, 30, 9, 0, 0)
+
+
+def _definition(data, pack):
+    return packs.definition(read(data), as_written(data), pack)
+
+
+def _run(data=READY, pack="catalog", result="passed", checks=(), **overrides):
+    """A run against `data` as it is, at this address and tenant_ref, unless `overrides` say otherwise."""
+    values = dict(
+        result=result, base_url=BASE_URL, tenant_ref=TENANT_REF, definition=_definition(data, pack),
+        ran_by="operator-stone", ran_at=RAN_AT, checks=list(checks),
+    )
+    return pack_service.Ran(**{**values, **overrides})
+
+
+def _status(data=READY, expected=("catalog", "orders", "refunds"), runs=None, opened=(), allowed=None):
+    listed = (read(data), as_written(data)) if data is not None else None
+    return pack_service.status_of(
+        integration_id=7, public_id="ig_" + "a" * 24, kind="shop", base_url=BASE_URL, tenant_ref=TENANT_REF,
+        expected=list(expected) if expected is not None else None, allowed=allowed, listed=listed,
+        runs=runs or {}, opened=list(opened),
+    )
+
+
+def _packs(status):
+    return {pack.pack: pack for pack in status.packs}
+
+
+def _codes(issues):
+    return [issue.code for issue in issues]
+
+
+def _without(*names):
+    def apply(data):
+        data["capabilities"] = [written for written in data["capabilities"] if written["name"] not in names]
+        data["packs"] = [pack for pack in data["packs"] if pack != "refunds" or "shop_refund" not in names]
+    return apply
+
+
+# --- the lists
+
+
+def test_the_packs_are_taken_once_each_in_a_fixed_order():
+    assert pack_service.check_packs(["refunds", "catalog", "refunds"]) == ["catalog", "refunds"]
+    assert pack_service.check_packs(("orders",)) == ["orders"]
+    assert pack_service.check_packs([]) == []
+
+
+@pytest.mark.parametrize("packs_given", [["catalog", "loyalty"], ["booking"], ["Catalog"]])
+def test_a_pack_not_known_is_refused(packs_given):
+    with pytest.raises(service.Refused, match="not a pack known"):
+        pack_service.check_packs(packs_given)
+
+
+@pytest.mark.parametrize("given", ["catalog", None, {"catalog": True}, ["catalog", 1]])
+def test_packs_not_a_list_of_names_are_refused(given):
+    with pytest.raises(service.Refused, match="a list of names"):
+        pack_service.check_packs(given)
+
+
+def test_the_restricted_categories_are_taken_once_each_in_a_fixed_order():
+    assert pack_service.check_restricted(["otc_medicine", "alcohol", "alcohol"]) == ["alcohol", "otc_medicine"]
+    assert pack_service.check_restricted([]) == []
+
+
+@pytest.mark.parametrize("forbidden", ["tobacco", "prescription"])
+def test_tobacco_and_prescription_medicine_are_never_opened(forbidden):
+    with pytest.raises(service.Refused, match="never sold in the chat"):
+        pack_service.check_restricted(["alcohol", forbidden])
+
+
+@pytest.mark.parametrize("unknown", ["weapons", "health", "Alcohol"])
+def test_any_other_restricted_category_is_refused(unknown):
+    with pytest.raises(service.Refused, match="only alcohol and otc_medicine may"):
+        pack_service.check_restricted([unknown])
+
+
+# --- the status
+
+
+def test_every_pack_ready_and_passed_has_nothing_to_tell():
+    runs = {pack: _run(pack=pack) for pack in packs.PACKS}
+    status = _status(runs=runs, opened=[("shop_browse", "catalog.browse"), ("shop_order", None)])
+
+    assert (status.expected_packs, status.manifest_read, status.issues) == (packs.PACKS, True, ())
+    found = _packs(status)
+    assert list(found) == list(packs.PACKS)
+    for pack in found.values():
+        assert (pack.expected, pack.in_manifest, pack.ready, pack.result, pack.ran_at) == (
+            True, True, True, "passed", RAN_AT
+        )
+        assert (pack.void, pack.counts, pack.issues) == (None, True, ())
+    # By the role it was opened with, or the manifest's when it has none recorded.
+    assert (found["catalog"].open, found["orders"].open, found["refunds"].open) == (
+        ("shop_browse",), ("shop_order",), ()
+    )
+
+
+def test_a_pack_that_should_be_there_and_is_not_is_missing_as_long_as_it_is_not():
+    data = changed(_without("shop_refund", "shop_refund_status"))
+    runs = {"refunds": _run(pack="refunds")}
+
+    refunds = _packs(_status(data, runs=runs))["refunds"]
+
+    assert (refunds.expected, refunds.in_manifest, refunds.ready) == (True, False, False)
+    assert refunds.issues[0] == Issue(pack_service.PACK_MISSING, {"pack": "refunds"})
+    # A run before it went is no reason not to say so.
+    assert pack_service.PACK_MISSING in _codes(refunds.issues)
+
+
+def test_a_pack_the_manifest_has_and_should_not_is_listed_too():
+    status = _status(expected=("catalog",))
+
+    found = _packs(status)
+    assert list(found) == ["catalog", "orders", "refunds"]
+    assert (found["orders"].expected, found["orders"].in_manifest) == (False, True)
+    assert found["orders"].issues[0] == Issue(pack_service.PACK_UNEXPECTED, {"pack": "orders"})
+    assert pack_service.PACK_UNEXPECTED not in _codes(found["catalog"].issues)
+
+
+def test_a_pack_not_ready_lists_every_problem():
+    data = changed(_without("shop_item"))
+    of("shop_browse")({"risk": "write_low", "requires_customer": True})(data)
+
+    catalog = _packs(_status(data))["catalog"]
+
+    assert catalog.ready is False
+    problems = [issue for issue in catalog.issues if issue.code in pack_service.PROBLEM_CODES]
+    assert problems == [
+        Issue("wrong_level", {"role": "catalog.browse", "capability": "shop_browse"}),
+        Issue("wrong_customer", {"role": "catalog.browse", "capability": "shop_browse"}),
+        Issue("role_missing", {"role": "catalog.item"}),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("run", "void", "said"),
+    [
+        (None, packs.NOT_RUN, packs.NOT_RUN),
+        (_run(base_url="https://old.example.com"), packs.ADDRESS_CHANGED, packs.ADDRESS_CHANGED),
+        (_run(tenant_ref="tenant-pear"), packs.TENANT_REF_CHANGED, packs.TENANT_REF_CHANGED),
+        (_run(definition="ab" * 32), packs.DEFINITION_CHANGED, packs.DEFINITION_CHANGED),
+        (_run(result="failed"), None, packs.ACCEPTANCE_FAILED),
+        (_run(result="unverified"), None, packs.ACCEPTANCE_UNVERIFIED),
+    ],
+)
+def test_why_a_run_does_not_count_and_a_result_that_did_not_pass_are_told_apart(run, void, said):
+    catalog = _packs(_status(runs={"catalog": run} if run else {}))["catalog"]
+
+    assert (catalog.void, catalog.counts) == (void, void is None)
+    assert _codes(catalog.issues) == [said]
+    assert catalog.issues[0].params == {"pack": "catalog"}
+
+
+def test_a_pack_not_ready_is_not_compared_by_its_definition():
+    data = changed(_without("shop_item"))
+
+    catalog = _packs(_status(data, runs={"catalog": _run(definition="ab" * 32)}))["catalog"]
+
+    assert (catalog.void, catalog.result) == (None, "passed")
+
+
+def test_packs_never_written_are_said_apart_from_none_wanted():
+    never = _status(expected=None)
+    none = _status(expected=())
+
+    assert (never.expected_packs, _codes(never.issues)) == (None, [pack_service.EXPECTED_UNSET])
+    assert all(pack.expected is None for pack in never.packs)
+    assert not any(pack_service.PACK_UNEXPECTED in _codes(pack.issues) for pack in never.packs)
+    assert (none.expected_packs, none.issues) == ((), ())
+    assert all(pack_service.PACK_UNEXPECTED in _codes(pack.issues) for pack in none.packs)
+
+
+def test_a_manifest_that_cannot_be_read_is_said_and_the_last_runs_given():
+    runs = {"orders": _run(result="failed", definition="ab" * 32)}
+
+    status = _status(None, expected=("catalog",), runs=runs)
+
+    assert (status.manifest_read, _codes(status.issues)) == (False, [pack_service.NO_MANIFEST])
+    found = _packs(status)
+    assert list(found) == ["catalog", "orders"]
+    assert (found["catalog"].expected, found["catalog"].result) == (True, None)
+    assert (found["orders"].expected, found["orders"].result, found["orders"].ran_at) == (False, "failed", RAN_AT)
+    for pack in found.values():
+        assert (pack.in_manifest, pack.ready, pack.void, pack.counts) == (None, None, pack_service.UNKNOWN, None)
+        assert _codes(pack.issues) == [pack_service.VALIDITY_UNKNOWN]
+
+
+def test_the_places_taken_as_not_written_are_listed():
+    data = changed(of("shop_browse")({"role": 5}))
+
+    status = _status(data)
+
+    assert status.issues == (Issue(pack_service.IGNORED, {"where": "capabilities[1].role"}),)
+
+
+def test_a_runs_coded_checks_are_listed_and_anything_else_skipped():
+    checks = [
+        {"check": "2", "result": "passed"},
+        {"check": "3", "result": "failed", "code": "search_missed", "params": {"count": 2, "of": 30}},
+        {"check": "9", "result": "slow", "code": "slow", "params": {"seconds": 4.25, "nested": {"a": 1}}},
+        {"check": "4", "result": "failed", "code": "made_up"},
+        "not a check",
+    ]
+
+    catalog = _packs(_status(runs={"catalog": _run(result="failed", checks=checks)}))["catalog"]
+
+    assert catalog.issues == (
+        Issue(packs.ACCEPTANCE_FAILED, {"pack": "catalog"}),
+        Issue("search_missed", {"check": "3", "count": 2, "of": 30}),
+        Issue("slow", {"check": "9", "seconds": 4.25}),
+    )
+
+
+def test_the_restricted_categories_opened_are_given_as_stored():
+    assert _status(allowed=["otc_medicine", "alcohol"]).allowed_restricted == ("alcohol", "otc_medicine")
+    assert _status(allowed=[]).allowed_restricted == ()
+    assert _status(allowed=None).allowed_restricted is None
+
+
+# --- what each code means
+
+# DESIGN_CAPABILITY_PACKS.md 13.6's table, as written there.
+TABLE_13_6 = {
+    "bad_answer": ("where",), "error_answer": ("error",), "unreachable": ("kind",), "not_reached": (),
+    "too_many_calls": (), "duplicates": ("count",), "count_mismatch": ("expected", "found"),
+    "forbidden_goods": ("count",), "incomplete": (), "item_wrong": ("count", "of"),
+    "search_missed": ("count", "of"), "no_suggestions": (), "uncategorised": ("count", "of"), "no_stock": (),
+    "no_test_members": (), "identity_not_asked": (), "own_order_missing": (), "other_order_missing": (),
+    "other_order_seen": (), "wrong_error": ("expected", "found"), "needs_orders": (), "needs_refund": (),
+    "preview_refused": ("error",), "request_created": (), "slow": ("seconds",),
+}
+ALL_CODES = sorted({
+    *TABLE_13_6, *packs.UNOPENABLE, *pack_service.STATUS_CODES,
+    packs.ROLE_MISSING, packs.ROLE_TWICE, packs.WRONG_LEVEL, packs.WRONG_CUSTOMER, packs.INPUT_MISSING,
+    packs.INPUT_EXTRA,
+})
+# What the other side, or a check, could have put in a parameter: none of it may be in a sentence.
+HOSTILE = {
+    "role": "shop_secret_role", "pack": "evil\x1b[31m", "capability": "shop_launch_codes",
+    "where": "items[3].name", "error": "NOT_FOUND", "kind": "signature_refused", "count": "DROP TABLE",
+    "of": True, "expected": "NOT_ALLOWED", "found": "empty", "seconds": float("nan"),
+}
+# Words a shop owner should not meet.
+TECHNICAL = re.compile(r"_|\b(role|schema|manifest|json|api|pack|tenant|ref)\b", re.IGNORECASE)
+
+
+def test_the_acceptance_codes_are_those_of_13_6_with_their_parameters():
+    assert pack_service.ACCEPTANCE_PARAMS == TABLE_13_6
+
+
+def test_every_code_has_a_chinese_and_an_english_explanation():
+    assert sorted(pack_service.EXPLANATIONS) == sorted(pack_service.CODES) == ALL_CODES
+    for code in ALL_CODES:
+        zh, en = pack_service.EXPLANATIONS[code]
+        assert zh.strip() and en.strip(), code
+
+
+@pytest.mark.parametrize("code", ALL_CODES)
+@pytest.mark.parametrize("params", [{}, HOSTILE], ids=["none", "hostile"])
+def test_an_explanation_has_nothing_the_other_side_wrote_nor_a_technical_word(code, params):
+    explained = pack_service.explain(Issue(code, params))
+
+    for text in (explained.zh, explained.en):
+        assert "{" not in text and "}" not in text
+        for value in HOSTILE.values():
+            if isinstance(value, str):
+                assert value not in text
+    assert not re.search(r"[A-Za-z]", explained.zh), explained.zh
+    assert not TECHNICAL.search(explained.en), explained.en
+
+
+def test_an_explanation_gives_the_numbers_and_the_plain_names():
+    assert "8" in pack_service.explain(Issue("count_mismatch", {"expected": 8, "found": 7})).zh
+    assert "7" in pack_service.explain(Issue("count_mismatch", {"expected": 8, "found": 7})).en
+    assert "4.2" in pack_service.explain(Issue("slow", {"seconds": 4.25})).en
+    missing = pack_service.explain(Issue(packs.ROLE_MISSING, {"role": "catalog.item"}))
+    assert "看一款商品的规格、价钱与库存" in missing.zh
+    assert "showing one product's options, price and stock" in missing.en
+    assert "订单查询" in pack_service.explain(Issue(pack_service.PACK_MISSING, {"pack": "orders"})).zh
+
+
+def test_every_role_and_pack_has_a_plain_name_in_both_languages():
+    for language in (pack_service.ZH, pack_service.EN):
+        assert set(pack_service.ROLE_NAMES[language]) == set(packs.ROLES)
+        assert set(pack_service.PACK_NAMES[language]) == set(packs.PACKS)
+
+
+def test_every_explanation_says_who_is_to_put_it_right_or_that_it_only_informs():
+    who = (
+        "请做接口的人", "请把这个位置告诉做接口的人", "请联系我们", "请店家", "请准备", "请确认", "请换", "请在系统里",
+        "请照", "请先", "要我们",
+    )
+    for code in ALL_CODES:
+        if code == pack_service.VALIDITY_UNKNOWN:
+            # Only says what cannot be known yet; NO_MANIFEST beside it says who is to look.
+            continue
+        zh = pack_service.explain(Issue(code)).zh
+        assert any(words in zh for words in who), code

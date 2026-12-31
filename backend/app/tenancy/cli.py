@@ -81,7 +81,11 @@ every command's output is; a commit that fails shows none. `check` fetches the
 manifest at once: it reads the integration in a short transaction of its own,
 as `channel check` does, and the service's fetch opens its own; a check that
 failed says its error code and where, and exits 1. What the business system
-wrote is printed only through `transcribed`.
+wrote is printed only through `transcribed`. `set-packs`, `set-restricted` and
+`packs` (CHAT-TASK-203, DESIGN_CAPABILITY_PACKS.md 13.5) are
+app.integrations.pack_service's two writes and its status, each problem printed
+by its code and parameters with the module's Chinese and English explanation;
+a manifest that cannot be read is said there, and exits 0.
 
 The `capability` commands (CHAT-TASK-190, DESIGN_INTEGRATION.md 3.3, 15.8 and
 15.10) are app.integrations.capabilities' three writes and its list, a
@@ -127,7 +131,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
-from app.integrations import capabilities, channel_identity
+from app.integrations import capabilities, channel_identity, pack_service
 from app.integrations import manifest as manifests
 from app.integrations import service as integrations
 from app.tenancy import db, seed_acceptance, seed_demo, service, vault, whatsapp_onboard
@@ -163,7 +167,9 @@ GROUPS = {
     "assignment": "whether a channel assigns its conversations to the workbench's colleagues",
     "channel-template": "the message templates Meta approved for a channel, for the workbench",
     "crm-link": "whether a channel is linked to the CRM, its handover changed with it",
-    "integration": "a tenant's business systems: connecting one, its keys in both directions, and its manifest",
+    "integration": (
+        "a tenant's business systems: connecting one, its keys in both directions, its manifest and its packs"
+    ),
     "capability": "a business system's capabilities: each opened after its review, closed, or tightened",
 }
 WORKBENCH_ACCOUNT = "workbench-account"
@@ -1729,6 +1735,94 @@ def _list_integrations(connection: Connection, args: argparse.Namespace, inputs:
     return Result(lines or [f"the tenant {args.slug!r} has no integrations"])
 
 
+# --- the packs an integration should have, and their status (CHAT-TASK-203)
+
+SET_PACKS_DESCRIPTION = (
+    f"Give --pack once for each of {', '.join(pack_service.PACKS)}, or --none for none; a pack the "
+    "manifest does not have is shown as missing by integration packs for as long as it does not. Repeats and "
+    "order do not matter; the same list again writes nothing."
+)
+SET_RESTRICTED_DESCRIPTION = (
+    f"Give --category once for each of {', '.join(pack_service.OPENABLE_RESTRICTED)}, or --none for none. "
+    f"{' and '.join(pack_service.FORBIDDEN)} are never opened. Repeats and order do not matter; the same list "
+    "again writes nothing."
+)
+PACKS_DESCRIPTION = (
+    "For each pack the integration should have or its manifest has: whether it should, whether the manifest has "
+    "it, its problems, its last acceptance run and whether that still counts, and its open capabilities. Each "
+    "problem is its code and parameters, with what it means in Chinese and English. A manifest that cannot be "
+    "read is said, and the command still exits 0."
+)
+
+
+def _listed_arguments(parser: argparse.ArgumentParser, name: str, help: str, none: str) -> None:
+    _integration_arguments(parser)
+    given = parser.add_mutually_exclusive_group(required=True)
+    given.add_argument(name, action="append", default=None, help=help)
+    given.add_argument("--none", action="store_true", help=none)
+
+
+def _listed(values: list[str] | None) -> list[str]:
+    return [] if values is None else values
+
+
+def _said_list(values: tuple[str, ...] | list[str] | None) -> str:
+    if values is None:
+        return "not written yet"
+    return ", ".join(values) or "none"
+
+
+def _yes(value: bool | None, unknown: str) -> str:
+    return unknown if value is None else ("yes" if value else "no")
+
+
+def _issue_lines(issue: pack_service.Issue, indent: str) -> list[str]:
+    explained = pack_service.explain(issue)
+    params = "  ".join(f"{transcribed(str(key))}={transcribed(str(value))}" for key, value in issue.params.items())
+    return [
+        f"{indent}! {issue.code}" + (f"  {params}" if params else ""),
+        f"{indent}    zh: {explained.zh}",
+        f"{indent}    en: {explained.en}",
+    ]
+
+
+def _pack_lines(pack: pack_service.PackStatus) -> list[str]:
+    if pack.result is None:
+        run = "never run"
+    else:
+        run = f"{pack.result}, ran {pack.ran_at}"
+    if pack.counts is None:
+        counts = "not known now"
+    else:
+        counts = "yes" if pack.counts else f"no ({pack.void})"
+    lines = [
+        f"{pack.pack}  should have: {_yes(pack.expected, 'not written')}  "
+        f"in the manifest: {_yes(pack.in_manifest, 'not known')}  ready: {_yes(pack.ready, 'not known')}",
+        f"    last acceptance: {run}  counts: {counts}",
+        f"    open: {_names(pack.open)}",
+    ]
+    for issue in pack.issues:
+        lines += _issue_lines(issue, "    ")
+    return lines
+
+
+def _integration_packs(connection: Connection, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
+    status = pack_service.pack_status(connection, args.slug, args.kind)
+    lines = [
+        f"the packs of {_integration_named(args)} (public id {status.public_id})",
+        f"packs it should have: {_said_list(status.expected_packs)}",
+        f"restricted categories opened: {_said_list(status.allowed_restricted)}",
+        f"manifest: {'read' if status.manifest_read else 'cannot be read now'}",
+    ]
+    for issue in status.issues:
+        lines += _issue_lines(issue, "")
+    for pack in status.packs:
+        lines += _pack_lines(pack)
+    if not status.packs:
+        lines.append("no pack to show")
+    return Result(lines)
+
+
 # --- a business system's capabilities (CHAT-TASK-190)
 
 REVIEW_CODE_HELP = (
@@ -2453,6 +2547,37 @@ COMMANDS: list[Command] = [
     Command(
         INTEGRATION, "list", "list a tenant's integrations and their keys by direction, version and status; no key",
         _slug, _list_integrations,
+    ),
+    _write(
+        INTEGRATION, "set-packs", "write which packs an integration should have; one it lacks is shown as missing",
+        pack_service.set_expected_packs,
+        lambda parser: _listed_arguments(
+            parser, "--pack", f"a pack it should have: {', '.join(pack_service.PACKS)}; give it once for each",
+            "it should have no pack",
+        ),
+        lambda args, inputs: {"slug": args.slug, "kind": args.kind, "packs": _listed(args.pack)},
+        lambda args: f"{_integration_named(args)}: packs it should have {_said_list(_listed(args.pack))}",
+        description=SET_PACKS_DESCRIPTION,
+    ),
+    _write(
+        INTEGRATION, "set-restricted",
+        "write which restricted categories an integration's tenant opens; never tobacco or prescription medicine",
+        pack_service.set_allowed_restricted,
+        lambda parser: _listed_arguments(
+            parser, "--category",
+            f"a restricted category opened: {' or '.join(pack_service.OPENABLE_RESTRICTED)}; give it once for each",
+            "open no restricted category",
+        ),
+        lambda args, inputs: {"slug": args.slug, "kind": args.kind, "categories": _listed(args.category)},
+        lambda args: (
+            f"{_integration_named(args)}: restricted categories opened {_said_list(_listed(args.category))}"
+        ),
+        description=SET_RESTRICTED_DESCRIPTION,
+    ),
+    Command(
+        INTEGRATION, "packs",
+        "show an integration's packs: what it should have, what is missing or wrong, and its acceptance",
+        _integration_arguments, _integration_packs, description=PACKS_DESCRIPTION,
     ),
     # capability
     Command(
