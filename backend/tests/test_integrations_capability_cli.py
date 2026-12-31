@@ -393,6 +393,20 @@ def test_the_review_says_the_role_its_pack_and_why_it_cannot_be_opened(monkeypat
     assert "--outside-packs" not in out
 
 
+def test_the_review_of_the_order_link_says_what_it_needs_first(monkeypatch, engine):
+    """DESIGN_MORE_PACKS.md 12.4: after pack_not_ready, before why its run does not count."""
+    reasons = (capabilities.NEEDS_CATALOG, capabilities.NEEDS_LINK_HOSTS, capabilities.NOT_RUN)
+    view = _view(name="shop_cart_link", role="ordering.link", pack="ordering", unopenable=reasons)
+
+    code, out, err, _, _ = _open(monkeypatch, reviewed=_review(view))
+
+    assert code == cli.FAILED
+    said = "; ".join(f"{reason} ({cli.UNOPENABLE[reason]})" for reason in reasons)
+    assert f"cannot be opened now: {said}" in out.splitlines()
+    assert "integration set-link-hosts" in cli.UNOPENABLE[capabilities.NEEDS_LINK_HOSTS]
+    assert "catalog pack" in cli.UNOPENABLE[capabilities.NEEDS_CATALOG]
+
+
 def test_a_review_of_one_with_no_role_says_what_outside_packs_means(monkeypatch, engine):
     view = _view(unopenable=(capabilities.NEEDS_OUTSIDE_PACKS,))
 

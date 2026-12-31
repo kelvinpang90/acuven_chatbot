@@ -23,18 +23,27 @@ client's stand-in transport: it answers 401 to a request not signed with its
 key, serves the manifest's text, and hands each invoke and preview to the
 shop, a write invoked to `send`. It knows test members a and b only when
 `verified_via` is `acceptance`, and keeps every request body it was sent.
+
+The delivery and ordering packs (CHAT-TASK-212, SUPPORT_CONTRACT_V1.md 12.7
+and 12.8): the shop delivers to every state but `unserved`, a postcode by
+POSTCODES; it gives cart links on HOST, lasting `link_lasts` from its own
+clock, which moves `step` at every call; `clock` is that time and `open` opens
+a link it gave, both as the acceptance run takes them. Its products may have
+variants, be bookable or be sold only in the shop. `places` gives the places to
+check as the acceptance run takes them.
 """
 from __future__ import annotations
 
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 
 import httpx
 
 from app.integrations import manifest as manifests
 from app.integrations import signing
-from app.integrations.acceptance import A, B, Members, Reply
+from app.integrations.acceptance import A, B, ELSEWHERE, NOT_OPENED, OPENED, Members, Places, Reply
 
 PAGE = 10
 SUGGESTIONS = 5
@@ -45,6 +54,8 @@ ORDERS_LIST = "orders.list"
 ORDERS_STATUS = "orders.status"
 REFUNDS_REQUEST = "refunds.request"
 REFUNDS_STATUS = "refunds.status"
+DELIVERY = "delivery.quote"
+LINK = "ordering.link"
 
 # One thing wrong each.
 DUPLICATES = "duplicates"          # the first category of two pages or more repeats page 1's first product on page 2
@@ -75,15 +86,55 @@ PREVIEW_CREATES = "preview_creates"  # a preview makes a refund request
 BAD_PREVIEW = "bad_preview"        # a ready preview has no summary
 # Not wrong: a's order is past the time to refund, so a preview of it is NOT_ALLOWED.
 EXPIRED = "expired"
+# The delivery pack, one thing wrong each.
+NOT_SERVED = "not_served"          # the place delivered to is answered not delivered to
+SERVED = "served"                  # every place is delivered to, the one not delivered to too
+QUOTE_ANYWAY = "quote_anyway"      # no state nor postcode is answered with a quote, as for Kuala Lumpur
+QUOTE_NOT_FOUND = "quote_not_found"  # no state nor postcode answers NOT_FOUND
+# The ordering pack, one thing wrong each; "the first link" is the first asked for, of one, of a product there.
+NO_LINK = "no_link"                # the first link is answered too_many
+STAYS_IN = "stays_in"              # the first link is answered out_of_stock while the product is still in stock
+OTHER_HOST = "other_host"          # the first link given is on another host
+DEAD_LINK = "dead_link"            # the first link given does not open
+REDIRECTED = "redirected"          # the first link given goes on to another host
+BAD_LINK = "bad_link"              # the first link given is http
+MANY_LINK = "many_link"            # far too many is given a link
+MANY_OTHER = "many_other"          # far too many is answered wrong_variant
+MANY_NOT_FOUND = "many_not_found"  # far too many answers NOT_FOUND
+NONE_LINK = "none_link"            # a product no one has is given a link
+NONE_OTHER = "none_other"          # a product no one has is answered not_sold_here
+NONE_ERROR = "none_error"          # a product no one has answers UNAVAILABLE
+ITEM_DOWN = "item_down"            # catalog.item answers UNAVAILABLE, whatever is asked
+# Things that happen part way, and are not wrong.
+SELL_VARIANT = "sell_variant"      # the variant of the first link sells out as it is asked for
+SELL_LINKS = "sell_links"          # every product sells out as its link is asked for
 FAULTS = (DUPLICATES, COUNT, SEARCH_MISS, NO_SUGGESTIONS, ITEM_MISSING, ITEM_OTHER, BAD_ITEM, TOBACCO,
           SELL_ONE, REMOVE_ALL, SELL_ALL, LIST_ANYONE, STATUS_ANYONE, REFUND_ANYONE, PREVIEW_ANYONE,
           LISTS_OTHERS, SHOWS_OTHERS, OTHERS_REFUSED, OWN_UNLISTED, B_HIDDEN, SHOWS_REFUND, NONE_EMPTY,
-          PREVIEW_CREATES, BAD_PREVIEW, EXPIRED)
+          PREVIEW_CREATES, BAD_PREVIEW, EXPIRED, NOT_SERVED, SERVED, QUOTE_ANYWAY, QUOTE_NOT_FOUND, NO_LINK,
+          STAYS_IN, OTHER_HOST, DEAD_LINK, REDIRECTED, BAD_LINK, MANY_LINK, MANY_OTHER, MANY_NOT_FOUND, NONE_LINK,
+          NONE_OTHER, NONE_ERROR, ITEM_DOWN, SELL_VARIANT, SELL_LINKS)
 
 SECONDS = 0.01
 MEMBER_A, MEMBER_B = "MEM-0001", "MEM-0002"
 ORDER_A, ORDER_B = "SO-1001", "SO-1002"
 REFUND_B = "RF-0088"
+
+HOST = "shop.example.com"
+OTHER = "pay.example.net"
+START = datetime(2026, 12, 31, 8, 0, 0, tzinfo=timezone.utc)
+LASTS = timedelta(days=7)
+# The contract's most of one line (12.8), and what of each product is in stock.
+MOST = 9999
+IN_STOCK = 7
+# A postcode the shop knows, by its state; Penang is delivered to, Labuan not.
+POSTCODES = {"10050": "MY-07", "87000": "MY-15"}
+SERVED_PLACE = {"state": "MY-07"}
+UNSERVED_PLACE = {"postcode": "87000"}
+QUOTE = {"delivers": True, "pickup": True, "options": [
+    {"ref": "standard", "name": {"en": "Standard delivery"}, "fee": {"amount": "8.00", "currency": "MYR"},
+     "free_from": {"amount": "150.00", "currency": "MYR"}, "estimated_days_min": 2, "estimated_days_max": 5}]}
+NOT_DELIVERED = {"delivers": False, "pickup": True, "options": []}
 
 
 @dataclass
@@ -102,6 +153,10 @@ class Product:
     stock: str = "in"
     restricted: str | None = None
     removed: bool = False
+    # Each variant's ref and stock, in their order.
+    variants: list[list[str]] = field(default_factory=list)
+    # Sold only in the shop: a link answers not_sold_here.
+    store_only: bool = False
 
 
 @dataclass
@@ -129,10 +184,25 @@ class FakeShop:
     # The seconds a call took, by its number from 1; SECONDS for the rest.
     seconds: dict[int, float] = field(default_factory=dict)
     orders: list[Order] = field(default_factory=list)
+    # The states not delivered to; a link's host, how long it lasts, and how far the clock moves at each call.
+    unserved: tuple[str, ...] = ("MY-15",)
+    link_host: str = HOST
+    link_lasts: timedelta = LASTS
+    step: timedelta = timedelta(0)
+    time: datetime = START
+    # How far too many is said: an error code instead of too_many, or another reason; a product no one has, an
+    # error code instead of unknown_item.
+    many_error: str | None = None
+    many_reason: str = "too_many"
+    none_error: str | None = None
     calls: list[tuple[str, dict, str | None]] = field(default_factory=list)
     previews: list[tuple[str, dict, str | None]] = field(default_factory=list)
     sent: list[tuple[str, dict, str | None]] = field(default_factory=list)
+    # Every link given, by its url, and every url opened.
+    links: dict[str, str] = field(default_factory=dict)
+    opened: list[str] = field(default_factory=list)
     _happened: bool = False
+    _asked_links: int = 0
 
     def __post_init__(self) -> None:
         self._parent = {category.ref: category.parent for category in self.categories}
@@ -148,7 +218,8 @@ class FakeShop:
     # -- the two functions ---------------------------------------------------------
 
     def read(self, role: str, input: dict, member: str | None = None) -> Reply:
-        self.calls.append((role, dict(input), member))
+        self.calls.append((role, json.loads(json.dumps(input)), member))
+        self.time += self.step
         seconds = self.seconds.get(len(self.calls), SECONDS)
         if self.unreached is not None and self.unreached_role in (None, role):
             return Reply(unreached=self.unreached, seconds=seconds)
@@ -156,7 +227,8 @@ class FakeShop:
         if members is not None:
             data, error = members(input, member)
             return Reply(data=data, error=error, seconds=seconds)
-        answer = {BROWSE: self._browse, SEARCH: self._search, ITEM: self._item}.get(role)
+        answer = {BROWSE: self._browse, SEARCH: self._search, ITEM: self._item, DELIVERY: self._quote,
+                  LINK: self._link}.get(role)
         if answer is None:
             return Reply(unreached="no_capability", seconds=seconds)
         data, error = answer(input)
@@ -191,6 +263,31 @@ class FakeShop:
 
     def members(self) -> Members:
         return Members(MEMBER_A, ORDER_A, MEMBER_B, ORDER_B)
+
+    def places(self) -> Places:
+        """A place delivered to and one not; "everywhere" for a shop that delivers to every state."""
+        if not self.unserved:
+            return Places(served=dict(SERVED_PLACE), everywhere=True)
+        return Places(served=dict(SERVED_PLACE), unserved=dict(UNSERVED_PLACE))
+
+    def clock(self) -> datetime:
+        return self.time
+
+    def open(self, url: str, hosts: tuple[str, ...]) -> str:
+        """Opens a link it gave on a host of `hosts`; with REDIRECTED or DEAD_LINK, the first one not."""
+        self.opened.append(url)
+        given = self.links.get(url)
+        if given is None or self.link_host not in hosts:
+            return NOT_OPENED
+        if given == "first" and self.fault == REDIRECTED:
+            return ELSEWHERE
+        if given == "first" and self.fault == DEAD_LINK:
+            return NOT_OPENED
+        return OPENED
+
+    def linked(self) -> list[dict]:
+        """The lines of every link asked for, in order."""
+        return [line for sent in self.asked(LINK) for line in sent["lines"]]
 
     def asked(self, role: str, **input) -> list[dict]:
         """The inputs of the calls of `role` that had all of `input`."""
@@ -232,9 +329,14 @@ class FakeShop:
                                    for child in self._children[category.ref]]
         return written
 
+    @staticmethod
+    def _quantity(stock: str) -> int | None:
+        # A bookable one has no quantity.
+        return None if stock == "bookable" else 0 if stock == "out" else IN_STOCK
+
     def _product(self, product: Product) -> dict:
         return {"ref": product.ref, "name": product.name, "price": {"amount": "12.90", "currency": "MYR"},
-                "tax": "included", "stock": product.stock, "quantity": 0 if product.stock == "out" else 7,
+                "tax": "included", "stock": product.stock, "quantity": self._quantity(product.stock),
                 "restricted": product.restricted}
 
     @staticmethod
@@ -293,6 +395,8 @@ class FakeShop:
         return data, None
 
     def _item(self, input: dict) -> tuple[dict | None, str | None]:
+        if self.fault == ITEM_DOWN:
+            return None, "UNAVAILABLE"
         if self.fault == REMOVE_ALL and not self._happened:
             self._happened = True
             for product in self.products:
@@ -305,10 +409,110 @@ class FakeShop:
             return None, "NOT_FOUND"
         if first and self.fault == ITEM_OTHER:
             product = self.products[1]
-        data = {**self._product(product), "description": "Something to sell.", "variants": []}
+        variants = [{"ref": ref, "name": {"en": f"Size {index}"}, "price": {"amount": "12.90", "currency": "MYR"},
+                     "stock": stock, "quantity": self._quantity(stock)}
+                    for index, (ref, stock) in enumerate(product.variants, start=1)]
+        data = {**self._product(product), "description": "Something to sell.", "variants": variants}
         if first and self.fault == BAD_ITEM:
             del data["tax"]
         return data, None
+
+    # -- delivery and cart links -----------------------------------------------------
+
+    def _quote(self, input: dict) -> tuple[dict | None, str | None]:
+        state, postcode = input.get("state"), input.get("postcode")
+        if input.get("country", "MY") != "MY":
+            return NOT_DELIVERED, None
+        if not state and not postcode:
+            if self.fault == QUOTE_ANYWAY:
+                return QUOTE, None
+            return None, "NOT_FOUND" if self.fault == QUOTE_NOT_FOUND else "INVALID_INPUT"
+        # A state is taken as it is; a postcode only when it is not known which state it is in.
+        state = state or POSTCODES.get(postcode)
+        if state is None:
+            return None, "INVALID_INPUT"
+        delivers = state not in self.unserved
+        if self.fault == SERVED:
+            delivers = True
+        if self.fault == NOT_SERVED and state == SERVED_PLACE["state"]:
+            delivers = False
+        return (QUOTE if delivers else NOT_DELIVERED), None
+
+    def _problem(self, line: dict, first: bool) -> dict | str | None:
+        """What is wrong with one line, as 12.8 says it; None for nothing, "link" for a link all the same."""
+        product = next((known for known in self.products if known.ref == line["item"] and not known.removed), None)
+        if product is None:
+            if self.fault == NONE_LINK:
+                return "link"
+            return {"reason": "not_sold_here" if self.fault == NONE_OTHER else "unknown_item"}
+        if product.restricted in ("tobacco", "prescription") or product.store_only:
+            return {"reason": "not_sold_here"}
+        variant = None
+        if product.variants:
+            if "variant" not in line:
+                return {"reason": "variant_needed"}
+            variant = next((known for known in product.variants if known[0] == line["variant"]), None)
+            if variant is None:
+                return {"reason": "wrong_variant"}
+        elif "variant" in line:
+            return {"reason": "wrong_variant"}
+        if line["quantity"] > MOST:
+            if self.fault == MANY_LINK:
+                return "link"
+            if self.fault == MANY_OTHER:
+                return {"reason": "wrong_variant"}
+            if self.many_reason != "too_many":
+                return {"reason": self.many_reason}
+            return {"reason": "too_many", "available": IN_STOCK}
+        if first and self.fault == SELL_VARIANT and variant is not None:
+            variant[1] = "out"
+        if self.fault == SELL_LINKS:
+            for known in [product, *product.variants]:
+                if isinstance(known, Product):
+                    known.stock = "out"
+                else:
+                    known[1] = "out"
+        if first and self.fault == STAYS_IN:
+            return {"reason": "out_of_stock"}
+        if (variant[1] if variant is not None else product.stock) in ("out", "bookable"):
+            return {"reason": "out_of_stock"}
+        if first and self.fault == NO_LINK:
+            return {"reason": "too_many"}
+        if line["quantity"] > IN_STOCK:
+            return {"reason": "too_many", "available": IN_STOCK}
+        return None
+
+    def _link(self, input: dict) -> tuple[dict | None, str | None]:
+        lines = input["lines"]
+        many = any(line["quantity"] > MOST for line in lines)
+        unknown = any(not any(known.ref == line["item"] for known in self.products) for line in lines)
+        if many and self.fault == MANY_NOT_FOUND:
+            return None, "NOT_FOUND"
+        if many and self.many_error is not None:
+            return None, self.many_error
+        if unknown and self.fault == NONE_ERROR:
+            return None, "UNAVAILABLE"
+        if unknown and self.none_error is not None:
+            return None, self.none_error
+        first = not many and not unknown and self._asked_links == 0
+        if not many and not unknown:
+            self._asked_links += 1
+        problems = []
+        for number, line in enumerate(lines, start=1):
+            problem = self._problem(line, first)
+            if isinstance(problem, dict):
+                problems.append({"line": number, **problem})
+        if problems:
+            return {"link": None, "url": None, "expires_at": None, "pay_within_minutes": None, "subtotal": None,
+                    "problems": problems}, None
+        given_first = not any(value == "first" for value in self.links.values()) and not many and not unknown
+        link = f"c_{len(self.links) + 1:032x}"
+        host = OTHER if given_first and self.fault == OTHER_HOST else self.link_host
+        url = f"{'http' if given_first and self.fault == BAD_LINK else 'https'}://{host}/cart?c={link}"
+        self.links[url] = "first" if given_first else "later"
+        expires = (self.time + self.link_lasts).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return {"link": link, "url": url, "expires_at": expires, "pay_within_minutes": 15,
+                "subtotal": {"amount": "12.90", "currency": "MYR"}, "problems": []}, None
 
     # -- orders and refunds ----------------------------------------------------------
 
@@ -382,6 +586,7 @@ def _name(number: int, languages: tuple[str, ...], long_names: bool) -> dict:
 def shop(*, categories: int = 3, items: int = 3, children: int = 0, direct: int = 0, big: int | None = None,
          uncategorised: int = 0, languages: tuple[str, ...] = ("en",), long_names: bool = False,
          alcohol: bool = False, fault: str | None = None, extra_orders: int = 0, b_refund: bool = True,
+         variants: bool = False, bookable: tuple[int, ...] = (), store_only: tuple[int, ...] = (),
          **options) -> FakeShop:
     """A shop of `categories` top categories, each with `children` next levels.
 
@@ -390,7 +595,10 @@ def shop(*, categories: int = 3, items: int = 3, children: int = 0, direct: int 
     levels has `direct` products of its own as well. `alcohol` makes the first
     top category, its next levels and all their products alcohol. Test member
     a has `extra_orders` orders listed before a's test order; b's order has a
-    refund request unless not `b_refund`. `options` are FakeShop's.
+    refund request unless not `b_refund`. With `variants` every product has
+    two, `-A` sold out and `-B` in stock; the products numbered in `bookable`
+    are bookable, those in `store_only` sold only in the shop. `options` are
+    FakeShop's.
     """
     if fault is not None and fault not in FAULTS:
         raise ValueError("not a fault the fake shop knows")
@@ -399,7 +607,13 @@ def shop(*, categories: int = 3, items: int = 3, children: int = 0, direct: int 
 
     def add(category: str | None) -> None:
         number = len(made_products) + 1
-        made_products.append(Product(f"SKU-{number:05d}", _name(number, languages, long_names), category))
+        ref = f"SKU-{number:05d}"
+        made_products.append(Product(
+            ref, _name(number, languages, long_names), category,
+            stock="bookable" if number in bookable else "in",
+            variants=[[f"{ref}-A", "out"], [f"{ref}-B", "in"]] if variants else [],
+            store_only=number in store_only,
+        ))
 
     for index in range(1, categories + 1):
         restricted = "alcohol" if alcohol and index == 1 else None
@@ -474,6 +688,29 @@ def shop_manifest(orders_ready: bool = True) -> manifests.Manifest:
 def shop_manifest_text(orders_ready: bool = True, query_chars: int = 100) -> bytes:
     """`shop_manifest`'s text, as the business system serves it; `query_chars` as `catalog_manifest`'s."""
     return _text(["catalog", "orders", "refunds"], _shop(orders_ready, query_chars))
+
+
+ITEMS = {"type": "array", "minItems": 1, "maxItems": 20,
+         "items": {"type": "object", "properties": {"item": TEXT, "quantity": {"type": "integer", "minimum": 1,
+                                                                              "maximum": MOST},
+                                                    "variant": TEXT},
+                   "required": ["item", "quantity"], "additionalProperties": False}}
+
+
+def links_manifest(catalog_ready: bool = True) -> manifests.Manifest:
+    """A shop's manifest of contract 1.3 with all five packs ready; not `catalog_ready`, it has no catalog.item."""
+    capabilities = [capability for capability in _shop(True, 100) if catalog_ready or capability["role"] != ITEM]
+    capabilities += [
+        _capability("shop_delivery", DELIVERY, {"state": {"type": "string", "maxLength": 5}, "postcode": TEXT,
+                                                "country": {"type": "string", "minLength": 2, "maxLength": 2},
+                                                "lines": ITEMS}, []),
+        _capability("shop_cart", LINK, {"lines": ITEMS}, ["lines"]),
+    ]
+    written = {"contract_version": "1.3", "system": {"kind": "shop", "name": "Shop"},
+               "packs": ["catalog", "orders", "refunds", "delivery", "ordering"], "capabilities": capabilities}
+    read = manifests.read_manifest(json.dumps(written).encode("utf-8"), "shop")
+    assert isinstance(read, manifests.Manifest), read
+    return read
 
 
 def _shop(orders_ready: bool, query_chars: int) -> list[dict]:
