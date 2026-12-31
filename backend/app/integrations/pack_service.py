@@ -980,7 +980,7 @@ EXPLANATIONS: dict[str, tuple[str, str]] = {
     ),
     "link_given": (
         f"该拒绝的时候，例如要的数量太多、或没有这款商品，系统却给了付款链接。{_ZH_BUILDER}马上改。",
-        f"Where it should have said no, for example to far too many or to a product that does not exist, your "
+        f"Where it should have said no, such as to far too many or to a product that does not exist, your "
         f"system gave a link to pay. {_EN_BUILDER} fix this at once.",
     ),
     "not_applicable": (
