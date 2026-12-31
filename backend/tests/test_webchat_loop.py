@@ -225,9 +225,11 @@ def test_the_prompt_is_the_tools_one_with_the_shared_prefix(world):
 
 
 def test_a_long_history_is_cut_as_the_web_chat_cuts_it(world):
+    # Each earlier message alone is over the budget: three bytes a character in UTF-8.
+    over = llm.MAX_WEB_HISTORY_BYTES // 3 + 1
     history = [
-        Message(role="user", content="甲" * 4000),
-        Message(role="assistant", content="乙" * 4000),
+        Message(role="user", content="甲" * over),
+        Message(role="assistant", content="乙" * over),
         Message(role="user", content="现在呢"),
     ]
     world.replies = [_said("好的")]
@@ -235,6 +237,9 @@ def test_a_long_history_is_cut_as_the_web_chat_cuts_it(world):
     _answer(world, _profile(history=history))
 
     assert world.requests[0]["messages"] == [{"role": "user", "content": "现在呢"}]
+    assert world.requests[0]["messages"] == [
+        {"role": m.role, "content": m.content} for m in llm._within_web_budget(history)
+    ]
 
 
 def test_names_only_send_no_tools(world):
