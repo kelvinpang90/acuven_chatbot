@@ -7266,7 +7266,7 @@ tasks:
       一、总开关关着、或机器人没有能力时，匿名对话与现在一样，现有测试的断言不改。二、上一句的回答多记两项，档案模块在允许路径里只为这件事。
       三、按编号读一张卡的函数放在 webchat_actions.py，出卡、确认与取消的流程不改。
       明确不碰：接口与状态码（CHAT-TASK-217）、循环本身、限流的数目、窗口、依赖、文档。含测试预计约 900 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-215
     acceptance_criteria:
