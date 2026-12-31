@@ -82,3 +82,56 @@
 | `unfinished` | 查到一半时间用完了：由后端给 | I couldn’t finish checking this time. Please ask me again. | 这次没查完，请再问一次。 | Saya tidak sempat menyemak kali ini. Sila tanya sekali lagi. |
 
 不在表里的：卡中间的内容、横线下面的那句话都是业务系统给的，画板里的只是示例。
+
+## 填联系方式
+
+哪一句用在哪里，见 [README](README.md)「填联系方式」一节。「取消」「确认」「正在查…」「请核对」「10 分钟内有效」用上一节的。马来文同样还没有请懂的人看过。
+
+| 键 | 出现在哪里 | English | 中文 | Bahasa Melayu |
+| --- | --- | --- | --- | --- |
+| `askform` | 出表时的固定回答，由后端给 | Please fill in your contact details below. Nothing is submitted yet. You can check everything on the next step. | 请在下面填联系方式。现在还没有提交，下一步会请您核对。 | Sila isi butiran hubungan anda di bawah. Belum ada apa-apa dihantar. Anda boleh semak semuanya di langkah seterusnya. |
+| `fill` | 表：顶上一行 | Your contact details | 请填联系方式 | Butiran hubungan anda |
+| `fname` | 栏：称呼 | Name | 称呼 | Nama |
+| `fphone` | 栏：电话 | Phone | 电话 | Telefon |
+| `femail` | 栏：电邮 | Email | 电邮 | E-mel |
+| `either` | 电邮下面的小字 | Give us a phone number, an email, or both. | 电话和电邮至少填一样。 | Beri nombor telefon, e-mel, atau kedua-duanya. |
+| `faddr` | 栏：地址 | Address | 地址 | Alamat |
+| `faddr2` | 栏：地址第二行，写在空格里，也给读屏 | Unit, floor or building (optional) | 单位、楼层或大厦（可不填） | Unit, tingkat atau bangunan (pilihan) |
+| `fpost` | 栏：邮编 | Postcode | 邮编 | Poskod |
+| `ftown` | 栏：城镇 | Town or city | 城镇 | Bandar |
+| `fstate` | 栏：州属 | State | 州属 | Negeri |
+| `pick` | 州属还没选 | Choose a state | 请选择 | Pilih negeri |
+| `use` | 表最下面的小字 | We’ll only use this to contact you about this request. We keep a record of it. To have it deleted, message us on WhatsApp. | 只用来联系您谈这件事。我们会保存这份资料，想删除请到 WhatsApp 告诉我们。 | Kami hanya gunakan butiran ini untuk menghubungi anda tentang permintaan ini. Kami menyimpan rekodnya. Untuk memadamnya, hubungi kami di WhatsApp. |
+| `next` | 按钮：下一步 | Next | 下一步 | Seterusnya |
+| `need` | 必填的空着：那一栏下面 | Please fill this in. | 请填这一栏。 | Sila isi ruangan ini. |
+| `needone` | 电话与电邮都空着：电话下面 | Please give a phone number or an email. | 请填电话或电邮，至少一样。 | Sila beri nombor telefon atau e-mel. |
+| `badphone` | 电话写法不对 | Please check the number. If it isn’t Malaysian, start with + and the country code. | 请检查号码。外国号码请从 + 和国家码写起。 | Sila semak nombor ini. Untuk nombor luar Malaysia, mulakan dengan + dan kod negara. |
+| `bademail` | 电邮写法不对 | Please check the email address. | 请检查电邮地址。 | Sila semak alamat e-mel. |
+| `noid3` | 称呼或地址里像证件号或卡号 | Please don’t put ID or card numbers here. | 请不要在这里填证件号或银行卡号。 | Jangan masukkan nombor IC atau nombor kad di sini. |
+| `formfail` | 按「下一步」没成功：卡下面 | That didn’t work. Please press Next again. Nothing is submitted yet. | 没有成功，请再按一次「下一步」。还没有提交。 | Tidak berjaya. Sila tekan Seterusnya sekali lagi. Belum ada apa-apa dihantar. |
+| `share` | 核对的卡：按钮上方，后面接 `valid` | When you press Confirm, the details above go to our team. | 按「确认」后，会把上面的内容交给我们的同事。 | Apabila anda tekan Sahkan, butiran di atas dihantar kepada staf kami. |
+| `edit` | 按钮：修改 | Edit | 修改 | Ubah |
+| `sent` | 这类卡办好了：换掉 `done` | Sent to our team | 已交给我们的同事 | Dihantar kepada staf kami |
+| `ref` | 同上：编号，后面接编号 | Reference: | 编号： | Rujukan: |
+| `capped` | 当天提交的次数到上限；按钮用 `go` | We’ve reached today’s limit for requests. You can still reach us on WhatsApp. | 今天提交的次数已到上限，您仍可以到 WhatsApp 找我们。 | Had permintaan hari ini sudah dicapai. Anda masih boleh hubungi kami di WhatsApp. |
+
+州属的选单照名字的字母排；英文与马来文同名，英文的 `MY-07` 写 Penang。
+
+| 代码 | 马来文 | 中文 |
+| --- | --- | --- |
+| `MY-01` | Johor | 柔佛 |
+| `MY-02` | Kedah | 吉打 |
+| `MY-03` | Kelantan | 吉兰丹 |
+| `MY-04` | Melaka | 马六甲 |
+| `MY-05` | Negeri Sembilan | 森美兰 |
+| `MY-06` | Pahang | 彭亨 |
+| `MY-07` | Pulau Pinang | 槟城 |
+| `MY-08` | Perak | 霹雳 |
+| `MY-09` | Perlis | 玻璃市 |
+| `MY-10` | Selangor | 雪兰莪 |
+| `MY-11` | Terengganu | 登嘉楼 |
+| `MY-12` | Sabah | 沙巴 |
+| `MY-13` | Sarawak | 砂拉越 |
+| `MY-14` | Kuala Lumpur | 吉隆坡 |
+| `MY-15` | Labuan | 纳闽 |
+| `MY-16` | Putrajaya | 布城 |
