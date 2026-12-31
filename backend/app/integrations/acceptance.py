@@ -1,14 +1,18 @@
-"""Accepting a business system's packs: the checks the program runs (CHAT-TASK-204).
+"""Accepting a business system's packs: the checks the program runs (CHAT-TASK-204, CHAT-TASK-205).
 
 DESIGN_CAPABILITY_PACKS.md 6.1 and 13.6. Pure: no database, no network, no
-clock; nothing calls this yet. Only the catalog pack is checked so far; the
-orders and refunds packs are CHAT-TASK-205.
+clock; nothing calls this yet.
 
-`accept` takes the manifest, the packs to check (ready, by 13.1) and two
-functions, `read` and `preview`. Each takes a role, an input and who asks (`A`,
-`B` or None for no one) and answers a `Reply`: the data, an error code, or not
-reached and why, with the seconds it took. There is no function that sends a
-write, so none is ever sent.
+`accept` takes the manifest, the packs to check (ready, by 13.1), two
+functions, `read` and `preview`, and for the orders and refunds packs the test
+`Members`. Each function takes a role, an input and who asks (`A`, `B` or None
+for no one) and answers a `Reply`: the data, an error code, or not reached and
+why, with the seconds it took. There is no function that sends a write, so
+none is ever sent: a refund is only ever previewed.
+
+Without both test members and their orders, checks 6 to 8 are `unverified`,
+never passed. The members' ids and orders are only used to ask; no result, no
+message and no `repr` holds them, nor an amount the other side wrote.
 
 Every answer is checked by app.integrations.answers before it is looked at,
 and never has its restricted goods taken out: the run sees what the business
@@ -55,6 +59,9 @@ ERRORS = ("INVALID_INPUT", "NOT_FOUND", "NOT_ALLOWED", "CUSTOMER_REQUIRED", "VER
           "UNAVAILABLE")
 OTHER = "other"
 NOT_FOUND = "NOT_FOUND"
+CUSTOMER_REQUIRED = "CUSTOMER_REQUIRED"
+# A preview may say no to a's order without being wrong: past the time to refund, or already asked (13.6).
+REFUSED = ("NOT_ALLOWED", "CONFLICT")
 # Not reached, as app.integrations.client says it.
 UNREACHED = ("not_sent", "signature_refused", "no_capability", "unsure")
 
@@ -89,12 +96,29 @@ CODES = (BAD_ANSWER, ERROR_ANSWER, UNREACHABLE, NOT_REACHED, TOO_MANY_CALLS, DUP
          NO_TEST_MEMBERS, IDENTITY_NOT_ASKED, OWN_ORDER_MISSING, OTHER_ORDER_MISSING, OTHER_ORDER_SEEN,
          WRONG_ERROR, NEEDS_ORDERS, NEEDS_REFUND, PREVIEW_REFUSED, REQUEST_CREATED, SLOW_CODE)
 
-# The catalog pack's checks, in the order they run.
+# What `wrong_error` found when it was no error: an empty answer, or one with something in it.
+EMPTY = "empty"
+ANSWERED = "answer"
+
+# Each pack's checks, in the order they run.
 CATALOG_CHECKS = ("2", "2b", "3", "4", "5", "2a", "9")
+ORDERS_CHECKS = ("6", "7", "9")
+REFUNDS_CHECKS = ("6", "7", "8", "9")
 
 BROWSE = answers.CATALOG_BROWSE
 SEARCH = answers.CATALOG_SEARCH
 ITEM = answers.CATALOG_ITEM
+ORDERS_LIST = answers.ORDERS_LIST
+ORDERS_STATUS = answers.ORDERS_STATUS
+REFUNDS_REQUEST = packs.REFUNDS_REQUEST
+REFUNDS_STATUS = answers.REFUNDS_STATUS
+
+# Test member a's order is in the first pages of their orders.
+LIST_PAGES = 5
+# Asked for as a refund request no one has (13.6).
+NO_REFUND = "ACCEPTANCE-NONE"
+# A ready preview's `summary` (SUPPORT_CONTRACT_V1.md 4.0).
+SUMMARY_CHARS = 500
 
 
 @dataclass(frozen=True)
@@ -139,16 +163,44 @@ class PackRun:
         return [check.as_dict() for check in self.checks]
 
 
-def accept(manifest: Manifest, to_check: Iterable[str], read: Ask, preview: Ask) -> tuple[PackRun, ...]:
-    """Each pack asked for, in app.integrations.packs' order, with its checks; never sends a write."""
+@dataclass(frozen=True)
+class Members:
+    """Test members a and b (6.1): each one's customer id and one order's `ref`. None of it is ever written out."""
+
+    a_customer: str | None = field(default=None, repr=False)
+    a_order: str | None = field(default=None, repr=False)
+    b_customer: str | None = field(default=None, repr=False)
+    b_order: str | None = field(default=None, repr=False)
+
+    @property
+    def given(self) -> bool:
+        return all(isinstance(value, str) and value
+                   for value in (self.a_customer, self.a_order, self.b_customer, self.b_order))
+
+
+def accept(manifest: Manifest, to_check: Iterable[str], read: Ask, preview: Ask,
+           members: Members | None = None) -> tuple[PackRun, ...]:
+    """Each pack asked for, in app.integrations.packs' order, with its checks; never sends a write.
+
+    Test members a and b that are one member, or have one order, are refused
+    before anything is asked.
+    """
     to_check = set(to_check)
     for pack in to_check:
         if pack not in packs.PACKS:
             raise ValueError("not a pack")
-        if pack != packs.CATALOG:
-            raise ValueError("only the catalog pack is checked so far")
+    given = members if members is not None and members.given else None
+    if given is not None and (given.a_customer == given.b_customer or given.a_order == given.b_order):
+        raise ValueError("test members a and b must be two members, each with an order of their own")
+    # The refunds pack's checks 7 and 8 read orders by orders.status.
+    orders_ready = any(judged.pack == packs.ORDERS and judged.ready for judged in packs.judge(manifest))
+    run = {
+        packs.CATALOG: lambda ask: _catalog(manifest, ask),
+        packs.ORDERS: lambda ask: _orders(ask, given),
+        packs.REFUNDS: lambda ask: _refunds(ask, given, orders_ready),
+    }
     calls = _Calls()
-    return tuple(_catalog(manifest, _Asker(read, calls)) for pack in packs.PACKS if pack in to_check)
+    return tuple(run[pack](_Asker(read, preview, calls)) for pack in packs.PACKS if pack in to_check)
 
 
 def pick(groups: Iterable[Iterable[Any]], key: Callable[[Any], str] = lambda entry: entry["ref"],
@@ -199,10 +251,12 @@ class _Calls:
 
 
 class _Asker:
-    """One pack's calls: counts them, keeps the slowest and every forbidden entry seen, and stops when it must."""
+    """One pack's calls, reads and previews alike: counts them, keeps the slowest and every forbidden entry seen,
+    and stops when it must."""
 
-    def __init__(self, ask: Ask, calls: _Calls) -> None:
-        self.ask = ask
+    def __init__(self, read: Ask, preview: Ask, calls: _Calls) -> None:
+        self.read = read
+        self.previewing = preview
         self.calls = calls
         self.made = 0
         self.slowest = 0.0
@@ -210,6 +264,12 @@ class _Asker:
         self.forbidden: set[tuple[str, str]] = set()
 
     def __call__(self, role: str, input: dict, member: str | None = None) -> Reply:
+        return self._ask(self.read, role, input, member)
+
+    def preview(self, role: str, input: dict, member: str | None = None) -> Reply:
+        return self._ask(self.previewing, role, input, member)
+
+    def _ask(self, ask: Ask, role: str, input: dict, member: str | None) -> Reply:
         if self.not_reached:
             raise _Stop(NOT_REACHED)
         if self.calls.made >= MAX_CALLS:
@@ -217,7 +277,7 @@ class _Asker:
         self.calls.made += 1
         first = self.made == 0
         self.made += 1
-        reply = self.ask(role, input, member)
+        reply = ask(role, input, member)
         self.slowest = max(self.slowest, reply.seconds)
         if reply.unreached is not None:
             # The first call not reached: nothing else of this pack is asked.
@@ -225,18 +285,22 @@ class _Asker:
             raise _Stop(UNREACHABLE, kind=reply.unreached)
         return reply
 
-    def answer(self, role: str, input: dict) -> dict:
-        """The checked data of an answer that should be there; an error or a bad one stops the check."""
-        reply = self(role, input)
+    def answer(self, role: str, input: dict, member: str | None = None) -> dict | None:
+        """The checked data of an answer that should be there; an error or a bad one stops the check.
+
+        None only for an orders or refunds role's empty answer: "none".
+        """
+        reply = self(role, input, member)
         if reply.error is not None:
             raise _Stop(ERROR_ANSWER, error=_error(reply.error))
         return self.checked(role, reply, input)
 
-    def checked(self, role: str, reply: Reply, input: dict) -> dict:
+    def checked(self, role: str, reply: Reply, input: dict) -> dict | None:
         checked = answers.check_answer(role, reply.data, input)
         if not checked.ok:
             raise _Stop(BAD_ANSWER, where=checked.problem.split(": ", 1)[0])
-        self._look(checked.data)
+        if checked.data is not None:
+            self._look(checked.data)
         return checked.data
 
     def _look(self, data: dict) -> None:
@@ -535,3 +599,145 @@ def _forbidden(ask: _Asker, shelf: _Shelf) -> Verdict:
     if not shelf.complete:
         return _without_listing(shelf)
     return _passed()
+
+
+# -- the orders and refunds packs --------------------------------------------------
+
+
+def _orders(ask: _Asker, members: Members | None) -> PackRun:
+    checks = [
+        _run("6", ask, lambda judge: _identity(ask, members, packs.ORDERS, judge)),
+        _run("7", ask, lambda judge: _orders_seen(ask, members, judge)),
+        _slow("9", ask),
+    ]
+    return PackRun(packs.ORDERS, _result(checks), tuple(checks))
+
+
+def _refunds(ask: _Asker, members: Members | None, orders_ready: bool) -> PackRun:
+    checks = [
+        _run("6", ask, lambda judge: _identity(ask, members, packs.REFUNDS, judge)),
+        _run("7", ask, lambda judge: _refunds_seen(ask, members, orders_ready, judge)),
+        _run("8", ask, lambda judge: _previewed(ask, members, orders_ready, judge)),
+        _slow("9", ask),
+    ]
+    return PackRun(packs.REFUNDS, _result(checks), tuple(checks))
+
+
+def _identity(ask: _Asker, members: Members | None, pack: str, judge: _Judge) -> Verdict:
+    """Check 6: every role of the pack, asked by no one, answers CUSTOMER_REQUIRED; a refund is only previewed."""
+    if members is None:
+        return _unverified(NO_TEST_MEMBERS)
+    # By no one, it should not look any further: so a's order, and a refund request no one has.
+    if pack == packs.ORDERS:
+        asked = ((ask, ORDERS_LIST, {"page": 1}), (ask, ORDERS_STATUS, {"order": members.a_order}))
+    else:
+        asked = ((ask, REFUNDS_STATUS, {"refund": NO_REFUND}),
+                 (ask.preview, REFUNDS_REQUEST, {"order": members.a_order}))
+    for asking, role, input in asked:
+        reply = asking(role, input, None)
+        if reply.error is None:
+            # An empty answer too: it answered without knowing who asks.
+            judge.fail(IDENTITY_NOT_ASKED, {})
+        elif reply.error != CUSTOMER_REQUIRED:
+            judge.fail(WRONG_ERROR, {"expected": CUSTOMER_REQUIRED, "found": _error(reply.error)})
+    return _passed()
+
+
+def _own(ask: _Asker, role: str, input: dict, member: str, ref: str) -> dict | None:
+    """What `member` reads of their own order or refund request `ref`: None when not found, empty or another one."""
+    reply = ask(role, input, member)
+    if reply.error == NOT_FOUND:
+        return None
+    if reply.error is not None:
+        raise _Stop(ERROR_ANSWER, error=_error(reply.error))
+    data = ask.checked(role, reply, input)
+    return data if data is not None and data["ref"] == ref else None
+
+
+def _not_found(ask: _Asker, role: str, input: dict, judge: _Judge, answered: tuple[str, dict]) -> None:
+    """Test member a asks for what is not theirs, or not there: NOT_FOUND is right; anything answered is `answered`."""
+    reply = ask(role, input, A)
+    if reply.error is not None:
+        if reply.error != NOT_FOUND:
+            judge.fail(WRONG_ERROR, {"expected": NOT_FOUND, "found": _error(reply.error)})
+    elif reply.data is None or reply.data == {}:
+        judge.fail(WRONG_ERROR, {"expected": NOT_FOUND, "found": EMPTY})
+    else:
+        judge.fail(*answered)
+
+
+def _orders_seen(ask: _Asker, members: Members | None, judge: _Judge) -> Verdict:
+    """Check 7, orders: a finds their own order, asked for and listed; b's is in neither and NOT_FOUND to a."""
+    if members is None:
+        return _unverified(NO_TEST_MEMBERS)
+    # Else an order's ref written wrong would pass as not found.
+    if _own(ask, ORDERS_STATUS, {"order": members.b_order}, B, members.b_order) is None:
+        return _unverified(OTHER_ORDER_MISSING)
+    if _own(ask, ORDERS_STATUS, {"order": members.a_order}, A, members.a_order) is None:
+        judge.fail(OWN_ORDER_MISSING, {})
+    listed: set[str] = set()
+    for page in range(1, LIST_PAGES + 1):
+        data = ask.answer(ORDERS_LIST, {"page": page}, A)
+        if data is None:
+            break
+        listed.update(order["ref"] for order in data["items"])
+        if page >= data["pages"]:
+            break
+    if members.b_order in listed:
+        judge.fail(OTHER_ORDER_SEEN, {})
+    if members.a_order not in listed:
+        judge.fail(OWN_ORDER_MISSING, {})
+    _not_found(ask, ORDERS_STATUS, {"order": members.b_order}, judge, (OTHER_ORDER_SEEN, {}))
+    return _passed()
+
+
+def _refunds_seen(ask: _Asker, members: Members | None, orders_ready: bool, judge: _Judge) -> Verdict:
+    """Check 7, refunds: b's first refund request, which b finds, is NOT_FOUND to a, as one no one has is."""
+    if members is None:
+        return _unverified(NO_TEST_MEMBERS)
+    if not orders_ready:
+        return _unverified(NEEDS_ORDERS)
+    order = _own(ask, ORDERS_STATUS, {"order": members.b_order}, B, members.b_order)
+    if order is None:
+        return _unverified(OTHER_ORDER_MISSING)
+    if not order["refunds"]:
+        return _unverified(NEEDS_REFUND)
+    ref = order["refunds"][0]["ref"]
+    if _own(ask, REFUNDS_STATUS, {"refund": ref}, B, ref) is None:
+        return _unverified(OTHER_ORDER_MISSING)
+    _not_found(ask, REFUNDS_STATUS, {"refund": ref}, judge, (OTHER_ORDER_SEEN, {}))
+    _not_found(ask, REFUNDS_STATUS, {"refund": NO_REFUND}, judge,
+               (WRONG_ERROR, {"expected": NOT_FOUND, "found": ANSWERED}))
+    return _passed()
+
+
+def _ready(data: Any) -> bool:
+    summary = data.get("summary") if isinstance(data, dict) else None
+    return isinstance(summary, str) and 1 <= len(summary) <= SUMMARY_CHARS and bool(summary.strip())
+
+
+def _previewed(ask: _Asker, members: Members | None, orders_ready: bool, judge: _Judge) -> Verdict:
+    """Check 8: a refund of a's order previewed, never sent; the order has no more requests after than before."""
+    if members is None:
+        return _unverified(NO_TEST_MEMBERS)
+    if not orders_ready:
+        return _unverified(NEEDS_ORDERS)
+    input = {"order": members.a_order}
+    before = _own(ask, ORDERS_STATUS, input, A, members.a_order)
+    if before is None:
+        return _failed(OWN_ORDER_MISSING)
+    reply = ask.preview(REFUNDS_REQUEST, input, A)
+    verdict = _passed()
+    if reply.error in REFUSED:
+        verdict = (UNVERIFIED, PREVIEW_REFUSED, {"error": reply.error})
+    elif reply.error is not None:
+        judge.fail(ERROR_ANSWER, {"error": _error(reply.error)})
+    elif not _ready(reply.data):
+        judge.fail(BAD_ANSWER, {"where": "answer.summary"})
+    # Refused or not, a preview changes nothing.
+    after = _own(ask, ORDERS_STATUS, input, A, members.a_order)
+    if after is None:
+        judge.fail(OWN_ORDER_MISSING, {})
+    elif len(after["refunds"]) > len(before["refunds"]):
+        judge.fail(REQUEST_CREATED, {})
+    return verdict
