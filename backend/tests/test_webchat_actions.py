@@ -466,6 +466,54 @@ def test_the_window_list_unreadable_is_unavailable(world):
         assert flow.window_cards(CHANNEL, credential) == flow.Listed(flow.UNAVAILABLE)
 
 
+# --- one card, for a sentence sent again (DESIGN_INTEGRATION.md 15.17, CHAT-TASK-216)
+
+
+@pytest.mark.parametrize("member", [MEMBER, None], ids=["member", "anonymous"])
+def test_a_card_for_a_sentence_sent_again_is_read_as_it_is_now(world, member):
+    credential = _open(world, member=member)
+    profile = _profile(credential)
+    card = _card("sending", subject=member, sent_at=NOW)
+
+    with _answers(world, "read_card", card), resolve.serving(CHANNEL):
+        shown = flow.card_now(CHANNEL, profile, INVOCATION)
+
+    assert shown == actions.shown(card, NOW)
+    [(name, arguments)] = world.calls
+    assert (name, arguments["invocation_id"], arguments["who"], arguments["bot_id"], arguments["now"]) == (
+        "read_card", INVOCATION, actions.Who(CHANNEL.id, profile.conversation_id, member), BOT_ID, NOW
+    )
+    # Whose the conversation is, the sentence has looked at already.
+    assert world.member_redis.reads == 0
+
+
+@pytest.mark.parametrize(
+    "read", [None, sa.exc.OperationalError("SELECT", {}, Exception()), RuntimeError("broke")],
+    ids=["not the askers or not there", "the database", "anything else"],
+)
+def test_a_card_not_there_or_not_read_for_a_sentence_sent_again_is_none(world, read, caplog):
+    profile = _profile(_open(world))
+
+    with _answers(world, "read_card", read), resolve.serving(CHANNEL), caplog.at_level(logging.INFO):
+        assert flow.card_now(CHANNEL, profile, INVOCATION) is None
+
+    assert len(world.calls) == 1
+    assert MEMBER not in caplog.text and SUMMARY not in caplog.text
+
+
+@pytest.mark.parametrize("bot", ["gone", "unreadable"])
+def test_a_bot_gone_or_unreadable_is_no_card_for_a_sentence_sent_again(world, bot):
+    profile = _profile(_open(world))
+    found = {"return_value": None} if bot == "gone" else {"side_effect": sa.exc.OperationalError("SELECT", {},
+                                                                                                  Exception())}
+
+    with patch.object(flow, "_bot_id", **found), _answers(world, "read_card", _card("draft")), \
+            resolve.serving(CHANNEL):
+        assert flow.card_now(CHANNEL, profile, INVOCATION) is None
+
+    assert world.calls == []
+
+
 # --- what is never written down
 
 

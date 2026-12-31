@@ -62,11 +62,18 @@ class WebLast:
     given and whether that was the fixed answer to asking for a person. A
     sentence sent again is answered from here, not asked of the model twice.
     On the record so it lives and goes with it; never sent to the model.
+
+    With business systems (DESIGN_INTEGRATION.md 15.17, CHAT-TASK-216), the
+    invocation id of the card the sentence made, and whether a card was held
+    back: a sentence sent again is given the card as it is now. A record
+    written before them has neither.
     """
 
     message_id: str
     reply: str
     person: bool = False
+    action: str | None = None
+    held: bool = False
 
 
 @dataclass
@@ -256,14 +263,18 @@ def _web_last(data) -> WebLast | None:
     """The last answer as written, or None for none or one that cannot be read.
 
     One that cannot be read costs a sentence sent again its second answer, not
-    the visitor their conversation.
+    the visitor their conversation. A card's id that is not text is no card.
     """
     if not isinstance(data, dict):
         return None
     message_id, reply = data.get("message_id"), data.get("reply")
     if not isinstance(message_id, str) or not isinstance(reply, str):
         return None
-    return WebLast(message_id=message_id, reply=reply, person=data.get("person") is True)
+    action = data.get("action")
+    return WebLast(
+        message_id=message_id, reply=reply, person=data.get("person") is True,
+        action=action if isinstance(action, str) and action else None, held=data.get("held") is True,
+    )
 
 
 def _deserialise(raw: str) -> UserProfile | None:

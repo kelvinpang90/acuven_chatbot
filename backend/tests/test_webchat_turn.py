@@ -5,9 +5,17 @@ the user store's against test_user_store.py's stand-in Redis, the limits are
 in memory, the audit log writes to test_audit.py's fake connection, and the
 bot is the industry demo's hotel on a web chat channel. Only the model's
 client is replaced: the reply is the real `llm.get_web_reply`'s.
+
+Business systems and members (CHAT-TASK-216, DESIGN_INTEGRATION.md 15.17), at
+the end: what may be used and the loop (app.services.webchat_query's `offer`,
+app.services.webchat_loop's `answer`) are stand-ins, their own rules being
+their tests'; a member's identity is app.services.webchat_identity's, against
+test_webchat_identity.py's stand-in Redis and tokens, with the channel's key
+and `site_key` read through stand-ins.
 """
 import copy
 import dataclasses
+import json
 import logging
 import threading
 import time
@@ -25,10 +33,14 @@ from app.bots import registry as bots_registry
 from app.config import settings
 from app.console import events
 from app.conversations import store as conversation_store
+from app.integrations import actions, channel_identity
 from app.routers.chat import GREETING_SUFFIX
-from app.services import ai_failure, audit, crm_events, handover, human_request, llm, whatsapp
+from app.services import ai_failure, audit, crm_events, handover, human_request, llm, webchat_actions, whatsapp
 from app.services import user_store as us
+from app.services import webchat_identity as identity
 from app.services import webchat_limits as wl
+from app.services import webchat_loop as loop
+from app.services import webchat_query as query
 from app.services import webchat_turn as turn
 from app.services import webchat_visitor as visitor
 from app.services.audit import AuditStore
@@ -37,6 +49,8 @@ from app.tenancy import resolve
 from app.tools import human
 from tests.test_audit import URL, FakeConnection
 from tests.test_user_store import FakeRedis
+from tests.test_webchat_identity import CURRENT_KEY, SUB, UNIX, claims, sign
+from tests.test_webchat_identity import FakeRedis as IdentityRedis
 
 CHANNEL = resolve.ResolvedChannel(
     id=41,
@@ -794,3 +808,553 @@ def test_a_conversation_read_back_ended_or_unreadable_is_told_apart(world):
         with resolve.serving(CHANNEL):
             visitor.end(credential)
         assert turn.recall(CHANNEL, credential) == turn.Recalled(turn.CONVERSATION_ENDED)
+
+
+# --- business systems: when the loop answers (DESIGN_INTEGRATION.md 6, 15.16, 15.17; CHAT-TASK-216)
+
+ORDERS_NAME = "shop_order_status"
+TOOL = query.Tool(ORDERS_NAME, "Order status", {"type": "object"}, None)
+ANSWER = "Your order A100 has shipped."
+WORDS = "Please check what is below; it goes only once you press confirm."
+CARD = actions.Shown(
+    invocation_id="0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b", status="draft", error_code=None,
+    summary="Refund 1 Blue T-shirt (M), RM 59.00", result_text=None, expires_in=600, can_recheck=False,
+    member=False, seen=False,
+)
+
+
+@pytest.fixture
+def switched():
+    with patch.object(settings, "business_systems_enabled", True):
+        yield
+
+
+@pytest.fixture
+def looped():
+    """The bot listing a capability, and stand-ins for what may be used and for the loop.
+
+    `offer` is what is on offer (or raised); `answers` what the loop comes to
+    in turn (raised when an exception), ANSWER once they run out; `asked`
+    what the loop was given.
+    """
+    listing = _bot().model_copy(update={"capabilities": [ORDERS_NAME]})
+    made = SimpleNamespace(offer=query.Offer(7, False, (TOOL,)), answers=[], asked=[])
+
+    def offer(channel, profile):
+        if isinstance(made.offer, BaseException):
+            raise made.offer
+        return made.offer
+
+    def answer(bot, channel, profile, offered, *, started):
+        made.asked.append(SimpleNamespace(bot=bot, offered=offered, started=started,
+                                          history=[m.content for m in profile.history]))
+        reply = made.answers.pop(0) if made.answers else loop.Answered(ANSWER)
+        if isinstance(reply, BaseException):
+            raise reply
+        return reply
+
+    with patch.object(bots_registry, "tenant_bot", return_value=listing), \
+            patch.object(query, "offer", side_effect=offer) as offered, \
+            patch.object(loop, "answer", side_effect=answer) as answering:
+        made.offer_mock, made.answer_mock = offered, answering
+        yield made
+
+
+def test_with_the_switch_off_a_bot_listing_capabilities_is_the_web_reply_and_nothing_is_read(world, looped):
+    sent = _send(_open(), "Where is my order?")
+
+    assert sent == turn.Sent(turn.OK, REPLY, False)
+    looped.offer_mock.assert_not_called()
+    looped.answer_mock.assert_not_called()
+    assert "tools" not in world.model.call_args.kwargs
+
+
+def test_with_the_switch_on_a_bot_listing_no_capabilities_is_the_web_reply(world, switched):
+    with patch.object(query, "offer", side_effect=AssertionError("what may be used was read")), \
+            patch.object(loop, "answer", side_effect=AssertionError("the loop was asked")):
+        sent = _send(_open(), "Where is my order?")
+
+    assert sent == turn.Sent(turn.OK, REPLY, False)
+    assert "tools" not in world.model.call_args.kwargs
+
+
+@pytest.mark.parametrize(
+    "offered",
+    [query.Offer(7, False), query.Offer(None, False), query.Unreadable("could not be read (OperationalError)")],
+    ids=["nothing usable", "no bot", "not readable"],
+)
+def test_nothing_on_offer_or_nothing_readable_is_the_web_reply(world, switched, looped, offered, caplog):
+    looped.offer = offered
+
+    sent = _send(_open(), "Where is my order?")
+
+    assert sent == turn.Sent(turn.OK, REPLY, False)
+    looped.answer_mock.assert_not_called()
+    world.model.assert_called_once()
+    assert "tools" not in world.model.call_args.kwargs
+    errors = [record for record in caplog.records if record.levelno == logging.ERROR]
+    assert bool(errors) is isinstance(offered, query.Unreadable)
+
+
+def test_a_name_alone_on_offer_is_enough_for_the_loop(world, switched, looped):
+    looped.offer = query.Offer(7, False, (), ("Order status",))
+
+    assert _send(_open(), "Where is my order?") == turn.Sent(turn.OK, ANSWER, False)
+    world.model.assert_not_called()
+
+
+def test_with_something_on_offer_the_loop_answers_from_the_moment_the_lock_was_taken(world, switched, looped):
+    credential = _open()
+    order = []
+    real_take, real_find = world.limits.take_conversation, visitor.find
+
+    def take(*args):
+        order.append("lock")
+        return real_take(*args)
+
+    def find(value):
+        order.append("find")
+        return real_find(value)
+
+    def now():
+        order.append("clock")
+        return 1234.5
+
+    with patch.object(world.limits, "take_conversation", side_effect=take), \
+            patch.object(visitor, "find", side_effect=find), patch.object(loop, "now", side_effect=now):
+        sent = _send(credential, "Where is my order?")
+
+    assert order == ["find", "lock", "clock", "find"]
+    [asked] = looped.asked
+    assert (asked.started, asked.offered, asked.history) == (1234.5, looped.offer, ["Where is my order?"])
+    assert asked.bot.capabilities == [ORDERS_NAME]
+    assert sent == turn.Sent(turn.OK, ANSWER, False, action=None, held=False)
+    world.model.assert_not_called()
+    assert _lines(world.conn)[1:] == [("user", "Where is my order?"), ("assistant", ANSWER)]
+    profile = _profile(credential)
+    assert profile.web_last == us.WebLast(message_id="m-1", reply=ANSWER, person=False, action=None, held=False)
+    assert [m.content for m in profile.history] == ["Where is my order?", ANSWER]
+    assert _lock_is_free(world.limits, credential) and _slots_are_free(world.limits)
+
+
+def test_a_card_made_is_the_answer_its_words_filed_and_its_id_kept(world, switched, looped):
+    looped.answers.append(loop.Answered(WORDS, card=CARD))
+    credential = _open()
+
+    sent = _send(credential, "Refund order A100")
+
+    assert sent == turn.Sent(turn.OK, WORDS, False, action=CARD, held=False)
+    assert _lines(world.conn)[-1] == ("assistant", WORDS)
+    profile = _profile(credential)
+    assert profile.web_last == us.WebLast(message_id="m-1", reply=WORDS, action=CARD.invocation_id, held=False)
+    assert profile.history[-1].content == WORDS
+
+
+def test_a_card_held_back_is_the_answer_and_held_is_kept(world, switched, looped):
+    looped.answers.append(loop.Answered("Your earlier request is still being sent.", held=True))
+    credential = _open()
+
+    sent = _send(credential, "Refund order A100")
+
+    assert sent == turn.Sent(turn.OK, "Your earlier request is still being sent.", False, held=True)
+    last = _profile(credential).web_last
+    assert (last.action, last.held) == (None, True)
+
+
+def test_the_loop_failing_is_the_sentence_failing_once(world, on, switched, looped):
+    looped.answers.extend([loop.Answered(llm.FALLBACK_REPLY.en, failure=FAILED)] * 2)
+    credential = _open()
+
+    first = _send(credential, ASKED["en"], "m-1")
+    assert first == turn.Sent(turn.OK, llm.FALLBACK_REPLY.en, False)
+    profile = _profile(credential)
+    assert profile.ai_failed_in == profile.conversation_id
+
+    assert _send(credential, ASKED["en"], "m-2") == turn.Sent(turn.OK, human_request.WEB_CHAT_REPLY.en, True)
+
+
+def test_asking_for_a_person_is_decided_before_the_loop(world, switched, looped):
+    sent = _send(_open(), "我要找真人")
+
+    assert sent == turn.Sent(turn.OK, human_request.WEB_CHAT_REPLY.zh, True)
+    looped.offer_mock.assert_not_called()
+    looped.answer_mock.assert_not_called()
+
+
+@pytest.mark.parametrize("came_to", ["answered", "card", "held", "raised"])
+def test_the_lock_and_the_slot_are_given_back_whatever_the_loop_came_to(world, switched, looped, came_to):
+    looped.answers.append({
+        "answered": loop.Answered(ANSWER), "card": loop.Answered(WORDS, card=CARD),
+        "held": loop.Answered(WORDS, held=True), "raised": RuntimeError("the loop broke"),
+    }[came_to])
+    credential = _open()
+
+    with pytest.raises(RuntimeError) if came_to == "raised" else nullcontext():
+        _send(credential, "Refund order A100")
+
+    assert _lock_is_free(world.limits, credential) and _slots_are_free(world.limits)
+    assert audit.current() is None
+
+
+# --- the same sentence again, with its card
+
+
+def _counted_nothing(world, statements, counts, record):
+    assert world.conn.statements == statements
+    assert world.limits._counts == counts
+    assert world.fake.values == record
+
+
+def test_a_sentence_sent_again_that_made_a_card_is_given_the_card_as_it_is_now(world, switched, looped):
+    looped.answers.append(loop.Answered(WORDS, card=CARD))
+    credential = _open()
+    _send(credential, "Refund order A100")
+    before = (list(world.conn.statements), copy.deepcopy(world.limits._counts), dict(world.fake.values))
+    now = dataclasses.replace(CARD, status="sending", expires_in=None)
+
+    with patch.object(webchat_actions, "card_now", return_value=now) as card_now:
+        again = _send(credential, "Refund order A100")
+
+    assert again == turn.Sent(turn.OK, WORDS, False, action=now, held=False)
+    [call] = card_now.call_args_list
+    assert (call.args[0], call.args[1].key_id, call.args[2]) == (CHANNEL, visitor.visitor_id(credential),
+                                                                 CARD.invocation_id)
+    assert len(looped.asked) == 1
+    _counted_nothing(world, *before)
+
+
+def test_a_card_that_cannot_be_read_for_a_sentence_sent_again_is_none_and_held(world, switched, looped):
+    looped.answers.append(loop.Answered(WORDS, card=CARD))
+    credential = _open()
+    _send(credential, "Refund order A100")
+
+    with patch.object(webchat_actions, "card_now", return_value=None):
+        again = _send(credential, "Refund order A100")
+
+    assert again == turn.Sent(turn.OK, WORDS, False, action=None, held=True)
+
+
+def test_with_the_switch_off_a_sentence_sent_again_reads_no_card_and_is_not_held(world, switched, looped):
+    looped.answers.append(loop.Answered(WORDS, card=CARD))
+    credential = _open()
+    _send(credential, "Refund order A100")
+
+    with patch.object(settings, "business_systems_enabled", False), \
+            patch.object(webchat_actions, "card_now", side_effect=AssertionError("a card was read")):
+        again = _send(credential, "Refund order A100")
+
+    assert again == turn.Sent(turn.OK, WORDS, False)
+
+
+def test_a_held_sentence_sent_again_is_held_and_reads_no_card(world, switched, looped):
+    looped.answers.append(loop.Answered(WORDS, held=True))
+    credential = _open()
+    _send(credential, "Refund order A100")
+
+    with patch.object(webchat_actions, "card_now", side_effect=AssertionError("a card was read")):
+        again = _send(credential, "Refund order A100")
+
+    assert again == turn.Sent(turn.OK, WORDS, False, held=True)
+
+
+def test_a_last_answer_written_before_the_card_and_held_is_answered_again_with_neither(world, switched):
+    credential = _open()
+    [key] = [key for key in world.fake.values if key.startswith(us.KEY_PREFIX)]
+    record = json.loads(world.fake.values[key])
+    record["web_last"] = {"message_id": "m-1", "reply": "Earlier.", "person": False}
+    world.fake.values[key] = json.dumps(record)
+
+    with patch.object(webchat_actions, "card_now", side_effect=AssertionError("a card was read")):
+        again = _send(credential, "Hello?", "m-1")
+
+    assert again == turn.Sent(turn.OK, "Earlier.", False)
+    world.model.assert_not_called()
+
+
+# --- a member's conversation: identity first (DESIGN_INTEGRATION.md 5.2 P-2, 15.17)
+
+
+class _SiteConnection:
+    """Answers the channel's `site_key`, the one query a token's check runs here."""
+
+    def execute(self, query_):
+        return SimpleNamespace(scalar=lambda: CHANNEL.site_key)
+
+
+@pytest.fixture
+def members(world, monkeypatch):
+    """Until when a member's conversation is theirs, in a stand-in Redis; the channel's key one of test_webchat_identity.py's."""
+    fake = IdentityRedis()
+    identity.reset()
+    monkeypatch.setattr(identity, "_client_factory", lambda url: fake)
+    monkeypatch.setattr(channel_identity, "identity_keys",
+                        lambda connection, channel_id, lock=False: channel_identity.IdentityKeys(channel_id,
+                                                                                                 (CURRENT_KEY,)))
+    engine = SimpleNamespace(connect=lambda: nullcontext(_SiteConnection()))
+    with patch.object(settings, "redis_url", "redis://stand-in:6379/16"), \
+            patch.object(turn, "_wall", return_value=UNIX), patch.object(turn, "_engine", return_value=engine):
+        yield SimpleNamespace(redis=fake)
+    identity.reset()
+
+
+def _valid_key(credential: str) -> str:
+    return identity.valid_key(CHANNEL.id, visitor.visitor_id(credential))
+
+
+def _member(members, *, valid: bool = True) -> str:
+    """A member's conversation, valid for 300 seconds more unless `valid` is false."""
+    with resolve.serving(CHANNEL):
+        credential = visitor.start(language="en", bot_id="hotel", member=SUB)
+    if valid:
+        members.redis.values[_valid_key(credential)] = json.dumps({"exp": UNIX + 300, "verified_at": UNIX - 10})
+    return credential
+
+
+def _expire(members, credential: str) -> None:
+    members.redis.values.pop(_valid_key(credential))
+
+
+@pytest.mark.parametrize("switch", [False, True], ids=["switch off", "switch on"])
+def test_a_member_whose_identity_expired_is_given_nothing_and_counted_nowhere(world, members, monkeypatch, switch):
+    monkeypatch.setattr(settings, "business_systems_enabled", switch)
+    credential = _member(members, valid=False)
+    counts = copy.deepcopy(world.limits._counts)
+
+    assert _send(credential, "Where is my order?") == turn.Sent(turn.IDENTITY_EXPIRED)
+    assert turn.recall(CHANNEL, credential) == turn.Recalled(turn.IDENTITY_EXPIRED)
+
+    assert world.limits._counts == counts
+    _nothing_happened(world, credential)
+
+
+@pytest.mark.parametrize("switch", [False, True], ids=["switch off", "switch on"])
+def test_a_member_redis_cannot_say_of_is_unavailable_and_given_nothing(world, members, monkeypatch, switch):
+    monkeypatch.setattr(settings, "business_systems_enabled", switch)
+    credential = _member(members)
+    counts = copy.deepcopy(world.limits._counts)
+    members.redis.broken = True
+
+    assert _send(credential, "Where is my order?") == turn.Sent(turn.UNAVAILABLE)
+    assert turn.recall(CHANNEL, credential) == turn.Recalled(turn.UNAVAILABLE)
+
+    assert world.limits._counts == counts
+    _nothing_happened(world, credential)
+
+
+@pytest.mark.parametrize("how", ["expired", "unsure"])
+def test_a_member_whose_last_answer_is_there_is_not_given_it_again_once_expired(world, members, how):
+    credential = _member(members)
+    assert _send(credential, "Do you have a room tonight?", "m-1").outcome == turn.OK
+    before = (list(world.conn.statements), copy.deepcopy(world.limits._counts), dict(world.fake.values))
+    if how == "expired":
+        _expire(members, credential)
+    else:
+        members.redis.broken = True
+
+    again = _send(credential, "Do you have a room tonight?", "m-1")
+
+    assert again == turn.Sent(turn.IDENTITY_EXPIRED if how == "expired" else turn.UNAVAILABLE)
+    assert world.model.call_count == 1
+    _counted_nothing(world, *before)
+
+
+@pytest.mark.parametrize("switch", [False, True], ids=["switch off", "switch on"])
+@pytest.mark.parametrize("how", ["expired", "unsure"])
+def test_a_member_expiring_once_the_lock_is_taken_is_given_nothing_and_the_lock_given_back(
+        world, members, monkeypatch, switch, how):
+    monkeypatch.setattr(settings, "business_systems_enabled", switch)
+    credential = _member(members)
+    counts = copy.deepcopy(world.limits._counts)
+    real_take = world.limits.take_conversation
+
+    def take(*args):
+        lock = real_take(*args)
+        if how == "expired":
+            _expire(members, credential)
+        else:
+            members.redis.broken = True
+        return lock
+
+    with patch.object(world.limits, "take_conversation", side_effect=take):
+        sent = _send(credential, "Where is my order?")
+
+    assert sent == turn.Sent(turn.IDENTITY_EXPIRED if how == "expired" else turn.UNAVAILABLE)
+    assert world.limits._counts == counts
+    _nothing_happened(world, credential)
+
+
+def test_a_member_still_valid_is_answered_and_read_back(world, members):
+    credential = _member(members)
+
+    assert _send(credential, "Do you have a room tonight?") == turn.Sent(turn.OK, REPLY, False)
+    assert turn.recall(CHANNEL, credential) == turn.Recalled(turn.OK, (
+        {"role": "user", "content": "Do you have a room tonight?"}, {"role": "assistant", "content": REPLY},
+    ))
+
+
+def test_an_anonymous_conversation_never_asks_redis_who_it_is(world, members, switched, looped):
+    credential = _open()
+
+    _send(credential, "Where is my order?", "m-1")
+    _send(credential, "Where is my order?", "m-1")
+    turn.recall(CHANNEL, credential)
+
+    assert (members.redis.reads, members.redis.values) == (0, {})
+
+
+# --- opening a member's conversation (15.12, 15.17)
+
+
+def _records(world) -> list[str]:
+    return [key for key in world.fake.values if key.startswith(us.KEY_PREFIX)] + list(world.store._memory)
+
+
+def test_a_members_conversation_opened_is_theirs_with_the_seconds_until_it_expires(world, members, switched):
+    opened = turn.open_conversation(CHANNEL, SOURCE, "zh", sign())
+
+    assert (opened.outcome, opened.expires_in) == (turn.OK, 600)
+    assert opened.credential not in repr(opened)
+    profile = _profile(opened.credential)
+    assert (profile.web_member, profile.language, profile.bot_id, profile.history) == (SUB, "zh", "hotel", [])
+    assert json.loads(members.redis.values[_valid_key(opened.credential)])["exp"] == UNIX + 600
+
+
+@pytest.mark.parametrize("token", [None, ""], ids=["none", "empty"])
+def test_no_token_opens_an_anonymous_conversation_as_before(world, members, switched, token):
+    opened = turn.open_conversation(CHANNEL, SOURCE, "en", token)
+
+    assert (opened.outcome, opened.expires_in) == (turn.OK, None)
+    assert _profile(opened.credential).web_member is None
+    assert members.redis.values == {}
+
+
+@pytest.mark.parametrize("how", ["refused", "day", "redis", "until when", "switch off"])
+def test_a_members_conversation_not_opened_leaves_no_conversation(world, members, monkeypatch, how):
+    monkeypatch.setattr(settings, "business_systems_enabled", how != "switch off")
+    token, expected = sign(), turn.IDENTITY_REFUSED
+    if how == "refused":
+        token = sign(key="fake-web-identity-key-not-this-channels")
+    elif how == "day":
+        for _ in range(wl.SOURCE_NEW_CONVERSATION_LIMIT):
+            assert world.limits.count_new_conversation(CHANNEL, SOURCE) == wl.OK
+        expected = wl.DAY
+    elif how == "redis":
+        members.redis.broken = True
+        expected = turn.UNAVAILABLE
+    elif how == "until when":
+        members.redis.refused = identity.VALID_PREFIX
+        expected = turn.UNAVAILABLE
+    counts = copy.deepcopy(world.limits._counts)
+
+    opened = turn.open_conversation(CHANNEL, SOURCE, "en", token)
+
+    assert opened == turn.Opened(expected)
+    assert _records(world) == []
+    if how == "switch off":
+        assert world.limits._counts == counts
+        assert members.redis.values == {}
+
+
+def test_the_switch_off_is_the_same_answer_as_a_token_refused(world, members, monkeypatch):
+    refused = turn.open_conversation(CHANNEL, SOURCE, "en", "not.a.token")
+    monkeypatch.setattr(settings, "business_systems_enabled", True)
+
+    assert refused == turn.open_conversation(CHANNEL, SOURCE, "en", "not.a.token") == turn.Opened(
+        turn.IDENTITY_REFUSED
+    )
+
+
+def test_a_database_that_cannot_be_read_is_unavailable_and_opens_or_renews_nothing(world, members, switched):
+    credential = _member(members)
+    before = dict(members.redis.values)
+    failure = sa.exc.OperationalError("SELECT", {}, Exception("gone away"))
+
+    with patch.object(turn, "_engine", side_effect=failure):
+        assert turn.open_conversation(CHANNEL, SOURCE, "en", sign()) == turn.Opened(turn.UNAVAILABLE)
+        assert turn.renew(CHANNEL, credential, sign()) == turn.Renewed(turn.UNAVAILABLE)
+
+    # The member's own, and no other.
+    [record] = _records(world)
+    assert record.endswith(visitor.visitor_id(credential))
+    assert members.redis.values == before
+
+
+# --- renewing (15.12, 15.17)
+
+
+def test_renewing_answers_each_of_the_five_apart():
+    assert set(turn._RENEWED) == {identity.PASSED, identity.REJECTED, identity.NOT_THIS_MEMBER, identity.GONE,
+                                  identity.UNAVAILABLE}
+    assert len(set(turn._RENEWED.values())) == 5
+
+
+def test_renewing_a_members_conversation_with_their_token_gives_the_seconds_left(world, members):
+    credential = _member(members)
+
+    assert turn.renew(CHANNEL, credential, sign(claims(jti="jti-renewed"))) == turn.Renewed(turn.OK, 600)
+    assert json.loads(members.redis.values[_valid_key(credential)]) == {"exp": UNIX + 600, "verified_at": UNIX}
+
+
+@pytest.mark.parametrize("token", [None, ""], ids=["none", "empty"])
+def test_renewing_an_anonymous_conversation_with_nobody_signed_in_passes(world, members, token):
+    assert turn.renew(CHANNEL, _open(), token) == turn.Renewed(turn.OK, None)
+    assert members.redis.values == {}
+
+
+def test_another_persons_token_is_another_person_and_changes_no_expiry(world, members):
+    credential = _member(members)
+    before = members.redis.values[_valid_key(credential)]
+    other = sign(claims(sub="member-someone-else", jti="jti-someone-else"))
+
+    assert turn.renew(CHANNEL, credential, other) == turn.Renewed(turn.ANOTHER_PERSON)
+    assert turn.renew(CHANNEL, credential, None) == turn.Renewed(turn.ANOTHER_PERSON)
+    assert turn.renew(CHANNEL, _open(), sign(claims(jti="jti-for-anonymous"))) == turn.Renewed(turn.ANOTHER_PERSON)
+
+    assert members.redis.values[_valid_key(credential)] == before
+    assert identity.used_key(CHANNEL.id, "jti-someone-else") not in members.redis.values
+
+
+def test_renewing_with_a_token_refused_is_identity_refused_and_changes_no_expiry(world, members):
+    credential = _member(members)
+    before = members.redis.values[_valid_key(credential)]
+
+    renewed = turn.renew(CHANNEL, credential, sign(key="fake-web-identity-key-not-this-channels"))
+
+    assert renewed == turn.Renewed(turn.IDENTITY_REFUSED)
+    assert members.redis.values[_valid_key(credential)] == before
+
+
+def test_renewing_a_conversation_gone_is_conversation_ended(world, members):
+    credential = _member(members)
+    with resolve.serving(CHANNEL):
+        visitor.end(credential)
+
+    assert turn.renew(CHANNEL, credential, sign()) == turn.Renewed(turn.CONVERSATION_ENDED)
+    assert turn.renew(CHANNEL, visitor.new_credential(), None) == turn.Renewed(turn.CONVERSATION_ENDED)
+
+
+def test_renewing_when_redis_cannot_say_is_unavailable(world, members):
+    credential = _member(members)
+    members.redis.broken = True
+
+    assert turn.renew(CHANNEL, credential, sign()) == turn.Renewed(turn.UNAVAILABLE)
+
+
+@pytest.mark.parametrize("how", ["expired", "unreadable"])
+def test_renewed_but_not_to_be_read_again_is_unavailable(world, members, how):
+    credential = _member(members)
+    if how == "expired":
+        broken = patch.object(identity, "who", return_value=identity.Now(identity.EXPIRED))
+    else:
+        real_find, reads = visitor.find, []
+
+        def find(value):
+            reads.append(value)
+            if len(reads) == 2:
+                raise visitor.VisitorUnavailable("could not read the web chat conversation")
+            return real_find(value)
+
+        broken = patch.object(visitor, "find", side_effect=find)
+
+    with broken:
+        assert turn.renew(CHANNEL, credential, sign()) == turn.Renewed(turn.UNAVAILABLE)
