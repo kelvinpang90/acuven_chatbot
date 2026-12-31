@@ -29,6 +29,9 @@ line, message or repr carries a plaintext or a ciphertext. A key the vault
 cannot open is `KeyUnreadable`, this module's own, never taken for no key.
 Rotating the vault's own key, and checking the credentials, take both
 columns as they take every `_enc` column.
+
+`has_identity_key` says only whether a current key is stored, opening none:
+what the web chat's query (15.15) and window (15.18) need to know.
 """
 from __future__ import annotations
 
@@ -190,6 +193,22 @@ def revoke_identity_key(connection: Connection, *, actor: str, site_key: str, wh
     _write(connection, actor, row, "revoke_identity_key", values)
     logger.info("web chat channel %s: %s", site_key, said)
     return service.Outcome(row.id, True)
+
+
+def has_identity_key(connection: Connection, channel_id: int) -> bool:
+    """Whether the web chat channel has an identity key stored now, nothing opened; not found for any other channel.
+
+    Only whether one is there (DESIGN_INTEGRATION.md 15.15, 15.18): a key the
+    vault cannot open is a key all the same.
+    """
+    found = connection.execute(
+        sa.select(CURRENT_KEY.is_not(None).label("stored")).where(
+            CHANNEL.c.id == channel_id, CHANNEL.c.kind == service.WEBCHAT
+        )
+    ).first()
+    if found is None:
+        raise service.NotFound(f"no web chat channel has the id {channel_id!r}")
+    return bool(found.stored)
 
 
 def identity_keys(connection: Connection, channel_id: int, *, lock: bool = False) -> IdentityKeys:

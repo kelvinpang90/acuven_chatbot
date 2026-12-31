@@ -895,6 +895,26 @@ def test_one_usable_carries_what_15_8_lists_in_the_bots_order(world):
     assert (search.effective_risk, search.requires_customer, search.sends_customer) == ("read", False, True)
 
 
+@pytest.mark.parametrize(("stored", "allowed"), [
+    (None, ()), ([], ()), (["otc_medicine", "alcohol"], ("otc_medicine", "alcohol")),
+], ids=["never written", "none opened", "two opened"])
+def test_one_usable_carries_its_schema_as_written_and_the_kinds_opened(world, stored, allowed):
+    """15.15: the parsed schema has lost its properties' descriptions, which the model reads."""
+    made = _ready(world, REFUND, SEARCH)
+    if stored is not None:
+        _execute(world.url, "UPDATE integration SET allowed_restricted = %s WHERE id = %s",
+                 (json.dumps(stored), made.id))
+
+    refund, search = _usable(world)
+    ready = _one(world, REFUND_NAME)
+
+    for usable in (refund, ready.capability):
+        assert json.loads(usable.input_schema) == REFUND["input_schema"]
+        assert usable.allowed_restricted == allowed
+    assert json.loads(search.input_schema) == EMPTY
+    assert "The order's number" in refund.input_schema and "The order's number" not in repr(refund)
+
+
 def _suspend_tenant(world, made):
     _execute(world.url, "UPDATE tenant SET status = 'suspended' WHERE id = %s", (world.tenant,))
 
