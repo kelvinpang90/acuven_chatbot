@@ -1,17 +1,29 @@
-"""The acceptance run's rules for the catalog pack (CHAT-TASK-204).
+"""The acceptance run's rules for the catalog, orders and refunds packs (CHAT-TASK-204, CHAT-TASK-205).
 
 DESIGN_CAPABILITY_PACKS.md 6.1 and 13.6, against tests.fake_business_system:
 shops that keep to the contract pass every check; a shop that gets one thing
 wrong fails that check only.
 """
 import json
+import logging
 import re
 
 import pytest
 
 from app.integrations import acceptance
 from tests import fake_business_system as fake
-from tests.fake_business_system import BROWSE, ITEM, SEARCH, catalog_manifest, shop
+from tests.fake_business_system import (
+    BROWSE,
+    ITEM,
+    ORDERS_LIST,
+    ORDERS_STATUS,
+    REFUNDS_REQUEST,
+    REFUNDS_STATUS,
+    SEARCH,
+    catalog_manifest,
+    shop,
+    shop_manifest,
+)
 
 
 def run(business, manifest=None) -> acceptance.PackRun:
@@ -325,10 +337,237 @@ def test_an_error_code_not_in_the_contract_is_other():
     assert (found["2b"].code, found["2b"].params) == ("error_answer", {"error": "other"})
 
 
-def test_only_the_catalog_pack_is_checked_so_far():
+def test_a_pack_not_known_is_refused_before_asking():
     business = shop()
-    with pytest.raises(ValueError):
-        acceptance.accept(catalog_manifest(), ["orders"], business.read, business.preview)
     with pytest.raises(ValueError):
         acceptance.accept(catalog_manifest(), ["shipping"], business.read, business.preview)
     assert business.calls == []
+
+
+# -- the orders and refunds packs --------------------------------------------------
+
+
+def run_members(business, to_check=("orders", "refunds"), manifest=None, members="given") -> dict:
+    """Each pack's result by name; `members` the shop's own unless given."""
+    if members == "given":
+        members = business.members()
+    results = acceptance.accept(manifest or shop_manifest(), to_check, business.read, business.preview, members)
+    return {result.pack: result for result in results}
+
+
+def never_sent(business) -> None:
+    """Nothing was sent; every preview was of a refund."""
+    assert business.sent == []
+    assert {role for role, _, _ in business.previews} <= {REFUNDS_REQUEST}
+
+
+def test_a_shop_that_keeps_to_the_contract_passes_both_packs():
+    business = shop()
+    found = run_members(business)
+    assert [check.check for check in found["orders"].checks] == list(acceptance.ORDERS_CHECKS)
+    assert [check.check for check in found["refunds"].checks] == list(acceptance.REFUNDS_CHECKS)
+    for pack in ("orders", "refunds"):
+        assert [(check.check, check.result, check.code) for check in found[pack].checks
+                if check.result != "passed"] == []
+        assert found[pack].result == "passed"
+    never_sent(business)
+    # Check 6 by no one, check 8 by a.
+    assert business.previews == [(REFUNDS_REQUEST, {"order": fake.ORDER_A}, None),
+                                 (REFUNDS_REQUEST, {"order": fake.ORDER_A}, "a")]
+
+
+def test_every_role_is_asked_by_no_one_and_the_rest_by_the_test_members():
+    business = shop()
+    run_members(business)
+    by_no_one = {role for role, _, member in business.calls + business.previews if member is None}
+    assert by_no_one == {ORDERS_LIST, ORDERS_STATUS, REFUNDS_STATUS, REFUNDS_REQUEST}
+    assert {"refund": acceptance.NO_REFUND} in business.asked(REFUNDS_STATUS)
+    # a asks for b's order and b's refund request; b for their own.
+    assert (ORDERS_STATUS, {"order": fake.ORDER_B}, "a") in business.calls
+    assert (REFUNDS_STATUS, {"refund": fake.REFUND_B}, "a") in business.calls
+    assert (REFUNDS_STATUS, {"refund": fake.REFUND_B}, "b") in business.calls
+
+
+def test_a_order_on_the_fifth_page_is_found_and_on_the_sixth_is_not():
+    business = shop(extra_orders=45)
+    assert run_members(business, ["orders"])["orders"].result == "passed"
+    assert [sent["page"] for sent in business.asked(ORDERS_LIST) if sent] == [1, 1, 2, 3, 4, 5]
+    found = checks(run_members(shop(extra_orders=50), ["orders"])["orders"])
+    assert (found["7"].result, found["7"].code) == ("failed", "own_order_missing")
+
+
+MEMBERS_WRONG = {
+    "orders listed to no one": (fake.LIST_ANYONE, "orders", "6", "identity_not_asked", {}),
+    "an order shown to no one": (fake.STATUS_ANYONE, "orders", "6", "identity_not_asked", {}),
+    "a refund request empty to no one": (fake.REFUND_ANYONE, "refunds", "6", "identity_not_asked", {}),
+    "a refund previewed by no one": (fake.PREVIEW_ANYONE, "refunds", "6", "identity_not_asked", {}),
+    "b's order in a's list": (fake.LISTS_OTHERS, "orders", "7", "other_order_seen", {}),
+    "b's order shown to a": (fake.SHOWS_OTHERS, "orders", "7", "other_order_seen", {}),
+    "b's order not allowed to a": (fake.OTHERS_REFUSED, "orders", "7", "wrong_error",
+                                   {"expected": "NOT_FOUND", "found": "NOT_ALLOWED"}),
+    "a's order not listed": (fake.OWN_UNLISTED, "orders", "7", "own_order_missing", {}),
+    "b's refund request shown to a": (fake.SHOWS_REFUND, "refunds", "7", "other_order_seen", {}),
+    "a request no one has answered empty": (fake.NONE_EMPTY, "refunds", "7", "wrong_error",
+                                            {"expected": "NOT_FOUND", "found": "empty"}),
+    "a preview makes a request": (fake.PREVIEW_CREATES, "refunds", "8", "request_created", {}),
+    "a preview with no summary": (fake.BAD_PREVIEW, "refunds", "8", "bad_answer", {"where": "answer.summary"}),
+}
+
+
+@pytest.mark.parametrize(("fault", "pack", "number", "code", "params"), MEMBERS_WRONG.values(),
+                         ids=MEMBERS_WRONG.keys())
+def test_a_shop_with_one_thing_wrong_fails_that_check_of_that_pack_only(fault, pack, number, code, params):
+    business = shop(fault=fault)
+    found = run_members(business)
+    assert found[pack].result == "failed"
+    check = checks(found[pack])[number]
+    assert (check.result, check.code, check.params) == ("failed", code, params)
+    assert code in acceptance.CODES
+    assert [check.check for check in found[pack].checks if check.result != "passed"] == [number]
+    other = found["refunds" if pack == "orders" else "orders"]
+    assert other.result == "passed"
+    never_sent(business)
+
+
+def test_an_order_b_cannot_find_either_is_not_verified_in_both_packs():
+    found = run_members(shop(fault=fake.B_HIDDEN))
+    for pack in ("orders", "refunds"):
+        check = checks(found[pack])["7"]
+        assert (check.result, check.code) == ("unverified", "other_order_missing")
+        assert [check.check for check in found[pack].checks if check.result != "passed"] == ["7"]
+        assert found[pack].result == "unverified"
+
+
+def test_a_preview_of_a_s_order_after_its_time_is_not_verified():
+    business = shop(fault=fake.EXPIRED)
+    result = run_members(business, ["refunds"])["refunds"]
+    assert checks(result)["8"].as_dict() == {"check": "8", "result": "unverified", "code": "preview_refused",
+                                             "params": {"error": "NOT_ALLOWED"}}
+    assert result.result == "unverified"
+    # a's order is read again after the preview all the same.
+    assert business.asked(ORDERS_STATUS, order=fake.ORDER_A)[-2:] == [{"order": fake.ORDER_A}] * 2
+    never_sent(business)
+
+
+def test_no_test_members_is_not_verified_and_asks_nothing():
+    for members in (None, acceptance.Members(), acceptance.Members(fake.MEMBER_A, fake.ORDER_A, fake.MEMBER_B, "")):
+        business = shop()
+        found = run_members(business, members=members)
+        for pack, numbers in (("orders", ("6", "7")), ("refunds", ("6", "7", "8"))):
+            for number in numbers:
+                check = checks(found[pack])[number]
+                assert (check.result, check.code) == ("unverified", "no_test_members"), (pack, number)
+            # Not a pass.
+            assert found[pack].result == "unverified"
+        assert business.calls == [] and business.previews == []
+
+
+def test_orders_pack_not_ready_leaves_refunds_7_and_8_unverified():
+    business = shop()
+    result = run_members(business, ["refunds"], manifest=shop_manifest(orders_ready=False))["refunds"]
+    found = checks(result)
+    assert found["6"].result == "passed"
+    for number in ("7", "8"):
+        assert (found[number].result, found[number].code) == ("unverified", "needs_orders"), number
+    assert result.result == "unverified"
+    assert business.asked(ORDERS_STATUS) == []
+
+
+def test_b_with_no_refund_request_is_not_verified():
+    result = run_members(shop(b_refund=False), ["refunds"])["refunds"]
+    assert [(check.check, check.result, check.code) for check in result.checks if check.result != "passed"] == [
+        ("7", "unverified", "needs_refund")]
+    assert result.result == "unverified"
+
+
+def test_the_ways_of_not_verifying_are_told_apart():
+    runs = [
+        run_members(shop(), ["refunds"], members=None),
+        run_members(shop(fault=fake.EXPIRED), ["refunds"]),
+        run_members(shop(), ["refunds"], manifest=shop_manifest(orders_ready=False)),
+        run_members(shop(b_refund=False), ["refunds"]),
+    ]
+    codes = [tuple(check.code for check in found["refunds"].checks if check.result == "unverified")
+             for found in runs]
+    assert codes == [("no_test_members",) * 3, ("preview_refused",), ("needs_orders",) * 2, ("needs_refund",)]
+
+
+def test_the_same_member_or_order_for_a_and_b_is_refused_before_asking():
+    business = shop()
+    for members in (acceptance.Members(fake.MEMBER_A, fake.ORDER_A, fake.MEMBER_A, fake.ORDER_B),
+                    acceptance.Members(fake.MEMBER_A, fake.ORDER_A, fake.MEMBER_B, fake.ORDER_A)):
+        with pytest.raises(ValueError) as refused:
+            run_members(business, members=members)
+        for word in (fake.MEMBER_A, fake.ORDER_A, fake.MEMBER_B, fake.ORDER_B):
+            assert word not in str(refused.value)
+    assert business.calls == [] and business.previews == []
+
+
+def test_not_reached_at_the_first_call_asks_nothing_more_of_the_pack():
+    business = shop(unreached="not_sent")
+    found = run_members(business, ["orders"])
+    assert [check.as_dict() for check in found["orders"].checks] == [
+        {"check": "6", "result": "failed", "code": "unreachable", "params": {"kind": "not_sent"}},
+        {"check": "7", "result": "failed", "code": "not_reached", "params": {}},
+        {"check": "9", "result": "unverified", "code": "not_reached", "params": {}},
+    ]
+    assert len(business.calls) == 1
+
+
+def test_at_2000_calls_the_orders_and_refunds_checks_still_to_ask_fail():
+    business = shop(categories=2100, items=1)
+    found = run_members(business, ["catalog", "orders", "refunds"])
+    assert len(business.calls) + len(business.previews) == acceptance.MAX_CALLS
+    for pack, numbers in (("orders", ("6", "7")), ("refunds", ("6", "7", "8"))):
+        for number in numbers:
+            check = checks(found[pack])[number]
+            assert (check.result, check.code) == ("failed", "too_many_calls"), (pack, number)
+        assert checks(found[pack])["9"].result == "passed"
+    never_sent(business)
+
+
+def test_a_slow_preview_is_told():
+    business = shop()
+    real = business.preview
+
+    def preview(role, input, member=None):
+        reply = real(role, input, member)
+        return acceptance.Reply(data=reply.data, error=reply.error, seconds=4.0)
+
+    business.preview = preview
+    result = run_members(business, ["refunds"])["refunds"]
+    assert checks(result)["9"].as_dict() == {"check": "9", "result": "slow", "code": "slow",
+                                             "params": {"seconds": 4.0}}
+    assert result.result == "passed"
+
+
+SECRETS = (fake.MEMBER_A, fake.MEMBER_B, fake.ORDER_A, fake.ORDER_B, fake.REFUND_B, "MEM-", "SO-", "RF-",
+           "25.80", "12.90", "MYR", "Widget", "SKU")
+
+
+def test_no_member_order_or_amount_in_results_logs_or_errors(caplog):
+    caplog.set_level(logging.DEBUG)
+    written = []
+    for options in [dict(), dict(fault=fake.B_HIDDEN), dict(b_refund=False), dict(extra_orders=50),
+                    *(dict(fault=fault) for fault, *_ in MEMBERS_WRONG.values()), dict(fault=fake.EXPIRED)]:
+        business = shop(**options)
+        found = run_members(business)
+        for result in found.values():
+            written.append(json.dumps(result.as_list(), ensure_ascii=False))
+            written.append(repr(result))
+            for check in result.checks:
+                assert check.code is None or check.code in acceptance.CODES
+                assert set(check.params) <= {"where", "error", "kind", "expected", "found", "seconds"}
+                for key, value in check.params.items():
+                    if key == "where":
+                        assert PLACE.fullmatch(value)
+                    elif key in ("error", "expected"):
+                        assert value in (*acceptance.ERRORS, acceptance.OTHER)
+                    elif key == "found":
+                        assert value in (*acceptance.ERRORS, acceptance.OTHER, acceptance.EMPTY,
+                                         acceptance.ANSWERED)
+        written.append(repr(business.members()))
+    written.append(caplog.text)
+    for text in written:
+        for word in SECRETS:
+            assert word not in text
