@@ -7238,7 +7238,7 @@ tasks:
       一、次数、时间与停下的原因照 15.16；每一个工具都要给回结果，包括没做的，否则下一次请求会被拒。二、出了卡或有挡着的，不再问模型。
       三、unfinished 三种语言照 docs/design/web-chat/COPY.md 逐字抄。现有的 get_web_reply 与它的说明一个字不改。
       明确不碰：WhatsApp 的循环、查一次与出卡的规则、一句话的流程、接口、窗口、依赖、文档。含测试预计约 1000 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-214
     acceptance_criteria:
