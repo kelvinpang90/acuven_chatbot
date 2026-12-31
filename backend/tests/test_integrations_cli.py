@@ -3,7 +3,8 @@
 DESIGN_INTEGRATION.md 3.1 and 15.10. Which commands there are and which
 service operation each one is, the help, `generate-key`'s terminal and when it
 prints, what `check` prints, the hint `update` gives, what `accept` reads and
-prints (CHAT-TASK-206), its three steps replaced, and `transcribed`. The
+prints (CHAT-TASK-206; the places, CHAT-TASK-213), its three steps replaced,
+and `transcribed`. The
 service is replaced where a command calls it, and the engine by one that only
 records when it begins and commits; the flow against a database is
 test_integrations_cli_db.py's. Keys and names are plainly examples. The
@@ -14,6 +15,7 @@ import inspect
 import io
 import sys
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime
 from unittest.mock import patch
 
@@ -22,6 +24,7 @@ import pytest
 from app.integrations import acceptance, acceptance_run, client, pack_service
 from app.integrations import service as integrations
 from app.tenancy import cli, db, service
+from tests import fake_business_system as fake
 
 ACTOR = "kelvin"
 SLUG = "acuven"
@@ -563,6 +566,93 @@ def test_only_the_catalog_never_reads_standard_input(monkeypatch, engine):
 
     assert code == cli.OK
     assert sys.stdin.read() == "this is not JSON\n"
+
+
+PLACES_LINE = '{"delivery": {"served": {"state": "MY-07"}, "unserved": {"postcode": "98765"}}}\n'
+PASSED_DELIVERY = acceptance.PackRun("delivery", "passed", (acceptance.Check("10", "passed"),))
+
+
+def _links_plan(packs, country=True) -> acceptance_run.Plan:
+    return replace(_plan(packs), manifest=fake.links_manifest(country=country))
+
+
+def test_only_the_delivery_pack_reads_the_places_and_no_test_members(monkeypatch, engine):
+    code, out, err, (_, ask, _) = _accept(monkeypatch, plan=_links_plan(("delivery",)), runs=(PASSED_DELIVERY,),
+                                          stdin=PLACES_LINE)
+
+    assert code == cli.OK, err
+    assert ask.call_args.args[1] is None
+    places = ask.call_args.kwargs["places"]
+    assert (places.served, places.unserved, places.everywhere) == ({"state": "MY-07"}, {"postcode": "98765"}, False)
+    assert "98765" not in out + err and "MY-07" not in out
+
+
+def test_the_test_members_and_the_places_are_read_from_one_line(monkeypatch, engine):
+    line = MEMBERS_LINE.rstrip("\n")[:-1] + ', "delivery": {"served": {"state": "MY-07"}, "unserved": null}}\n'
+
+    code, out, err, (_, ask, _) = _accept(monkeypatch, plan=_links_plan(("orders", "delivery")),
+                                          runs=(PASSED_DELIVERY,), stdin=line)
+
+    assert code == cli.OK, err
+    assert ask.call_args.args[1].a_customer == MEMBER_A
+    assert ask.call_args.kwargs["places"].everywhere is True
+
+
+def test_the_places_given_for_a_run_without_the_delivery_pack_are_not_looked_at(monkeypatch, engine):
+    line = '{"delivery": {"served": {"country": "SG"}}}\n'
+
+    code, out, err, (_, ask, _) = _accept(monkeypatch, plan=_links_plan(("orders",), country=False),
+                                          runs=(PASSED_CATALOG,), stdin=line)
+
+    assert code == cli.OK, err
+    assert ask.call_args.kwargs["places"] is None and ask.call_args.args[1] is None
+
+
+@pytest.mark.parametrize(
+    "stdin",
+    [
+        '{"delivery": {"served": {"state": "MY-07"}}, "note": "98765"}\n',
+        '{"delivery": {"served": null}}\n',
+        '{"delivery": {"served": {"state": "MY-07", "city": "98765"}}}\n',
+        '{"delivery": {"served": {"postcode": 98765}}}\n',
+        '{"delivery": {"served": {"state": "98765"}}}\n',
+        "98765\n",
+    ],
+)
+def test_places_not_in_their_form_run_nothing(monkeypatch, engine, stdin):
+    code, out, err, (_, ask, store) = _accept(monkeypatch, plan=_links_plan(("delivery",)), stdin=stdin)
+
+    assert code == cli.FAILED and "one line of JSON" in err and "98765" not in out + err
+    ask.assert_not_called()
+    store.assert_not_called()
+
+
+def test_a_country_the_manifest_does_not_take_runs_nothing(monkeypatch, engine):
+    line = '{"delivery": {"served": {"state": "MY-07"}, "unserved": {"country": "SG"}}}\n'
+
+    code, out, err, (_, ask, store) = _accept(monkeypatch, plan=_links_plan(("delivery",), country=False),
+                                              stdin=line)
+
+    assert code == cli.FAILED and "takes no country" in err and "nothing was sent" in err
+    ask.assert_not_called()
+    store.assert_not_called()
+
+
+def test_an_ordering_run_not_stored_for_new_link_hosts_says_to_run_it_again(monkeypatch, engine):
+    run = acceptance.PackRun("ordering", "passed", (acceptance.Check("13", "passed", params={"of": 3}),))
+
+    code, out, err, _ = _accept(monkeypatch, plan=_links_plan(("ordering",)), runs=(run,),
+                                stored=(pack_service.Stored(7, "ordering", pack_service.LINK_HOSTS_CHANGED),))
+
+    assert code == cli.FAILED
+    assert "ordering: passed; not stored (link_hosts_changed): the integration's link hosts changed while it ran: " \
+           "run it again" in out.splitlines()
+    # Nothing is said skipped any more: every ready pack is run.
+    assert "skipped" not in out
+
+
+def test_every_reason_a_run_is_not_stored_is_said():
+    assert set(cli.NOT_STORED) == set(pack_service.NOT_STORED)
 
 
 def test_a_refused_plan_asks_and_stores_nothing(monkeypatch, engine):

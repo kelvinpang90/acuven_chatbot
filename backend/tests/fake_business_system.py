@@ -697,18 +697,25 @@ ITEMS = {"type": "array", "minItems": 1, "maxItems": 20,
                    "required": ["item", "quantity"], "additionalProperties": False}}
 
 
-def links_manifest(catalog_ready: bool = True) -> manifests.Manifest:
-    """A shop's manifest of contract 1.3 with all five packs ready; not `catalog_ready`, it has no catalog.item."""
+def links_manifest_text(catalog_ready: bool = True, country: bool = True) -> bytes:
+    """`links_manifest`'s text, as the business system serves it."""
     capabilities = [capability for capability in _shop(True, 100) if catalog_ready or capability["role"] != ITEM]
+    quote = {"state": {"type": "string", "maxLength": 5}, "postcode": TEXT}
+    if country:
+        quote["country"] = {"type": "string", "minLength": 2, "maxLength": 2}
     capabilities += [
-        _capability("shop_delivery", DELIVERY, {"state": {"type": "string", "maxLength": 5}, "postcode": TEXT,
-                                                "country": {"type": "string", "minLength": 2, "maxLength": 2},
-                                                "lines": ITEMS}, []),
+        _capability("shop_delivery", DELIVERY, {**quote, "lines": ITEMS}, []),
         _capability("shop_cart", LINK, {"lines": ITEMS}, ["lines"]),
     ]
     written = {"contract_version": "1.3", "system": {"kind": "shop", "name": "Shop"},
                "packs": ["catalog", "orders", "refunds", "delivery", "ordering"], "capabilities": capabilities}
-    read = manifests.read_manifest(json.dumps(written).encode("utf-8"), "shop")
+    return json.dumps(written).encode("utf-8")
+
+
+def links_manifest(catalog_ready: bool = True, country: bool = True) -> manifests.Manifest:
+    """A shop's manifest of contract 1.3 with all five packs ready; not `catalog_ready`, it has no catalog.item;
+    not `country`, its delivery.quote takes no `country`."""
+    read = manifests.read_manifest(links_manifest_text(catalog_ready, country), "shop")
     assert isinstance(read, manifests.Manifest), read
     return read
 
@@ -738,7 +745,11 @@ class Signed:
     """`shop` behind the contract's HTTP, signed with `secret`; a transport factory for the client.
 
     `bodies` is every request body it took, `refused` how many it answered 401;
-    `watch`, when set, is called with each request before it is answered.
+    `watch`, when set, is called with each request before it is answered. A
+    request off the contract's path is the shop's web site opening a link
+    (CHAT-TASK-213), kept in `opened_requests`: a `GET` of a link it gave on
+    its host answers 200 and sets a cookie; REDIRECTED's first goes on to
+    OTHER, DEAD_LINK's first and anything else are 404.
     """
 
     def __init__(self, shop: FakeShop, manifest: bytes, public_id: str = "", secret: str = "") -> None:
@@ -750,6 +761,7 @@ class Signed:
         self.bodies: list[dict] = []
         self.refused = 0
         self.watch: Callable[[httpx.Request], None] | None = None
+        self.opened_requests: list[httpx.Request] = []
 
     def __call__(self) -> httpx.BaseTransport:
         return httpx.MockTransport(self.handle)
@@ -770,9 +782,24 @@ class Signed:
             return None
         return {MEMBER_A: A, MEMBER_B: B}.get(customer.get("subject"))
 
+    def _web_site(self, request: httpx.Request) -> httpx.Response:
+        self.opened_requests.append(request)
+        url = str(request.url)
+        self.shop.opened.append(url)
+        given = self.shop.links.get(url)
+        if request.method != "GET" or given is None or request.url.host != self.shop.link_host:
+            return httpx.Response(404)
+        if given == "first" and self.shop.fault == REDIRECTED:
+            return httpx.Response(302, headers={"Location": f"https://{OTHER}/cart"})
+        if given == "first" and self.shop.fault == DEAD_LINK:
+            return httpx.Response(404)
+        return httpx.Response(200, content=b"<html>Your cart</html>", headers={"Set-Cookie": "cart=seen; Secure"})
+
     def handle(self, request: httpx.Request) -> httpx.Response:
         if self.watch is not None:
             self.watch(request)
+        if not request.url.path.startswith(f"{PREFIX}/"):
+            return self._web_site(request)
         if not self._signed(request):
             self.refused += 1
             return httpx.Response(401)
