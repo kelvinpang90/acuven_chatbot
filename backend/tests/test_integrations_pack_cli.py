@@ -1,4 +1,5 @@
-"""The `integration set-packs`, `set-restricted` and `packs` commands (CHAT-TASK-203).
+"""The `integration set-packs`, `set-restricted` and `packs` commands (CHAT-TASK-203), and `set-link-hosts`
+(CHAT-TASK-211, DESIGN_MORE_PACKS.md 12.4).
 
 DESIGN_CAPABILITY_PACKS.md 13.5. Without a database: the arguments, what
 `packs` prints -- the status replaced where the command reads it -- and that
@@ -15,7 +16,7 @@ from unittest.mock import patch
 import pytest
 
 from app.config import settings
-from app.integrations import client, pack_service
+from app.integrations import capabilities, client, pack_service
 from app.integrations.pack_service import Issue, PackStatus, Status
 from app.tenancy import cli, db
 from tests.test_integrations_capabilities_db import CATALOG
@@ -89,7 +90,43 @@ def test_each_write_is_its_operation_and_none_is_an_empty_list(name, operation):
     assert cli._listed(args.pack if name == "set-packs" else args.category) == []
 
 
-@pytest.mark.parametrize("name", ["set-packs", "set-restricted", "packs"])
+def test_link_hosts_are_given_or_cleared_never_both_nor_neither(monkeypatch):
+    parser = cli.build_parser()
+    common = [cli.INTEGRATION, "set-link-hosts", "--actor", ACTOR, *NAMED]
+
+    args = parser.parse_args([*common, "--host", "shop.example.com", "--host", "pay.example.com"])
+    assert args.command.operation is pack_service.set_link_hosts
+    assert (args.host, args.clear) == (["shop.example.com", "pay.example.com"], False)
+    args = parser.parse_args([*common, "--clear"])
+    assert (cli._listed(args.host), args.clear) == ([], True)
+    for wrong in ([], ["--host", "shop.example.com", "--clear"]):
+        code, out, err = _cli(monkeypatch, *common, *wrong)
+        assert code == cli.USAGE_ERROR
+
+
+def test_packs_prints_the_link_hosts(monkeypatch, engine):
+    code, out, err = _packs_printed(monkeypatch, _status(_pack(), link_hosts=("pay.example.com", "shop.example.com")))
+    assert "link hosts: pay.example.com, shop.example.com" in out
+
+    code, out, err = _packs_printed(monkeypatch, _status(_pack()))
+    assert "link hosts: none registered" in out
+
+
+def test_the_ordering_packs_two_reasons_are_printed_with_both_explanations(monkeypatch, engine):
+    issues = tuple(Issue(code, {"pack": "ordering"}) for code in capabilities.ORDERING_NEEDS)
+    status = _status(_pack(pack="ordering", issues=issues), expected_packs=("catalog", "ordering"))
+
+    code, out, err = _packs_printed(monkeypatch, status)
+
+    assert (code, err) == (cli.OK, "")
+    lines = [line.strip() for line in out.splitlines()]
+    for issue in issues:
+        explained = pack_service.explain(issue)
+        assert f"! {issue.code}  pack=ordering" in lines
+        assert f"zh: {explained.zh}" in lines and f"en: {explained.en}" in lines
+
+
+@pytest.mark.parametrize("name", ["set-packs", "set-restricted", "set-link-hosts", "packs"])
 def test_the_help_says_what_to_give(monkeypatch, name):
     code, out, err = _cli(monkeypatch, cli.INTEGRATION, name, "--help")
 
@@ -99,6 +136,8 @@ def test_the_help_says_what_to_give(monkeypatch, name):
         assert "--category" in said and "--none" in said and "never opened" in said
     elif name == "set-packs":
         assert "--pack" in said and "--none" in said and "catalog, orders, refunds" in said
+    elif name == "set-link-hosts":
+        assert "--host" in said and "--clear" in said and "1 to 5" in said and "voids the ordering pack" in said
     else:
         assert "Chinese and English" in said and "exits 0" in said
 
@@ -225,3 +264,36 @@ def test_the_packs_are_written_read_and_changed(world, monkeypatch):
         "integration.set_expected_packs", "integration.set_expected_packs", "integration.set_allowed_restricted",
         "integration.set_expected_packs",
     ]
+
+
+@pytest.mark.integration
+def test_the_link_hosts_are_written_read_changed_and_cleared(world, monkeypatch):
+    run = _run(monkeypatch)
+
+    def business(raw_manifest):
+        monkeypatch.setattr(client, "_default_transport", Recorder(reply(raw=raw_manifest)))
+
+    _connect(run, business, "shop", *CATALOG)
+    write = (cli.INTEGRATION, "set-link-hosts", "--actor", ACTOR, *NAMED)
+    assert "link hosts: none registered" in _ok(run(cli.INTEGRATION, "packs", *NAMED))
+
+    out = _ok(run(*write, "--host", "shop.example.com", "--host", "pay.example.com", "--host", "shop.example.com"))
+    assert out.startswith("changed ") and "link hosts registered pay.example.com, shop.example.com" in out
+    assert "link hosts: pay.example.com, shop.example.com" in _ok(run(cli.INTEGRATION, "packs", *NAMED))
+
+    assert _ok(run(*write, "--host", "pay.example.com", "--host", "shop.example.com")).startswith("nothing changed")
+    code, out, err = run(*write, "--host", "https://shop.example.com/cart")
+    assert (code, out) == (cli.FAILED, "") and "a web address" in err
+    code, out, err = run(*write, "--host", "Shop.example.com")
+    assert (code, out) == (cli.FAILED, "") and "not lowercase" in err
+
+    assert _ok(run(*write, "--host", "shop.example.com")).startswith("changed ")
+    assert "link hosts: shop.example.com" in _ok(run(cli.INTEGRATION, "packs", *NAMED))
+
+    out = _ok(run(*write, "--clear"))
+    assert out.startswith("changed ") and "link hosts cleared" in out
+    assert "link hosts: none registered" in _ok(run(cli.INTEGRATION, "packs", *NAMED))
+    assert _ok(run(*write, "--clear")).startswith("nothing changed")
+
+    actions = [row["action"] for row in _rows(world, "SELECT action FROM config_change ORDER BY id")]
+    assert actions[-3:] == ["integration.set_link_hosts"] * 3

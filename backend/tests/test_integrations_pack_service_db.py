@@ -1,7 +1,7 @@
 """The packs an integration should have, its restricted categories and its packs' status, against a database
-(CHAT-TASK-203).
+(CHAT-TASK-203); its link hosts (CHAT-TASK-211).
 
-DESIGN_CAPABILITY_PACKS.md 13.3 and 13.5. Every test here is marked
+DESIGN_CAPABILITY_PACKS.md 13.3 and 13.5, DESIGN_MORE_PACKS.md 12.4. Every test here is marked
 `integration` and starts, as test_integrations_capabilities_db.py's do, from
 a database migrated to head as the demo instance with a tenant and its web
 chat channel written straight in; the clock is held at `NOW`. A manifest is
@@ -171,11 +171,129 @@ def test_tobacco_prescription_medicine_and_any_other_are_refused_and_nothing_wri
     assert _everything(world.url) == before
 
 
+def _set_hosts(world, hosts=None, clear=False, kind="shop") -> service.Outcome:
+    return _run(world, pack_service.set_link_hosts, slug=SLUG, kind=kind, hosts=hosts, clear=clear)
+
+
+def _runs(url) -> list[tuple[str, str]]:
+    return [(row["pack"], row["result"]) for row in _rows(url, "SELECT pack, result FROM integration_acceptance "
+                                                          "ORDER BY pack")]
+
+
+def _with_runs(world):
+    made = _connect(world, SEARCH)
+    for pack in ("catalog", "ordering", "delivery"):
+        _insert(world.url, "integration_acceptance", acceptance_row(made.id, pack))
+    return made
+
+
+def test_the_link_hosts_are_written_once_each_in_order_and_recorded(world):
+    made = _connect(world, SEARCH)
+
+    outcome = _set_hosts(world, ["shop.example.com", "pay.example.com", "shop.example.com"])
+
+    assert outcome == service.Outcome(made.id, True)
+    assert _stored(world, "link_hosts") == ["pay.example.com", "shop.example.com"]
+    assert _rows(world.url, "SELECT updated_at FROM integration")[0]["updated_at"] == NOW
+    record = _ours(world)[-1]
+    assert (record["tenant_id"], record["actor"], record["action"], record["target_type"], record["target_id"]) == (
+        world.tenant, ACTOR, "integration.set_link_hosts", "integration", made.id
+    )
+    assert record["changes"] == {"link_hosts": {"from": None, "to": ["pay.example.com", "shop.example.com"]}}
+    assert _status(world).link_hosts == ("pay.example.com", "shop.example.com")
+
+
+def test_the_same_hosts_in_another_order_write_nothing_and_void_nothing(world):
+    _with_runs(world)
+    _set_hosts(world, ["shop.example.com", "pay.example.com"])
+    _insert(world.url, "integration_acceptance", acceptance_row(_status(world).integration_id, "ordering"))
+    before = {**_everything(world.url), "runs": _runs(world.url)}
+
+    assert _set_hosts(world, ["pay.example.com", "shop.example.com", "pay.example.com"]).changed is False
+
+    assert {**_everything(world.url), "runs": _runs(world.url)} == before
+
+
+def test_clearing_is_stored_as_never_registered_and_clearing_again_writes_nothing(world):
+    _connect(world, SEARCH)
+    before = _everything(world.url)
+    # Never registered, cleared: no change.
+    assert _set_hosts(world, clear=True).changed is False
+    assert _everything(world.url) == before
+
+    _set_hosts(world, ["shop.example.com"])
+    assert _set_hosts(world, clear=True).changed is True
+    assert _rows(world.url, "SELECT link_hosts IS NULL AS cleared FROM integration")[0]["cleared"] == 1
+    assert _ours(world)[-1]["changes"] == {"link_hosts": {"from": ["shop.example.com"], "to": None}}
+    assert _status(world).link_hosts is None
+    before = _everything(world.url)
+    assert _set_hosts(world, clear=True).changed is False
+    assert _everything(world.url) == before
+
+
+def test_a_change_voids_the_ordering_packs_acceptance_alone_in_the_same_write(world):
+    _with_runs(world)
+
+    assert _set_hosts(world, ["shop.example.com"]).changed is True
+
+    assert _runs(world.url) == [("catalog", "passed"), ("delivery", "passed")]
+    assert _ours(world)[-1]["changes"] == {
+        "link_hosts": {"from": None, "to": ["shop.example.com"]}, "acceptance_voided": ["ordering"],
+    }
+    # Changed again with no ordering run left: nothing more to void, and the others kept.
+    assert _set_hosts(world, ["pay.example.com"]).changed is True
+    assert "acceptance_voided" not in _ours(world)[-1]["changes"]
+    assert _runs(world.url) == [("catalog", "passed"), ("delivery", "passed")]
+    # Cleared, a change too.
+    _insert(world.url, "integration_acceptance", acceptance_row(_status(world).integration_id, "ordering"))
+    assert _set_hosts(world, clear=True).changed is True
+    assert _ours(world)[-1]["changes"]["acceptance_voided"] == ["ordering"]
+    assert _runs(world.url) == [("catalog", "passed"), ("delivery", "passed")]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "says"),
+    [
+        ({"hosts": ["https://shop.example.com"]}, "a web address"),
+        ({"hosts": ["shop.example.com:8443"]}, "a port"),
+        ({"hosts": ["192.0.2.10"]}, "an IP address"),
+        ({"hosts": ["*.example.com"]}, "a wildcard"),
+        ({"hosts": ["shop"]}, "no dot"),
+        ({"hosts": ["Shop.example.com"]}, "not lowercase"),
+        ({"hosts": [f"shop{n}.example.com" for n in range(6)]}, "at most 5"),
+        ({}, "give 1 to 5 link hosts"),
+        ({"hosts": ["shop.example.com"], "clear": True}, "not both"),
+    ],
+    ids=["web address", "port", "ip", "wildcard", "no dot", "uppercase", "six", "nothing", "both"],
+)
+def test_hosts_refused_write_nothing_and_void_nothing(world, arguments, says):
+    _with_runs(world)
+    _set_hosts(world, ["shop.example.com"])
+    _insert(world.url, "integration_acceptance", acceptance_row(_status(world).integration_id, "ordering"))
+    before = {**_everything(world.url), "runs": _runs(world.url)}
+
+    with pytest.raises(service.Refused, match=says):
+        _run(world, pack_service.set_link_hosts, slug=SLUG, kind="shop", **arguments)
+
+    assert {**_everything(world.url), "runs": _runs(world.url)} == before
+
+
+def test_hosts_are_registered_on_a_disabled_integration_without_the_ordering_pack(world):
+    made = _connect(world, SEARCH)
+    assert _rows(world.url, "SELECT status FROM integration")[0]["status"] == "disabled"
+    _set_packs(world, ["catalog"])
+
+    assert _set_hosts(world, ["shop.example.com"]) == service.Outcome(made.id, True)
+    assert _stored(world, "link_hosts") == ["shop.example.com"]
+
+
 def test_an_integration_not_there_is_not_found(world):
     _connect(world, SEARCH)
 
     with pytest.raises(service.NotFound):
         _set_packs(world, ["catalog"], kind="crm")
+    with pytest.raises(service.NotFound):
+        _set_hosts(world, ["shop.example.com"], kind="crm")
     with pytest.raises(service.NotFound):
         _read(world, pack_service.pack_status, SLUG, "crm")
 

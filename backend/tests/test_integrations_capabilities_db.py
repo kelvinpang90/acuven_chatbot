@@ -25,7 +25,7 @@ import sqlalchemy as sa
 
 from app.integrations import capabilities
 from app.integrations import manifest as manifests
-from app.integrations import packs
+from app.integrations import pack_service, packs
 from app.integrations import service as integrations
 from app.tenancy import service
 from tests.test_business_systems_migration import action_row
@@ -1473,3 +1473,165 @@ def test_the_list_gives_the_role_its_pack_and_why_it_cannot_be_opened_apart_from
     reviewed = _read(world, capabilities.review, SLUG, "shop", BROWSE_NAME).capability
     assert (reviewed.role, reviewed.pack, reviewed.unopenable) == ("catalog.browse", "catalog",
                                                                    (capabilities.ACCEPTANCE_FAILED,))
+
+
+# --- the ordering pack's link and its two needs (CHAT-TASK-211, DESIGN_MORE_PACKS.md 12.4)
+
+
+ITEMS = {
+    "type": "array", "minItems": 1, "maxItems": 20,
+    "items": _schema({"item": TEXT, "quantity": {"type": "integer", "minimum": 1, "maximum": 9999}, "variant": TEXT},
+                     ["item", "quantity"]),
+}
+CART = {
+    "name": "shop_cart_link", "role": "ordering.link", "description": "A link to a cart with these products.",
+    "risk": "read", "requires_customer": False, "input_schema": _schema({"lines": ITEMS}, ["lines"]),
+}
+CART_NAME = CART["name"]
+HOST = "shop.example.com"
+
+
+def _pack_definition(raw_manifest: bytes, pack: str, kind="shop") -> str | None:
+    read = manifests.read_manifest(raw_manifest, kind)
+    return packs.definition(read, capabilities.as_written(raw_manifest.decode("utf-8")), pack)
+
+
+def _set_hosts(world, hosts=None, clear=False) -> service.Outcome:
+    return _run(world, pack_service.set_link_hosts, slug=SLUG, kind="shop", hosts=hosts, clear=clear)
+
+
+def _ordering(world, *listed, catalog="passed", hosts=(HOST,), ordering="passed") -> integrations.Created:
+    """`listed` (the catalog pack and the link, unless given), the hosts registered first, and then each pack's run
+    against the manifest as it is: `catalog` and `ordering` its result, None for none."""
+    listed = listed or (*CATALOG, CART)
+    made = _connect(world, *listed)
+    if hosts:
+        _set_hosts(world, list(hosts))
+    raw_manifest = manifest(*listed)
+    for pack, result in (("catalog", catalog), ("ordering", ordering)):
+        if result is not None:
+            _insert(world.url, "integration_acceptance", acceptance_row(
+                made.id, pack, result=result, definition=_pack_definition(raw_manifest, pack) or "ab" * 32,
+            ))
+    return made
+
+
+def test_the_order_link_opens_once_the_catalog_passed_and_a_host_is_registered(world):
+    _ordering(world)
+    view = _views(world)[CART_NAME]
+    assert (view.role, view.pack, view.unopenable) == ("ordering.link", "ordering", ())
+
+    assert _open_role(world, CART_NAME, code=view.review_code).changed
+    row = _capabilities(world.url)[CART_NAME]
+    assert (row["enabled"], row["opened_role"]) == (1, "ordering.link")
+
+
+@pytest.mark.parametrize(
+    ("setup", "reasons", "says"),
+    [
+        ({"hosts": ()}, (capabilities.NEEDS_LINK_HOSTS,), "set-link-hosts"),
+        ({"catalog": None}, (capabilities.NEEDS_CATALOG,), "catalog pack ready"),
+        ({"catalog": "failed"}, (capabilities.NEEDS_CATALOG,), "catalog pack ready"),
+        ({"catalog": "unverified"}, (capabilities.NEEDS_CATALOG,), "catalog pack ready"),
+        ({"ordering": None}, (capabilities.NOT_RUN,), "has not been through acceptance"),
+        ({"ordering": "failed"}, (capabilities.ACCEPTANCE_FAILED,), "failed its acceptance"),
+        ({"catalog": None, "hosts": (), "ordering": None},
+         (capabilities.NEEDS_CATALOG, capabilities.NEEDS_LINK_HOSTS, capabilities.NOT_RUN), "catalog pack ready"),
+    ],
+    ids=["no hosts", "catalog not run", "catalog failed", "catalog unverified", "link not run", "link failed",
+         "all three"],
+)
+def test_the_order_link_is_refused_saying_which_it_needs(world, setup, reasons, says):
+    _ordering(world, **setup)
+    view = _views(world)[CART_NAME]
+    assert view.unopenable == reasons
+
+    message = _refused(world, rf"cannot be opened now \({reasons[0]}\): .*{says}", name=CART_NAME,
+                       code=view.review_code, outside_packs=False)
+
+    assert "ordering pack" in message and HOST not in message
+    assert CART_NAME not in _capabilities(world.url)
+    # The catalog's own opening is as it was.
+    if setup.get("catalog", "passed") == "passed":
+        assert _views(world)[BROWSE_NAME].unopenable == ()
+
+
+def test_the_catalog_pack_not_ready_is_a_need_and_the_links_own_pack_not_ready_comes_first(world):
+    _ordering(world, BROWSE, FIND, {**CART, "input_schema": _schema({})}, catalog="passed", hosts=(),
+              ordering=None)
+
+    view = _views(world)[CART_NAME]
+
+    assert view.unopenable == (
+        capabilities.PACK_NOT_READY, capabilities.NEEDS_CATALOG, capabilities.NEEDS_LINK_HOSTS, capabilities.NOT_RUN,
+    )
+    _refused(world, r"\(pack_not_ready\)", name=CART_NAME, code=view.review_code, outside_packs=False)
+
+
+def test_another_integrations_catalog_counts_for_nothing(world):
+    _ordering(world, catalog=None)
+    crm = _connect(world, *CATALOG, kind="crm")
+    _insert(world.url, "integration_acceptance", acceptance_row(
+        crm.id, "catalog", base_url="https://crm.example.com",
+        definition=_pack_definition(manifest(*CATALOG, kind="crm"), "catalog", "crm"),
+    ))
+    assert _views(world, "crm")["crm_browse_catalog"].unopenable == ()
+
+    assert _views(world)[CART_NAME].unopenable == (capabilities.NEEDS_CATALOG,)
+
+
+def test_the_delivery_pack_and_the_first_three_need_no_host(world):
+    quote = {
+        "name": "shop_delivery_quote", "role": "delivery.quote", "description": "What delivery to a place costs.",
+        "risk": "read", "requires_customer": False,
+        "input_schema": _schema({"state": TEXT, "postcode": TEXT}),
+    }
+    made = _ordering(world, *CATALOG, quote, hosts=(), ordering=None)
+    _insert(world.url, "integration_acceptance", acceptance_row(
+        made.id, "delivery", definition=_pack_definition(manifest(*CATALOG, quote), "delivery"),
+    ))
+
+    views = _views(world)
+
+    assert views[quote["name"]].unopenable == () and views[BROWSE_NAME].unopenable == ()
+    assert _open_role(world, quote["name"]).changed and _open_role(world).changed
+
+
+def test_changing_the_hosts_voids_the_links_acceptance_only(world):
+    _ordering(world)
+
+    assert _set_hosts(world, ["pay.example.com"]).changed
+
+    assert _views(world)[CART_NAME].unopenable == (capabilities.NOT_RUN,)
+    assert _views(world)[BROWSE_NAME].unopenable == ()
+    assert [row["pack"] for row in _rows(world.url, "SELECT pack FROM integration_acceptance")] == ["catalog"]
+
+
+def test_the_same_hosts_again_void_nothing(world):
+    _ordering(world)
+
+    assert _set_hosts(world, [HOST, HOST]).changed is False
+
+    assert _views(world)[CART_NAME].unopenable == ()
+
+
+def test_an_open_link_is_not_stopped_by_hosts_cleared_or_the_catalog_gone_and_both_are_said(world):
+    made = _ordering(world)
+    _open_role(world, CART_NAME)
+    _enable(world, made.id)
+    _lists(world, CART_NAME)
+    assert _names(world) == [CART_NAME]
+
+    assert _set_hosts(world, clear=True).changed
+    assert _names(world) == [CART_NAME]
+    checked = _store(world, made.id, manifest(BROWSE, FIND, CART))
+    assert checked.suspended == ()
+
+    assert _names(world) == [CART_NAME] and _one(world, CART_NAME, lock=True) is not None
+    view = _views(world)[CART_NAME]
+    assert (view.enabled, view.unusable) == (True, ())
+    assert view.unopenable == (capabilities.NEEDS_CATALOG, capabilities.NEEDS_LINK_HOSTS, capabilities.NOT_RUN)
+    ordering = next(pack for pack in _read(world, pack_service.pack_status, SLUG, "shop").packs
+                    if pack.pack == "ordering")
+    assert [issue.code for issue in ordering.issues][:2] == [capabilities.NEEDS_CATALOG, capabilities.NEEDS_LINK_HOSTS]
+    assert ordering.open == (CART_NAME,)

@@ -33,6 +33,12 @@ said of one with a role. Neither is looked at again once it is open: a pack
 gone not ready or a run no longer counting stops no open capability, nor its
 tightening or letting go; only its role gone or changed is looser.
 
+DESIGN_MORE_PACKS.md 12.4 (CHAT-TASK-211): `ordering.link` needs two more,
+after `pack_not_ready` and before why its run does not count: the same
+integration's catalog pack ready and its run counting and passed, and a link
+host registered, `ordering_needs`. Neither stops one open already: the hosts
+are looked at again each time a link is sent.
+
 One integration in a tenant is sent a customer's identity: the one with a
 capability opened as needing a member that is open now or was suspended for
 loosening, disabled or not. Another one's member capability is refused while
@@ -127,12 +133,22 @@ DEFINITION_CHANGED = pack_rules.DEFINITION_CHANGED
 ACCEPTANCE_FAILED = pack_rules.ACCEPTANCE_FAILED
 ACCEPTANCE_UNVERIFIED = pack_rules.ACCEPTANCE_UNVERIFIED
 NEEDS_OUTSIDE_PACKS = pack_rules.NEEDS_OUTSIDE_PACKS
-UNOPENABLE = pack_rules.UNOPENABLE
+# The ordering pack's capability's own two (DESIGN_MORE_PACKS.md 12.4): after `pack_not_ready`, before the run's.
+NEEDS_CATALOG = "needs_catalog"
+NEEDS_LINK_HOSTS = "needs_link_hosts"
+ORDERING_NEEDS = (NEEDS_CATALOG, NEEDS_LINK_HOSTS)
+UNOPENABLE = (
+    PACK_NOT_READY, *ORDERING_NEEDS, *pack_rules.VOID, ACCEPTANCE_FAILED, ACCEPTANCE_UNVERIFIED, NEEDS_OUTSIDE_PACKS,
+)
 
 # What opening one with a role is refused with, by the first reason; `{pack}` is its pack.
 UNOPENABLE_SAID = {
     PACK_NOT_READY: "the manifest's {pack} pack is not ready: a role is missing, twice or not as the contract has "
                     "it, and the business system must put it right",
+    NEEDS_CATALOG: "the {pack} pack needs this integration's catalog pack ready, and passed in an acceptance that "
+                   "still counts: put the catalog pack right first",
+    NEEDS_LINK_HOSTS: "the {pack} pack needs the hosts its links may use registered: give them with integration "
+                      "set-link-hosts",
     NOT_RUN: "the {pack} pack has not been through acceptance: run it, and open this once it passes",
     ADDRESS_CHANGED: "the {pack} pack's acceptance ran against another address: run it again",
     TENANT_REF_CHANGED: "the {pack} pack's acceptance ran against another tenant_ref: run it again",
@@ -354,18 +370,40 @@ def _runs(connection: Connection, integration_id: int, lock: bool) -> dict[str, 
     }
 
 
+def ordering_needs(
+    manifest: manifests.Manifest, written: dict[str, dict[str, Any]], runs: dict[str, pack_rules.Run],
+    base_url: str, tenant_ref: str, link_hosts: object,
+) -> tuple[str, ...]:
+    """What the ordering pack's capability needs besides its own pack (DESIGN_MORE_PACKS.md 12.4), in
+    `ORDERING_NEEDS` order; empty for nothing. `manifest`, `written` and `runs` are one integration's: the
+    catalog pack of another counts for nothing."""
+    needs = []
+    catalog = pack_rules.definition(manifest, written, pack_rules.CATALOG)
+    if pack_rules.unopenable(pack_rules.CATALOG_ITEM, runs.get(pack_rules.CATALOG), base_url, tenant_ref, catalog):
+        needs.append(NEEDS_CATALOG)
+    if not isinstance(link_hosts, (list, tuple)) or not link_hosts:
+        needs.append(NEEDS_LINK_HOSTS)
+    return tuple(needs)
+
+
 def _unopenable(
     row: sa.Row, manifest: manifests.Manifest, written: dict[str, dict[str, Any]],
     capability: manifests.Capability, runs: dict[str, pack_rules.Run],
 ) -> tuple[str, ...]:
-    """Every reason the capability cannot be opened now as its role and its pack go (13.4); empty for none."""
+    """Every reason the capability cannot be opened now as its role and its pack go (13.4), in `UNOPENABLE` order;
+    empty for none."""
     pack = _pack_of(capability)
     if pack is None:
         return pack_rules.unopenable(None, None, row.base_url, row.tenant_ref, None)
-    return pack_rules.unopenable(
+    reasons = pack_rules.unopenable(
         capability.role, runs.get(pack), row.base_url, row.tenant_ref,
         pack_rules.definition(manifest, written, pack),
     )
+    if pack != pack_rules.ORDERING:
+        return reasons
+    needs = ordering_needs(manifest, written, runs, row.base_url, row.tenant_ref, row.link_hosts)
+    first = 1 if reasons[:1] == (PACK_NOT_READY,) else 0
+    return (*reasons[:first], *needs, *reasons[first:])
 
 
 def _outside_packs_asked(name: str) -> str:

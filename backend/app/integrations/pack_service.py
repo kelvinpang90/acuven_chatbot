@@ -24,10 +24,20 @@ only when something changed. Both lists are taken without repeats and stored
 in a fixed order, so a list only in another order is no change; an empty list
 is written, and is not the same as one never written (None).
 
+`set_link_hosts` (CHAT-TASK-211, DESIGN_MORE_PACKS.md 12.4) writes the hosts
+an order link may use: 1 to 5 whole lowercase domain names, each once, in
+alphabetical order, or none, cleared; cleared is NULL, as never written. A
+change deletes the integration's `ordering` acceptance run in the same
+transaction, so that it is run again, and its config_change names the pack
+voided; no other pack's run is touched. A disabled integration, or one whose
+packs do not name `ordering`, is written all the same.
+
 The status is, for each pack the integration should have or its manifest has:
 whether it should, whether the manifest has it, 13.1's problems, the last
 acceptance run's result and time, whether that run still counts (13.4's
-reasons, then its result) and which capabilities of it are open. A manifest
+reasons, then its result) and which capabilities of it are open; for the
+ordering pack, before its run's reasons, app.integrations.capabilities'
+`ordering_needs`. The link hosts registered are the integration's. A manifest
 that cannot be read is said, never raised: then only whether each pack should
 be there and its last run are given, and whether the run counts is not known.
 
@@ -36,10 +46,12 @@ it in Chinese and English for a shop owner who knows nothing of programs: what
 is missing and who is to put it right. An explanation is built only from this
 module's own words, the roles' and packs' plain names and numbers: nothing the
 business system wrote, no place, no code, no technical word. Every code of
-13.1, 13.4 and 13.6's table has both, written here once; 204 to 206 add none.
+13.1, 13.4 and 13.6's table has both, written here once; 204 to 206 add none,
+211 the two reasons the ordering pack's capability cannot be opened.
 """
 from __future__ import annotations
 
+import ipaddress
 import math
 import re
 from collections.abc import Mapping, Sequence
@@ -65,6 +77,11 @@ ACCEPTANCE = IntegrationAcceptance.__table__
 PACKS = pack_rules.PACKS
 EXPECTED_PACKS = "expected_packs"
 ALLOWED_RESTRICTED = "allowed_restricted"
+LINK_HOSTS = "link_hosts"
+# The hosts an order link may use (DESIGN_MORE_PACKS.md 12.4): at most this many, counted without repeats.
+MAX_LINK_HOSTS = 5
+MAX_HOST = 253
+HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 # Never opened (SUPPORT_CONTRACT_V1.md 12.5).
 FORBIDDEN = tuple(sorted(answers.FORBIDDEN))
 
@@ -119,7 +136,7 @@ ACCEPTANCE_PARAMS: dict[str, tuple[str, ...]] = {
     "slow": ("seconds",),
 }
 ACCEPTANCE_CODES = tuple(ACCEPTANCE_PARAMS)
-CODES = (*STATUS_CODES, *PROBLEM_CODES, *pack_rules.UNOPENABLE, *ACCEPTANCE_CODES)
+CODES = (*STATUS_CODES, *PROBLEM_CODES, *capabilities.UNOPENABLE, *ACCEPTANCE_CODES)
 
 
 @dataclass(frozen=True)
@@ -185,7 +202,8 @@ class PackStatus:
 
 @dataclass(frozen=True)
 class Status:
-    """An integration's packs. `expected_packs` and `allowed_restricted` are None while never written."""
+    """An integration's packs. `expected_packs` and `allowed_restricted` are None while never written, `link_hosts`
+    while none is registered."""
 
     integration_id: int
     public_id: str
@@ -195,6 +213,7 @@ class Status:
     manifest_read: bool
     issues: tuple[Issue, ...]
     packs: tuple[PackStatus, ...]
+    link_hosts: tuple[str, ...] | None = None
 
 
 # --- checks, without a database
@@ -238,6 +257,67 @@ def check_restricted(categories: object) -> list[str]:
     return [category for category in OPENABLE_RESTRICTED if category in names]
 
 
+def _is_ip(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return False
+    return True
+
+
+def _host_wrong(host: str) -> str | None:
+    """What is wrong with `host` as a host an order link may use (12.4), in plain words; None for nothing."""
+    if any(mark in host for mark in ("://", "/", "?", "#", "@")):
+        return "a web address: give only its host, as shop.example.com"
+    if _is_ip(host):
+        return "an IP address: give a domain name"
+    if ":" in host:
+        return "a host with a port: give it without the port"
+    if "*" in host:
+        return "a wildcard: give each host whole"
+    if not host.isascii():
+        return "not ASCII: give a name in other letters in its xn-- form"
+    if host != host.lower():
+        return "not lowercase: give it in lowercase"
+    if "_" in host:
+        return "a host with an underscore, which a domain name never has"
+    if host.endswith("."):
+        return "a host ending in a dot: give it without the dot"
+    if "." not in host:
+        return "a name with no dot: give a whole domain name, as shop.example.com"
+    if len(host) > MAX_HOST:
+        return f"longer than {MAX_HOST} characters"
+    labels = host.split(".")
+    if not all(HOST_LABEL.fullmatch(label) for label in labels):
+        return "not a domain name: each part is 1 to 63 lowercase letters, digits or '-', not starting or ending with '-'"
+    if not any(character.isalpha() for character in labels[-1]):
+        return "not a domain name: its last part has no letter"
+    return None
+
+
+def check_link_hosts(hosts: object) -> list[str]:
+    """The hosts given, each once, in alphabetical order; refused for none, more than `MAX_LINK_HOSTS` without
+    repeats, or one that is not a whole lowercase domain name, saying which it is."""
+    names = _names(hosts, "link hosts")
+    for host in names:
+        wrong = _host_wrong(host)
+        if wrong is not None:
+            raise service.Refused(f"{host!r} cannot be a link host: it is {wrong}")
+    value = sorted(set(names))
+    if not value:
+        raise service.Refused("give 1 to 5 link hosts, or clear them")
+    if len(value) > MAX_LINK_HOSTS:
+        raise service.Refused(f"at most {MAX_LINK_HOSTS} link hosts are registered; {len(value)} were given")
+    return value
+
+
+def _link_hosts(value: object) -> tuple[str, ...] | None:
+    """The stored hosts; None for none registered, or not a list."""
+    if not isinstance(value, list) or not value:
+        return None
+    return tuple(host for host in value if isinstance(host, str))
+
+
 # --- the writes, in the caller's transaction
 
 
@@ -276,6 +356,45 @@ def set_allowed_restricted(
     kind = integrations.check_kind(kind)
     value = check_restricted(categories)
     return _set(connection, actor, slug, kind, ALLOWED_RESTRICTED, value, "set_allowed_restricted")
+
+
+def set_link_hosts(
+    connection: Connection, *, actor: str, slug: str, kind: str, hosts: Sequence[str] | None = None,
+    clear: bool = False,
+) -> service.Outcome:
+    """The hosts the integration's order links may use (12.4), or with `clear` none; refused for neither or both.
+
+    A change deletes the `ordering` pack's acceptance run, in this transaction:
+    it is to be run again against the new hosts. Nothing else is looked at.
+    """
+    actor = service.check_actor(actor)
+    slug = service.check_slug(slug)
+    kind = integrations.check_kind(kind)
+    clear = service.check_flag(clear, "clear")
+    if clear and hosts:
+        raise service.Refused("give link hosts or clear them, not both")
+    if not clear and not hosts:
+        raise service.Refused("give 1 to 5 link hosts, or clear them")
+    value = None if clear else check_link_hosts(hosts)
+    _tenant, row = integrations._lock_integration(connection, slug, kind)
+    current = row.link_hosts if _link_hosts(row.link_hosts) is not None else None
+    if current == value:
+        return service.Outcome(row.id, False)
+    at = integrations._sql(integrations._now())
+    connection.execute(
+        INTEGRATION.update().where(INTEGRATION.c.id == row.id).values({LINK_HOSTS: value, "updated_at": at})
+    )
+    voided = connection.execute(
+        ACCEPTANCE.delete().where(ACCEPTANCE.c.integration_id == row.id, ACCEPTANCE.c.pack == pack_rules.ORDERING)
+    ).rowcount
+    changes: dict[str, Any] = {LINK_HOSTS: {"from": current, "to": value}}
+    if voided:
+        changes["acceptance_voided"] = [pack_rules.ORDERING]
+    integrations._record(
+        connection, actor=actor, operation="set_link_hosts", integration_id=row.id, tenant_id=row.tenant_id,
+        changes=changes, at=at,
+    )
+    return service.Outcome(row.id, True)
 
 
 def _not_stored(row: sa.Row, pack: str, base_url: str, tenant_ref: str, definition: str) -> str | None:
@@ -395,9 +514,15 @@ def status_of(
     listed: tuple[manifests.Manifest, dict[str, dict[str, Any]]] | None,
     runs: Mapping[str, Ran],
     opened: Sequence[tuple[str, str | None]],
+    link_hosts: object = None,
 ) -> Status:
     """The status from what is stored: `listed` the manifest and its capabilities as written, None when it cannot
-    be read; `runs` each pack's last run; `opened` each open capability's name and the role it was opened with."""
+    be read; `runs` each pack's last run; `opened` each open capability's name and the role it was opened with;
+    `link_hosts` the hosts registered."""
+    hosts = _link_hosts(link_hosts)
+    rule_runs = {
+        pack: pack_rules.Run(run.result, run.base_url, run.tenant_ref, run.definition) for pack, run in runs.items()
+    }
     expected_packs = _known(expected, pack_rules.PACKS)
     issues = [] if expected_packs is not None else [Issue(EXPECTED_UNSET)]
     manifest, written = listed if listed is not None else (None, {})
@@ -431,12 +556,16 @@ def status_of(
         for problem in result.problems if result is not None else ():
             params = {"role": problem.role, **({"capability": problem.capability} if problem.capability else {})}
             pack_issues.append(Issue(problem.code, params))
+        if pack == pack_rules.ORDERING and result is not None:
+            needs = capabilities.ordering_needs(manifest, written, rule_runs, base_url, tenant_ref, hosts)
+            pack_issues += [Issue(need, {"pack": pack}) for need in needs]
         if manifest is None:
             void: str | None = UNKNOWN
             pack_issues.append(Issue(VALIDITY_UNKNOWN, {"pack": pack}))
         else:
-            rule_run = pack_rules.Run(run.result, run.base_url, run.tenant_ref, run.definition) if run else None
-            void = pack_rules.void(rule_run, base_url, tenant_ref, pack_rules.definition(manifest, written, pack))
+            void = pack_rules.void(
+                rule_runs.get(pack), base_url, tenant_ref, pack_rules.definition(manifest, written, pack)
+            )
             if void is not None:
                 pack_issues.append(Issue(void, {"pack": pack}))
             elif run.result == pack_rules.FAILED:
@@ -465,6 +594,7 @@ def status_of(
         manifest_read=manifest is not None,
         issues=tuple(issues),
         packs=tuple(packs),
+        link_hosts=hosts,
     )
 
 
@@ -512,6 +642,7 @@ def pack_status(connection: Connection, slug: str, kind: str, *, lock: bool = Fa
         listed=capabilities._listed(row),
         runs=runs,
         opened=[(found.name, found.opened_role) for found in opened],
+        link_hosts=row.link_hosts,
     )
 
 
@@ -662,6 +793,19 @@ EXPLANATIONS: dict[str, tuple[str, str]] = {
         "这项功能不属于任何一组。要我们确认它是这个系统自己特别的功能，才能打开。",
         "This function belongs to no group: it can be switched on only once we confirm it is a special function of "
         "your own system.",
+    ),
+    # why the ordering pack's capability cannot be opened (DESIGN_MORE_PACKS.md 12.4)
+    capabilities.NEEDS_CATALOG: (
+        f"「{{pack}}」这组功能要等同一个系统的「商品」那组功能合格、检查通过，才能检查与打开。"
+        f"{_ZH_BUILDER}先把商品那组功能补好，再联系我们检查。",
+        "The {pack} functions can be checked and switched on only once the product functions of the same system "
+        f"are right and have passed their check. {_EN_BUILDER} put the product functions right first, then ask us "
+        "to check again.",
+    ),
+    capabilities.NEEDS_LINK_HOSTS: (
+        "还没有登记付款链接用的网站域名，「{pack}」这组功能打不开。请联系我们登记贵店网店的域名。",
+        "No web address has been registered yet for the links to pay at, so the {pack} functions cannot be "
+        "switched on. Ask us to register your online shop's web address.",
     ),
     # acceptance checks (13.6)
     "bad_answer": (
