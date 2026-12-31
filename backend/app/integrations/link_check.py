@@ -137,7 +137,11 @@ def _where(url: httpx.URL, hosts: tuple[str, ...]) -> str | None:
     """None while a redirect's address may be asked; else why not."""
     if url.scheme != "https" or url.port is not None or url.userinfo:
         return NOT_OPENED
-    return None if url.raw_host.decode("ascii", "replace").lower() in hosts else ELSEWHERE
+    # A host not of the first link's form (answers._url) cannot be read, so is no host elsewhere either.
+    host = url.raw_host.decode("ascii", "replace")
+    if answers._HOST.fullmatch(host) is None:
+        return NOT_OPENED
+    return None if host.lower() in hosts else ELSEWHERE
 
 
 def _get(opening: _Opening, url: httpx.URL) -> str | httpx.URL:
