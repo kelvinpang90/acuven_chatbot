@@ -141,7 +141,7 @@ Kelvin 2026-12-27 确认。流程、状态与安全规则以 [DESIGN_INTEGRATION
 
 ## 填联系方式
 
-**草稿，等 Kelvin 确认。** 流程与存什么以 [DESIGN_CONTACT_FORM.md](../../product/DESIGN_CONTACT_FORM.md) 为准，文案在 [COPY.md](COPY.md) 的同名一节。画板的宽度与语言和上面一样。
+Kelvin 2026-12-31 确认。流程与存什么以 [DESIGN_CONTACT_FORM.md](../../product/DESIGN_CONTACT_FORM.md) 为准，文案在 [COPY.md](COPY.md) 的同名一节。画板的宽度与语言和上面一样。
 
 | 画板 | 画的是什么 | 顶上一行 |
 | --- | --- | --- |
