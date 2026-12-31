@@ -7608,3 +7608,352 @@ tasks:
       - lint.check
     creates_branch: true
     creates_pull_request: true
+
+  - id: CHAT-TASK-228
+    title: 填联系方式第一步：认出证件号与银行卡号
+    purpose: >-
+      照已批准的 docs/product/DESIGN_CONTACT_FORM.md（下称设计）第 4 节最后几条与 12.2 的前半，新建 backend/app/integrations/sensitive.py：两个纯函数，没有别的代码调用。
+      写法宁可漏、不可乱挡：电话、手机的机器编号、订单号不能被当成证件号或卡号。明确不碰：联系方式的检查（CHAT-TASK-229）、依赖、文档。含测试预计约 250 行。
+    status: ready
+    depends_on: []
+    acceptance_criteria:
+      - 带横线的证件号认得，日期不对也认；12 个连着的数字只在月与日合理时认，2 月 29 日认、2 月 30 日不认，60 开头的不认；有测试
+      - 卡号：过得了校验的 13 到 19 位认，差一位的不认；中间夹一个空格或横线的认，连着夹两个的不当成一串；60 开头的、15 位而不是 34 或 37 开头的不认；有测试
+      - 全角数字与半角一样；前后还连着数字的不算；给编号用的那一个只认带横线的证件号；有测试
+      - 马来西亚的手机与市话各种写法、常见的手机机器编号、网店的订单号都不被挡；空的文字与很长的文字都答得出，不抛错；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 执行并通过
+    allowed_change_paths:
+      - backend/app/integrations/sensitive.py
+      - backend/tests/test_integrations_sensitive.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+
+  - id: CHAT-TASK-229
+    title: 填联系方式第二步：联系方式的检查、整理与遮住
+    purpose: >-
+      照已批准的 docs/product/DESIGN_CONTACT_FORM.md（下称设计）第 4 节、第 7 节「给窗口的」与 12.2 的后半，新建 backend/app/integrations/contacts.py：检查、整理、存取的写法、遮住、从别人写的文字里拿掉、认 ref。都是纯函数，没有别的代码调用。
+      栏的代码照设计第 8 节那张表，州属照 docs/product/SUPPORT_CONTRACT_V1.md 第 12.7 节的 16 个代码。
+      明确不碰：存进库、发给业务系统、接口、依赖、文档。含测试预计约 900 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-228
+    acceptance_criteria:
+      - 电话：设计第 4 节的每一种写法与第 10 节例 1、2 都照写的结果；马来西亚与外国各有最短、最长、超过的例子；全角数字与加号换成半角；有测试
+      - 一次答出全部有错的栏，每栏一个代码，次序照 12.2；两样都空、州属不在名单、太长、有控制字符或孤立的代理字符、像证件号或卡号，各有例子；错误里没有填的内容；有测试
+      - 地址要求三种：不要的送来也丢掉，可填的全空就是没有、填一格就照必填查，必填的缺了就错；第二行与邮编可以空；有测试
+      - 不是对象、有不认识的键、栏不是文字的，与写错分得开；有测试
+      - 变成文字再读回来一样，中文与表情符号不转义；每一栏都填到最长的四字节字符仍放得进加密的那一列；读不懂的说读不懂，不抛别的错；有测试
+      - 遮住：手机、市话、外国号码、一个字的电邮、有与没有地址各有例子；repr 与异常里没有内容；有测试
+      - 拿掉：电话夹了符号、带或不带国家码、被截断只剩前 7 位、只有 6 位相同的；电邮大小写不同；地址第一行多了空白、太短的不比；文字的其余部分不变；有测试；编号里有电话或电邮的当作没有
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 执行并通过
+    allowed_change_paths:
+      - backend/app/integrations/contacts.py
+      - backend/tests/test_integrations_contacts.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+
+  - id: CHAT-TASK-230
+    title: 填联系方式第三步：一天能交几次的上限
+    purpose: >-
+      照已批准的 docs/product/DESIGN_CONTACT_FORM.md（下称设计）第 5.3 节与 12.3，在 backend/app/services/webchat_limits.py 加三个函数：交出去时计一次、看满了没有、按下一步计一次。没有别的代码调用它们。
+      写法照现有的计数与键名，来源照现有的摘要。Redis 用不了时与现有的计数不同：答用不了，不改用进程里的记忆。
+      明确不碰：现有计数的数目与行为、流程、接口、数据库、依赖、文档。含测试预计约 500 行。
+    status: ready
+    depends_on: []
+    acceptance_criteria:
+      - 会员一天 10 次、匿名的每个来源 30 次、每个接入 200 次或叫的人给的数：最后一次放行、再一次说满了；换一天重新算；两个人共用一个来源的匿名次数加在一起，会员不算进去；有测试
+      - 人的与接入的有一个满了，两个都不加；同时来很多次也不会超过；看满了没有不加次数；对着真的 Redis 脚本或现有测试的替身跑
+      - 设了 Redis 而它断线、超时、答错：三个函数都答用不了，不放行、不抛错，之后好了照常计；没有设 Redis 的用记忆；有测试
+      - 接入到八成与到满，当天各记一行告警，再来不再记；日志与键里没有会员标识与来源的原文；有测试
+      - 下一步：一分钟的上限与现有的一句话合着算，当天 60 次，两种满了分得开；有测试
+      - 现有的计数与锁的测试一条不改
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 执行并通过
+    allowed_change_paths:
+      - backend/app/services/webchat_limits.py
+      - backend/tests/test_webchat_limits.py
+      - backend/tests/test_webchat_submit_limits.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+
+  - id: CHAT-TASK-231
+    title: 填联系方式第四步：请求里带上联系方式
+    purpose: >-
+      照已批准的 docs/product/DESIGN_CONTACT_FORM.md（下称设计）第 6 节「请求」与 12.4，改 backend/app/integrations/client.py：预览只说填了没有，调用才带内容。样子照 docs/product/SUPPORT_CONTRACT_V1.md 第 12.9 节。
+      发出的契约版本不改。明确不碰：签名、重试与时限、谁来叫它、依赖、文档。含测试预计约 350 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-213
+      - CHAT-TASK-229
+    acceptance_criteria:
+      - 没有给新参数的，预览与调用送出的字节与改动前逐字相同；有测试
+      - 预览：只有填了联系方式的、再加地址的，字段刚好是契约写的；内容怎样都进不了预览；有测试
+      - 调用：没填的写成空值，没有地址就没有那一项，地址的六格与固定的国家都对；非 ASCII 不转义；签名盖得住这些字段；有测试
+      - 说有地址而没有联系方式、只读的带联系方式、给的不是整理好的那一种，都抛错而没有发请求；有测试
+      - 联系方式不在日志、异常与 repr 里，包括超时、连不上与对方答错的时候；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 执行并通过
+    allowed_change_paths:
+      - backend/app/integrations/client.py
+      - backend/tests/test_integrations_client.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+
+  - id: CHAT-TASK-232
+    title: 填联系方式第五步：数据库放得下表与联系方式
+    purpose: >-
+      照已批准的 docs/product/DESIGN_CONTACT_FORM.md（下称设计）第 12.5 节，只做数据库与模型：放宽两条 CHECK，三个新列，一张新表 action_contact。
+      一、新迁移 0020，接在 0019 之后，写法照 0016、0017：每一步失败只说是哪一步、异常类型与 MySQL 错误号；部署日志是公开的，不写租户信息、内容与 SQL。重跑安全。
+      二、降级照 12.5，信息里只写表名与 id。三、models.py 跟着改；actions.py 只改照个数解开状态的那一行。
+      四、0016 的旧测试拿模型的状态名单去试旧库，改成写死当时的 11 个；0019 的测试照旧停在 0019；test_migrations.py 的 HEAD 改成 0020、加上新表；加密列的测试加上新的一列，换密钥时它也要换到。
+      明确不碰：读写这些列与表的程序、已有的迁移。上一版代码在新表上照常运行。含测试预计约 950 行。含数据库迁移，合并前由 Kelvin 批准。
+    status: ready
+    depends_on:
+      - CHAT-TASK-225
+    acceptance_criteria:
+      - 从 0019 升级后，已有的表、列、索引与数据都不变，新列为空；新表与 12.5 一致；有 integration 测试
+      - 每一条新的或放宽的 CHECK 与唯一，都有放得进去与被拒的例子，被拒的是那一条而不是别的；form 没有地址要求、form 有送出时间都被拒；有 integration 测试
+      - 加密列放得下最长的那一份，读出来一样；换加密密钥的命令换得到它，读不出的照现有的报出是哪一行；有 integration 测试
+      - 迁移失败后重跑、已经做完再跑，结果与一次跑完一样；失败的信息只有步骤、异常类型与错误号；有 integration 测试
+      - 有 form 的卡、任何一个新列有值、新表有行时降级被拒，结构、数据与版本号不变，信息里只有表名与 id；没有时降级后与 0019 一样，再升级又与 0020 一样；有 integration 测试
+      - 模型与迁移后的库比较没有差别；卡的现有测试一条不改都通过；有 integration 测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置与已有的迁移；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/migrations/versions/0020_contact_form.py
+      - backend/app/tenancy/models.py
+      - backend/app/integrations/actions.py
+      - backend/tests/test_contact_form_migration.py
+      - backend/tests/test_bot_content_migration.py
+      - backend/tests/test_business_systems_migration.py
+      - backend/tests/test_migrations.py
+      - backend/tests/test_tenancy_db.py
+      - backend/tests/test_tenancy_vault.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+
+  - id: CHAT-TASK-233
+    title: 填联系方式第六步：认得登记、报价要求与报修三个包
+    purpose: >-
+      照已批准的 docs/product/DESIGN_CONTACT_FORM.md（下称设计）第 6 节与 12.6，在 packs.py 加三个角色，在 manifest.py 读 contact，在 pack_service.py 加包的名字与两个新问题的说明。标准照 docs/product/SUPPORT_CONTRACT_V1.md 第 12.9 节。
+      一、三个角色加进 CHAT-TASK-210 的「还不能在对话里用」的名单。二、验收命令照 CHAT-TASK-210 的做法先跳过这三个包。三、现有测试里拿登记包当作不认识的包的地方，改用预约包；对每个包都要资料的测试加上三个新包；别的断言不动。
+      明确不碰：打开与停用（CHAT-TASK-234）、验收规则（CHAT-TASK-239）、文档。含测试预计约 650 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-213
+    acceptance_criteria:
+      - 照契约写的三个包合格；缺角色、级别不对、要了身份、少 topic 或 details、可以没有的写错类型或列为必填，各报出对的代码；有测试
+      - contact 没写、写错类型、值不认识，报 contact_missing，清单照收；输入里有六个保留名字之一，大小写不同也算，报 contact_in_input；有测试
+      - 别的角色与没有角色的能力写了 contact 或用了那六个名字，判断结果与没写一样；有测试
+      - 前五个包的判断结果、次序与指纹，改动前后逐字相同；三个新包的指纹在 contact 改了之后不同；有测试
+      - 清单声明了这三个包时留得下来，预约照旧忽略；写应有的包时收得下；新的代码与包名中文与英文说明都有，缺一个测试就失败；有测试
+      - 验收命令默认跳过这三个包，点名时不发请求、说明还不能验、退出码非零；还不能在对话里用的名单多了这三个角色；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 执行并通过
+    allowed_change_paths:
+      - backend/app/integrations/packs.py
+      - backend/app/integrations/manifest.py
+      - backend/app/integrations/pack_service.py
+      - backend/app/integrations/acceptance_run.py
+      - backend/app/tenancy/cli.py
+      - backend/tests/test_integrations_packs.py
+      - backend/tests/test_integrations_manifest.py
+      - backend/tests/test_integrations_pack_service.py
+      - backend/tests/test_integrations_pack_service_db.py
+      - backend/tests/test_integrations_pack_cli.py
+      - backend/tests/test_integrations_acceptance_run.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+
+  - id: CHAT-TASK-234
+    title: 填联系方式第七步：打开这三项能力，要地址变多就暂停
+    purpose: >-
+      照已批准的 docs/product/DESIGN_CONTACT_FORM.md（下称设计）第 6 节「清单」与 12.7，改 capabilities.py 与 manifest.py 里变松的判断：核对码、打开时记下地址要求、变松、用不了的新原因，以及 Usable 多带的地址要求。
+      make_card 遇到带地址要求的能力一律抛 ValueError，是 actions.py 在这一条里唯一的改动。
+      明确不碰：出表与存联系方式（CHAT-TASK-236）、别的打开条件、迁移与模型、文档。含测试预计约 600 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-232
+      - CHAT-TASK-233
+    acceptance_criteria:
+      - 打开时记下地址要求，别的能力是空的；包没有验收过照旧打不开；用真库测
+      - 地址要求从不要变成可填、从可填变成必填、从不要变成必填，拉清单时都暂停，变更记录写明是地址要求；反过来的不暂停；用真库测
+      - 已经打开的，清单里的 contact 没了、写错了，或输入里多了保留名字：用不了、原因是 contact_unready，不算暂停；改好后不用重新打开就能用；用真库测
+      - contact 改了，旧的核对码不能用；列能力与打开前的说明看得到地址要求，新原因有说明；有测试
+      - 前五个包的能力与没有角色的能力，打开、暂停、能不能用都与改动前一样；逐字核对变更记录的断言只加上新字段；有测试
+      - 带地址要求的能力叫 make_card 被拒，库里没有多出卡；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/integrations/capabilities.py
+      - backend/app/integrations/manifest.py
+      - backend/app/integrations/actions.py
+      - backend/tests/test_integrations_capabilities.py
+      - backend/tests/test_integrations_capabilities_db.py
+      - backend/tests/test_integrations_manifest.py
+      - backend/tests/test_integrations_actions_db.py
+      - backend/tests/test_integrations_capability_cli.py
+      - backend/tests/test_integrations_capability_cli_db.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+
+  - id: CHAT-TASK-235
+    title: 填联系方式第八步：加密存、读与删一份联系方式
+    purpose: >-
+      照已批准的 docs/product/DESIGN_CONTACT_FORM.md（下称设计）第 7 节与 12.8，新建 backend/app/integrations/contact_store.py：写、读、删、记送出时间、记 ref。用现有的 vault 加密，都在叫的人的事务里。没有别的代码调用它。
+      明确不碰：卡的状态（CHAT-TASK-236、237）、命令、迁移与模型、依赖、文档。含测试预计约 450 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-229
+      - CHAT-TASK-232
+    acceptance_criteria:
+      - 写进去读出来一样；库里看得到的只有密文与设计列的那些列；用真库测
+      - 同一个编号再写，只有一行，内容与版本号都换掉，建立时间与 ref、送出时间照新的一份重新来；用真库测
+      - 不在、解不开（密文坏了、换了密钥、内容读不懂）分得开；密钥没有设定或写错抛出来，不当作解不开；有测试
+      - 换加密密钥之后，用旧密钥写的那一份仍读得出；用真库测
+      - 叫的人回滚，什么都没留下；写同一个编号的两个事务一前一后，留下的是后一份；用真库测
+      - 日志、异常与 repr 里没有内容、版本号与会员标识；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/integrations/contact_store.py
+      - backend/tests/test_integrations_contact_store.py
+      - backend/tests/test_integrations_contact_store_db.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+
+  - id: CHAT-TASK-236
+    title: 填联系方式第九步：卡的规则：出表、下一步、修改、到期
+    purpose: >-
+      照已批准的 docs/product/DESIGN_CONTACT_FORM.md（下称设计）第 5.1 节与 12.9，改 backend/app/integrations/actions.py：出表、「下一步」的三个函数、「修改」、取消、到期、清理与给窗口的清单；backend/app/integrations/refresh.py 的后台线程改成网页窗口开着就起。
+      一、只有数据库的规则，不发请求、不碰 Redis 与对话；没有别的代码调用新的函数。二、没有交出去就删联系方式，要与改状态同一个事务。三、没有用表的卡，行为一样；现有测试只有「总开关关着就没有线程」那几条照设计改。
+      四、对方给的 summary 与不行的原因，存之前拿掉这次填的联系方式。明确不碰：「确认」与送出之后（CHAT-TASK-237）、流程、接口、限流、迁移与模型、文档。含测试预计约 1400 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-234
+      - CHAT-TASK-235
+    acceptance_criteria:
+      - 5.1 那张表除了「确认」的每一行，与第 10 节例 4、5、6、10、14、15，各有一条测试；对方说不行的是 cancelled 与 REFUSED，没有存过联系方式；用真库测
+      - 出表：同一段对话里的卡与表都被取代，旧的联系方式一起删；C-3 挡着的、能力变了的没有出表；用真库测
+      - 下一步：问对方之前就已提交，中途断了也停在 form，旧的那份不在；问的期间卡被取消、到期被清掉、能力停了、同一种又送出过，各照 12.9；到期以按下那一刻为准；用真库测
+      - 修改：版本号不同什么都不动；那一份不在或解不开的退回空的表；不用表的卡不动；用真库测
+      - 取消、到期、清理都同时删掉联系方式，删不掉就两样都不变；总开关关着而网页窗口开着时照样清理，但不拉清单、不查设定；两样都关没有线程；有测试，动到库的用真库测
+      - 给窗口的四项照第 8 节与 12.9，联系方式只有遮住的；一份读不出来时别的卡照给；密钥设定不见了，清单照答、不改状态；有测试
+      - summary 与原因里的联系方式已拿掉；日志与 repr 里没有联系方式；没有用表的卡给窗口的内容与改动前一样；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/integrations/actions.py
+      - backend/app/integrations/refresh.py
+      - backend/tests/test_integrations_actions.py
+      - backend/tests/test_integrations_actions_db.py
+      - backend/tests/test_integrations_contact_actions_db.py
+      - backend/tests/test_integrations_refresh.py
+      - backend/tests/test_integrations_refresh_db.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+
+  - id: CHAT-TASK-237
+    title: 填联系方式第十步：卡的规则：确认要对得上，交出去之后
+    purpose: >-
+      照已批准的 docs/product/DESIGN_CONTACT_FORM.md（下称设计）第 5.1、7 节与 12.9 的后半、12.10，改 backend/app/integrations/actions.py：「确认」核对版本号并带上联系方式、「再查一次」、答复与回调写回来时拿掉联系方式、记下 ref、没有交给对方处理的删掉。
+      只有数据库的规则，不发请求。现有的流程不带版本号：没有用表的卡照旧能按，用了表的当作不同、不送。
+      明确不碰：出表与下一步的规则、流程、接口、client.py、迁移与模型、文档。含测试预计约 900 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-231
+      - CHAT-TASK-236
+    acceptance_criteria:
+      - 确认：版本号不同或没带的不送、什么都不变，说得出是内容变了；相同的带着那一份送出，并记下送出时间；第 10 节例 7、8、16 各有一条；用真库测
+      - 到期、停用、级别变了、地址要求变了、那一份不在或解不开、C-3 挡着，各照 12.9 的次序作废并删掉联系方式；密钥设定不见了的不作废；用真库测
+      - 第一次送就没连上、签名被拒、没有这个能力：failed 并删掉；再查一次遇到这三种不删，仍是不确定；对方说不行的、不知道收到没有的都留着；用真库测
+      - 再查一次带同一份、同一个编号，不看版本号；那一份不在了的不送，卡上不能再查；用真库测
+      - 答复的说明、待审的说明、不行的原因与回调的说明，存之前都拿掉联系方式；那一份不在或解不开时文字不存、状态照记；用真库测
+      - 有 ref 的记下，写错的、夹了电话的不记而仍算办好；回调先到、答复后到的也补上；用真库测
+      - 没有用表的卡，确认、答复与回调的行为与改动前一样，现有测试的断言不改；日志与 repr 里没有联系方式
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/integrations/actions.py
+      - backend/tests/test_integrations_actions.py
+      - backend/tests/test_integrations_actions_db.py
+      - backend/tests/test_integrations_contact_actions_db.py
+      - backend/tests/test_integrations_contact_sent_db.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+
+  - id: CHAT-TASK-238
+    title: 填联系方式第十一步：查、看、删一份联系方式的命令
+    purpose: >-
+      照已批准的 docs/product/DESIGN_CONTACT_FORM.md（下称设计）第 7 节「命令」与 12.11 的前半，新建 backend/app/integrations/contact_admin.py，并在 backend/app/tenancy/cli.py 加 contact 一组三条命令：find、show、delete。只有 Acuven 的人在服务器上用。
+      写法照现有的命令：要找的东西从标准输入读，写操作有 --actor。逐个列出全部命令的现有测试加上新的三条，别的断言不动。
+      明确不碰：卡的规则、业务系统那一份、页面、迁移与模型、文档。含测试预计约 900 行。看个人资料的范围有变，合并前由 Kelvin 批准。
+    status: ready
+    depends_on:
+      - CHAT-TASK-237
+    acceptance_criteria:
+      - find：电话各种写法、电邮大小写、会员标识、对方的编号、卡的编号都找得到；只列交出去过的、这个租户的；只有遮住的内容；超过 50 份的写明还有几份；解不开的写明有几份；用真库测
+      - show：看得到全部；没写原因被拒；先记下再印，记不下就不印；用真库测
+      - delete：没有带 --delete 只列出来；带了才删，一份一行记录；提交中、不确定而没满 23 小时的被拒并写明几时可以，同一次的都不删；卡已经不在的可以删；写明业务系统那份要商家删；用真库测
+      - 标准输入多了一项、少了、读不懂，或原因太短、多行、夹了电话、电邮或证件号的，都在碰库之前或同一个事务里拒绝；有测试
+      - 记录里有谁、何时、哪一份、原因，没有联系方式；要找的号码与电邮不在命令行、日志、错误与记录里；有测试
+      - 别的租户的编号当作没有，不说它存在；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/integrations/contact_admin.py
+      - backend/app/tenancy/cli.py
+      - backend/tests/test_integrations_contact_admin.py
+      - backend/tests/test_integrations_contact_admin_db.py
+      - backend/tests/test_integrations_contact_cli.py
+      - backend/tests/test_tenancy_cli.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+
+  - id: CHAT-TASK-239
+    title: 填联系方式第十二步：验收这三个包
+    purpose: >-
+      照已批准的 docs/product/DESIGN_CONTACT_FORM.md（下称设计）第 6 节「验收」与 12.11 的后半，在 acceptance.py 加三个包的第 16 到 18 条，在 acceptance_run.py 与 integration accept 命令接上，并去掉 CHAT-TASK-233 加的「还不能验」。
+      只做预览，不送出申请。规则模块仍不连网、没有时钟；原来的调用不用改。
+      明确不碰：另外五个包的规则与结果、打开的条件、在对话里用、迁移与模型、文档。含测试预计约 750 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-231
+      - CHAT-TASK-234
+    acceptance_criteria:
+      - 用签名对的假业务系统与真库走一遍：三个包各验过、打开得了；验过之前打开被拒；标 integration
+      - 第 16 条：不要、可填、必填三种地址要求，问的内容各对；答不行、答不合格式、问不到，各是设计说的结果；有测试
+      - 第 17 条：没说填了而答办得了的，算没过；必须有地址的多问一次；答别的错误也算没过；有测试
+      - 第 18 条：没有写明的是没验，整个包打不开；写了没有要验的包，整次不跑、没有发请求；有测试
+      - 没有一次调用是真的提交，也没有带联系方式的内容；送的输入合对方的字数上限；不要求测试会员；有测试
+      - 另外五个包的结果与说明逐字不变；新代码的中文与英文说明都有，缺一个测试就失败；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署配置、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/integrations/acceptance.py
+      - backend/app/integrations/acceptance_run.py
+      - backend/app/integrations/pack_service.py
+      - backend/app/tenancy/cli.py
+      - backend/tests/fake_business_system.py
+      - backend/tests/test_integrations_acceptance.py
+      - backend/tests/test_integrations_acceptance_run.py
+      - backend/tests/test_integrations_acceptance_run_db.py
+      - backend/tests/test_integrations_pack_service.py
+      - backend/tests/test_integrations_cli.py
+      - backend/tests/test_tenancy_cli.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true

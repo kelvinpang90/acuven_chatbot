@@ -1,6 +1,6 @@
 # 客服接入契约 v1
 
-> 版本：0.7（契约 `1.3`）｜2026-12-30｜状态：**0.7 加运费包与下单链接包**（12.7、12.8，付款回调 7.3），随 [DESIGN_MORE_PACKS.md](DESIGN_MORE_PACKS.md) 第一批，Kelvin 同日批准做法；其余的包各自开工前再加。Chatbot 这一侧还没有实现。**0.6 在 12.5 加 `restricted` 与 `bookable`**（随 [DESIGN_INDUSTRIES.md](DESIGN_INDUSTRIES.md) 1.0，Kelvin 同日批准做法；没有系统实现过 1.2，所以不升契约版本）；**0.5 为 Kelvin 2026-12-30 批准**（随 [DESIGN_CAPABILITY_PACKS.md](DESIGN_CAPABILITY_PACKS.md)：新增第 12 节能力包；不是本人的订单改答 `NOT_FOUND`；接入要先过验收。Chatbot 仍收 `1.1` 的清单。**Chatbot 这一侧还没有实现 1.2**：做好之前发出的版本仍是 `1.1`，不判断包、不检查答案格式，也还没有验收命令；进度看 `docs/TODO.md`）；0.4 为 Kelvin 2026-12-27 批准（随 [DESIGN_INTEGRATION.md](DESIGN_INTEGRATION.md) 第 10 节：新增预览接口、写入一律先由顾客按确认、补上限；没有系统实现过 `1.0`，所以 Chatbot 只认 `1.1` 起的 `1.x`）；0.3 为 Kelvin 2026-12-10 批准（只改 §10 末段，随 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md)）；0.2 为 Kelvin 2026-11-26 批准，相关待决定问题同日全部按推荐答复。
+> 版本：0.8（契约 `1.4`）｜2026-12-31｜状态：**0.8 加客户登记、报价要求、报修三个包，与请求里的联系方式**（12.9、4.0、4.1），随 [DESIGN_CONTACT_FORM.md](DESIGN_CONTACT_FORM.md)，Kelvin 同日批准做法；Chatbot 这一侧还没有实现。**0.7 加运费包与下单链接包**（12.7、12.8，付款回调 7.3），随 [DESIGN_MORE_PACKS.md](DESIGN_MORE_PACKS.md) 第一批，Kelvin 同日批准做法；其余的包各自开工前再加。Chatbot 这一侧还没有实现。**0.6 在 12.5 加 `restricted` 与 `bookable`**（随 [DESIGN_INDUSTRIES.md](DESIGN_INDUSTRIES.md) 1.0，Kelvin 同日批准做法；没有系统实现过 1.2，所以不升契约版本）；**0.5 为 Kelvin 2026-12-30 批准**（随 [DESIGN_CAPABILITY_PACKS.md](DESIGN_CAPABILITY_PACKS.md)：新增第 12 节能力包；不是本人的订单改答 `NOT_FOUND`；接入要先过验收。Chatbot 仍收 `1.1` 的清单。**Chatbot 这一侧还没有实现 1.2**：做好之前发出的版本仍是 `1.1`，不判断包、不检查答案格式，也还没有验收命令；进度看 `docs/TODO.md`）；0.4 为 Kelvin 2026-12-27 批准（随 [DESIGN_INTEGRATION.md](DESIGN_INTEGRATION.md) 第 10 节：新增预览接口、写入一律先由顾客按确认、补上限；没有系统实现过 `1.0`，所以 Chatbot 只认 `1.1` 起的 `1.x`）；0.3 为 Kelvin 2026-12-10 批准（只改 §10 末段，随 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md)）；0.2 为 Kelvin 2026-11-26 批准，相关待决定问题同日全部按推荐答复。
 >
 > 这是业务系统（网店、CRM、ERP、Stock Core 及以后的项目）把能力开放给顾客侧 AI Chatbot 的约定。E-21 建议「客服侧不为单个系统写专门代码」，本契约就是那条唯一的接法。需求见 [REQUIREMENTS.md](REQUIREMENTS.md) R-3、R-5，设计见 [DESIGN.md](DESIGN.md) §7，待决定问题与答复见 [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md)。
 >
@@ -159,6 +159,7 @@
 | --- | --- |
 | `contract_version` | 本契约版本，`1.x`，从 `1.1` 起；Chatbot 不认识主版本时拒绝整份清单 |
 | `packs`、`capabilities[].role` | 可选，`1.2` 起。做了哪些能力包、这项能力担任哪个角色，见 §12。写错了只当没写 |
+| `capabilities[].contact` | 可选，`1.4` 起，只有 §12.9 的三个角色看。写错了只当没写 |
 | `system.kind` | 系统的种类，`^[a-z][a-z0-9]{1,15}$`，不含下划线，例如 `shop`；要与接入时登记的种类相同 |
 | `system.name` | 必填，1～100 字；`system.version` 可选 |
 | `capabilities[].name` | `^[a-z][a-z0-9_]{2,47}$`，以 `system.kind` 加下划线开头（`shop_`、`crm_`…），一个系统内唯一；名字一旦用过不改含义（改含义就换名） |
@@ -172,7 +173,7 @@
 
 **上限**（超出的整份清单不收）：清单 256 KB；能力 50 项；`description` 1,000 字。
 
-除了 `title`、`packs` 与 `role`，清单里有任何一处不合规则，整份不收，Chatbot 继续用上一份好的。
+除了 `title`、`packs`、`role` 与 `contact`，清单里有任何一处不合规则，整份不收，Chatbot 继续用上一份好的。
 
 ## 4. 调用
 
@@ -181,6 +182,7 @@
 `POST {base_url}/acuven-support/v1/preview/{capability_name}`（签名，Chatbot → 业务系统）。`write_low` 与 `write_confirm` 的能力**都必须实现**。
 
 - 请求与 §4.1 相同，只是没有 `invocation_id` 与 `preview_token`。**不得改变任何东西**。
+- 带联系方式的能力（§12.9）多 `contact_given`、`address_given`，只说填了没有，不带内容。
 - 可以办，HTTP `200`：`{"status": "ready", "summary": "…", "preview_token": "…"}`。`summary` 用 `conversation.locale` 的语言写清楚改什么、多少钱，500 字内，原样显示在顾客的确认卡上；`preview_token` 可选，512 字内，业务系统自己定，调用时原样带回。
 - 不能办，HTTP `200`：`status` 为 `error`，同 §4.2。例如过了退款期；已经有同一项申请在处理的，答 `CONFLICT`。
 - 单独一个地址，不是在调用里加「只预览」的字段：双方都必须忽略不认识的字段，漏做的系统会把预览当成真的执行。
@@ -209,6 +211,7 @@
 - `source`：调用来源（E-04「写操作带来源」）：`service` 固定为 `acuven-chatbot`，`instance` 为 `demo` 或 `production`。业务系统应把它与 `invocation_id`、`conversation.id` 一起写进自己的审计记录。
 - `customer`：没有有效身份时为 `null`。`verified_via` 是 `webchat_token`、核验能力的名字，或 `acceptance`（只有验收命令用；业务系统只对事先准备的测试会员认它）。`subject` 是业务系统自己的顾客标识（由令牌或核验得来，§6），Chatbot 原样回传，不解释；1～128 个可见的 ASCII 字符，不含空格。
 - `input`：模型给出的参数，已按 `input_schema` 校验。
+- `contact`、`address`：`1.4` 起，只送给 §12.9 的三个角色；顾客自己填的，模型看不到。
 
 ### 4.2 响应
 
@@ -394,6 +397,7 @@ Stock Core（含原 Inventory 的平台渠道能力）的接法等它深度融�
 - [ ] 做订单包、退款包的：准备两个测试会员，各一张已知订单：第一位的那张还能退款，第二位的那张已经有一张退款申请（只做订单包的不用申请）
 - [ ] 做运费包的：告诉运营者一个送得到、一个送不到的地方（全国都送的说明一声）
 - [ ] 做下单链接包的：同时要有商品包；把链接会用到的域名告诉运营者登记；网站要让 Chatbot 的验收程序打得开（`User-Agent` 是 `AcuvenSupport-LinkCheck`）；付款后照 §7.3 回调
+- [ ] 做登记、报价要求、报修包的：自己的测试要证明预览时什么都没有记下，接入时告诉运营者
 - [ ] 跑过 Chatbot 的验收命令并通过（DESIGN_CAPABILITY_PACKS 第 6 节；命令做好之后才能跑）；没通过的包打不开
 
 ## 12. 能力包（1.2 起）
@@ -425,7 +429,10 @@ Stock Core（含原 Inventory 的平台渠道能力）的接法等它深度融�
 | | `refunds.status` | 只读 | 是 | 申请办到哪了 |
 | `delivery`（`1.3`） | `delivery.quote` | 只读 | 否 | 送到某地多少钱、几天 |
 | `ordering`（`1.3`） | `ordering.link` | 只读 | 否 | 给商品与数量，拿购物车链接 |
-| `booking`、`enquiry` | 只留名字 | | | 预约；登记需求。这次声明了当作不认识，忽略 |
+| `enquiry`（`1.4`） | `enquiry.submit` | 低风险 | 否，带联系方式 | 把需求交给店家跟进 |
+| `quotes`（`1.4`） | `quotes.request` | 低风险 | 否，带联系方式 | 提交报价要求 |
+| `service`（`1.4`） | `service.report` | 低风险 | 否，带联系方式 | 报修或投诉 |
+| `booking` | 只留名字 | | | 预约。这次声明了当作不认识，忽略 |
 
 表里的角色都是必须的。
 
@@ -657,3 +664,50 @@ Stock Core（含原 Inventory 的平台渠道能力）的接法等它深度融�
 - **要与商品包在同一个接入**：编号都来自这段对话里商品包答过的，别的系统的编号不通用。没有合格而且验过的商品包，这个包打不开。
 - 网址由程序做成按钮发给顾客。AI 只知道链接好了没有、小计、几时到期、多久内要付款与哪几行有问题，看不到网址。
 - 这个角色的 `display` 与 `error.message` 聊天这边一律不用，只看 `data` 与错误代码；业务系统不要把网址写在那里。
+
+### 12.9 登记、报价要求、报修（`1.4`）
+
+三个包各有一个角色：`enquiry.submit`、`quotes.request`、`service.report`。都是低风险、不要身份，要做预览（§4.0）。
+
+| 输入 | 要不要 | |
+| --- | --- | --- |
+| `topic` | 必须收 | 一句话说是什么事，100 字内 |
+| `details` | 必须收 | 1,000 字内 |
+| `area` | 可以没有 | 哪一区，100 字内 |
+| `preferred_time` | 可以没有 | 顾客的原话，不是约好的时间，100 字内 |
+| `reference` | 可以没有，只有 `service.report` | 车牌、订单或机器编号，50 字内 |
+
+都是文字；「可以没有」的不能列为必填。`topic` 与 `details` 由 AI 写，里面可能有顾客自己说出来的资料。
+
+**联系方式由顾客自己在窗口里填，AI 看不到。** 能力要写明问不问地址：
+
+```json
+{ "name": "crm_enquiry", "role": "enquiry.submit", "risk": "write_low", "requires_customer": false,
+  "contact": {"address": "none"}, "…": "…" }
+```
+
+- `contact.address`：`none` 不问、`optional` 可填、`required` 必填。没写 `contact` 或写错，这个包不合格。担任别的角色、或没有角色的能力写了，忽略：拿不到联系方式。
+- 这三个角色的 `input_schema` 里不能有 `contact`、`address`、`phone`、`email`、`contact_given`、`address_given`，有就是包不合格。
+- `address` 改成比原来更常问的，Chatbot 当作变松，停下等运营者看；`contact` 一改，验收要重跑。
+
+**预览**只说填了没有，不送内容：
+
+```json
+{ "contact_given": true, "address_given": true, "…": "…" }
+```
+
+没有的那一项不写。没有 `contact_given`，或 `required` 而没有 `address_given`，答 `INVALID_INPUT`。照 §4.0，预览不保存、也不记日志。`summary` 里不要写「已收到您的电话」之类的话。
+
+**调用**才带内容：
+
+```json
+{ "contact": { "name": "陈美玲", "phone": "+60123456789", "email": null },
+  "address": { "line1": "12, Jalan Bukit 5", "line2": null, "postcode": "68000", "city": "Ampang", "state": "MY-10", "country": "MY" }, "…": "…" }
+```
+
+- `phone` 与 `email` 至少一样，没填的是 `null`。`phone` 是 `+` 加国家码，只查过写法，没有查过是不是他的。`address` 没填就没有这一项；`line2`、`postcode` 可以是 `null`；邮编照顾客写的，没有核对。
+- 同一个 `invocation_id` 再来，内容一样。
+- **联系方式不是身份**：不能凭它查出或答出旧资料，也不能说「您已经是我们的客户」。
+- 只能用来联系他谈这件事，不是同意收广告。
+
+**答复**：`ok` 的 `data` 要有 `ref`（§12.4 的写法），给顾客日后问起用；里面不要有他的电话或电邮。`display` 可以写多久内联系；`display`、`summary`、`message` 里都不要写联系方式，写了会被 Chatbot 遮掉。
