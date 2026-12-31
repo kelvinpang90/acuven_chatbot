@@ -24,6 +24,7 @@ from app.tenancy.models import (
     META_COLUMNS,
     OPENABLE_RESTRICTED,
     PACKS,
+    STORABLE_PACKS,
     WEBCHAT_COLUMNS,
     Base,
 )
@@ -103,8 +104,9 @@ REFUSED = [
     # A read is never a write.
     ("business_action", "risk", "read"),
     ("business_action", "status", "queued"),
-    # DESIGN_CAPABILITY_PACKS.md section 13.3's: a pack only named so far, and a check's own result.
-    ("integration_acceptance", "pack", "ordering"),
+    # DESIGN_CAPABILITY_PACKS.md section 13.3's, as DESIGN_MORE_PACKS.md section
+    # 12.3 widens it: a name none of the 15 packs has, and a check's own result.
+    ("integration_acceptance", "pack", "loyalty"),
     ("integration_acceptance", "result", "slow"),
 ]
 # What keeps a second active reminder of a channel out: no CHECK, so autogenerate
@@ -166,6 +168,13 @@ def test_the_packs_and_restricted_categories_are_the_ones_the_integrations_know(
     assert PACKS == packs.PACKS
     assert set(OPENABLE_RESTRICTED) == answers.OPENABLE
     assert len(OPENABLE_RESTRICTED) == len(answers.OPENABLE)
+
+
+def test_every_pack_the_integrations_know_may_be_stored():
+    """The CHECK's list is wider than the code's, never narrower (DESIGN_MORE_PACKS.md section 12.3)."""
+    assert set(packs.PACKS) <= set(STORABLE_PACKS)
+    assert STORABLE_PACKS[: len(PACKS)] == PACKS
+    assert len(set(STORABLE_PACKS)) == len(STORABLE_PACKS) == 15
 
 
 @pytest.mark.parametrize("url", [None, "", "postgres://user:s3cret%21@host/db", "mysql://user:s3cret@host"])
