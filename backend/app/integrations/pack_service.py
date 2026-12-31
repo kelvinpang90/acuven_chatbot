@@ -1,0 +1,697 @@
+"""Which packs an integration should have, which restricted categories it opens, and its packs' status.
+
+CHAT-TASK-203. DESIGN_CAPABILITY_PACKS.md 3.2, 13.5 and 13.6; SUPPORT_CONTRACT_V1.md
+12.5. Two writes -- the packs it should have and the restricted categories
+opened -- and `pack_status`, the read the `integration packs` command and the
+self-service pages to come both show (DESIGN_INDUSTRIES.md 13): what to judge
+and what to say is here, never in a command. Storing an acceptance run is
+CHAT-TASK-206's, and joins these.
+
+As app.integrations.service: every write runs on the caller's Connection, in
+the caller's transaction, neither commits nor rolls back, locks the tenant's
+row FOR UPDATE and then the integration's, and writes one config_change row
+only when something changed. Both lists are taken without repeats and stored
+in a fixed order, so a list only in another order is no change; an empty list
+is written, and is not the same as one never written (None).
+
+The status is, for each pack the integration should have or its manifest has:
+whether it should, whether the manifest has it, 13.1's problems, the last
+acceptance run's result and time, whether that run still counts (13.4's
+reasons, then its result) and which capabilities of it are open. A manifest
+that cannot be read is said, never raised: then only whether each pack should
+be there and its last run are given, and whether the run counts is not known.
+
+Every problem is an `Issue`: a stable code and its parameters. `explain` gives
+it in Chinese and English for a shop owner who knows nothing of programs: what
+is missing and who is to put it right. An explanation is built only from this
+module's own words, the roles' and packs' plain names and numbers: nothing the
+business system wrote, no place, no code, no technical word. Every code of
+13.1, 13.4 and 13.6's table has both, written here once; 204 to 206 add none.
+"""
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+import sqlalchemy as sa
+from sqlalchemy.engine import Connection
+
+from app.integrations import answers, capabilities
+from app.integrations import manifest as manifests
+from app.integrations import packs as pack_rules
+from app.integrations import service as integrations
+from app.tenancy import service
+from app.tenancy.models import OPENABLE_RESTRICTED, IntegrationAcceptance, IntegrationCapability
+
+TENANT = integrations.TENANT
+INTEGRATION = integrations.INTEGRATION
+CAPABILITY = IntegrationCapability.__table__
+ACCEPTANCE = IntegrationAcceptance.__table__
+
+PACKS = pack_rules.PACKS
+EXPECTED_PACKS = "expected_packs"
+ALLOWED_RESTRICTED = "allowed_restricted"
+# Never opened (SUPPORT_CONTRACT_V1.md 12.5).
+FORBIDDEN = tuple(sorted(answers.FORBIDDEN))
+
+# The status's own codes: of the integration, and then of one pack.
+EXPECTED_UNSET = "expected_unset"
+NO_MANIFEST = "no_manifest"
+IGNORED = "ignored"
+PACK_MISSING = "pack_missing"
+PACK_UNEXPECTED = "pack_unexpected"
+VALIDITY_UNKNOWN = "validity_unknown"
+STATUS_CODES = (EXPECTED_UNSET, NO_MANIFEST, IGNORED, PACK_MISSING, PACK_UNEXPECTED, VALIDITY_UNKNOWN)
+# What `PackStatus.void` is while the manifest cannot be read.
+UNKNOWN = "unknown"
+
+# 13.1's problems, in their order.
+PROBLEM_CODES = (
+    pack_rules.ROLE_MISSING, pack_rules.ROLE_TWICE, pack_rules.WRONG_LEVEL, pack_rules.WRONG_CUSTOMER,
+    pack_rules.INPUT_MISSING, pack_rules.INPUT_EXTRA,
+)
+# 13.6's table, every code an acceptance check may give, with its parameters.
+ACCEPTANCE_PARAMS: dict[str, tuple[str, ...]] = {
+    "bad_answer": ("where",),
+    "error_answer": ("error",),
+    "unreachable": ("kind",),
+    "not_reached": (),
+    "too_many_calls": (),
+    "duplicates": ("count",),
+    "count_mismatch": ("expected", "found"),
+    "forbidden_goods": ("count",),
+    "incomplete": (),
+    "item_wrong": ("count", "of"),
+    "search_missed": ("count", "of"),
+    "no_suggestions": (),
+    "uncategorised": ("count", "of"),
+    "no_stock": (),
+    "no_test_members": (),
+    "identity_not_asked": (),
+    "own_order_missing": (),
+    "other_order_missing": (),
+    "other_order_seen": (),
+    "wrong_error": ("expected", "found"),
+    "needs_orders": (),
+    "needs_refund": (),
+    "preview_refused": ("error",),
+    "request_created": (),
+    "slow": ("seconds",),
+}
+ACCEPTANCE_CODES = tuple(ACCEPTANCE_PARAMS)
+CODES = (*STATUS_CODES, *PROBLEM_CODES, *pack_rules.UNOPENABLE, *ACCEPTANCE_CODES)
+
+
+@dataclass(frozen=True)
+class Issue:
+    """One thing to tell: a stable code and its parameters, numbers, places and fixed words, or a capability's name."""
+
+    code: str
+    params: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Explained:
+    zh: str
+    en: str
+
+
+@dataclass(frozen=True)
+class Ran:
+    """A pack's last acceptance run as stored."""
+
+    result: str
+    base_url: str
+    tenant_ref: str
+    definition: str
+    ran_by: str
+    ran_at: datetime
+    checks: Any
+
+
+@dataclass(frozen=True)
+class PackStatus:
+    """One pack. `expected` is None while the packs it should have were never written, `in_manifest` and `ready`
+    while the manifest cannot be read; `void` is why the last run does not count, None while it does, `UNKNOWN`
+    while the manifest cannot be read. `open` names its open capabilities, by name."""
+
+    pack: str
+    expected: bool | None
+    in_manifest: bool | None
+    ready: bool | None
+    result: str | None
+    ran_at: datetime | None
+    void: str | None
+    open: tuple[str, ...]
+    issues: tuple[Issue, ...]
+
+    @property
+    def counts(self) -> bool | None:
+        return None if self.void == UNKNOWN else self.void is None
+
+
+@dataclass(frozen=True)
+class Status:
+    """An integration's packs. `expected_packs` and `allowed_restricted` are None while never written."""
+
+    integration_id: int
+    public_id: str
+    kind: str
+    expected_packs: tuple[str, ...] | None
+    allowed_restricted: tuple[str, ...] | None
+    manifest_read: bool
+    issues: tuple[Issue, ...]
+    packs: tuple[PackStatus, ...]
+
+
+# --- checks, without a database
+
+
+def _names(value: object, what: str) -> list[str]:
+    if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple)) or not all(
+        isinstance(name, str) for name in value
+    ):
+        raise service.Refused(f"the {what} are a list of names, empty for none; got {type(value).__name__}")
+    return list(value)
+
+
+def check_packs(packs: object) -> list[str]:
+    """The packs given, each once, in `PACKS` order; refused when one is not known."""
+    names = _names(packs, "packs")
+    unknown = sorted({name for name in names if name not in pack_rules.PACKS})
+    if unknown:
+        raise service.Refused(
+            f"not a pack known: {', '.join(map(repr, unknown))}; the packs are {', '.join(pack_rules.PACKS)} "
+            f"({', '.join(pack_rules.NAMED_ONLY)} are only named so far)"
+        )
+    return [pack for pack in pack_rules.PACKS if pack in names]
+
+
+def check_restricted(categories: object) -> list[str]:
+    """The restricted categories given, each once, in a fixed order; refused for any but the two that may be opened."""
+    names = _names(categories, "restricted categories")
+    forbidden = sorted({name for name in names if name in answers.FORBIDDEN})
+    if forbidden:
+        raise service.Refused(
+            f"{', '.join(forbidden)} cannot be opened: tobacco and prescription medicine are never sold in the chat "
+            "(SUPPORT_CONTRACT_V1.md 12.5)"
+        )
+    unknown = sorted({name for name in names if name not in OPENABLE_RESTRICTED})
+    if unknown:
+        raise service.Refused(
+            f"not a restricted category that may be opened: {', '.join(map(repr, unknown))}; only "
+            f"{' and '.join(OPENABLE_RESTRICTED)} may"
+        )
+    return [category for category in OPENABLE_RESTRICTED if category in names]
+
+
+# --- the writes, in the caller's transaction
+
+
+def _set(
+    connection: Connection, actor: str, slug: str, kind: str, column: str, value: list[str], operation: str,
+) -> service.Outcome:
+    _tenant, row = integrations._lock_integration(connection, slug, kind)
+    current = row._mapping[column]
+    if current == value:
+        return service.Outcome(row.id, False)
+    at = integrations._sql(integrations._now())
+    connection.execute(INTEGRATION.update().where(INTEGRATION.c.id == row.id).values({column: value, "updated_at": at}))
+    integrations._record(
+        connection, actor=actor, operation=operation, integration_id=row.id, tenant_id=row.tenant_id,
+        changes={column: {"from": current, "to": value}}, at=at,
+    )
+    return service.Outcome(row.id, True)
+
+
+def set_expected_packs(connection: Connection, *, actor: str, slug: str, kind: str, packs: Sequence[str]) -> service.Outcome:
+    """The packs the integration should have (3.2): any of `PACKS`, none included."""
+    actor = service.check_actor(actor)
+    slug = service.check_slug(slug)
+    kind = integrations.check_kind(kind)
+    value = check_packs(packs)
+    return _set(connection, actor, slug, kind, EXPECTED_PACKS, value, "set_expected_packs")
+
+
+def set_allowed_restricted(
+    connection: Connection, *, actor: str, slug: str, kind: str, categories: Sequence[str]
+) -> service.Outcome:
+    """The restricted categories the tenant opens: any of `OPENABLE_RESTRICTED`, none included; never tobacco
+    or prescription medicine."""
+    actor = service.check_actor(actor)
+    slug = service.check_slug(slug)
+    kind = integrations.check_kind(kind)
+    value = check_restricted(categories)
+    return _set(connection, actor, slug, kind, ALLOWED_RESTRICTED, value, "set_allowed_restricted")
+
+
+# --- the status
+
+
+def _known(value: object, known: Sequence[str]) -> tuple[str, ...] | None:
+    """A stored list, those known only, in their order; None for one never written, or not a list."""
+    if not isinstance(value, list):
+        return None
+    return tuple(name for name in known if name in value)
+
+
+def _plain(value: object) -> bool:
+    return isinstance(value, str) or (
+        isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    )
+
+
+def _checks(checks: object) -> list[Issue]:
+    """The coded checks of a stored run, as issues; an entry not of 13.6's form is skipped."""
+    found = []
+    for entry in checks if isinstance(checks, list) else ():
+        if not isinstance(entry, dict) or entry.get("code") not in ACCEPTANCE_PARAMS:
+            continue
+        params = entry.get("params")
+        kept = {key: value for key, value in (params.items() if isinstance(params, dict) else ())
+                if isinstance(key, str) and _plain(value)}
+        check = entry.get("check")
+        found.append(Issue(entry["code"], {"check": check, **kept} if isinstance(check, str) else kept))
+    return found
+
+
+def _pack_of_role(role: str | None) -> str | None:
+    found = pack_rules.ROLES.get(role) if isinstance(role, str) else None
+    return found.pack if found is not None else None
+
+
+def status_of(
+    *,
+    integration_id: int,
+    public_id: str,
+    kind: str,
+    base_url: str,
+    tenant_ref: str,
+    expected: object,
+    allowed: object,
+    listed: tuple[manifests.Manifest, dict[str, dict[str, Any]]] | None,
+    runs: Mapping[str, Ran],
+    opened: Sequence[tuple[str, str | None]],
+) -> Status:
+    """The status from what is stored: `listed` the manifest and its capabilities as written, None when it cannot
+    be read; `runs` each pack's last run; `opened` each open capability's name and the role it was opened with."""
+    expected_packs = _known(expected, pack_rules.PACKS)
+    issues = [] if expected_packs is not None else [Issue(EXPECTED_UNSET)]
+    manifest, written = listed if listed is not None else (None, {})
+    if manifest is None:
+        issues.append(Issue(NO_MANIFEST))
+        judged: dict[str, pack_rules.PackResult] = {}
+        shown = set(expected_packs or ()) | set(runs)
+    else:
+        issues += [Issue(IGNORED, {"where": where}) for where in manifest.ignored]
+        judged = {result.pack: result for result in pack_rules.judge(manifest)}
+        shown = set(expected_packs or ()) | set(judged)
+    roles = {capability.name: capability.role for capability in manifest.capabilities} if manifest is not None else {}
+    open_by_pack: dict[str, list[str]] = {}
+    for name, opened_role in opened:
+        pack = _pack_of_role(opened_role or roles.get(name))
+        if pack is not None:
+            open_by_pack.setdefault(pack, []).append(name)
+    packs = []
+    for pack in pack_rules.PACKS:
+        if pack not in shown:
+            continue
+        run = runs.get(pack)
+        pack_issues: list[Issue] = []
+        should = None if expected_packs is None else pack in expected_packs
+        result = judged.get(pack)
+        has = None if manifest is None else result is not None
+        if should and has is False:
+            pack_issues.append(Issue(PACK_MISSING, {"pack": pack}))
+        if should is False and has:
+            pack_issues.append(Issue(PACK_UNEXPECTED, {"pack": pack}))
+        for problem in result.problems if result is not None else ():
+            params = {"role": problem.role, **({"capability": problem.capability} if problem.capability else {})}
+            pack_issues.append(Issue(problem.code, params))
+        if manifest is None:
+            void: str | None = UNKNOWN
+            pack_issues.append(Issue(VALIDITY_UNKNOWN, {"pack": pack}))
+        else:
+            rule_run = pack_rules.Run(run.result, run.base_url, run.tenant_ref, run.definition) if run else None
+            void = pack_rules.void(rule_run, base_url, tenant_ref, pack_rules.definition(manifest, written, pack))
+            if void is not None:
+                pack_issues.append(Issue(void, {"pack": pack}))
+            elif run.result == pack_rules.FAILED:
+                pack_issues.append(Issue(pack_rules.ACCEPTANCE_FAILED, {"pack": pack}))
+            elif run.result != pack_rules.PASSED:
+                pack_issues.append(Issue(pack_rules.ACCEPTANCE_UNVERIFIED, {"pack": pack}))
+        if run is not None:
+            pack_issues += _checks(run.checks)
+        packs.append(PackStatus(
+            pack=pack,
+            expected=should,
+            in_manifest=has,
+            ready=None if manifest is None else result is not None and result.ready,
+            result=run.result if run else None,
+            ran_at=run.ran_at if run else None,
+            void=void,
+            open=tuple(sorted(open_by_pack.get(pack, ()))),
+            issues=tuple(pack_issues),
+        ))
+    return Status(
+        integration_id=integration_id,
+        public_id=public_id,
+        kind=kind,
+        expected_packs=expected_packs,
+        allowed_restricted=_known(allowed, OPENABLE_RESTRICTED),
+        manifest_read=manifest is not None,
+        issues=tuple(issues),
+        packs=tuple(packs),
+    )
+
+
+def pack_status(connection: Connection, slug: str, kind: str, *, lock: bool = False) -> Status:
+    """The integration's packs, read now; a manifest that cannot be read is said, not raised.
+
+    With `lock`, the tenant, the integration, its open capabilities and its runs under shared locks, in that order.
+    """
+    slug = service.check_slug(slug)
+    kind = integrations.check_kind(kind)
+    tenant = connection.execute(integrations._shared(sa.select(TENANT).where(TENANT.c.slug == slug), lock)).first()
+    if tenant is None:
+        raise service.NotFound(f"no tenant has the slug {slug!r}")
+    row = connection.execute(
+        integrations._shared(
+            sa.select(INTEGRATION).where(INTEGRATION.c.tenant_id == tenant.id, INTEGRATION.c.kind == kind), lock
+        )
+    ).first()
+    if row is None:
+        raise service.NotFound(f"the tenant {slug!r} has no {kind} integration")
+    opened = connection.execute(
+        integrations._shared(
+            sa.select(CAPABILITY.c.name, CAPABILITY.c.opened_role)
+            .where(CAPABILITY.c.integration_id == row.id, CAPABILITY.c.enabled.is_(True))
+            .order_by(CAPABILITY.c.name),
+            lock,
+        )
+    ).all()
+    runs = {
+        run.pack: Ran(run.result, run.base_url, run.tenant_ref, run.definition, run.ran_by, run.ran_at, run.checks)
+        for run in connection.execute(
+            integrations._shared(
+                sa.select(ACCEPTANCE).where(ACCEPTANCE.c.integration_id == row.id).order_by(ACCEPTANCE.c.pack), lock
+            )
+        )
+    }
+    return status_of(
+        integration_id=row.id,
+        public_id=row.public_id,
+        kind=row.kind,
+        base_url=row.base_url,
+        tenant_ref=row.tenant_ref,
+        expected=row.expected_packs,
+        allowed=row.allowed_restricted,
+        listed=capabilities._listed(row),
+        runs=runs,
+        opened=[(found.name, found.opened_role) for found in opened],
+    )
+
+
+# --- what each code means, for a shop owner
+
+ZH, EN = "zh", "en"
+PACK_NAMES = {
+    ZH: {pack_rules.CATALOG: "商品", pack_rules.ORDERS: "订单查询", pack_rules.REFUNDS: "退款"},
+    EN: {pack_rules.CATALOG: "product", pack_rules.ORDERS: "order lookup", pack_rules.REFUNDS: "refund"},
+}
+ROLE_NAMES = {
+    ZH: {
+        pack_rules.CATALOG_BROWSE: "按分类看商品",
+        pack_rules.CATALOG_SEARCH: "按名字搜商品",
+        pack_rules.CATALOG_ITEM: "看一款商品的规格、价钱与库存",
+        pack_rules.ORDERS_LIST: "顾客看自己最近的订单",
+        pack_rules.ORDERS_STATUS: "看一张订单的内容与状态",
+        pack_rules.REFUNDS_REQUEST: "申请退款",
+        pack_rules.REFUNDS_STATUS: "看退款申请办到哪了",
+    },
+    EN: {
+        pack_rules.CATALOG_BROWSE: "browsing products by category",
+        pack_rules.CATALOG_SEARCH: "searching products by name",
+        pack_rules.CATALOG_ITEM: "showing one product's options, price and stock",
+        pack_rules.ORDERS_LIST: "customers seeing their recent orders",
+        pack_rules.ORDERS_STATUS: "showing one order and how it stands",
+        pack_rules.REFUNDS_REQUEST: "asking for a refund",
+        pack_rules.REFUNDS_STATUS: "showing how a refund request stands",
+    },
+}
+# Said for a parameter that is missing or not known.
+SOME = {ZH: {"role": "某项", "pack": "某", "number": "若干"}, EN: {"role": "one", "pack": "one", "number": "some"}}
+
+_ZH_BUILDER = "请做接口的人"
+_EN_BUILDER = "Ask whoever built your system's connection to"
+_ZH_AGAIN = "请联系我们重新检查。"
+_EN_AGAIN = "Ask us to check again."
+_ZH_WHERE = "请把这个位置告诉做接口的人。"
+_EN_WHERE = "Give this place to whoever built your system's connection."
+
+EXPLANATIONS: dict[str, tuple[str, str]] = {
+    # the status
+    EXPECTED_UNSET: (
+        "还没有写明这个系统应该提供哪几组功能，所以看不出缺了什么。请联系我们写上。",
+        "Nobody has yet written down which groups of functions this system should offer, so what is missing cannot "
+        "be seen. Ask us to write them down.",
+    ),
+    NO_MANIFEST: (
+        "现在读不到这个系统列出的功能。下面只写得出每组功能应不应该有、上次检查的结果与时间。"
+        f"{_ZH_BUILDER}看看系统连不连得上。",
+        "The list of functions your system publishes cannot be read now: below are only whether each group should "
+        f"be there, and its last check's result and time. {_EN_BUILDER} see that it can be reached.",
+    ),
+    IGNORED: (
+        f"系统列出的功能里，有一处写法不合约定，当作没写。{_ZH_WHERE}",
+        f"One place in the list of functions your system publishes is not written as agreed, and was taken as not "
+        f"written. {_EN_WHERE}",
+    ),
+    PACK_MISSING: (
+        f"这个系统应该提供「{{pack}}」这组功能，现在还没有。{_ZH_BUILDER}补上。",
+        f"This system should offer the {{pack}} functions, and does not yet. {_EN_BUILDER} add them.",
+    ),
+    PACK_UNEXPECTED: (
+        "这个系统提供了「{pack}」这组功能，但没有写明应该有。要用的话，请联系我们写上。",
+        "This system offers the {pack} functions, which were not written down as wanted. To use them, ask us to "
+        "add them.",
+    ),
+    VALIDITY_UNKNOWN: (
+        "「{pack}」这组功能上次的检查现在还算不算数，要等读得到系统列出的功能才知道。",
+        "Whether the last check of the {pack} functions still counts can only be told once the list of functions "
+        "can be read again.",
+    ),
+    # a pack's problems (13.1)
+    pack_rules.ROLE_MISSING: (
+        f"缺少「{{role}}」这项功能。{_ZH_BUILDER}补上。",
+        f"The function for {{role}} is missing. {_EN_BUILDER} add it.",
+    ),
+    pack_rules.ROLE_TWICE: (
+        f"有两项以上的功能都说自己负责「{{role}}」，只能有一项。{_ZH_BUILDER}只留一项。",
+        f"More than one function says it does {{role}}, and only one may. {_EN_BUILDER} keep only one.",
+    ),
+    pack_rules.WRONG_LEVEL: (
+        f"「{{role}}」这项功能写的用法与约定的不同，例如该只是查看的，写成会改动资料。{_ZH_BUILDER}照约定改。",
+        f"The function for {{role}} says it is used in another way than agreed, for example changing records where "
+        f"it should only look them up. {_EN_BUILDER} set it as agreed.",
+    ),
+    pack_rules.WRONG_CUSTOMER: (
+        f"「{{role}}」这项功能要不要先认出顾客是谁，与约定的不同。{_ZH_BUILDER}照约定改。",
+        f"Whether the function for {{role}} needs to know who the customer is differs from what was agreed. "
+        f"{_EN_BUILDER} set it as agreed.",
+    ),
+    pack_rules.INPUT_MISSING: (
+        f"「{{role}}」这项功能少收了一项约定的资料，或收的资料种类不对。{_ZH_BUILDER}照约定补上。",
+        f"The function for {{role}} does not take one of the details agreed, or takes it in the wrong form. "
+        f"{_EN_BUILDER} put it right.",
+    ),
+    pack_rules.INPUT_EXTRA: (
+        f"「{{role}}」这项功能一定要填一项约定以外的资料，或把可以不填的写成一定要填，机器人不知道该填什么。"
+        f"{_ZH_BUILDER}改成可以不填。",
+        f"The function for {{role}} insists on a detail outside the agreement, or on one that may be left out, and "
+        f"the assistant cannot know what to give. {_EN_BUILDER} make it optional.",
+    ),
+    # why a capability cannot be opened (13.4)
+    pack_rules.PACK_NOT_READY: (
+        f"「{{pack}}」这组功能还不齐或不合约定，所以打不开。{_ZH_BUILDER}照上面列的问题补好。",
+        f"The {{pack}} functions are incomplete or not as agreed, so they cannot be switched on. {_EN_BUILDER} put "
+        "right the problems listed.",
+    ),
+    pack_rules.NOT_RUN: (
+        "「{pack}」这组功能还没有检查过，检查通过才能打开。请联系我们安排检查。",
+        "The {pack} functions have not been checked yet; they can be switched on once they pass. Ask us to check "
+        "them.",
+    ),
+    pack_rules.ADDRESS_CHANGED: (
+        f"上次检查之后，系统的网址换了，那次检查不再算数。{_ZH_AGAIN}",
+        f"Your system's web address changed after the last check, so that check no longer counts. {_EN_AGAIN}",
+    ),
+    pack_rules.TENANT_REF_CHANGED: (
+        f"上次检查之后，系统里这家店的编号换了，那次检查不再算数。{_ZH_AGAIN}",
+        f"The number your system gives this shop changed after the last check, so that check no longer counts. "
+        f"{_EN_AGAIN}",
+    ),
+    pack_rules.DEFINITION_CHANGED: (
+        f"上次检查之后，「{{pack}}」这组功能的写法改了，那次检查不再算数。{_ZH_AGAIN}",
+        f"The {{pack}} functions changed after the last check, so that check no longer counts. {_EN_AGAIN}",
+    ),
+    pack_rules.ACCEPTANCE_FAILED: (
+        f"「{{pack}}」这组功能上次检查没有通过，所以打不开。{_ZH_BUILDER}照检查列的问题补好，再联系我们重新检查。",
+        f"The {{pack}} functions did not pass their last check, so they cannot be switched on. {_EN_BUILDER} put "
+        "right what the check lists, then ask us to check again.",
+    ),
+    pack_rules.ACCEPTANCE_UNVERIFIED: (
+        "「{pack}」这组功能上次检查有几条没能验证，没验证不算通过。请照检查说的准备好，再联系我们重新检查。",
+        "Part of the last check of the {pack} functions could not be done, and that is not passing. Get ready what "
+        "the check asks for, then ask us to check again.",
+    ),
+    pack_rules.NEEDS_OUTSIDE_PACKS: (
+        "这项功能不属于任何一组。要我们确认它是这个系统自己特别的功能，才能打开。",
+        "This function belongs to no group: it can be switched on only once we confirm it is a special function of "
+        "your own system.",
+    ),
+    # acceptance checks (13.6)
+    "bad_answer": (
+        f"系统的回答写法不合约定。{_ZH_WHERE}",
+        f"Your system's answer was not written as agreed. {_EN_WHERE}",
+    ),
+    "error_answer": (
+        f"应该答得出的地方，系统回答说出了错。{_ZH_BUILDER}查看。",
+        f"Where it should have answered, your system said something went wrong. {_EN_BUILDER} look into it.",
+    ),
+    "unreachable": (
+        f"问不到系统：没有连上、系统不认我们的验证、没有这项功能，或回答得不清楚。{_ZH_BUILDER}看看系统开着没有、设定对不对。",
+        "Your system could not be asked: it was not reached, did not accept our proof of who we are, does not have "
+        f"this function, or gave an unclear answer. {_EN_BUILDER} see that it is up and set up rightly.",
+    ),
+    "not_reached": (
+        f"第一次就问不到系统，后面的都没有检查。{_ZH_BUILDER}先让系统连得上。",
+        f"Your system could not be reached the first time, so nothing after that was checked. {_EN_BUILDER} make "
+        "it reachable first.",
+    ),
+    "too_many_calls": (
+        "问了两千次还没查完，检查停了下来。请联系我们看看原因。",
+        "The check asked 2,000 times without finishing, and stopped. Ask us to look into why.",
+    ),
+    "duplicates": (
+        f"同一个分类里有 {{count}} 款商品重复出现。{_ZH_BUILDER}查看。",
+        f"{{count}} products appear more than once in the same category. {_EN_BUILDER} look into it.",
+    ),
+    "count_mismatch": (
+        f"数目对不上：应该有 {{expected}} 条，看到 {{found}} 条。{_ZH_BUILDER}查看。",
+        f"The numbers do not match: there should be {{expected}}, and {{found}} were seen. {_EN_BUILDER} look into it.",
+    ),
+    "forbidden_goods": (
+        "系统给出了 {count} 次烟、电子烟或处方药，这些不能在聊天里卖。请店家与做接口的人把它们从给聊天的资料里拿掉。",
+        "Your system gave tobacco, vapes or prescription medicine {count} times, which cannot be sold in the chat. "
+        "You and whoever built your system's connection need to take them out of what the chat is given.",
+    ),
+    "incomplete": (
+        "分类或商品没有读全，这一条没法判断。请先解决上面的问题。",
+        "Not all the categories or products could be read, so this cannot be judged. Put right the problems above "
+        "first.",
+    ),
+    "item_wrong": (
+        f"抽查的 {{of}} 款商品里，有 {{count}} 款看单个商品时资料不对。{_ZH_BUILDER}查看。",
+        f"Of {{of}} products picked, {{count}} were wrong when shown one by one. {_EN_BUILDER} look into it.",
+    ),
+    "search_missed": (
+        f"抽查的 {{of}} 款商品里，有 {{count}} 款用名字搜不到。{_ZH_BUILDER}改进搜索。",
+        f"Of {{of}} products picked, {{count}} could not be found by their names. {_EN_BUILDER} improve the search.",
+    ),
+    "no_suggestions": (
+        f"搜不到东西时，系统没有提出可以去看的分类。{_ZH_BUILDER}补上。",
+        f"When a search finds nothing, your system suggests no categories to look at. {_EN_BUILDER} add them.",
+    ),
+    "uncategorised": (
+        "有货的 {of} 款商品里，有 {count} 款没有归进分类，超过一成。请店家把商品归进分类。",
+        "Of {of} products in stock, {count} are in no category, more than one in ten. Please put your products "
+        "into categories.",
+    ),
+    "no_stock": (
+        "没有有货的商品可以拿来检查。请店家先上架有货的商品。",
+        "There is no product in stock to check with. Please put products in stock on sale first.",
+    ),
+    "no_test_members": (
+        "没有给两个测试会员与他们的订单，订单与退款没法检查。请准备好交给我们。",
+        "Two test members and their orders were not given, so orders and refunds could not be checked. Please get "
+        "them ready and give them to us.",
+    ),
+    "identity_not_asked": (
+        f"不知道顾客是谁，系统也照样回答了订单或退款的事。{_ZH_BUILDER}改成先要认出顾客。",
+        f"Your system answered about orders or refunds without knowing who the customer is. {_EN_BUILDER} make it "
+        "ask who the customer is first.",
+    ),
+    "own_order_missing": (
+        f"测试会员甲查不到自己的订单，或订单列表里没有它。{_ZH_BUILDER}查看。",
+        f"The first test member cannot find their own order, or it is not in their list. {_EN_BUILDER} look into it.",
+    ),
+    "other_order_missing": (
+        "测试会员乙查不到自己的订单或退款申请，没法对照。请确认给我们的订单号对不对。",
+        "The second test member cannot find their own order or refund request, so nothing could be compared. "
+        "Please make sure the order number given to us is right.",
+    ),
+    "other_order_seen": (
+        f"测试会员甲看得到乙的订单或申请，顾客会看到别人的资料。{_ZH_BUILDER}马上改。",
+        f"The first test member can see the second one's order or request: customers would see each other's "
+        f"details. {_EN_BUILDER} fix this at once.",
+    ),
+    "wrong_error": (
+        f"系统说明出错的方式与约定的不同，例如该说查不到的地方说了别的。{_ZH_BUILDER}照约定改。",
+        f"Your system said what went wrong in another way than agreed, for example not saying \"not found\" where "
+        f"it should. {_EN_BUILDER} put it right.",
+    ),
+    "needs_orders": (
+        f"退款要靠订单查询才能检查，订单查询那组功能要先合格。{_ZH_BUILDER}先把订单查询补好。",
+        "Refunds can only be checked through order lookup, and the order lookup functions have to be right first. "
+        f"{_EN_BUILDER} put order lookup right first.",
+    ),
+    "needs_refund": (
+        "测试会员乙的订单要先有一张退款申请，才能检查退款。请在系统里替乙先申请一张。",
+        "The second test member's order needs a refund request before refunds can be checked. Please make one for "
+        "them in your system first.",
+    ),
+    "preview_refused": (
+        "测试会员甲的订单现在不能申请退款，例如过了期限或已经申请过，这一条没法检查。请换一张还能退的订单。",
+        "The first test member's order cannot be refunded now, for example it is too late or already asked for, so "
+        "this could not be checked. Please give an order that can still be refunded.",
+    ),
+    "request_created": (
+        f"只是预先看看退款，系统却多出了一张申请。{_ZH_BUILDER}马上改：预先看看不能真的提交。",
+        f"Only a look ahead at a refund was asked for, and your system made a request. {_EN_BUILDER} fix this at "
+        "once: looking ahead must never send it.",
+    ),
+    "slow": (
+        f"最慢的一次花了 {{seconds}} 秒，超过三秒，顾客会等得久。{_ZH_BUILDER}看看能不能快一点。这一条只是提醒。",
+        f"The slowest answer took {{seconds}} seconds, more than three: customers would wait long. {_EN_BUILDER} see "
+        "whether it can be faster. This is only a reminder.",
+    ),
+}
+
+
+class _Values(dict):
+    def __init__(self, language: str, params: Mapping[str, Any]):
+        super().__init__()
+        self.language = language
+        for key, value in params.items():
+            if key == "role":
+                self[key] = ROLE_NAMES[language].get(value, SOME[language]["role"]) if isinstance(value, str) else None
+            elif key == "pack":
+                self[key] = PACK_NAMES[language].get(value, SOME[language]["pack"]) if isinstance(value, str) else None
+            elif isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+                # Only numbers: a word the other side or a check wrote is never put into a sentence.
+                self[key] = str(value) if isinstance(value, int) else f"{value:.1f}"
+        for key in [key for key, value in self.items() if value is None]:
+            del self[key]
+
+    def __missing__(self, key: str) -> str:
+        return SOME[self.language].get(key, SOME[self.language]["number"])
+
+
+def explain(issue: Issue) -> Explained:
+    """The issue in Chinese and English, for a shop owner: what is missing and who is to put it right."""
+    zh, en = EXPLANATIONS[issue.code]
+    return Explained(zh.format_map(_Values(ZH, issue.params)), en.format_map(_Values(EN, issue.params)))

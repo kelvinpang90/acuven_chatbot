@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 import pytest
 
+from app.integrations import pack_service
 from app.integrations import service as integrations
 from app.tenancy import cli, db, service
 
@@ -123,6 +124,7 @@ def _view(kind="shop", id=7):
 def test_the_integration_commands_are_those_of_section_15_10():
     assert [command.name for command in INTEGRATION_COMMANDS] == [
         "create", "update", "set-status", "generate-key", "switch-key", "revoke-key", "check", "list",
+        "set-packs", "set-restricted", "packs",
     ]
 
 
@@ -145,6 +147,28 @@ def test_every_write_of_the_integration_service_is_exactly_one_command():
     # Fetching the manifest writes no config_change of the operator's (15.7): it takes no --actor.
     check = next(command for command in INTEGRATION_COMMANDS if command.name == "check")
     assert check.operation is None and check.own_transactions
+
+
+def test_every_write_of_the_pack_service_is_exactly_one_command():
+    """CHAT-TASK-203's two writes; storing an acceptance run (CHAT-TASK-206) is to join them here."""
+    operations = {
+        function
+        for name, function in inspect.getmembers(pack_service, inspect.isfunction)
+        if function.__module__ == pack_service.__name__
+        and not name.startswith("_")
+        and {"connection", "actor"} <= set(inspect.signature(function).parameters)
+    }
+    commands = [
+        command.operation for command in cli.COMMANDS
+        if command.operation is not None and command.operation.__module__ == pack_service.__name__
+    ]
+
+    assert len(commands) == len(set(commands)) == 2
+    assert set(commands) == operations
+    assert all(command.group == cli.INTEGRATION for command in cli.COMMANDS if command.operation in operations)
+    # The status is a read: it takes no --actor.
+    packs = next(command for command in INTEGRATION_COMMANDS if command.name == "packs")
+    assert packs.operation is None and not packs.own_transactions
 
 
 def test_only_the_two_generating_commands_show_a_secret():
