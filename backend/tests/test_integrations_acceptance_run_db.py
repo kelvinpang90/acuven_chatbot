@@ -19,6 +19,7 @@ import sys
 from unittest.mock import patch
 
 import pytest
+from sqlalchemy import event
 
 from app.config import settings
 from app.integrations import acceptance_run, client, pack_service, packs
@@ -175,9 +176,11 @@ def test_the_whole_way_from_connecting_to_opening_a_capability_with_a_role(world
 def test_each_pack_keeps_one_row_written_over_and_one_record_each_time(world):
     made, signed = _connected(world)
 
+    _first_plan, _first_runs, first = _accept(world, signed)
     plan, runs, stored = _accept(world, signed)
-    _accept(world, signed)
 
+    # The rows are the second run's, which wrote over the first's.
+    assert [(done.pack, done.stored) for done in first] == [(pack, True) for pack in PACKS]
     assert [(done.pack, done.stored) for done in stored] == [(pack, True) for pack in PACKS]
     rows = _runs(world)
     assert len(_rows(world.url, "SELECT id FROM integration_acceptance")) == 3
@@ -205,12 +208,24 @@ def test_a_disabled_integration_with_nothing_open_is_run_all_the_same(world):
 
 def test_no_transaction_or_connection_is_held_while_the_business_system_is_asked(world):
     made, signed = _connected(world)
-    seen = []
+    # The engine's connections out of its pool, counted by the pool's own events, whatever the pool.
+    out = {"connections": 0}
+
+    def checked_out(*args):
+        out["connections"] += 1
+
+    def checked_in(*args):
+        out["connections"] -= 1
+
+    event.listen(world.engine, "checkout", checked_out)
+    event.listen(world.engine, "checkin", checked_in)
+    seen, held = [], []
 
     def watching(request):
         # Another connection takes the tenant's and the integration's rows for update, waiting at most a
         # second: it gets them only if no transaction holds them. Any error is kept, not left to the client.
         if len(seen) < 3:
+            held.append(out["connections"])
             try:
                 other = raw(world.url)
                 try:
@@ -223,14 +238,15 @@ def test_no_transaction_or_connection_is_held_while_the_business_system_is_asked
                     other.rollback()
                 finally:
                     other.close()
-                seen.append((len(tenant), len(integration), world.engine.pool.checkedout()))
+                seen.append((len(tenant), len(integration)))
             except Exception as error:  # noqa: BLE001 - shown in the assertion below
                 seen.append(repr(error))
 
     signed.watch = watching
     _plan, runs, stored = _accept(world, signed)
 
-    assert seen == [(1, 1, 0)] * 3
+    assert seen == [(1, 1)] * 3
+    assert held == [0] * 3
     assert [(run.pack, run.result) for run in runs] == [(pack, "passed") for pack in PACKS]
     assert all(done.stored for done in stored)
 
