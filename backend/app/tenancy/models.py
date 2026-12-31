@@ -13,7 +13,9 @@ the CRM, from DESIGN_CRM_LINK.md section 5; 0014 the handovers without
 `crm_inbox`, from that section's last row; 0015 the web chat channel, from
 DESIGN_WEB_CHAT.md section 4.1 and section 13, rule 1; 0016 the business
 systems' integrations, keys, capabilities and writes, and the channel's
-identity keys, from DESIGN_INTEGRATION.md sections 4 and 15.1), and
+identity keys, from DESIGN_INTEGRATION.md sections 4 and 15.1; 0017 the
+packs an integration should have, its acceptance results and the role a
+capability was opened with, from DESIGN_CAPABILITY_PACKS.md section 13.3), and
 tests/test_tenancy_db.py compares them with Alembic's autogenerate so neither
 can drift from the other unnoticed. The
 migration does not import this module: a migration is frozen once it has run,
@@ -144,6 +146,16 @@ ACTION_STATUSES = (
 )
 # Never sent: these have no `sent_at`, and every other one has.
 UNSENT_ACTION_STATUSES = ("draft", "cancelled", "expired")
+# The packs known (DESIGN_CAPABILITY_PACKS.md section 3), in this order
+# everywhere. The same as `app.integrations.packs.PACKS`, copied for the reason
+# INSTANCES is; tests/test_tenancy_db.py keeps them equal.
+PACKS = ("catalog", "orders", "refunds")
+# An acceptance run's result for a pack (section 13.6).
+ACCEPTANCE_RESULTS = ("passed", "failed", "unverified")
+# The restricted categories a tenant may open (section 13.5), as
+# `app.integrations.answers.OPENABLE` has them; the only values of
+# `integration.allowed_restricted`.
+OPENABLE_RESTRICTED = ("alcohol", "otc_medicine")
 
 ID = mysql.BIGINT(unsigned=True)
 # Written in the container's local time, as the audit tables are (services/clock.py).
@@ -967,6 +979,11 @@ class Integration(Base):
     check_error: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(MOMENT)
     updated_at: Mapped[datetime] = mapped_column(MOMENT)
+    # The packs it should have, and the restricted categories opened
+    # (DESIGN_CAPABILITY_PACKS.md section 13.3), added by migration 0017: lists
+    # of `PACKS` and `OPENABLE_RESTRICTED`. Empty: not written yet.
+    expected_packs: Mapped[list[str] | None] = mapped_column(NULLABLE_JSON)
+    allowed_restricted: Mapped[list[str] | None] = mapped_column(NULLABLE_JSON)
 
 
 class IntegrationKey(Base):
@@ -1029,6 +1046,40 @@ class IntegrationCapability(Base):
     suspended_at: Mapped[datetime | None] = mapped_column(MOMENT)
     created_at: Mapped[datetime] = mapped_column(MOMENT)
     updated_at: Mapped[datetime] = mapped_column(MOMENT)
+    # The role it took when it was opened (DESIGN_CAPABILITY_PACKS.md section
+    # 3.2), added by migration 0017. Empty: opened without one, or before this column.
+    opened_role: Mapped[str | None] = mapped_column(String(32))
+
+
+class IntegrationAcceptance(Base):
+    """An integration's latest acceptance run of one pack (DESIGN_CAPABILITY_PACKS.md section 13.3).
+
+    Only numbers and fixed words in `checks`: no name, order or answer.
+    """
+
+    __tablename__ = "integration_acceptance"
+    __table_args__ = (
+        UniqueConstraint("integration_id", "pack", name="uq_integration_acceptance_integration_id_pack"),
+        CheckConstraint(one_of("pack", PACKS), name="ck_integration_acceptance_pack"),
+        CheckConstraint(one_of("result", ACCEPTANCE_RESULTS), name="ck_integration_acceptance_result"),
+        TABLE_OPTIONS,
+    )
+
+    id: Mapped[int] = mapped_column(ID, primary_key=True)
+    integration_id: Mapped[int] = mapped_column(ID, _fk("integration", __tablename__, "integration_id"))
+    pack: Mapped[str] = mapped_column(String(16))
+    result: Mapped[str] = mapped_column(String(16))
+    # Each check's number, result and figures (section 13.6). None is sent as
+    # SQL's NULL, which the column refuses, rather than stored as JSON's null.
+    checks: Mapped[list[dict[str, Any]]] = mapped_column(JSON(none_as_null=True))
+    # The integration's, as they were when it ran.
+    base_url: Mapped[str] = mapped_column(String(512))
+    tenant_ref: Mapped[str] = mapped_column(String(64, collation=CASE_SENSITIVE))
+    # The pack's definition fingerprint (section 13.1), only ever compared in code.
+    definition: Mapped[str] = mapped_column(CHAR(64))
+    # As `config_change.actor` and `created_at`.
+    ran_by: Mapped[str] = mapped_column(String(64))
+    ran_at: Mapped[datetime] = mapped_column(MOMENT)
 
 
 class BusinessAction(Base):
