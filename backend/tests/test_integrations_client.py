@@ -118,7 +118,7 @@ CALLS = {
 
 def expected_body(**changes) -> dict:
     body = {
-        "contract_version": "1.1", "invocation_id": INVOCATION_ID, "tenant_ref": TENANT_REF,
+        "contract_version": "1.2", "invocation_id": INVOCATION_ID, "tenant_ref": TENANT_REF,
         "source": {"service": "acuven-chatbot", "instance": "demo"},
         "conversation": {"id": "c_77", "channel": "webchat", "locale": "zh"},
         "customer": {"subject": SUBJECT, "verified_via": "webchat_token", "verified_at": "2026-11-26T08:00:00Z"},

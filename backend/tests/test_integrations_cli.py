@@ -2,7 +2,8 @@
 
 DESIGN_INTEGRATION.md 3.1 and 15.10. Which commands there are and which
 service operation each one is, the help, `generate-key`'s terminal and when it
-prints, what `check` prints, the hint `update` gives, and `transcribed`. The
+prints, what `check` prints, the hint `update` gives, what `accept` reads and
+prints (CHAT-TASK-206), its three steps replaced, and `transcribed`. The
 service is replaced where a command calls it, and the engine by one that only
 records when it begins and commits; the flow against a database is
 test_integrations_cli_db.py's. Keys and names are plainly examples. The
@@ -18,7 +19,7 @@ from unittest.mock import patch
 
 import pytest
 
-from app.integrations import pack_service
+from app.integrations import acceptance, acceptance_run, client, pack_service
 from app.integrations import service as integrations
 from app.tenancy import cli, db, service
 
@@ -124,7 +125,7 @@ def _view(kind="shop", id=7):
 def test_the_integration_commands_are_those_of_section_15_10():
     assert [command.name for command in INTEGRATION_COMMANDS] == [
         "create", "update", "set-status", "generate-key", "switch-key", "revoke-key", "check", "list",
-        "set-packs", "set-restricted", "packs",
+        "set-packs", "set-restricted", "packs", "accept",
     ]
 
 
@@ -150,7 +151,7 @@ def test_every_write_of_the_integration_service_is_exactly_one_command():
 
 
 def test_every_write_of_the_pack_service_is_exactly_one_command():
-    """CHAT-TASK-203's two writes; storing an acceptance run (CHAT-TASK-206) is to join them here."""
+    """CHAT-TASK-203's two writes, and storing an acceptance run (CHAT-TASK-206), which `accept` is."""
     operations = {
         function
         for name, function in inspect.getmembers(pack_service, inspect.isfunction)
@@ -163,12 +164,15 @@ def test_every_write_of_the_pack_service_is_exactly_one_command():
         if command.operation is not None and command.operation.__module__ == pack_service.__name__
     ]
 
-    assert len(commands) == len(set(commands)) == 2
+    assert len(commands) == len(set(commands)) == 3
     assert set(commands) == operations
     assert all(command.group == cli.INTEGRATION for command in cli.COMMANDS if command.operation in operations)
     # The status is a read: it takes no --actor.
     packs = next(command for command in INTEGRATION_COMMANDS if command.name == "packs")
     assert packs.operation is None and not packs.own_transactions
+    # No transaction is held while the business system is asked (13.6).
+    accept = next(command for command in INTEGRATION_COMMANDS if command.name == "accept")
+    assert accept.operation is pack_service.store_acceptance and accept.own_transactions
 
 
 def test_only_the_two_generating_commands_show_a_secret():
@@ -197,6 +201,7 @@ def test_each_command_has_its_help(monkeypatch, name):
         ("generate-key", ["outbound", "inbound", "terminal", "once"]),
         ("revoke-key", ["--key-version", "--direction"]),
         ("check", ["exits 1", "config_change"]),
+        ("accept", ["--pack", "--actor", "standard input", "never an argument", "only previewed", "Exits 1"]),
     ],
 )
 def test_the_help_says_what_each_argument_is(monkeypatch, name, says):
@@ -452,6 +457,121 @@ def test_the_names_the_business_system_wrote_are_printed_transcribed(monkeypatch
     assert "\x1b" not in out and chr(0x202E) not in out
     assert "added shop_\\u001b[2Jcleared\\u000aline" in out.splitlines()
     assert "removed shop_\\u202eevil" in out.splitlines()
+
+
+# --- accept
+
+MEMBER_A, ORDER_A, MEMBER_B, ORDER_B = "MEM-7001", "SO-7001", "MEM-7002", "SO-7002"
+MEMBERS_LINE = (
+    f'{{"a": {{"customer": "{MEMBER_A}", "order": "{ORDER_A}"}}, '
+    f'"b": {{"customer": "{MEMBER_B}", "order": "{ORDER_B}"}}}}\n'
+)
+
+
+def _plan(packs=("catalog",)) -> acceptance_run.Plan:
+    return acceptance_run.Plan(
+        actor=ACTOR, slug=SLUG, kind="shop", integration_id=7, public_id=PUBLIC_ID, tenant_ref="tenant-apple",
+        endpoint=client.Endpoint("https://shop.example.com", PUBLIC_ID, 1, SECRET), manifest=None,
+        packs=tuple(packs), definitions={}, ran_at=datetime(2026, 12, 6, 12, 0, 0),
+    )
+
+
+PASSED_CATALOG = acceptance.PackRun("catalog", "passed", (
+    acceptance.Check("2", "passed", params={"categories": 3}), acceptance.Check("9", "passed", params={"seconds": 0.2}),
+))
+UNVERIFIED_ORDERS = acceptance.PackRun("orders", "unverified", (
+    acceptance.Check("6", "unverified", "no_test_members"), acceptance.Check("7", "failed", "bad_answer",
+                                                                             {"where": "items[0].total"}),
+))
+
+
+def _accept(monkeypatch, *more, stdin="", plan=None, runs=(PASSED_CATALOG,), stored=None, **prepared):
+    """`accept` with the three steps replaced: its exit code, output, error and the steps."""
+    plan = _plan() if plan is None else plan
+    stored = tuple(pack_service.Stored(7, run.pack) for run in runs) if stored is None else stored
+    with patch.object(acceptance_run, "prepare", return_value=plan, **prepared) as prepare, \
+            patch.object(acceptance_run, "ask", return_value=runs) as ask, \
+            patch.object(acceptance_run, "store", return_value=stored) as store:
+        out, err = Terminal(), io.StringIO()
+        monkeypatch.setattr(sys, "stdin", io.StringIO(stdin))
+        monkeypatch.setattr(sys, "stdout", out)
+        monkeypatch.setattr(sys, "stderr", err)
+        code = cli.main([cli.INTEGRATION, "accept", "--actor", ACTOR, *NAMED, *more])
+    return code, out.getvalue(), err.getvalue(), (prepare, ask, store)
+
+
+def test_a_run_that_passed_and_was_stored_says_each_check_and_exits_0(monkeypatch, engine):
+    code, out, err, (prepare, ask, store) = _accept(monkeypatch, "--pack", "catalog")
+
+    assert (code, err) == (cli.OK, "")
+    assert prepare.call_args.args == (engine,)
+    assert prepare.call_args.kwargs == {"actor": ACTOR, "slug": SLUG, "kind": "shop", "packs": ["catalog"]}
+    lines = out.splitlines()
+    assert "catalog: passed; stored; recorded in config_change" in lines
+    assert "    check 2: passed  categories=3" in lines and "    check 9: passed  seconds=0.2" in lines
+    assert lines[-1].endswith("integration packs --slug acuven --kind shop")
+    # The catalog asks as no member, so standard input is not read.
+    assert ask.call_args.args[1] is None
+    assert store.call_args.args == (engine, _plan(), (PASSED_CATALOG,))
+
+
+def test_a_pack_not_passed_is_explained_and_exits_1(monkeypatch, engine):
+    code, out, err, _ = _accept(monkeypatch, plan=_plan(("catalog", "orders")),
+                                runs=(PASSED_CATALOG, UNVERIFIED_ORDERS), stdin="\n")
+
+    assert code == cli.FAILED
+    lines = out.splitlines()
+    assert "orders: unverified; stored; recorded in config_change" in lines
+    assert lines.index("    check 7: failed") + 1 == lines.index("        ! bad_answer  where=items[0].total")
+    assert any(line.startswith("            zh: ") for line in lines)
+    assert any(line.startswith("            en: ") for line in lines)
+
+
+def test_a_pack_not_stored_says_why_and_exits_1(monkeypatch, engine):
+    code, out, err, _ = _accept(monkeypatch, stored=(pack_service.Stored(7, "catalog", "address_changed"),))
+
+    assert code == cli.FAILED
+    assert "catalog: passed; not stored (address_changed): the integration's address changed while it ran: run it " \
+           "again" in out.splitlines()
+
+
+def test_the_test_members_are_read_from_standard_input_and_never_printed(monkeypatch, engine):
+    code, out, err, (_, ask, _) = _accept(monkeypatch, plan=_plan(("catalog", "orders")),
+                                          runs=(PASSED_CATALOG,), stdin=MEMBERS_LINE)
+
+    assert code == cli.OK
+    members = ask.call_args.args[1]
+    assert (members.a_customer, members.a_order, members.b_customer, members.b_order) == (
+        MEMBER_A, ORDER_A, MEMBER_B, ORDER_B)
+    for private in (MEMBER_A, ORDER_A, MEMBER_B, ORDER_B, SECRET):
+        assert private not in out + err
+
+
+def test_test_members_not_in_their_form_are_refused_before_anything_is_asked(monkeypatch, engine):
+    code, out, err, (_, ask, store) = _accept(monkeypatch, plan=_plan(("orders",)),
+                                              stdin=f"{MEMBER_A},{ORDER_A}\n")
+
+    assert code == cli.FAILED and "one line of JSON" in err
+    assert MEMBER_A not in err + out and ORDER_A not in err + out
+    ask.assert_not_called()
+    store.assert_not_called()
+
+
+def test_only_the_catalog_never_reads_standard_input(monkeypatch, engine):
+    code, out, err, (_, ask, _) = _accept(monkeypatch, stdin="this is not JSON\n")
+
+    assert code == cli.OK
+    assert sys.stdin.read() == "this is not JSON\n"
+
+
+def test_a_refused_plan_asks_and_stores_nothing(monkeypatch, engine):
+    refused = service.Refused("the shop integration of the tenant 'acuven' has no current outbound key")
+
+    code, out, err, (_, ask, store) = _accept(monkeypatch, side_effect=refused)
+
+    assert code == cli.FAILED and "no current outbound key" in err and out == ""
+    ask.assert_not_called()
+    store.assert_not_called()
 
 
 # --- what the business system wrote
