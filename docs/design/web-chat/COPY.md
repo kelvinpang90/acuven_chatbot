@@ -96,8 +96,9 @@
 | `femail` | 栏：电邮 | Email | 电邮 | E-mel |
 | `either` | 电邮下面的小字 | Give us a phone number, an email, or both. | 电话和电邮至少填一样。 | Beri nombor telefon, e-mel, atau kedua-duanya. |
 | `faddr` | 栏：地址 | Address | 地址 | Alamat |
-| `faddr2` | 栏：地址第二行，写在空格里，也给读屏 | Unit, floor or building (optional) | 单位、楼层或大厦（可不填） | Unit, tingkat atau bangunan (pilihan) |
-| `fpost` | 栏：邮编 | Postcode | 邮编 | Poskod |
+| `faddropt` | 栏：地址，对方说可填的：换掉 `faddr` | Address (optional) | 地址（可不填） | Alamat (pilihan) |
+| `faddr2` | 栏：地址第二行 | Unit, floor or building (optional) | 单位、楼层或大厦（可不填） | Unit, tingkat atau bangunan (pilihan) |
+| `fpost` | 栏：邮编 | Postcode (optional) | 邮编（可不填） | Poskod (pilihan) |
 | `ftown` | 栏：城镇 | Town or city | 城镇 | Bandar |
 | `fstate` | 栏：州属 | State | 州属 | Negeri |
 | `pick` | 州属还没选 | Choose a state | 请选择 | Pilih negeri |
@@ -109,9 +110,12 @@
 | `bademail` | 电邮写法不对 | Please check the email address. | 请检查电邮地址。 | Sila semak alamat e-mel. |
 | `noid3` | 称呼或地址里像证件号或卡号 | Please don’t put ID or card numbers here. | 请不要在这里填证件号或银行卡号。 | Jangan masukkan nombor IC atau nombor kad di sini. |
 | `formfail` | 按「下一步」没成功：卡下面 | That didn’t work. Please press Next again. Nothing is submitted yet. | 没有成功，请再按一次「下一步」。还没有提交。 | Tidak berjaya. Sila tekan Seterusnya sekali lagi. Belum ada apa-apa dihantar. |
+| `slowform` | 按「下一步」太快：卡下面 | Too many tries. Wait a minute, then press Next again. Nothing is submitted yet. | 太频繁了，请过一分钟再按「下一步」。还没有提交。 | Terlalu kerap. Tunggu seminit, kemudian tekan Seterusnya semula. Belum ada apa-apa dihantar. |
+| `heldform` | 按「下一步」时，上一次的申请还没有结论：卡下面 | An earlier request is still unclear. Please check that one first. | 上一次的申请还没有结论，请先看那一张。 | Permohonan terdahulu masih belum pasti. Sila semak yang itu dahulu. |
+| `changedform` | 按「确认」时，内容已在别处改过：卡下面 | These details were changed. Please check them, then press Confirm again. | 内容改过了，请再核对，然后按「确认」。 | Butiran ini telah diubah. Sila semak, kemudian tekan Sahkan semula. |
 | `share` | 核对的卡：按钮上方，后面接 `valid` | When you press Confirm, the details above go to our team. | 按「确认」后，会把上面的内容交给我们的同事。 | Apabila anda tekan Sahkan, butiran di atas dihantar kepada staf kami. |
 | `edit` | 按钮：修改 | Edit | 修改 | Ubah |
-| `sent` | 这类卡办好了：换掉 `done` | Sent to our team | 已交给我们的同事 | Dihantar kepada staf kami |
+| `sent` | 这类卡办好了：换掉 `done`；后端存进对话的也是它 | Sent to our team | 已交给我们的同事 | Dihantar kepada staf kami |
 | `ref` | 同上：编号，后面接编号 | Reference: | 编号： | Rujukan: |
 | `capped` | 当天提交的次数到上限；按钮用 `go` | We’ve reached today’s limit for requests. You can still reach us on WhatsApp. | 今天提交的次数已到上限，您仍可以到 WhatsApp 找我们。 | Had permintaan hari ini sudah dicapai. Anda masih boleh hubungi kami di WhatsApp. |
 
