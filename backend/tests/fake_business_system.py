@@ -10,6 +10,13 @@ as (role, input, member), so a test can tell what was asked and how often.
 Products are `SKU-00001` on, in the order made: each top category's own ones,
 then those of its next level, then the ones in no category. Their names are
 `Widget 1` on, `小部件1号` and `Barang 1` for the other languages asked for.
+
+Every shop also has test members a (`MEM-0001`) and b (`MEM-0002`) for the
+orders and refunds packs (4.3), each with an order (`SO-1001`, `SO-1002`); b's
+has a refund request (`RF-0088`). `members` gives them as the acceptance run
+takes them. The shop knows who asks only as `a`, `b` or no one. It has a
+`send` too, the way a write would reach it, kept in `sent`: the acceptance run
+is never given it, so `sent` stays empty.
 """
 from __future__ import annotations
 
@@ -17,13 +24,17 @@ import json
 from dataclasses import dataclass, field
 
 from app.integrations import manifest as manifests
-from app.integrations.acceptance import Reply
+from app.integrations.acceptance import A, B, Members, Reply
 
 PAGE = 10
 SUGGESTIONS = 5
 BROWSE = "catalog.browse"
 SEARCH = "catalog.search"
 ITEM = "catalog.item"
+ORDERS_LIST = "orders.list"
+ORDERS_STATUS = "orders.status"
+REFUNDS_REQUEST = "refunds.request"
+REFUNDS_STATUS = "refunds.status"
 
 # One thing wrong each.
 DUPLICATES = "duplicates"          # the first category of two pages or more repeats page 1's first product on page 2
@@ -38,10 +49,31 @@ TOBACCO = "tobacco"                # the first product is tobacco
 SELL_ONE = "sell_one"              # the first category of three pages or more sells its first product once its page 1 is read
 REMOVE_ALL = "remove_all"          # every product is taken off the shop at the first catalog.item
 SELL_ALL = "sell_all"              # every product sells out at the first search, which then lists no sold-out one
+# The orders and refunds packs, one thing wrong each.
+LIST_ANYONE = "list_anyone"        # orders.list asked by no one answers a's orders
+STATUS_ANYONE = "status_anyone"    # orders.status asked by no one answers the order
+REFUND_ANYONE = "refund_anyone"    # refunds.status asked by no one answers empty, "none", instead of asking who
+PREVIEW_ANYONE = "preview_anyone"  # refunds.request previewed by no one is ready
+LISTS_OTHERS = "lists_others"      # a's orders list b's order too
+SHOWS_OTHERS = "shows_others"      # orders.status gives a b's order
+OTHERS_REFUSED = "others_refused"  # orders.status answers NOT_ALLOWED for another's order
+OWN_UNLISTED = "own_unlisted"      # a's orders do not list a's order
+B_HIDDEN = "b_hidden"              # b cannot find b's order either
+SHOWS_REFUND = "shows_refund"      # refunds.status gives a b's refund request
+NONE_EMPTY = "none_empty"          # refunds.status answers empty for a request no one has
+PREVIEW_CREATES = "preview_creates"  # a preview makes a refund request
+BAD_PREVIEW = "bad_preview"        # a ready preview has no summary
+# Not wrong: a's order is past the time to refund, so a preview of it is NOT_ALLOWED.
+EXPIRED = "expired"
 FAULTS = (DUPLICATES, COUNT, SEARCH_MISS, NO_SUGGESTIONS, ITEM_MISSING, ITEM_OTHER, BAD_ITEM, TOBACCO,
-          SELL_ONE, REMOVE_ALL, SELL_ALL)
+          SELL_ONE, REMOVE_ALL, SELL_ALL, LIST_ANYONE, STATUS_ANYONE, REFUND_ANYONE, PREVIEW_ANYONE,
+          LISTS_OTHERS, SHOWS_OTHERS, OTHERS_REFUSED, OWN_UNLISTED, B_HIDDEN, SHOWS_REFUND, NONE_EMPTY,
+          PREVIEW_CREATES, BAD_PREVIEW, EXPIRED)
 
 SECONDS = 0.01
+MEMBER_A, MEMBER_B = "MEM-0001", "MEM-0002"
+ORDER_A, ORDER_B = "SO-1001", "SO-1002"
+REFUND_B = "RF-0088"
 
 
 @dataclass
@@ -63,6 +95,18 @@ class Product:
 
 
 @dataclass
+class Order:
+    ref: str
+    # A or B.
+    owner: str
+    # Its refund requests' refs, in the order made.
+    refunds: list[str] = field(default_factory=list)
+
+
+TOTAL = {"amount": "25.80", "currency": "MYR"}
+
+
+@dataclass
 class FakeShop:
     categories: list[Category]
     products: list[Product]
@@ -74,8 +118,10 @@ class FakeShop:
     unreached_role: str | None = None
     # The seconds a call took, by its number from 1; SECONDS for the rest.
     seconds: dict[int, float] = field(default_factory=dict)
+    orders: list[Order] = field(default_factory=list)
     calls: list[tuple[str, dict, str | None]] = field(default_factory=list)
     previews: list[tuple[str, dict, str | None]] = field(default_factory=list)
+    sent: list[tuple[str, dict, str | None]] = field(default_factory=list)
     _happened: bool = False
 
     def __post_init__(self) -> None:
@@ -96,6 +142,10 @@ class FakeShop:
         seconds = self.seconds.get(len(self.calls), SECONDS)
         if self.unreached is not None and self.unreached_role in (None, role):
             return Reply(unreached=self.unreached, seconds=seconds)
+        members = {ORDERS_LIST: self._orders_list, ORDERS_STATUS: self._order, REFUNDS_STATUS: self._refund}.get(role)
+        if members is not None:
+            data, error = members(input, member)
+            return Reply(data=data, error=error, seconds=seconds)
         answer = {BROWSE: self._browse, SEARCH: self._search, ITEM: self._item}.get(role)
         if answer is None:
             return Reply(unreached="no_capability", seconds=seconds)
@@ -103,8 +153,34 @@ class FakeShop:
         return Reply(data=data, error=error, seconds=seconds)
 
     def preview(self, role: str, input: dict, member: str | None = None) -> Reply:
+        """Changes nothing, as the contract says, but with PREVIEW_CREATES."""
         self.previews.append((role, dict(input), member))
-        return Reply(unreached="no_capability", seconds=SECONDS)
+        if self.unreached is not None and self.unreached_role in (None, role):
+            return Reply(unreached=self.unreached, seconds=SECONDS)
+        if role != REFUNDS_REQUEST:
+            return Reply(unreached="no_capability", seconds=SECONDS)
+        who = self._who(member, PREVIEW_ANYONE)
+        if who is None:
+            return Reply(error="CUSTOMER_REQUIRED", seconds=SECONDS)
+        order = self._owned(input["order"], who)
+        if order is None:
+            return Reply(error="NOT_FOUND", seconds=SECONDS)
+        if self.fault == EXPIRED and order.ref == ORDER_A:
+            return Reply(error="NOT_ALLOWED", seconds=SECONDS)
+        if self.fault == PREVIEW_CREATES:
+            order.refunds.append(f"RF-{9000 + len(order.refunds)}")
+        data = {"status": "ready", "summary": f"A refund of MYR {TOTAL['amount']} for order {order.ref}."}
+        if self.fault == BAD_PREVIEW:
+            del data["summary"]
+        return Reply(data=data, seconds=SECONDS)
+
+    def send(self, role: str, input: dict, member: str | None = None) -> Reply:
+        """How a write would reach the shop. The acceptance run is never given it."""
+        self.sent.append((role, dict(input), member))
+        return Reply(data={"status": "pending_confirmation", "pending_id": "RF-9999"}, seconds=SECONDS)
+
+    def members(self) -> Members:
+        return Members(MEMBER_A, ORDER_A, MEMBER_B, ORDER_B)
 
     def asked(self, role: str, **input) -> list[dict]:
         """The inputs of the calls of `role` that had all of `input`."""
@@ -224,6 +300,65 @@ class FakeShop:
             del data["tax"]
         return data, None
 
+    # -- orders and refunds ----------------------------------------------------------
+
+    def _who(self, member: str | None, anyone: str) -> str | None:
+        """Who asks; no one is None, but taken for a with the fault `anyone`."""
+        if member is None:
+            return A if self.fault == anyone else None
+        return member
+
+    def _owned(self, ref: str, who: str) -> Order | None:
+        """The order `ref` when `who` may see it: theirs, or anyone's with SHOWS_OTHERS."""
+        order = next((known for known in self.orders if known.ref == ref), None)
+        if order is None or (self.fault == B_HIDDEN and order.ref == ORDER_B):
+            return None
+        return order if order.owner == who or self.fault == SHOWS_OTHERS else None
+
+    @staticmethod
+    def _summary(order: Order) -> dict:
+        return {"ref": order.ref, "ordered_on": "2026-12-28", "status": "shipped", "total": TOTAL}
+
+    @staticmethod
+    def _request(order: Order, ref: str) -> dict:
+        return {"ref": ref, "order": order.ref, "status": "submitted",
+                "amount": {"amount": "12.90", "currency": "MYR"}, "submitted_on": "2026-12-30"}
+
+    def _orders_list(self, input: dict, member: str | None) -> tuple[dict | None, str | None]:
+        who = self._who(member, LIST_ANYONE)
+        if who is None:
+            return None, "CUSTOMER_REQUIRED"
+        listed = [order for order in self.orders
+                  if order.owner == who or (self.fault == LISTS_OTHERS and who == A)]
+        if self.fault == OWN_UNLISTED and who == A:
+            listed = [order for order in listed if order.ref != ORDER_A]
+        return self._page([self._summary(order) for order in listed], input.get("page", 1)), None
+
+    def _order(self, input: dict, member: str | None) -> tuple[dict | None, str | None]:
+        who = self._who(member, STATUS_ANYONE)
+        if who is None:
+            return None, "CUSTOMER_REQUIRED"
+        order = self._owned(input["order"], who)
+        if order is None:
+            known = any(known.ref == input["order"] and known.owner != who for known in self.orders)
+            return None, "NOT_ALLOWED" if known and self.fault == OTHERS_REFUSED else "NOT_FOUND"
+        return {**self._summary(order),
+                "lines": [{"ref": "9001", "item": "SKU-00001", "name": {"en": "Widget 1"}, "quantity": 2,
+                           "amount": TOTAL}],
+                "refunded": {"amount": "0.00", "currency": "MYR"},
+                "refunds": [self._request(order, ref) for ref in order.refunds],
+                "shipped_on": "2026-12-29", "carrier": None, "tracking": None, "delivered_on": None}, None
+
+    def _refund(self, input: dict, member: str | None) -> tuple[dict | None, str | None]:
+        if member is None:
+            return ({}, None) if self.fault == REFUND_ANYONE else (None, "CUSTOMER_REQUIRED")
+        order = next((known for known in self.orders if input["refund"] in known.refunds), None)
+        if order is None:
+            return ({}, None) if self.fault == NONE_EMPTY else (None, "NOT_FOUND")
+        if order.owner != member and self.fault != SHOWS_REFUND:
+            return None, "NOT_FOUND"
+        return self._request(order, input["refund"]), None
+
 
 def _name(number: int, languages: tuple[str, ...], long_names: bool) -> dict:
     name = {"en": f"Widget {number}" + (" extra" * 24 if long_names else "")}
@@ -236,14 +371,16 @@ def _name(number: int, languages: tuple[str, ...], long_names: bool) -> dict:
 
 def shop(*, categories: int = 3, items: int = 3, children: int = 0, direct: int = 0, big: int | None = None,
          uncategorised: int = 0, languages: tuple[str, ...] = ("en",), long_names: bool = False,
-         alcohol: bool = False, fault: str | None = None, **options) -> FakeShop:
+         alcohol: bool = False, fault: str | None = None, extra_orders: int = 0, b_refund: bool = True,
+         **options) -> FakeShop:
     """A shop of `categories` top categories, each with `children` next levels.
 
     Each category with no next level, and each next level, has `items`
     products; `big` instead for the first of them. A top category with next
     levels has `direct` products of its own as well. `alcohol` makes the first
-    top category, its next levels and all their products alcohol. `options`
-    are FakeShop's.
+    top category, its next levels and all their products alcohol. Test member
+    a has `extra_orders` orders listed before a's test order; b's order has a
+    refund request unless not `b_refund`. `options` are FakeShop's.
     """
     if fault is not None and fault not in FAULTS:
         raise ValueError("not a fault the fake shop knows")
@@ -276,30 +413,57 @@ def shop(*, categories: int = 3, items: int = 3, children: int = 0, direct: int 
                 product.restricted = "alcohol"
     if fault == TOBACCO and made_products:
         made_products[0].restricted = "tobacco"
-    return FakeShop(made_categories, made_products, fault=fault, **options)
+    orders = [Order(f"SO-{2001 + index}", A) for index in range(extra_orders)]
+    orders += [Order(ORDER_A, A), Order(ORDER_B, B, [REFUND_B] if b_refund else [])]
+    return FakeShop(made_categories, made_products, fault=fault, orders=orders, **options)
 
 
-def _capability(name: str, role: str, properties: dict, required: list[str]) -> dict:
+def _capability(name: str, role: str, properties: dict, required: list[str], risk: str = "read",
+                requires_customer: bool = False) -> dict:
     return {"name": name, "role": role, "title": {"en": "A title"}, "description": "Something.",
-            "risk": "read", "requires_customer": False,
+            "risk": risk, "requires_customer": requires_customer,
             "input_schema": {"type": "object", "properties": properties, "required": required,
                              "additionalProperties": False}}
 
 
-def catalog_manifest(query_chars: int = 100) -> manifests.Manifest:
-    """A shop's manifest with a ready catalog pack; its search takes a `query` of at most `query_chars`."""
-    text, page = {"type": "string", "maxLength": 100}, {"type": "integer", "minimum": 1}
-    written = {
-        "contract_version": "1.2",
-        "system": {"kind": "shop", "name": "Shop"},
-        "packs": ["catalog"],
-        "capabilities": [
-            _capability("shop_browse", BROWSE, {"category": text, "page": page}, []),
-            _capability("shop_search", SEARCH, {"query": {"type": "string", "maxLength": query_chars},
-                                                "page": page}, ["query"]),
-            _capability("shop_item", ITEM, {"item": text}, ["item"]),
-        ],
-    }
+TEXT = {"type": "string", "maxLength": 100}
+PAGE_INPUT = {"type": "integer", "minimum": 1}
+
+
+def _manifest(declared: list[str], capabilities: list[dict]) -> manifests.Manifest:
+    written = {"contract_version": "1.2", "system": {"kind": "shop", "name": "Shop"}, "packs": declared,
+               "capabilities": capabilities}
     read = manifests.read_manifest(json.dumps(written).encode("utf-8"), "shop")
     assert isinstance(read, manifests.Manifest), read
     return read
+
+
+def _catalog(query_chars: int) -> list[dict]:
+    return [
+        _capability("shop_browse", BROWSE, {"category": TEXT, "page": PAGE_INPUT}, []),
+        _capability("shop_search", SEARCH, {"query": {"type": "string", "maxLength": query_chars},
+                                            "page": PAGE_INPUT}, ["query"]),
+        _capability("shop_item", ITEM, {"item": TEXT}, ["item"]),
+    ]
+
+
+def catalog_manifest(query_chars: int = 100) -> manifests.Manifest:
+    """A shop's manifest with a ready catalog pack; its search takes a `query` of at most `query_chars`."""
+    return _manifest(["catalog"], _catalog(query_chars))
+
+
+def shop_manifest(orders_ready: bool = True) -> manifests.Manifest:
+    """A shop's manifest with all three packs ready; not `orders_ready`, it has no orders.status."""
+    lines = {"type": "array", "maxItems": 50,
+             "items": {"type": "object", "properties": {"line": TEXT, "quantity": {"type": "number", "minimum": 0}},
+                       "required": ["line", "quantity"], "additionalProperties": False}}
+    orders = [_capability("shop_orders", ORDERS_LIST, {"page": PAGE_INPUT}, [], requires_customer=True)]
+    if orders_ready:
+        orders.append(_capability("shop_order", ORDERS_STATUS, {"order": TEXT}, ["order"], requires_customer=True))
+    refunds = [
+        _capability("shop_refund", REFUNDS_REQUEST,
+                    {"order": TEXT, "lines": lines, "reason": {"type": "string", "maxLength": 500}}, ["order"],
+                    risk="write_confirm", requires_customer=True),
+        _capability("shop_refund_status", REFUNDS_STATUS, {"refund": TEXT}, ["refund"], requires_customer=True),
+    ]
+    return _manifest(["catalog", "orders", "refunds"], _catalog(100) + orders + refunds)
