@@ -57,7 +57,9 @@ stored configuration holds, guarded here, as only importing checks it. Whether
 the customer's identity is sent is never what a manifest says of itself: only
 the integration that knows the tenant's members gets it, and only while its
 manifest says it issues web chat tokens. The keys are app.integrations.service's
-to open.
+to open. Each one usable carries its input schema as the manifest's text has it
+and the restricted kinds the operator opened, for app.services.webchat_query
+(15.15, CHAT-TASK-214).
 """
 from __future__ import annotations
 
@@ -232,6 +234,11 @@ class Usable:
     now. `sends_customer` is whether the customer's identity goes with a
     request: only to the integration that knows the tenant's members, while its
     manifest says it issues web chat tokens.
+
+    `input_schema` is the capability's input schema as the manifest's text has
+    it, as `schema_text` gives it: the parsed one has lost its properties'
+    descriptions, which the model reads (15.15). `allowed_restricted` is the
+    restricted kinds the operator opened on the integration, empty for none.
     """
 
     integration_id: int
@@ -244,6 +251,8 @@ class Usable:
     effective_risk: str
     requires_customer: bool
     sends_customer: bool
+    input_schema: str | None = field(default=None, repr=False)
+    allowed_restricted: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -921,19 +930,29 @@ def _member_system(rows: list[sa.Row]) -> int | None:
     return next(iter(holders)) if len(holders) == 1 else None
 
 
+def _allowed_restricted(stored: object) -> tuple[str, ...]:
+    """The restricted kinds the integration's row says were opened; none written, or not a list, is none."""
+    if not isinstance(stored, list):
+        return ()
+    return tuple(dict.fromkeys(kind for kind in stored if isinstance(kind, str)))
+
+
 def _judge(
-    row: sa.Row, manifest: manifests.Manifest | None, current: sa.Row, member_system: int | None, tools: frozenset[str]
+    row: sa.Row, listed: tuple[manifests.Manifest, dict[str, dict[str, Any]]] | None, current: sa.Row,
+    member_system: int | None, tools: frozenset[str],
 ) -> Usable | None:
     """The capability row `current` of the integration `row` as usable now, or None.
 
-    Every condition of 15.8 but the tenant's, the bot's and the bot's list,
-    which are the callers': the integration enabled, the capability open,
-    listed and not verifying, no looser by the manifest stored now than when it
-    was opened, no local tool's name; needing a member, the integration the
-    member system and its manifest issuing web chat tokens.
+    `listed` is the integration's stored manifest and its capabilities as
+    written, `_listed`'s. Every condition of 15.8 but the tenant's, the bot's
+    and the bot's list, which are the callers': the integration enabled, the
+    capability open, listed and not verifying, no looser by the manifest stored
+    now than when it was opened, no local tool's name; needing a member, the
+    integration the member system and its manifest issuing web chat tokens.
     """
-    if row.status != ACTIVE or not current.enabled or manifest is None:
+    if row.status != ACTIVE or not current.enabled or listed is None:
         return None
+    manifest, written = listed
     capability = _find(manifest, current.name)
     if capability is None or capability.verifies or current.name in tools:
         return None
@@ -955,12 +974,9 @@ def _judge(
         effective_risk=manifests.effective_risk(capability, current.tightened),
         requires_customer=capability.requires_customer,
         sends_customer=sends_customer,
+        input_schema=schema_text(written[current.name]),
+        allowed_restricted=_allowed_restricted(row.allowed_restricted),
     )
-
-
-def _manifest_of(row: sa.Row) -> manifests.Manifest | None:
-    read = integrations.read_stored(row.manifest, row.kind, row.public_id)
-    return read[0] if read is not None else None
 
 
 def usable_capabilities(connection: Connection, *, tenant_id: int, bot_id: int) -> list[Usable]:
@@ -983,13 +999,13 @@ def usable_capabilities(connection: Connection, *, tenant_id: int, bot_id: int) 
     found = (
         connection.execute(sa.select(INTEGRATION).where(INTEGRATION.c.id.in_(wanted))).all() if wanted else []
     )
-    integrations_by_id = {row.id: (row, _manifest_of(row)) for row in found}
+    integrations_by_id = {row.id: (row, _listed(row)) for row in found}
     tools = local_tools()
     usable = []
     for name in names:
         for current in named.get(name, ()):
-            row, manifest = integrations_by_id[current.integration_id]
-            judged = _judge(row, manifest, current, member_system, tools)
+            row, listed = integrations_by_id[current.integration_id]
+            judged = _judge(row, listed, current, member_system, tools)
             if judged is not None:
                 usable.append(judged)
                 break
@@ -1028,7 +1044,7 @@ def usable_capability(
     )
     if current is None:
         return None
-    judged = _judge(row, _manifest_of(row), current, _member_system(rows), local_tools())
+    judged = _judge(row, _listed(row), current, _member_system(rows), local_tools())
     if judged is None:
         return None
     try:

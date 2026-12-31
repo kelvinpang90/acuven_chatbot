@@ -371,6 +371,38 @@ def test_the_keys_are_read_now_the_current_first_and_under_shared_locks_when_ask
     assert not any(statement.rstrip().upper().endswith(("FOR SHARE", "FOR UPDATE")) for statement in sent)
 
 
+def _has(engine, channel_id) -> bool:
+    with engine.connect() as connection:
+        return channel_identity.has_identity_key(connection, channel_id)
+
+
+def test_whether_a_key_is_stored_is_read_without_opening_one(engine, migrated):
+    """15.15 and 15.18: only whether one is there; a key the vault cannot open is one all the same."""
+    ids = _world(migrated)
+    assert _has(engine, ids["web"]) is False
+
+    _generate(engine)
+    _generate(engine)
+    with patch.object(vault, "decrypt", side_effect=AssertionError("opened")):
+        assert _has(engine, ids["web"]) is True
+    _revoke(engine, "current")
+    assert _has(engine, ids["web"]) is True
+    _revoke(engine, "current")
+    assert _has(engine, ids["web"]) is False
+
+    _execute(migrated, f"UPDATE channel SET {CURRENT_COLUMN} = %s WHERE id = %s", (b"\x01" + b"\x00" * 40, ids["web"]))
+    assert _has(engine, ids["web"]) is True
+
+
+def test_whether_a_key_is_stored_is_not_found_for_any_other_channel(engine, migrated):
+    ids = _world(migrated)
+
+    with pytest.raises(service.NotFound, match=f"no web chat channel has the id {ids['whatsapp']}"):
+        _has(engine, ids["whatsapp"])
+    with pytest.raises(service.NotFound):
+        _has(engine, ids["web"] + 1000)
+
+
 def test_a_key_the_vault_cannot_open_is_refused_as_unreadable_and_nothing_is_written(engine, migrated):
     ids = _world(migrated)
     _execute(migrated, f"UPDATE channel SET {CURRENT_COLUMN} = %s WHERE id = %s", (b"\x01" + b"\x00" * 40, ids["web"]))

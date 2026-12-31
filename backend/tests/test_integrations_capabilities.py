@@ -228,6 +228,17 @@ def test_the_repr_of_one_usable_shows_neither_the_address_the_text_nor_the_key()
     assert (ready.endpoint.base_url, ready.endpoint.secret) == ("https://shop.example.com", "s3cr3t-key")
 
 
+def test_the_schema_as_written_and_the_kinds_opened_default_to_none_and_the_schema_is_not_in_the_repr():
+    """15.15's two fields: one made without them, as the tests before them make it, has neither."""
+    usable = _usable()
+    assert (usable.input_schema, usable.allowed_restricted) == (None, ())
+
+    written = capabilities.schema_text(REFUND)
+    told = capabilities.Usable(**{**usable.__dict__, "input_schema": written, "allowed_restricted": ("alcohol",)})
+    assert json.loads(told.input_schema) == REFUND["input_schema"]
+    assert "The order's number" not in repr(told) and "alcohol" in repr(told)
+
+
 # --- refused before the database is touched
 
 
