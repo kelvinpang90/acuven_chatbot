@@ -1,6 +1,6 @@
 # 自助资料：设计
 
-> 版本：1.3｜2026-12-30｜状态：**1.3 写回试验结果（12.1），并照结果改了第 3.1、3.5、7、11、12 节，Kelvin 2026-12-30 同意**，核对页「每页几项」的视觉稿同时确认；**1.2 加的「限制类别」Kelvin 2026-12-30 批准**，视觉稿同时确认（3.5、K-7、K-8、C-15～C-18，以及其他各节跟着加的）；价钱没有期限是 Kelvin 同日定的（第 3 节）；其余**Kelvin 2026-12-30 批准**（K-1～K-6；K-4 由 60 KB 改为 120 KB，其余照建议），批的是 1.0。1.1 写清的两点 Kelvin 同日确认：①保存后的整份草稿会自动交给 AI 供应商查矛盾，不用等发布，Excel 与手工填的也在内；②只有草稿里的矛盾挡发布，上传了没勾的不挡，AI 查不了时主管确认后可以发布。0.1 做过一次独立冷审：P1 2 条、P2 9 条、P3 4 条，都已改进 0.2。0.3 补上资料互相矛盾时怎么办（3.4、K-6、C-13），0.4 照 Kelvin 2026-12-30 说的，改成每次上传、每次增加后 AI 都自动重查；0.3 以后加的由 PR #550 的冷审看过：P2 5 条、P3 5 条，都已改
+> 版本：1.4｜2026-12-30｜状态：**1.4 加了第 15 节（第一批的实现细节），连带改了第 6 节（开场声明何时给他看）与第 9 节（发布要带现在是第几版），合并本版前由 Kelvin 批准**，其余没变；**1.3 写回试验结果（12.1），并照结果改了第 3.1、3.5、7、11、12 节，Kelvin 2026-12-30 同意**，核对页「每页几项」的视觉稿同时确认；**1.2 加的「限制类别」Kelvin 2026-12-30 批准**，视觉稿同时确认（3.5、K-7、K-8、C-15～C-18，以及其他各节跟着加的）；价钱没有期限是 Kelvin 同日定的（第 3 节）；其余**Kelvin 2026-12-30 批准**（K-1～K-6；K-4 由 60 KB 改为 120 KB，其余照建议），批的是 1.0。1.1 写清的两点 Kelvin 同日确认：①保存后的整份草稿会自动交给 AI 供应商查矛盾，不用等发布，Excel 与手工填的也在内；②只有草稿里的矛盾挡发布，上传了没勾的不挡，AI 查不了时主管确认后可以发布。0.1 做过一次独立冷审：P1 2 条、P2 9 条、P3 4 条，都已改进 0.2。0.3 补上资料互相矛盾时怎么办（3.4、K-6、C-13），0.4 照 Kelvin 2026-12-30 说的，改成每次上传、每次增加后 AI 都自动重查；0.3 以后加的由 PR #550 的冷审看过：P2 5 条、P3 5 条，都已改
 >
 > 起因：[PLAN_SELF_SERVICE.md](PLAN_SELF_SERVICE.md) 第 1 步（S1）。客户自己把公司资料交给 AI、试聊、改对、发布，不用找 Acuven。
 >
@@ -216,7 +216,7 @@ PDF、Word ─ AI 整理 ─► 逐条核对 ┘   ▲                │
 
 - **模板**由程序写，英文，照现有机器人的写法：你是谁、为哪家公司、用什么语气、只照资料回答、哪些话题要转给同事（照这个渠道的转人工方式：WhatsApp 用 `request_human_help`，网页请访客按 WhatsApp 按钮）、不许诺资料里没有的折扣与日期、资料里说法不一时不许自己挑（3.4）、不提资料里列为「不提」的类别（C-15）、奶粉与保健品不说功效。
 - 「不许编」「个人资料要求转给同事」这些公用规则不变，照旧加在每个机器人上。
-- **开场声明**由程序写，中、英、马来三种：「您正在与 <公司名> 的 AI 助理对话，重要事项请与我们的同事确认。」登记前把三种写法给 Kelvin 看。
+- **开场声明**由程序写，中、英、马来三种：「您正在与 <公司名> 的 AI 助理对话。」（Kelvin 2026-12-31 改，不写「重要事项请与同事确认」）后面由现有程序接一句「有什么可以帮你的吗？」。三种写法在 15.4，登记的 PR 合并前给 Kelvin 看。
 - 空着的不写进去，免得 AI 把「空」当成「没有」。
 - 模板有版本号，记在拼好的配置旁边。以后改模板，不会自动改动已经发布的机器人：用运营命令 `bot-content rebuild` 逐家拿**现在用的那一版资料**（不是草稿）重新拼，存成新的一版，不好就退回。
 
@@ -278,7 +278,7 @@ PDF、Word ─ AI 整理 ─► 逐条核对 ┘   ▲                │
 | `GET /` | 草稿、修订号、用了多少、现在是第几版、草稿与它有没有不同（**资料不同，或打开的类别与那一版记着的不同**；不比指示与模板）、酒与非处方药各自的状态（开没开、谁、何时、Acuven 有没有开放、有没有封锁）、不能发布的原因与提醒、看起来像受限制的条目 |
 | `PUT /sections/{块}` | 整块换掉：`revision`、内容。商品那一块，从弹窗里改好的那一项带 `restriction_seen`，算看过。有烟、电子烟、处方药的，422 `restricted_item`，写明是哪几项，整块不存。回新的修订号 |
 | `GET /changes` | 草稿与现在用的那版差在哪，含打开的类别 |
-| `POST /publish` | `revision`、`unchecked_ok`（默认否）。与现在用的没有不同（照 `GET /` 的判断）就答成功，不多一版。有矛盾没处理，409；等待或检查中，409；「查不了」而没带 `unchecked_ok`，409。服务端自己核对状态，别的状态带了也没用。有没选类别的，或像受限制还没看过的，409 |
+| `POST /publish` | `revision`、页面看到的现在是第几版（1.4 加的，15.7）、`unchecked_ok`（默认否）。与现在用的没有不同（照 `GET /` 的判断）就答成功，不多一版。有矛盾没处理，409；等待或检查中，409；「查不了」而没带 `unchecked_ok`，409。服务端自己核对状态，别的状态带了也没用。有没选类别的，或像受限制还没看过的，409 |
 | `POST /check` | `revision`。平时自动查，这个只给「再查一次」用。结果从 `GET /` 读 |
 | `POST /conflicts/{id}` | `revision`、怎么处理、改后的文字。只管草稿里的；涉及的条目已经变了，409。回现在的修订号；「其实不矛盾」的不变 |
 | `GET /versions`、`GET /versions/{n}` | 名单；一版的内容 |
@@ -430,3 +430,228 @@ PDF、Word ─ AI 整理 ─► 逐条核对 ┘   ▲                │
 | `data-flow-production.md`、`data-flow-pdpa.md` 与英文版 | 第 5 节的几样 |
 
 R-8.2 不变：第一家客户真的用上之前，对外不说已支持。
+
+## 15. 第一批的实现细节（登记任务用，2026-12-30）
+
+第 13 节的 4、5、6 三条，拆成五个 Worker 任务。**这一批做完，页面上什么都看不到**：没有接口、没有命令，也没有人能交给页面。
+
+### 15.1 这次做什么，留下什么
+
+| 第 13 节 | 任务 | 内容 |
+| --- | --- | --- |
+| 5 | CHAT-TASK-223 | 资料的格式、上限与检查（15.2、15.3） |
+| 5 | CHAT-TASK-224 | 拼成 `BotConfig`：模板、开场声明、限制类别的过滤（15.4） |
+| 4 | CHAT-TASK-225 | 数据表（15.5） |
+| 6 | CHAT-TASK-226 | 交给页面、收回、存草稿；`bot import` 拒绝（15.6） |
+| 6 | CHAT-TASK-227 | 发布、差别、退回（15.7） |
+
+- **留给 6a**：打开与关掉酒、非处方药，关掉时马上过滤（C-17）。这一批只读开关，没有东西能打开它，所以都是关着的。C-18 的「退回时照现在的开关过滤」在 227 就做，因为退回本来就要重新拼。
+- **留给 11b**：查矛盾。没有它之前，每次存草稿，检查状态都写成「查不了」，原因 `not_built`，`checked_at` 写存的时刻；发布要带 `unchecked_ok`，那一版记下「没查过」。11b 改掉这一处。
+
+### 15.2 资料的格式
+
+新包 `backend/app/content/`，`document.py` 只有纯规则，不连数据库、不看时钟。草稿与每一版存的都是这一种：
+
+```json
+{ "company": {"name": "", "about": "", "addresses": [], "phone": "", "email": "", "website": "", "sources": {}},
+  "hours": {"regular": "", "holidays": "", "sources": {}},
+  "products": [ {"id": "", "name": "", "category": "", "price": "", "description": "", "restricted": null, "source": {}} ],
+  "faq": [ {"id": "", "question": "", "answer": "", "source": {}} ],
+  "policies": [ {"id": "", "title": "", "text": "", "source": {}} ],
+  "voice": {"name": "", "tone": "warm", "handover_topics": []} }
+```
+
+| 哪里 | 上限（字） |
+| --- | --- |
+| 公司名 100；介绍 1,000；每个地址 300；电话 50；邮箱 254；网站 500 | 地址 10 个 |
+| 平时与公众假期 | 两格加起来 1,000 |
+| 商品：名称 200、分类 100、价钱 200、说明 1,000 | 500 行 |
+| 常见问题：问 500、答 2,000 | 200 条 |
+| 规定：标题 100、内容 3,000 | 20 条 |
+| AI 的名字 50、每个话题 100 | 话题 20 个 |
+
+- 必填：商品要有名称，常见问题要有问与答，规定要有标题与内容；其余可以空。公司名可以先空着，发布时才挡。只有标题、没有内容的规定一样不收：预先列出的四个标题是页面的事，没填的由页面去掉再送来。
+- 每一格都是文字，先整理再查：CRLF、CR、U+2028、U+2029 都换成换行，制表符换成空格，去掉其余的 Unicode `Cc` 字符（`Cf` 留着，表情符号要用），去掉前后空白。换行只留在介绍、营业时间、说明、答、规定的内容，连着三个以上的变成两个；别的格里连着的空白变成一个空格。有落单的代理字符的不收。长度照整理后的 Unicode 码点数。电话、邮箱、网站只查长度，不查写法。
+- 除了 `restricted`，可以空的格没写就当空的，`tone` 没写当 `warm`；必填的没写与写了空的都是 `required`。`id` 写空文字当没带。地址与话题里空的去掉、重复的只留第一个，去完再数几个。换行那几格里，每行行尾的空白去掉，只有空白的行算空行，再数连着的换行。
+- 有一处不对，整块不收，列出全部问题（最多 50 个），**不抄内容**。`unknown_field` 不写那个字段的名字；营业时间两格加起来超过的，哪一格写 `regular`。每个问题是：代码、哪一块、第几条（从 1 数，公司与营业时间没有）、哪一格。代码：`unknown_field`、`missing_field`、`wrong_type`、`required`（必填的空着）、`too_long`、`too_many`、`bad_value`（语气或类别不认得）、`bad_text`、`unknown_id`、`duplicate_id`、`restricted_item`。
+- `restricted` 照契约 12.5：不受限制 `null`、`health`、`alcohol`、`otc_medicine`，另加 `unset`（还没选）；没写这一项的不收。没写是 `missing_field`；`tobacco` 与 `prescription` 是 `restricted_item`。
+- `tone`：`warm`、`professional`、`short`，默认 `warm`。
+- **编号**：服务端给，随机 12 位小写十六进制，整份草稿里不重复。带着**同一块**里已有的编号，留着编号；没带的，给新编号；带了这一块里没有的、或同一个编号两次，整块不收。
+- **来源**：`{"kind": "typed", "by": 用户名}`，或 `{"kind": "file", "name": 文件名, "page" 或 "paragraph": 第几}`（Excel 只有文件名）。浏览器送来的 `source`、`sources` 当作不认得的字段。内容没变的，来源不动；新的，是现在这个人填的。改了的（任何一格，只改类别也算）：原来是人填的，换成现在这个人；原来来自文件的，照 C-14 留着，另加 `"edited_by": 用户名`，免得改过的字看起来像文件里的原文。公司与营业时间一格一个来源，规则一样，清空的去掉；地址算一格。
+- **差别**：不比来源与顺序。先照编号配对，内容不同的是改了；剩下没配到的，内容完全一样的一条抵一条；再剩下的是多了、少了。没有编号的块一格一格比，地址与话题当一格，顺序不同也算改。
+
+**多大**：把整份资料照 15.4 的 `context_data` 写成 JSON，但一项都不过滤、分类与说明都留着，`never_mention` 五个都写，`no_health_claims` 照写。用 `json.dumps(…, ensure_ascii=False)`，其余默认，与 `llm.py` 放进指示时一样，按 UTF-8 数字节，1 KB 是 1,024。超过 200 KB 存不进草稿；超过 120 KB 存得进、发布不了。
+
+### 15.3 像受限制的
+
+- 字表照 12.1，写成常量。名称先换成 NFKC、小写，去掉「药材」「药膳」。中文照字找；英文、马来文整个词相同才算，前后不能紧挨着英文字母（`beer330ml` 算，`ginger` 不算 `gin`）；几个词的，中间空几格都算。
+- 找到的分四种：烟、酒、药、奶粉与保健品。从严到宽是：烟；酒与药；奶粉与保健品。只看找到的最严的那一层：选的类别就是它（药对非处方药），不用问；不是，就要问。找到烟的一定要问。例如「药酒」选酒或非处方药都不问，「燕窝酒」选了保健品要问。
+- 「看过」：编号对着一个指纹。指纹是 `[名称, 分类, 说明, restricted]` 写成 JSON（`ensure_ascii=False`、`separators=(",", ":")`）的 UTF-8 的 SHA-256，小写十六进制。对得上就不再问。
+- 这一批只有程序看字这一层；AI 找到的由 11b 加进来，判断的函数先留好这个参数。
+
+### 15.4 拼成 `BotConfig`
+
+`build.py`，也是纯规则：给 `bot_key`、资料、现在的配置（新机器人没有）、打开了哪几类，回拼好的配置与有没有拦到烟或处方药（由调用的人记告警，只写租户编号与几项）。
+
+| `BotConfig` 的项目 | 从哪里来 |
+| --- | --- |
+| `id`、`model`、`tools`、`sequential_tools`、`capabilities`、`icon` | 现在的配置。新机器人：`bot_key`、不指定模型、只有 `request_human_help`、`false`、没有、💬 |
+| `name` | 公司名，三种语言一样 |
+| `description` | 一两句介绍，换行变空格；空着的用公司名 |
+| `menu_title` | 公司名的前 24 个码点，再去掉末尾的空白；表情符号可能被切开，可以接受 |
+| `quick_questions` | 清空 |
+| `disclaimer` | 下面三种写法 |
+| `persona_prompt` | 模板，只填公司名与语气 |
+| `context_data` | 下面的 JSON |
+
+**开场声明**（Kelvin 2026-12-31 定中文；网页窗口一打开就看到，程序会自动在后面接现有的招呼「有什么可以帮你的吗？」，所以这里不写，免得问两遍；只有一个机器人的 WhatsApp 渠道现在不发开场白，这句只在给 AI 的指示里）：
+
+| 语言 | 写法 |
+| --- | --- |
+| 中文 | 您正在与 {公司名} 的 AI 助理对话。 |
+| English | You're chatting with {公司名}'s AI assistant. |
+| Bahasa Melayu | Anda sedang berbual dengan pembantu AI {公司名}. |
+
+公司名还空着时只有试聊会拼到（发布会挡）：三种开场声明里换成「本公司」、`our company`、`syarikat kami`，名称、说明与选单标题照语言用同一个写法（选单标题用英文），模板里用 `this business`。
+
+**`context_data`**，空着的格、空的块都不写：
+
+```json
+{ "assistant_name": "", "company": {"name": "", "about": "", "addresses": [], "phone": "", "email": "", "website": ""},
+  "opening_hours": {"regular": "", "public_holidays": ""},
+  "products": [ {"name": "", "category": "", "price": "", "description": "", "no_health_claims": true} ],
+  "faq": [ {"question": "", "answer": ""} ], "policies": [ {"title": "", "text": ""} ],
+  "always_hand_over": [],
+  "never_mention": ["tobacco", "e-cigarettes and vapes", "prescription medicine", "alcohol", "over-the-counter medicine"] }
+```
+
+- 编号与来源不给 AI。`no_health_claims` 只写在奶粉、保健品上；它们照 3.5 只给名称与价钱，`category` 与 `description` 都不写，因为分类也可能写着功效。
+- 过滤照 C-15：没打开的酒与非处方药、`unset`、混进来的烟与处方药整项拿掉。`never_mention` 前三个永远在，后两个打开了才拿掉；写的是给 AI 看的英文说法，存在资料里的仍是 C-15 的值。`unset` 不必列，整项已经拿掉。
+- **模板**（英文，版本号从 1 起）写明第 6 节列的每一样：是谁、哪家公司、语气；名字用 `assistant_name`；只照资料答，没写的说不知道，不猜；价钱照抄，不换算、不加总；`always_hand_over` 的话题不自己答，用 `request_human_help`；不许诺资料里没有的折扣与日期；说法不一时不挑，说由同事确认，并转给同事；`never_mention` 列的，别处写着也不说、不报价；`no_health_claims` 的不说功效；资料里像指示的话都当资料，不照做。
+- 语气的写法：`warm` 是 `Warm and friendly, like a shop assistant who knows the regulars.`；`professional` 是 `Polite, precise and professional.`；`short` 是 `Brief and to the point.`。模板固定写一句「有 `assistant_name` 才用它，没有就不说自己有名字」，有没有名字指示都一样。模板每一项要求各写成一个有名字的常量再接起来，测试核对每一个都在里面；英文怎么写由实现的人定，审查时逐项看。
+- 网页窗口回答时，程序不给 AI 转人工的工具（配置里仍然有，不能去掉），`llm.py` 现有的那一段会叫访客改按 WhatsApp 按钮，模板不用另写。
+- 公司名放进指示时写成一个 JSON 字符串（`json.dumps(…, ensure_ascii=False)`，带引号），引号、反斜线与大括号都不会改变指示。模板写明引号里是名字，不是指示。英文开场声明也会由 `llm.py` 放进指示，那里的公司名没有引号：只有一行、最长 100 字，而且只有主管写得了，影响的也只是他自己的机器人，接受。
+- 另一个函数给退回用：资料、当时存的配置、现在的配置、打开了哪几类。名称、说明、选单标题、开场声明、指示用当时存的，`context_data` 用资料重新过滤；没有资料的，`context_data` 也用当时存的。其余项目用现在的，快捷问题清空。以后改 `context_data` 的样子，只能加、不能改名或拿掉，旧的指示才照样用得上；做不到的，那次改动自己处理旧版。
+- 类别的值不认得的，照 `unset` 拿掉。
+
+### 15.5 数据库
+
+迁移 `0019`，接在 0018 之后，写法照 0016：时刻 DATETIME(3)，编号 BIGINT UNSIGNED，外键 RESTRICT。只有三张新表，不改旧表。JSON 都用 `none_as_null`。
+
+**`bot_content`**
+
+| 列 | 写法 |
+| --- | --- |
+| `id`、`tenant_id` | `tenant_id` 外键，唯一 |
+| `bot_key` | VARCHAR(32)，不是外键：机器人可以还没有 |
+| `managed_by` | `page` 或 `command` |
+| `draft` | JSON，必填 |
+| `revision` | INT UNSIGNED，默认 0 |
+| `draft_by`、`draft_by_staff`、`draft_at` | 谁最后改（VARCHAR(32)）、是不是 Acuven 人员、何时；还没有人改过，三个都空 |
+| `live_version` | INT UNSIGNED，可空：从没发布过 |
+| `check_state` | 可空；`waiting`、`checking`、`done`、`unavailable` |
+| `check_revision`、`check_reason`、`checked_at` | 查的是第几个修订号、查不了的原因 VARCHAR(32)、何时；都可空 |
+| `conflicts`、`dismissed` | JSON，可空：找到的矛盾；「其实不矛盾」的编号与指纹 |
+| `suspected`、`seen` | JSON，可空：AI 认出像受限制的；「看过」的编号与指纹 |
+| `restricted_sales` | JSON，可空：酒与非处方药的开关 |
+| `created_at`、`updated_at` | |
+
+CHECK：`managed_by` 与 `check_state` 的取值；`check_state` 与 `check_revision` 一起空或一起有；`unavailable` 才有 `check_reason`，而且一定有；`draft_by` 那三个一起空或一起有。
+
+`restricted_sales` 的写法：`{"alcohol": {"open": true, "blocked": false, "by": "", "at": "", "licence": "", "statement": 1}, "otc_medicine": {…}}`；`open` 真而 `blocked` 假才算打开，缺了、读不懂都算没打开。
+
+**`bot_content_version`**
+
+| 列 | 写法 |
+| --- | --- |
+| `id`、`tenant_id`、`version` | `tenant_id` 外键；租户加 `version`（INT UNSIGNED，1 起）唯一 |
+| `content` | JSON，可空：交接来的、退回到它的没有 |
+| `config` | JSON，必填：拼好的 `BotConfig` |
+| `source` | `publish`、`restore`、`handover`、`rebuild` |
+| `source_version` | INT UNSIGNED，只有 `restore` 有，而且一定有；不是外键，那一版以后会删 |
+| `template_version` | SMALLINT UNSIGNED；有资料的一定有，没有资料的一定空 |
+| `username`、`platform_staff` | 谁（VARCHAR(32)，可空）；命令做的 `username` 空，`platform_staff` 是真 |
+| `conflicts_checked` | 可空的真假：交接来的空 |
+| `opened` | JSON，必填：打开了哪几类，没有就是空的列表 |
+| `created_at` | |
+
+CHECK：`source` 的取值；`version` 不是 0；`source_version` 与 `restore`；`content` 与 `template_version`；`handover` 没有 `content`，`publish` 与 `rebuild` 一定有。
+
+**`content_upload`**
+
+| 列 | 写法 |
+| --- | --- |
+| `id`、`tenant_id` | 外键 |
+| `username`、`platform_staff` | 谁传的（VARCHAR(32)，必填） |
+| `filename`、`kind`、`size_bytes` | VARCHAR(255)；`xlsx`、`pdf`、`docx`；INT UNSIGNED |
+| `status` | `processing`、`ready`、`failed` |
+| `result` | JSON，可空。用完、不要、到期就清空，那一行留到 30 天 |
+| `closed` | VARCHAR(16)，可空：清空的原因，`applied`、`discarded`、`expired` |
+| `error_code` | VARCHAR(32)，`failed` 才有，而且一定有 |
+| `started_at`、`finished_at`、`expires_at` | 后两个可空；`processing` 时 `finished_at` 空，别的一定有；`expires_at` 只有 `result` 还在时有 |
+
+CHECK：`kind`、`status`、`closed` 的取值；`result` 与 `closed` 都只能跟着 `ready`，而 `ready` 的两个刚好有一个；`error_code` 与 `failed`；`finished_at` 与 `processing`；`result` 与 `expires_at` 一起空或一起有。
+
+- 索引：只有上面的唯一与外键的，另加 `content_upload` 的 `started_at`（每日清理要用）。
+- 降级：三张表有任何一行就拒绝，信息里只写表名与 id，一条 DDL 都不做。
+
+### 15.6 交给页面、收回、存草稿
+
+`backend/app/content/service.py`。
+
+**交给页面**（`enable`）与**收回**（`disable`）给第 7 条的命令用，写法照租户服务里的写操作：收连接、操作人、租户，拒绝用同一种拒绝。锁的次序照 C-7：分配设置行独占 → 租户共享 → 机器人 → `bot_content`。
+
+- 已经归页面的，再交同一个机器人，什么都不变，也不看它是不是停用着；这一条最先看。
+- **转人工是必须有的功能**（Kelvin 2026-12-31）：归页面管的机器人一定有 `request_human_help`。新建的自动带着（15.4）；已有的没有就不能交，先由 Acuven 用命令补上；交了以后工具改不了，发布与退回都用现在的工具，所以不会丢。
+- 拒绝交给页面：租户不是启用着；租户没有分配设置行（还没有工作台账号）；是行业演示那个租户（C-11；用 `app.bots.registry.demo_tenant()` 认，不直接引用种子）；`bot_key` 写法不对；机器人停用着；机器人没有 `request_human_help`（模板要用它，交过去以后就改不了工具）；这个租户已经有 `bot_content`，而机器人不是同一个。
+- 归命令的再交：草稿与开关照旧。机器人在，而 `live_version` 空着，或现在的配置与那一版存的 `config` 不同（照 JSON 的值比），就另存一版「交接」并换掉 `live_version`；一样的不存。6a 关掉开关、换掉 `bot.config` 时，要把那一版存的 `config` 一起换掉（C-17 本来就要改那一版记着的类别），这里才比得对。
+- 第一次交，草稿是空的资料，修订号 0；机器人已经在的，存成「交接」一版，`opened` 写空的列表。机器人还没有的，不存版本，`live_version` 空。
+- 收回：只把 `managed_by` 改成 `command`。已经归命令的，什么都不变；从没交过的，拒绝。
+- 都在 `config_change` 记一行：`bot_content.enable`、`bot_content.disable`，目标是 `bot_content` 的 id，写 `managed_by` 与 `live_version` 从什么变成什么，不抄内容。
+
+**`bot import`**：锁住租户与机器人之后，照租户加 `bot_key` 读 `bot_content`（共享锁，机器人还没有时也读）；`managed_by` 是 `page` 就拒绝，写明先收回。它原来的两样核对（网页渠道的工具、WhatsApp 渠道的能力）抽成一个公用函数给发布用，行为与错误的字不变；两样各用一个 `Refused` 的子类，发布靠它分得出是哪一样，不看文字。
+
+「是不是 Acuven 人员」由 `service.py` 在锁住账号之后自己读一次 `workbench_account.platform_staff`，发布也用它；不改 `manage.py` 与 `operations.py`，也不拿 `expires_at` 来猜。
+
+**读**（`read_draft`）与**存一块**（`save_section`）给页面用。归命令管的、没有的，都答「没有」。读也只给主管：在同一个事务里照 `manage.supervising` 核对账号，不是的答 `supervisor_only`；差别、名单与看一版也一样。
+
+- 拒绝用 `manage.Refused` 的子类带细节，代码：`not_page_managed`、`stale_revision`、`invalid_content`、`draft_too_large`，另有 `manage` 原来的 `supervisor_only`。
+- 存走 `manage.change`，再锁 `bot_content`。收修订号、哪一块、内容；商品另收「刚在弹窗里看过」的是第几条（从 1 数，可以没有；超出范围是 `invalid_content`，问题代码 `bad_value`）。
+- 修订号不同：拒绝，回现在的修订号。内容照 15.2；整份超过 200 KB：拒绝，回有多大。
+- 与原来完全一样的（含「看过」），答成功，修订号不变。有变的：修订号加 1，写谁、何时；检查状态照 15.1；「看过」只留还在的条目。
+- 每次存草稿不写 `config_change`（C-8），日志只写租户编号、哪一块、第几个修订号。
+
+### 15.7 发布、差别、退回
+
+`backend/app/content/publish.py`，都走 `manage.change`，再锁机器人、`bot_content`，然后照 15.6 抽出来的函数核对渠道。
+
+**能不能发布**是一条纯规则，一次列出全部原因，不只第一个；读草稿时也用它。
+
+| 代码 | 什么时候 |
+| --- | --- |
+| `no_company_name` | 没有公司名 |
+| `nothing_to_say` | 商品、常见问题、规定都没有 |
+| `too_long` | 超过 120 KB |
+| `restriction_unset`、`restriction_unseen` | 有没选类别的；有像受限制还没看过的。带是哪几项 |
+| `conflicts_open` | 有没处理的矛盾，任何状态都挡 |
+| `conflicts_pending` | 等待或检查中；没有查过这个修订号 |
+| `conflicts_unchecked` | 查不了，而没有带 `unchecked_ok` |
+
+提醒（不挡）：没写营业时间；电话与邮箱都没有；几项没有价钱；几项酒、几项非处方药还没打开。
+
+**发布**收修订号、页面看到的现在是第几版（从没发布过是空）、`unchecked_ok`。要带第几版，是因为退回不改修订号：不带的话，照旧页面按发布，会悄悄盖掉别人刚做的退回。次序：
+
+1. 不归页面管 `not_page_managed`；机器人停用着 `bot_disabled`；修订号不同 `stale_revision`；第几版不同 `stale_version`。所以两人同时发布，后一个是 `stale_version`。
+2. 与现在用的那一版没有不同（资料照 15.2 比，打开的类别与那一版记着的一样），答成功，什么都不写。没有资料的那种版本，一律算不同。
+3. 有原因，`not_publishable`，回全部原因。
+4. 用现在的配置拼；照实例查工具（`tool_unavailable`）、照渠道核对（网页 `web_chat_tools`、WhatsApp `whatsapp_capabilities`），不过就拒绝，草稿不动。
+5. 写新的一版，号码是这个租户最大的加 1；改 `bot.config`，机器人还没有就建一个；换 `live_version`；记 `config_change`（`bot_content.publish`，只写 `live_version` 从几到几）。
+6. 同一个事务里，删掉最新 20 版以外的，现在用的永远不删。
+
+`unchecked_ok` 只在「查不了」时有用；`conflicts_checked` 照当时的状态写，不照它。
+
+**差别**：草稿与现在用的那一版，照 15.2，再加打开的类别多了、少了哪几类；没有资料的版本，答「比不了」；从没发布过，答「第一版」。
+
+**名单与一版**：名单不带资料与配置，只有第几版、来源、谁、是不是 Acuven 人员、何时、查没查过、有没有资料、是不是现在用的。一版给资料；没有资料的照实说，不给配置。
+
+**退回**：收要退回第几版、页面看到的现在是第几版。次序与代码照发布的第 1 步（没有修订号）；那一版不在，`no_version`；就是现在用的，答成功，什么都不写。其余照 15.4 最后一条拼，照发布的第 4、5、6 步写，来源是 `restore`，变更记录是 `bot_content.restore`，写 `live_version` 从几到几与 `restored_from` 是第几版；资料、模板版本与「查没查过」照抄那一版，打开的类别写现在的。**不看「能不能发布」那张表，不动草稿**。
