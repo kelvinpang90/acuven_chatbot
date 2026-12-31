@@ -32,7 +32,7 @@ AUDIT_TABLES = ("chat_messages", "tool_calls", "model_usage")
 OWNER_COLUMNS = ("tenant_id", "channel_id", "customer_ref")
 # What migration 0007 adds to an audit table (`chat_messages`).
 SENDER_COLUMNS = ("agent_account_id",)
-HEAD = "0016"
+HEAD = "0017"
 TENANCY_TABLES = ("chatbot_instance", "tenant", "meta_app", "bot", "channel", "config_change")
 # Migration 0004's.
 CONVERSATION_TABLE = "customer_conversation"
@@ -52,6 +52,8 @@ ASSIGNMENT_TABLES = (
 MEDIA_TABLE = "message_media"
 # Migration 0016's, in the order it builds them.
 BUSINESS_TABLES = ("integration", "integration_key", "integration_capability", "business_action")
+# Migration 0017's.
+ACCEPTANCE_TABLE = "integration_acceptance"
 VERSION_TABLE = "alembic_version"
 MOMENT = "2026-12-06 10:00:00.000"
 # Twelve hours on: when a session that began at MOMENT ends.
@@ -538,6 +540,7 @@ def test_example_1_the_demo_database_keeps_every_audit_row(database, monkeypatch
     assert [(row[0], row[1]) for row in after["chatbot_instance"][1]] == [(1, "demo")]
     for table in (
         *TENANCY_TABLES, CONVERSATION_TABLE, *WORKBENCH_TABLES, *ASSIGNMENT_TABLES, MEDIA_TABLE, *BUSINESS_TABLES,
+        ACCEPTANCE_TABLE,
     ):
         if table != "chatbot_instance":
             assert after[table][1] == [], f"{table} should be empty"
@@ -550,7 +553,7 @@ def test_example_2_an_empty_database_gets_every_table(database, monkeypatch):
 
     assert _tables(database) == {
         *AUDIT_TABLES, *TENANCY_TABLES, CONVERSATION_TABLE, *WORKBENCH_TABLES, *ASSIGNMENT_TABLES,
-        MEDIA_TABLE, *BUSINESS_TABLES, VERSION_TABLE,
+        MEDIA_TABLE, *BUSINESS_TABLES, ACCEPTANCE_TABLE, VERSION_TABLE,
     }
     [(singleton, env, created_at, daily_cleanup_on)] = _rows(database, "chatbot_instance")
     assert (singleton, env, daily_cleanup_on) == (1, "production", None)
