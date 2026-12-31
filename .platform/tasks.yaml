@@ -6840,7 +6840,7 @@ tasks:
       三、backend/app/tenancy/models.py：新模型与三个新列，取值清单写成常量给后面的任务用，开头的说明加上这一版。
       四、新文件 backend/tests/test_capability_packs_migration.py，照 test_business_systems_migration.py 按版本号升级；test_migrations.py 的 HEAD 改成 0017、加上新表；test_tenancy_db.py 加上新的 CHECK。
       明确不碰：读写这些表的服务与命令、已有的迁移。上一版代码在新表上照常运行。含测试预计约 700 行。含数据库迁移，合并前由 Kelvin 批准。
-    status: ready
+    status: done
     depends_on: []
     acceptance_criteria:
       - 从 0016 升级后，已有接入与能力的每一列值不变，三个新列为空；别的表、列、索引与数据不变；新表与 13.3 一致；有 integration 测试
