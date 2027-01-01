@@ -2166,8 +2166,9 @@ def _handle_interactive_reply(sender: Sender, interactive: dict, keywords: str =
     if asked is not None:
         # A row of a catalog list (DESIGN_CAPABILITY_PACKS.md 14.3): looked up
         # again, whenever it is tapped. The sentence is ours, so it says nothing
-        # of their language, and a product's name is no keyword: as a row of the
-        # category menu, a message that set the group stays one.
+        # of their language, and a product's name never hands over. As a row of
+        # the category menu: in the message that set the group it is answered,
+        # or, if it reads as asking for a person, only recorded.
         return _handle_text_message(
             sender,
             asked,

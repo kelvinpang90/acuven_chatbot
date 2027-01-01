@@ -279,34 +279,58 @@ def test_a_tapped_row_is_the_designs_sentence_filed_as_a_tap(channel, row_id, ti
     assert on_file.language == "zh"
 
 
+NAMED_FOR_A_PERSON = pytest.mark.parametrize("title", ["Talk to a Person Doll", "找真人客服吗 Figure"])
+
+
 @FLOWS
-def test_a_product_named_for_a_person_is_not_handed_over(channel):
-    sentence = "Tell me about the product 找真人客服 Figure (ref 77)."
+@NAMED_FOR_A_PERSON
+def test_a_product_named_for_a_person_is_not_handed_over(channel, title):
+    sentence = f"Tell me about the product {title} (ref 77)."
+    # Words that, typed, would ask for a person.
     assert asked_for_a_person(sentence)
     model = _plain()
     with _on(channel), _asking(model), \
             patch.object(intake, "ask", side_effect=AssertionError("a person was asked for")), \
             patch.object(handover, "begin", side_effect=AssertionError("handed over")):
         _customer()
-        sent = dispatch_message(_tap("catalog:item:77", "找真人客服 Figure"))
+        sent = dispatch_message(_tap("catalog:item:77", title))
 
     assert [payload["text"]["body"] for payload in sent] == [REPLY]
     assert model.heard == [sentence]
 
 
-def test_a_tap_in_the_message_that_set_the_group_stays_grouped():
-    """As a row of the category menu: asking for a person in it is only recorded."""
+def _grouped_tap(title: str, model: Mock) -> tuple[list[dict], list[tuple[str, str]]]:
+    """A product tapped in the message that set the group, on the channel that assigns: what was sent, and the history."""
     sender = whatsapp_webhook.Sender(key=PHONE, phone=PHONE, user_id=None, username=None)
-    selected = {"type": "list_reply", "list_reply": {"id": "catalog:item:77", "title": "找真人客服 Figure"}}
-    model = Mock(return_value=REPLY)
-    with _on(ASSIGNING), _asking(model), handover.turn():
+    selected = {"type": "list_reply", "list_reply": {"id": "catalog:item:77", "title": title}}
+    with _on(ASSIGNING), _asking(model), handover.turn(), \
+            patch.object(intake, "ask", side_effect=AssertionError("a person was asked for")), \
+            patch.object(handover, "begin", side_effect=AssertionError("handed over")):
         _customer()
         outbox.begin()
         sent = whatsapp_webhook._handle_interactive_reply(sender, selected, whatsapp_webhook.GROUPED)
+        return sent, _history()
+
+
+def test_a_tap_in_the_message_that_set_the_group_is_answered():
+    model = _plain()
+    sent, history = _grouped_tap("Colgate Total 150g", model)
+
+    sentence = "Tell me about the product Colgate Total 150g (ref 77)."
+    assert [payload["text"]["body"] for payload in sent] == [REPLY]
+    assert model.heard == [sentence]
+    assert history == [("user", sentence), ("assistant", REPLY)]
+
+
+@NAMED_FOR_A_PERSON
+def test_a_tap_named_for_a_person_in_the_message_that_set_the_group_is_only_recorded(title):
+    """As a row of the category menu: told where they went a moment ago, the bot says nothing more."""
+    model = Mock(return_value=REPLY)
+    sent, history = _grouped_tap(title, model)
 
     assert sent == []
     model.assert_not_called()
-    assert _history() == [("user", "Tell me about the product 找真人客服 Figure (ref 77).")]
+    assert history == [("user", f"Tell me about the product {title} (ref 77).")]
 
 
 @FLOWS
@@ -391,9 +415,10 @@ def test_a_colleague_taking_over_mid_turn_sends_no_list(channel, switched_on, da
     with _on(channel, answering.NO_ROUND, answering.ASSIGNED), _asking(_model(during=_taken_over(channel))):
         _customer()
         sent = dispatch_message(_text())
+        history = _history()
 
     assert sent == []
-    assert ("assistant", REPLY) not in _history()
+    assert ("assistant", REPLY) not in history
 
 
 @FLOWS
@@ -416,7 +441,8 @@ def test_handed_to_a_colleague_by_the_tool_sends_the_line_and_no_list(switched_o
             patch.object(intake, "after_asking", return_value=ASSIGNED):
         _customer()
         sent = dispatch_message(_text())
+        history = _history()
 
     assert [crm_events.outbound_body(payload) for payload in sent] == [intake.LINES[intake.SAY_ASSIGNED].pick("en")]
     assert [payload["type"] for payload in sent] == ["text"]
-    assert ("assistant", REPLY) not in _history()
+    assert ("assistant", REPLY) not in history
