@@ -7384,7 +7384,7 @@ tasks:
       照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）第 7、9 节与 15.21，改 backend/app/widget/ 的 chat.js、chat.css，画确认卡的各种状态，做确认、取消、再查一次有正常答复的那一半。外观、画板与文案照 docs/design/web-chat/ 的 README.md、COPY.md「确认卡与会员身份」一节（Kelvin 2026-12-27 已确认），action- 开头的画板，除了 action-news、action-notsent、action-offline、action-first。
       一、一张卡从头用到尾。二、业务系统的字都当纯文字。三、答复不是 200 的，这一条先照 15.21「220 单独在的时候」画，细分与有挡着的那一句留给 CHAT-TASK-221。总开关关着，两条之间没有顾客看得到。
       定时更新、报看到了、再打开时的结果留给 CHAT-TASK-222。明确不碰：打开时的核对、loader.js、后端、依赖、文档。含测试预计约 800 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-219
     acceptance_criteria:
