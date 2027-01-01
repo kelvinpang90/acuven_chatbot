@@ -49,6 +49,18 @@
  * before the next sentence, and said to be new. Not known who is here:
  * member-noid, with Try again. Another tab's credential, changed, is taken
  * and checked too. Elsewhere the window is as it was.
+ *
+ * Where /config says the channel has actions (CHAT-TASK-220,
+ * DESIGN_INTEGRATION.md sections 7, 9 and 15.21, the README's "确认卡与会员身份"),
+ * a reply may bring a confirmation card, drawn under it without taking the
+ * focus. One card is used from start to end: pressed, only its top row, the
+ * words under it and its buttons change, as the status the server gives back
+ * says. The business system's words on it are only ever text, line breaks
+ * kept, all of them. While a card's press is being answered, or a sentence is,
+ * every card's buttons and Send are grey. A press not answered with a card:
+ * Confirm and Check again draw "not sure", with Check again; Cancel gives the
+ * buttons back and says it was not cancelled. The window never says by itself
+ * that nothing was submitted.
  */
 (function () {
   'use strict'
@@ -83,6 +95,31 @@
   var STILL_ANSWERING = 'still_answering'
   var TOUCH = '(pointer: coarse)'
   var SVG = 'http://www.w3.org/2000/svg'
+  // The icons of a card's top row, as the boards draw them.
+  var ROUND = 'M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18'
+  var CLIPBOARD = ['M9 4h6v3H9z', 'M9 5H6v15h12V5h-3', 'M9 12h6M9 16h4']
+  var CLOCK = [ROUND, 'M12 7v5l3 2']
+  var TICK = [ROUND, 'M8 12.5l2.700 2.700L16 9.500']
+  var CROSS = [ROUND, 'M9 9l6 6M15 9l-6 6']
+  var DASH = [ROUND, 'M8 12h8']
+  var WARNING = ['M12 4L2.500 20h19z', 'M12 10v4M12 17v.01']
+  // Each board of a card: its class, its icon, its top row and the words under
+  // it (README "哪种状态画哪张"). Pending's words are for a member or not.
+  var BOARDS = {
+    check: ['', CLIPBOARD, 'check', 'valid'],
+    pending: ['', CLOCK, 'pending', null],
+    done: ['ok', TICK, 'done', null],
+    approved: ['ok', TICK, 'approved', null],
+    rejected: ['bad', CROSS, 'rejected', null],
+    refused: ['bad', CROSS, 'refused', 'refused2'],
+    changed: ['warn', WARNING, 'changed', 'changed2'],
+    shut: ['gone', DASH, 'shut', 'shut2'],
+    cancelled: ['gone', DASH, 'cancelled', null],
+    expired: ['gone', CLOCK, 'expired', 'again'],
+    lapsed: ['gone', CLOCK, 'lapsed', 'again'],
+    unsure: ['warn', WARNING, 'unsure', 'unsure2'],
+    late: ['warn', WARNING, 'unsure', 'late']
+  }
   var WHATSAPP = 'M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2zm0 1.8a8.2 8.2 0 1 1-4.3 15.2l-.3-.2-2.9.8.8-2.9-.2-.3A8.2 8.2 0 0 1 12 3.800zM8.500 7.200c-.2 0-.5 0-.7.3-.3.300-1 1-1 2.300 0 1.400 1 2.700 1.100 2.900.2.200 2 3.100 4.900 4.200 2.400 1 2.900.8 3.400.7.5 0 1.700-.7 1.900-1.300.2-.7.2-1.200.2-1.300-.1-.2-.3-.2-.6-.4l-1.900-.9c-.3-.1-.5-.1-.7.1l-.8 1.100c-.2.200-.300.200-.600.100-.300-.200-1.200-.500-2.300-1.400-.8-.8-1.400-1.700-1.600-2-.1-.2 0-.4.100-.500l.500-.6.300-.5v-.5l-.9-2.100c-.200-.5-.4-.5-.6-.5z'
 
   // *bold*: one pair of single asterisks, round words that start and end with no space.
@@ -120,7 +157,35 @@
       verify: 'Checking it’s you…',
       noid: 'We can’t confirm it’s you right now',
       noid2: 'Your chat is still here. Try again, or refresh the page.',
-      signed: 'You’re signed in, so this is a new chat.'
+      signed: 'You’re signed in, so this is a new chat.',
+      check: 'Please check',
+      valid: 'Valid for 10 minutes.',
+      confirm: 'Confirm',
+      cancel: 'Cancel',
+      sending: 'Submitting…',
+      pending: 'Submitted, waiting for our team',
+      pending2: 'The result will show here. If you close the chat, sign in and open it again later to see it.',
+      pending3: 'The result will show here, in this chat.',
+      done: 'Done',
+      refused: 'This couldn’t be done',
+      refused2: 'Nothing was changed. To try again, just ask again.',
+      changed: 'Details changed, nothing was submitted',
+      changed2: 'Please ask again and we’ll check the latest details.',
+      shut: 'Not available now, nothing was submitted',
+      shut2: 'Please try again later, or talk to a person on WhatsApp.',
+      expired: 'Expired, nothing was submitted',
+      again: 'If you still want this, just ask again.',
+      cancelled: 'Cancelled, nothing was submitted',
+      unsure: 'We’re not sure this was submitted',
+      unsure2: 'Please don’t ask for it again yet. Check again first.',
+      recheck: 'Check again',
+      checking: 'Checking…',
+      still: 'Still not sure. Wait a few minutes, then check again.',
+      late: 'Please ask our team on WhatsApp whether it went through.',
+      approved: 'Approved',
+      rejected: 'Not approved',
+      lapsed: 'The request expired before it was approved',
+      notcancelled: 'Not cancelled yet. Please press Cancel again. Nothing is submitted unless you press Confirm.'
     },
     zh: {
       launch: '在线咨询',
@@ -149,7 +214,35 @@
       verify: '正在核对您的身份…',
       noid: '暂时确认不了您的身份',
       noid2: '对话还在。请重试，或刷新网页。',
-      signed: '您已登录，这是新的对话。'
+      signed: '您已登录，这是新的对话。',
+      check: '请核对',
+      valid: '10 分钟内有效。',
+      confirm: '确认',
+      cancel: '取消',
+      sending: '正在提交…',
+      pending: '已提交，等工作人员确认',
+      pending2: '有结果会显示在这里。关掉窗口也没关系，之后登录网站再打开就看得到。',
+      pending3: '有结果会显示在这段对话里。',
+      done: '已办好',
+      refused: '没有办成',
+      refused2: '什么都没有改动。想再办，请再说一次。',
+      changed: '内容有变，没有提交',
+      changed2: '请再说一次，我们会照最新的内容重新核对。',
+      shut: '现在办不了，没有提交',
+      shut2: '请稍后再试，或到 WhatsApp 找真人。',
+      expired: '已过期，没有提交',
+      again: '还想办的话，请再说一次。',
+      cancelled: '已取消，没有提交',
+      unsure: '不确定有没有提交成功',
+      unsure2: '请先不要重新申请，按「再查一次」。',
+      recheck: '再查一次',
+      checking: '正在查…',
+      still: '还是不确定。请过几分钟再查一次。',
+      late: '请到 WhatsApp 问我们的同事，有没有提交成功。',
+      approved: '已批准',
+      rejected: '没有批准',
+      lapsed: '申请过期了，没有办理',
+      notcancelled: '还没有取消，请再按一次「取消」。不按「确认」就不会提交。'
     },
     ms: {
       launch: 'Sembang dengan kami',
@@ -178,7 +271,35 @@
       verify: 'Mengesahkan identiti anda…',
       noid: 'Kami tidak dapat mengesahkan identiti anda sekarang',
       noid2: 'Sembang anda masih ada. Cuba lagi, atau muat semula halaman.',
-      signed: 'Anda telah log masuk, jadi ini sembang baharu.'
+      signed: 'Anda telah log masuk, jadi ini sembang baharu.',
+      check: 'Sila semak',
+      valid: 'Sah selama 10 minit.',
+      confirm: 'Sahkan',
+      cancel: 'Batal',
+      sending: 'Sedang dihantar…',
+      pending: 'Dihantar, menunggu staf kami',
+      pending2: 'Keputusan akan dipaparkan di sini. Jika anda tutup sembang, log masuk dan buka semula nanti untuk melihatnya.',
+      pending3: 'Keputusan akan dipaparkan di sini, dalam sembang ini.',
+      done: 'Selesai',
+      refused: 'Tidak dapat dilakukan',
+      refused2: 'Tiada apa-apa diubah. Untuk cuba lagi, minta sekali lagi.',
+      changed: 'Butiran berubah, tiada apa-apa dihantar',
+      changed2: 'Sila minta sekali lagi dan kami akan semak butiran terkini.',
+      shut: 'Tidak tersedia sekarang, tiada apa-apa dihantar',
+      shut2: 'Sila cuba lagi nanti, atau hubungi staf kami di WhatsApp.',
+      expired: 'Tamat tempoh, tiada apa-apa dihantar',
+      again: 'Jika masih mahu, minta sekali lagi.',
+      cancelled: 'Dibatalkan, tiada apa-apa dihantar',
+      unsure: 'Kami tidak pasti ini telah dihantar',
+      unsure2: 'Jangan minta semula dahulu. Semak semula dulu.',
+      recheck: 'Semak semula',
+      checking: 'Sedang menyemak…',
+      still: 'Masih tidak pasti. Tunggu beberapa minit, kemudian semak semula.',
+      late: 'Sila tanya staf kami di WhatsApp sama ada ia berjaya dihantar.',
+      approved: 'Diluluskan',
+      rejected: 'Tidak diluluskan',
+      lapsed: 'Permohonan tamat tempoh sebelum diluluskan',
+      notcancelled: 'Belum dibatalkan. Sila tekan Batal sekali lagi. Tiada apa-apa dihantar selagi anda tidak tekan Sahkan.'
     }
   }
 
@@ -232,6 +353,12 @@
   // The token asked for and not yet given.
   var asking = null
 
+  // Cards (15.21): whether the channel has actions; the cards drawn; the one
+  // whose press is being answered.
+  var actions = false
+  var cards = []
+  var pressing = null
+
   var frame, log, foot, input, send, end, chips, dots
   // The confirmation before End chat, while it is open.
   var veil = null
@@ -254,6 +381,7 @@
     config = found || {}
     whatsapp = https(config.whatsapp_url)
     identity = config.identity === true
+    actions = config.actions === true
     draw()
     if (identity) mask('verify')
     tell(READY)
@@ -625,7 +753,12 @@
     if (found && found.person === true && whatsapp) {
       log.append(element('a', away(whatsapp, 'wa'), [whatsappIcon(20), copy.go]))
     }
-    if (stay) toBottom()
+    var given = actions && found ? cardFrom(found.action) : null
+    var card = given ? drawCard(given) : null
+    if (stay) {
+      if (card) reveal(card.made)
+      else toBottom()
+    }
     update()
   }
 
@@ -698,12 +831,158 @@
   }
 
   function sendable(words) {
-    return !loading && !lost && !answering && !stopped && !masked && words.trim() !== ''
+    return !loading && !lost && !answering && !pressing && !stopped && !masked && words.trim() !== ''
   }
 
   function update() {
     send.disabled = !sendable(input.value)
     end.hidden = !said || stopped || masked
+    greyCards()
+  }
+
+  // --- confirmation cards (CHAT-TASK-220, DESIGN_INTEGRATION.md 7, 9 and 15.21)
+
+  // A card as the server gives it, or null.
+  function cardFrom(value) {
+    if (!value || typeof value !== 'object' || typeof value.id !== 'string' || !value.id || typeof value.status !== 'string') return null
+    return value
+  }
+
+  // Drawn at the end of the log. Its top row stays the same element, so a
+  // screen reader reads out each new status.
+  function drawCard(given) {
+    var state = element('p', { class: 'state', role: 'status' })
+    var card = { given: given, made: element('div', { class: 'act', role: 'group', tabindex: '-1' }, [state]), state: state, buttons: [], under: null }
+    cards.push(card)
+    log.append(card.made)
+    paint(card, null, null, false)
+    return card
+  }
+
+  // The board a status and its code are drawn with (README "哪种状态画哪张").
+  function boardOf(given) {
+    var status = given.status
+    var code = given.code
+    if (status === 'draft') return 'check'
+    if (status === 'failed') return code === 'CONFLICT' ? 'changed' : 'refused'
+    if (status === 'cancelled') return code === 'RISK_CHANGED' ? 'changed' : code === 'CLOSED' ? 'shut' : 'cancelled'
+    if (status === 'unknown') return given.can_recheck === true ? 'unsure' : 'late'
+    if (['pending', 'done', 'approved', 'rejected', 'lapsed', 'expired'].indexOf(status) !== -1) return status
+    // A status the window does not know: it cannot tell what became of it.
+    return 'late'
+  }
+
+  // The card drawn again in place: while `doing` a press, as `board` if one
+  // is given, else as the server says; with `still` in place of the words
+  // under "not sure". The focus on a button that goes moves to the card.
+  function paint(card, doing, board, still) {
+    var focus = document.activeElement
+    var had = focus !== card.made && card.made.contains(focus)
+    var given = card.given
+    var turning = doing === 'confirm' || doing === 'recheck' || (!doing && !board && given.status === 'sending')
+    var name = turning ? null : board || boardOf(given)
+    var drawing = turning ? null : BOARDS[name]
+    var top = turning ? (doing === 'recheck' ? copy.checking : copy.sending) : copy[drawing[2]]
+    var under = null
+    if (name === 'pending') under = given.member === true ? copy.pending2 : copy.pending3
+    else if (name === 'unsure' && still) under = copy.still
+    else if (drawing && drawing[3]) under = copy[drawing[3]]
+    var look = turning ? (doing === 'recheck' ? 'warn' : '') : drawing[0]
+
+    card.made.className = look ? 'act ' + look : 'act'
+    card.made.setAttribute('aria-label', top)
+    card.state.replaceChildren(turning ? element('span', { class: 'spin' }) : icon(18, drawing[1]), top)
+    while (card.made.lastChild !== card.state) card.made.lastChild.remove()
+    // The business system's words, as they are: the summary pressed on, and
+    // what came back after, if it says something else.
+    var summary = text(given.summary)
+    var result = text(given.result)
+    card.made.append(element('p', { class: 'what' }, [summary]))
+    if (result && result !== summary) card.made.append(element('p', { class: 'reply' }, [result]))
+    if (under) card.made.append(element('p', { class: 'next' }, [under]))
+    card.buttons = []
+    if (name === 'check') card.buttons = [pressButton(card, 'cancel', copy.cancel, null), pressButton(card, 'confirm', copy.confirm, 'yes')]
+    if (name === 'unsure') card.buttons = [pressButton(card, 'recheck', copy.recheck, 'yes')]
+    if (card.buttons.length > 0) card.made.append(element('div', { class: 'press' }, card.buttons))
+    if (name === 'late' && whatsapp) card.made.append(element('a', away(whatsapp, 'wa'), [whatsappIcon(20), copy.go]))
+    greyCard(card)
+    if (had) card.made.focus()
+  }
+
+  function pressButton(card, what, words, className) {
+    var made = element('button', className ? { type: 'button', class: className } : { type: 'button' }, [words])
+    made.addEventListener('click', function () { press(card, what) })
+    return made
+  }
+
+  // One press at a time, of any card. Confirm and Check again take the
+  // buttons away and turn; Cancel only greys them.
+  function press(card, what) {
+    if (!pressable() || !card.made.isConnected) return
+    var at = round
+    pressing = card
+    cards.forEach(unwarn)
+    if (what !== 'cancel') paint(card, what, null, false)
+    update()
+    var path = '/actions/' + encodeURIComponent(card.given.id) + (what === 'cancel' ? '/cancel' : '/confirm')
+    call('POST', path, { credential: credential, body: {} }).then(function (found) {
+      if (at !== round) return
+      var given = found ? cardFrom(found.action) : null
+      if (!given || given.id !== card.given.id) return missed(card, what)
+      pressing = null
+      card.given = given
+      // Checked again and not through: "still" under it.
+      paint(card, null, null, what === 'recheck' && !!found.not_through)
+      update()
+    }, function () {
+      if (at === round) missed(card, what)
+    })
+  }
+
+  // No card came back (15.21, "220 单独在的时候"): Confirm and Check again are
+  // "not sure", with Check again; Cancel has its buttons back and says it was
+  // not, with no Check again, which would send what was to be cancelled.
+  function missed(card, what) {
+    pressing = null
+    if (what === 'cancel') {
+      paint(card, null, null, false)
+      card.under = trouble([copy.notcancelled], true)
+      card.made.after(card.under)
+    } else {
+      paint(card, null, 'unsure', what === 'recheck')
+    }
+    update()
+  }
+
+  // The red words under a card go at the next press of any.
+  function unwarn(card) {
+    if (card.under) card.under.remove()
+    card.under = null
+  }
+
+  function pressable() {
+    return !loading && !lost && !answering && !pressing && !stopped && !masked
+  }
+
+  // Every card's buttons grey while a sentence or a press is being answered.
+  function greyCards() {
+    cards = cards.filter(function (card) { return card.made.isConnected })
+    cards.forEach(greyCard)
+  }
+
+  function greyCard(card) {
+    var grey = !pressable()
+    var focus = document.activeElement
+    card.buttons.forEach(function (made) { made.disabled = grey })
+    if (grey && card.buttons.indexOf(focus) !== -1) card.made.focus()
+  }
+
+  // A card just drawn: its top in sight, and all of it, buttons too, if it fits.
+  function reveal(made) {
+    toBottom()
+    var over = made.getBoundingClientRect().top - log.getBoundingClientRect().top - parseFloat(getComputedStyle(log).paddingTop)
+    if (over < 0) log.scrollTop += over
+    pinned = atBottom()
   }
 
   // --- ending the conversation
@@ -763,6 +1042,7 @@
     said = false
     retryable = null
     recalled = true
+    pressing = null
     welcome([])
     if (was && tellServer) ended(was)
   }

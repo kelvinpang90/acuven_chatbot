@@ -23,6 +23,12 @@
   --wc-wa-row: #e6f7ed; /* 顶上那一条 */
   --wc-wa-text: #0b5c37;
   --wc-veil: rgba(15, 27, 51, 0.45); /* 确认框后面 */
+  /* docs/design/web-chat/action.css (CHAT-TASK-220) */
+  --wc-wait-row: #e4edfd; /* 确认卡顶上一行：等着的 */
+  --wc-warn-row: #fdf1d8; /* 不确定的 */
+  --wc-warn: #7a4a00;
+  --wc-bad-row: #fdebe9; /* 没办成的，字用 --wc-error */
+  --wc-gone-row: #eef1f6; /* 过期、取消的，字用 --wc-dim；办好的用 --wc-wa-row 与 --wc-wa-text */
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -67,6 +73,27 @@ button { cursor: pointer; }
 .full p { margin: 0 0 12px; }
 .trouble button { height: 44px; padding: 0 8px; border: 0; background: none; color: var(--wc-link); font-weight: 650; }
 .note { align-self: center; max-width: 90%; text-align: center; font-size: 13px; color: var(--wc-dim); }
+
+/* A confirmation card (CHAT-TASK-220, action.css): its status on top, the
+   business system's words in the middle, what can be done under them */
+.act { flex: none; align-self: stretch; border: 1px solid var(--wc-field-line); border-radius: 14px; overflow: hidden; background: var(--wc-panel); }
+.state { display: flex; align-items: center; gap: 8px; margin: 0; padding: 10px 14px; font-size: 14px; line-height: 1.4; font-weight: 650; background: var(--wc-wait-row); color: var(--wc-link); }
+.state svg, .state .spin { flex: none; }
+.state .spin { width: 18px; height: 18px; border-width: 2px; border-color: var(--wc-panel); border-top-color: var(--wc-me); }
+.act.ok .state { background: var(--wc-wa-row); color: var(--wc-wa-text); }
+.act.warn .state { background: var(--wc-warn-row); color: var(--wc-warn); }
+.act.bad .state { background: var(--wc-bad-row); color: var(--wc-error); }
+.act.gone .state { background: var(--wc-gone-row); color: var(--wc-dim); }
+.what, .reply { margin: 0; padding: 12px 14px; white-space: pre-line; overflow-wrap: anywhere; }
+.act.gone .what { color: var(--wc-dim); }
+.reply { margin: 0 14px; padding: 12px 0; border-top: 1px solid var(--wc-line); }
+.next { margin: 0; padding: 0 14px 12px; font-size: 14px; color: var(--wc-dim); }
+.press { display: flex; gap: 8px; padding: 0 14px 14px; }
+.press button { flex: 1; min-height: 44px; padding: 0 12px; border: 1px solid var(--wc-field-line); border-radius: 22px; background: none; font-weight: 650; }
+.press .yes { border-color: var(--wc-me); background: var(--wc-me); color: var(--wc-on-me); }
+.press button:disabled { border-color: var(--wc-off); background: var(--wc-off); color: var(--wc-off-text); cursor: default; }
+.act .wa { margin: 0 14px 14px; }
+.act + .trouble { margin-top: -4px; }
 
 /* The small print and the input */
 .foot { border-top: 1px solid var(--wc-line); padding: 8px 12px 12px; }
