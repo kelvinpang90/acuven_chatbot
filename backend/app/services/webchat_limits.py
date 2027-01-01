@@ -29,6 +29,20 @@ second to answer, and after a failure thirty seconds of this process's memory
 before Redis is tried again. The keys carry the instance and the channel.
 Nothing here raises for a Redis that fails. A lock taken in one and released
 while the other is in use is looked for in both.
+
+The contact form's counts (DESIGN_CONTACT_FORM.md 5.3 and 12.3, CHAT-TASK-230)
+go apart. A submission counts the person, a member by the channel and the
+SHA-256 of the subject, 10 a day, else the source by the channel, 30 a day,
+and the integration by its id, the caller's daily number else 200: both in
+one Redis step, and one of them full counts neither. Looking whether they are
+full counts nothing. A "next" step counts the source's minute, the very count
+a sentence's keeps, then the source's 60 a day. These answer `UNAVAILABLE` for
+a Redis that fails, or while the counts above are in memory, and never count
+in memory themselves: a restart would start them again. Only with no Redis set
+at all (tests, a laptop) do they count in memory. Their failure is logged on
+its own line and sends nothing else to memory. An integration's first 80%
+(rounded up) and its last allowance of the day are logged once each, with the
+integration's id and the numbers only.
 """
 from __future__ import annotations
 
@@ -52,6 +66,8 @@ logger = logging.getLogger(__name__)
 OK = "ok"
 MINUTE = "minute"
 DAY = "day"
+# The contact form's counts only: Redis is set and cannot be used.
+UNAVAILABLE = "unavailable"
 
 # The keys, each with the instance and the channel in it, as app.session_store's:
 #   chat:web-conversation:{instance}:{channel id}:{visitor id}:{YYYY-MM-DD}
@@ -61,6 +77,11 @@ DAY = "day"
 #   chat:web-site:{instance}:{channel id}:{YYYY-MM-DD}
 #   chat:web-site-full:{instance}:{channel id}:{YYYY-MM-DD}  (the day's error is logged)
 #   chat:web-lock:{instance}:{channel id}:{visitor id}
+# The contact form's; an integration's by its own id, as it may serve more channels:
+#   chat:web-submit-member:{instance}:{channel id}:{subject digest}:{YYYY-MM-DD}
+#   chat:web-submit-source:{instance}:{channel id}:{source digest}:{YYYY-MM-DD}
+#   chat:web-submit-integration:{instance}:{integration id}:{YYYY-MM-DD}
+#   chat:web-step-day:{instance}:{channel id}:{source digest}:{YYYY-MM-DD}
 CONVERSATION_PREFIX = "chat:web-conversation:"
 SOURCE_MINUTE_PREFIX = "chat:web-source-minute:"
 SOURCE_DAY_PREFIX = "chat:web-source-day:"
@@ -68,6 +89,10 @@ SOURCE_NEW_PREFIX = "chat:web-source-new:"
 SITE_PREFIX = "chat:web-site:"
 SITE_FULL_PREFIX = "chat:web-site-full:"
 LOCK_PREFIX = "chat:web-lock:"
+SUBMIT_MEMBER_PREFIX = "chat:web-submit-member:"
+SUBMIT_SOURCE_PREFIX = "chat:web-submit-source:"
+SUBMIT_INTEGRATION_PREFIX = "chat:web-submit-integration:"
+STEP_DAY_PREFIX = "chat:web-step-day:"
 
 # Section 6. A conversation's own is the channel's `daily_limit`, else the
 # WhatsApp default as app.session_store's; the site's is the channel's
@@ -76,6 +101,11 @@ SOURCE_MINUTE_LIMIT = 10
 SOURCE_DAY_LIMIT = 100
 SOURCE_NEW_CONVERSATION_LIMIT = 50
 SITE_DAILY_LIMIT = 1000
+# DESIGN_CONTACT_FORM.md 5.3: an integration's is the caller's, else 200.
+SUBMIT_MEMBER_LIMIT = 10
+SUBMIT_SOURCE_LIMIT = 30
+SUBMIT_INTEGRATION_LIMIT = 200
+STEP_DAY_LIMIT = 60
 
 MINUTE_SECONDS = 60
 # A day's count needs no longer than its day, and a source's may not (4.3).
@@ -100,6 +130,35 @@ end
 redis.call('INCR', KEYS[1])
 if redis.call('TTL', KEYS[1]) < 0 then
   redis.call('EXPIRE', KEYS[1], ARGV[2])
+end
+return 1
+"""
+
+# A submission: count the person (KEYS[1]) and the integration (KEYS[2]) one
+# each unless either is at its limit, expiries as COUNT_SCRIPT's.
+# {1 counted or 0 refused, the integration's count after it}.
+SUBMIT_SCRIPT = """
+local person = tonumber(redis.call('GET', KEYS[1]) or '0')
+local used = tonumber(redis.call('GET', KEYS[2]) or '0')
+if person >= tonumber(ARGV[1]) or used >= tonumber(ARGV[2]) then
+  return {0, used}
+end
+redis.call('INCR', KEYS[1])
+used = redis.call('INCR', KEYS[2])
+for _, key in ipairs(KEYS) do
+  if redis.call('TTL', key) < 0 then
+    redis.call('EXPIRE', key, ARGV[3])
+  end
+end
+return {1, used}
+"""
+
+# Whether a submission would be counted, counting nothing. 1 room, 0 full.
+SUBMIT_LOOK_SCRIPT = """
+local person = tonumber(redis.call('GET', KEYS[1]) or '0')
+local used = tonumber(redis.call('GET', KEYS[2]) or '0')
+if person >= tonumber(ARGV[1]) or used >= tonumber(ARGV[2]) then
+  return 0
 end
 return 1
 """
@@ -165,8 +224,38 @@ def source_digest(source: object) -> str:
     return hashlib.sha256(normalize_source(source).encode("utf-8", "replace")).hexdigest()
 
 
+def subject_digest(subject: str) -> str:
+    """The SHA-256 of a member's subject: what a key holds."""
+    return hashlib.sha256(subject.encode("utf-8", "replace")).hexdigest()
+
+
 def _today() -> str:
     return date.fromtimestamp(_clock()).isoformat()
+
+
+def _number(reply: object) -> int:
+    """A script's integer, 0 or more; anything else is a Redis answering wrong, ValueError."""
+    if isinstance(reply, bool) or not isinstance(reply, (int, str, bytes)):
+        raise ValueError("an unexpected answer")
+    value = int(reply)
+    if value < 0:
+        raise ValueError("an unexpected answer")
+    return value
+
+
+def _flag(reply: object) -> bool:
+    """A script's 1 or 0, or ValueError."""
+    value = _number(reply)
+    if value > 1:
+        raise ValueError("an unexpected answer")
+    return value == 1
+
+
+def _counted_and_used(reply: object) -> tuple[bool, int]:
+    """SUBMIT_SCRIPT's answer, or ValueError."""
+    if not isinstance(reply, (list, tuple)) or len(reply) != 2:
+        raise ValueError("an unexpected answer")
+    return _flag(reply[0]), _number(reply[1])
 
 
 class WebchatLimits:
@@ -256,6 +345,109 @@ class WebchatLimits:
             except Exception as exc:
                 self._go_offline("marking the site full failed", exc)
         return True
+
+    # -- the contact form's counts ---------------------------------------------
+
+    def count_submit(self, channel: resolve.ResolvedChannel, integration_id: int, subject: str | None,
+                     source: object, integration_limit: int | None = None) -> str:
+        """Count one submission to `integration_id`: `OK`, `DAY` or `UNAVAILABLE`.
+
+        The member `subject`'s, or with none the `source`'s, and the
+        integration's, both or neither.
+        """
+        keys, limits = self._submit_keys(channel, integration_id, subject, source, integration_limit)
+        if self._url:
+            client = self._strict_redis()
+            if client is None:
+                return UNAVAILABLE
+            try:
+                counted, used = _counted_and_used(client.eval(SUBMIT_SCRIPT, 2, *keys, *limits, DAY_SECONDS))
+            except Exception as exc:
+                self._unavailable("counting a submission failed", exc)
+                return UNAVAILABLE
+        else:
+            counted, used = self._both_in_memory(keys, limits, count=True)
+        if not counted:
+            return DAY
+        limit = limits[1]
+        if used == limit:
+            logger.warning("web chat integration %s has used all %s of its contact submissions today",
+                           integration_id, limit)
+        elif used == -(-limit * 4 // 5):
+            logger.warning("web chat integration %s has used %s of its %s contact submissions today",
+                           integration_id, used, limit)
+        return OK
+
+    def submit_full(self, channel: resolve.ResolvedChannel, integration_id: int, subject: str | None,
+                    source: object, integration_limit: int | None = None) -> str:
+        """Whether a submission would be refused, counting nothing: `OK`, `DAY` or `UNAVAILABLE`."""
+        keys, limits = self._submit_keys(channel, integration_id, subject, source, integration_limit)
+        if not self._url:
+            return OK if self._both_in_memory(keys, limits, count=False)[0] else DAY
+        client = self._strict_redis()
+        if client is None:
+            return UNAVAILABLE
+        try:
+            room = _flag(client.eval(SUBMIT_LOOK_SCRIPT, 2, *keys, *limits))
+        except Exception as exc:
+            self._unavailable("looking at submissions failed", exc)
+            return UNAVAILABLE
+        return OK if room else DAY
+
+    def count_contact_step(self, channel: resolve.ResolvedChannel, source: object) -> str:
+        """Count one "next" from `source`: `OK`, `MINUTE`, `DAY` or `UNAVAILABLE`.
+
+        The source's minute first, the one sentences count; a minute that
+        refuses counts no day.
+        """
+        scope = f"{settings.chatbot_env}:{channel.id}"
+        digest = source_digest(source)
+        minute_key = f"{SOURCE_MINUTE_PREFIX}{scope}:{digest}"
+        day_key = f"{STEP_DAY_PREFIX}{scope}:{digest}:{_today()}"
+        if not self._url:
+            if not self._count(minute_key, SOURCE_MINUTE_LIMIT, MINUTE_SECONDS):
+                return MINUTE
+            return OK if self._count(day_key, STEP_DAY_LIMIT, DAY_SECONDS) else DAY
+        client = self._strict_redis()
+        if client is None:
+            return UNAVAILABLE
+        try:
+            if not _flag(client.eval(COUNT_SCRIPT, 1, minute_key, SOURCE_MINUTE_LIMIT, MINUTE_SECONDS)):
+                return MINUTE
+            return OK if _flag(client.eval(COUNT_SCRIPT, 1, day_key, STEP_DAY_LIMIT, DAY_SECONDS)) else DAY
+        except Exception as exc:
+            self._unavailable("counting a step failed", exc)
+            return UNAVAILABLE
+
+    def _submit_keys(self, channel: resolve.ResolvedChannel, integration_id: int, subject: str | None,
+                     source: object, integration_limit: int | None) -> tuple[tuple[str, str], tuple[int, int]]:
+        """The person's key and the integration's, and their limits."""
+        today = _today()
+        scope = f"{settings.chatbot_env}:{channel.id}"
+        if subject is not None:
+            person = (f"{SUBMIT_MEMBER_PREFIX}{scope}:{subject_digest(subject)}:{today}", SUBMIT_MEMBER_LIMIT)
+        else:
+            person = (f"{SUBMIT_SOURCE_PREFIX}{scope}:{source_digest(source)}:{today}", SUBMIT_SOURCE_LIMIT)
+        integration = (f"{SUBMIT_INTEGRATION_PREFIX}{settings.chatbot_env}:{integration_id}:{today}",
+                       integration_limit if integration_limit is not None else SUBMIT_INTEGRATION_LIMIT)
+        return (person[0], integration[0]), (person[1], integration[1])
+
+    def _both_in_memory(self, keys: tuple[str, str], limits: tuple[int, int], count: bool) -> tuple[bool, int]:
+        """SUBMIT_SCRIPT, or with `count` false SUBMIT_LOOK_SCRIPT, in memory. No Redis set only."""
+        now = _clock()
+        with self._mutex:
+            self._sweep(now)
+            entries = []
+            for key in keys:
+                entry = self._counts.get(key)
+                entries.append(entry if entry is not None and entry[1] > now else [0, now + DAY_SECONDS])
+            if any(entry[0] >= limit for entry, limit in zip(entries, limits)):
+                return False, entries[1][0]
+            if count:
+                for key, entry in zip(keys, entries):
+                    entry[0] += 1
+                    self._counts[key] = entry
+            return True, entries[1][0]
 
     # -- the conversation's lock -----------------------------------------------
 
@@ -361,6 +553,28 @@ class WebchatLimits:
                 self._go_offline("could not build a client", exc)
                 return None
         return self._client
+
+    def _strict_redis(self):
+        """A client for the contact form's counts, or None meaning "unavailable", never memory.
+
+        While the other counts are in memory it is None too. A client that
+        cannot be built sends nothing else to memory.
+        """
+        if _clock() < self._offline_until:
+            return None
+        client = self._client
+        if client is None:
+            try:
+                client = self._client_factory(self._url)
+            except Exception as exc:
+                self._unavailable("could not build a client", exc)
+                return None
+            self._client = client
+        return client
+
+    def _unavailable(self, reason: str, exc: Exception) -> None:
+        # As _go_offline's, the type only; the other counts stay where they are.
+        logger.warning("web chat contact limits unavailable: %s (%s)", reason, type(exc).__name__)
 
     def _go_offline(self, reason: str, exc: Exception) -> None:
         # The exception's type only: its text could carry a key, and a key a digest.
