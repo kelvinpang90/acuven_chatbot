@@ -22,6 +22,7 @@ from fastapi.testclient import TestClient
 
 from app.bots import registry as bots_registry
 from app.config import settings
+from app.integrations import channel_identity
 from app.main import create_app
 from app.routers import widget
 from app.routers.chat import GREETING_SUFFIX
@@ -111,11 +112,13 @@ def world():
 
 @pytest.fixture
 def http(world):
-    """The demo instance's app with the web chat on, from SOURCE, with no source headers of its own."""
-    with patch.object(settings, "web_chat_enabled", True):
-        app = create_app()
-    with TestClient(app, headers={"X-Real-IP": SOURCE}) as client:
-        yield client
+    """The demo instance's app with the web chat on and the business systems off, from SOURCE, with no source
+    headers of its own. test_widget_actions_api.py has them on."""
+    with patch.object(settings, "business_systems_enabled", False):
+        with patch.object(settings, "web_chat_enabled", True):
+            app = create_app()
+        with TestClient(app, headers={"X-Real-IP": SOURCE}) as client:
+            yield client
 
 
 def _bot():
@@ -202,7 +205,7 @@ def test_open_send_read_back_and_end(world, http):
 
     sent = _send(http, credential, "  Do you have a room tonight?  ")
     assert sent.status_code == 200
-    assert sent.json() == {"reply": REPLY, "person": False}
+    assert sent.json() == {"reply": REPLY, "person": False, "action": None, "held": False}
     assert world.model.call_args.kwargs["messages"][-1] == {"role": "user", "content": "Do you have a room tonight?"}
     assert _lines(world.conn) == [
         ("assistant", turn.greeting(_bot(), "en")),
@@ -247,7 +250,7 @@ def test_asking_for_a_person_is_marked(world, http):
     sent = _send(http, credential, "我要找真人")
 
     assert sent.status_code == 200
-    assert sent.json() == {"reply": human_request.WEB_CHAT_REPLY.zh, "person": True}
+    assert sent.json() == {"reply": human_request.WEB_CHAT_REPLY.zh, "person": True, "action": None, "held": False}
     world.model.assert_not_called()
 
 
@@ -278,13 +281,18 @@ def test_reading_back_without_a_credential_is_conversation_ended(world, http):
 def test_every_code_of_the_table_has_its_status():
     assert widget.STATUS == {
         "conversation_ended": 401,
+        "identity_expired": 403,
+        "identity_refused": 403,
         "not_available": 404,
+        "no_such_action": 404,
         "still_answering": 409,
         "answering_another": 409,
+        "another_person": 409,
         "minute": 429,
         "day": 429,
         "unavailable": 503,
         "busy": 503,
+        "unsure": 503,
     }
 
 
@@ -643,6 +651,8 @@ def test_config_in_each_language(world, http, lang):
         "quick_questions": [getattr(question, lang) for question in bot.quick_questions],
         "whatsapp_url": "https://wa.me/60123456789",
         "privacy_url": "https://www.example.com/privacy",
+        "identity": False,
+        "actions": False,
     }
     # The greeting is the operator's web chat's, its AI disclaimer first.
     assert response.json()["greeting"] == f"{getattr(bot.disclaimer, lang)}\n\n{GREETING_SUFFIX[lang]}"
@@ -717,5 +727,57 @@ def test_a_slow_answer_does_not_hold_up_other_requests(world, http):
     assert (others["another"].status_code, _detail(others["another"])) == (409, "answering_another")
     assert others["open"].status_code == 201
     assert results["sent"].status_code == 200
-    assert results["sent"].json() == {"reply": REPLY, "person": False}
+    assert results["sent"].json() == {"reply": REPLY, "person": False, "action": None, "held": False}
     assert _slots_are_free(world.limits)
+
+
+# --- the business systems switched off (CHAT-TASK-217, DESIGN_INTEGRATION.md 15.18)
+
+
+def test_switched_off_config_says_neither_and_reads_no_identity_key(world, http):
+    with patch.object(channel_identity, "has_identity_key", side_effect=AssertionError("read a key")):
+        response = http.get(CONFIG, params=QUERY)
+
+    assert response.status_code == 200
+    assert (response.json()["identity"], response.json()["actions"]) == (False, False)
+
+
+@pytest.mark.parametrize("token", ["a-token-of-plain-words", "x"])
+def test_switched_off_a_token_is_refused_and_nothing_is_opened_or_counted(world, http, token):
+    before = _snapshot(world)
+
+    response = _post(http, CONVERSATIONS, {"language": "en", "token": token})
+
+    assert (response.status_code, _detail(response)) == (403, "identity_refused")
+    _no_store(response)
+    assert _snapshot(world) == before
+    assert token not in response.text
+
+
+@pytest.mark.parametrize("body", [{"language": "en"}, {"language": "en", "token": None}, {"token": ""}])
+def test_no_token_null_or_empty_is_the_anonymous_conversation_as_before(world, http, body):
+    response = _post(http, CONVERSATIONS, body)
+
+    assert response.status_code == 201
+    assert set(response.json()) == {"credential"}
+    assert _profile(response.json()["credential"]).web_member is None
+
+
+@pytest.mark.parametrize("token", [42, True, ["a"], {"t": "a"}])
+def test_a_token_not_text_is_422_and_does_nothing(world, http, token):
+    before = _snapshot(world)
+
+    response = _post(http, CONVERSATIONS, {"language": "en", "token": token})
+
+    assert (response.status_code, _detail(response)) == (422, "invalid_request")
+    assert _snapshot(world) == before
+
+
+@pytest.mark.parametrize("path", [
+    f"{widget.PREFIX}/identity", f"{widget.PREFIX}/actions", f"{widget.PREFIX}/actions/{MESSAGE_ID}/confirm",
+    f"{widget.PREFIX}/actions/{MESSAGE_ID}/cancel", f"{widget.PREFIX}/actions/{MESSAGE_ID}/seen",
+])
+def test_switched_off_the_new_paths_are_the_frameworks_404(world, http, path):
+    for response in (http.get(path, params=QUERY), _post(http, path, {"token": None})):
+        assert (response.status_code, response.json()) == (404, {"detail": "Not Found"})
+    assert world.reads == []

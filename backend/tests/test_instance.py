@@ -26,6 +26,7 @@ from app.integrations import refresh as business_systems
 from app.main import BotsError, create_app
 from app.routers.internal_crm import router as internal_crm_router
 from app.routers.whatsapp_webhook import router as whatsapp_webhook_router
+from app.routers.widget import actions_router as widget_actions_router
 from app.routers.widget import router as widget_router
 from app.services import ai_client, crm_events, handover, message_media, usage_report
 from app.tenancy import db as tenancy_db
@@ -115,6 +116,39 @@ def test_switched_on_every_web_chat_path_is_mounted_on_both_instances(env):
         app = _app_for(env)
     assert [path for path in WIDGET_PATHS if not _mounted(app, path)] == []
     assert [path for path in SHARED_PATHS if not _mounted(app, path)] == []
+
+
+WIDGET_ACTIONS_PATHS = _paths(widget_actions_router)
+
+
+def test_the_members_and_cards_paths_are_a_router_of_their_own():
+    # /identity, /actions and the three buttons (CHAT-TASK-217); the first router's four are counted above.
+    assert len(WIDGET_ACTIONS_PATHS) == 5
+    assert not set(WIDGET_ACTIONS_PATHS) & set(WIDGET_PATHS)
+
+
+@pytest.mark.parametrize("env", instance.INSTANCES)
+@pytest.mark.parametrize("web_chat", [True, False])
+def test_the_business_systems_off_no_members_or_cards_path_is_mounted(env, web_chat):
+    with patch.multiple(settings, web_chat_enabled=web_chat, business_systems_enabled=False):
+        app = _app_for(env)
+    assert [path for path in WIDGET_ACTIONS_PATHS if _mounted(app, path)] == []
+    http = TestClient(app)
+    response = http.post("/api/widget/v1/identity", json={"token": None}, headers={"Sec-Fetch-Site": "same-origin"})
+    assert (response.status_code, response.json()) == (404, {"detail": "Not Found"})
+
+
+@pytest.mark.parametrize("env", instance.INSTANCES)
+def test_the_business_systems_on_every_members_and_cards_path_is_mounted_on_both_instances(env):
+    with patch.multiple(settings, web_chat_enabled=True, business_systems_enabled=True):
+        app = _app_for(env)
+    assert [path for path in WIDGET_ACTIONS_PATHS + WIDGET_PATHS if not _mounted(app, path)] == []
+
+
+def test_the_business_systems_on_without_the_web_chat_mount_none_of_its_paths():
+    with patch.multiple(settings, web_chat_enabled=False, business_systems_enabled=True):
+        app = _app_for(instance.DEMO)
+    assert [path for path in WIDGET_ACTIONS_PATHS + WIDGET_PATHS if _mounted(app, path)] == []
 
 
 def test_the_suite_runs_as_the_demo_instance():
