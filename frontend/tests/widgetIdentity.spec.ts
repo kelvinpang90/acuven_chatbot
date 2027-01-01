@@ -582,8 +582,11 @@ test('a token refused when a sentence is said: as not signed in, every sentence 
   const { bot, chat, frame } = await conversation(page, sites, null)
   bot.refuse = true
   await signedIn(page, 'alice')
-  for (const words of ['One', 'Two', 'Three']) await ask(chat, words)
-  await expect(chat.bubbles).toHaveCount(9)
+  // One at a time: while a sentence is being answered, Enter says nothing.
+  for (const [index, words] of ['One', 'Two', 'Three'].entries()) {
+    await ask(chat, words)
+    await expect(chat.bubbles).toHaveCount(5 + 2 * index)
+  }
   expect(bot.opened).toEqual([{ language: 'en' }, { language: 'en', token: 'pass-alice-1' }])
   expect(bot.said.map((sentence) => sentence.credential)).toEqual(Array(4).fill('credential-1'))
   expect(await website(page, (site) => site.asked)).toBe(3)
