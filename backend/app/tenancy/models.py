@@ -17,7 +17,9 @@ identity keys, from DESIGN_INTEGRATION.md sections 4 and 15.1; 0017 the
 packs an integration should have, its acceptance results and the role a
 capability was opened with, from DESIGN_CAPABILITY_PACKS.md section 13.3;
 0018 the ordering links' hosts and every pack an acceptance result may be
-of, from DESIGN_MORE_PACKS.md section 12.3), and
+of, from DESIGN_MORE_PACKS.md section 12.3; 0019 the self-service content's
+draft, every version published and every upload, from
+DESIGN_SELF_SERVICE_CONTENT.md section 15.5), and
 tests/test_tenancy_db.py compares them with Alembic's autogenerate so neither
 can drift from the other unnoticed. The
 migration does not import this module: a migration is frozen once it has run,
@@ -175,8 +177,29 @@ ACCEPTANCE_RESULTS = ("passed", "failed", "unverified")
 # `app.integrations.answers.OPENABLE` has them; the only values of
 # `integration.allowed_restricted`.
 OPENABLE_RESTRICTED = ("alcohol", "otc_medicine")
+# Who manages a bot's content (DESIGN_SELF_SERVICE_CONTENT.md section 15.5):
+# the page, or Acuven's commands.
+CONTENT_MANAGERS = ("page", "command")
+PAGE_MANAGED = "page"
+# The conflict check of a draft's revision; only `unavailable` has a reason.
+CHECK_STATES = ("waiting", "checking", "done", "unavailable")
+CHECK_UNAVAILABLE = "unavailable"
+# What made a version. Only a `restore` has the version it came from; a
+# `handover` has no content, and the `CONTENT_BUILT` always have.
+VERSION_SOURCES = ("publish", "restore", "handover", "rebuild")
+RESTORE_SOURCE = "restore"
+HANDOVER_SOURCE = "handover"
+CONTENT_BUILT = ("publish", "rebuild")
+# An upload's file, as its first bytes say, and how far it got.
+UPLOAD_KINDS = ("xlsx", "pdf", "docx")
+UPLOAD_STATUSES = ("processing", "ready", "failed")
+UPLOAD_PROCESSING = "processing"
+UPLOAD_READY = "ready"
+UPLOAD_FAILED = "failed"
+# Why a ready upload's result was cleared.
+UPLOAD_CLOSED = ("applied", "discarded", "expired")
 
-ID = mysql.BIGINT(unsigned=True)
+ID =mysql.BIGINT(unsigned=True)
 # Written in the container's local time, as the audit tables are (services/clock.py).
 MOMENT = mysql.DATETIME(fsp=3)
 # Only ever CHAT-008's ciphertext; the plaintext is never stored.
@@ -189,6 +212,9 @@ CASE_SENSITIVE = "utf8mb4_bin"
 # A JSON column that may be empty: None is stored as SQL's NULL, not JSON's
 # null, which neither an IS NULL in a CHECK nor a reader would take for empty.
 NULLABLE_JSON = JSON(none_as_null=True)
+# The same for a JSON column that may not be empty: None is sent as SQL's
+# NULL, which the column refuses, rather than stored as JSON's null.
+REQUIRED_JSON = JSON(none_as_null=True)
 # MySQL 8 takes an expression default only in parentheses.
 EMPTY_JSON_ARRAY = text("(JSON_ARRAY())")
 
@@ -1160,3 +1186,158 @@ class BusinessAction(Base):
     sent_at: Mapped[datetime | None] = mapped_column(MOMENT)
     finished_at: Mapped[datetime | None] = mapped_column(MOMENT)
     seen_at: Mapped[datetime | None] = mapped_column(MOMENT)
+
+
+class BotContent(Base):
+    """A tenant's self-service content (DESIGN_SELF_SERVICE_CONTENT.md section 15.5): one row per tenant.
+
+    The draft, who last changed it, the version in use, the conflict check and
+    the restricted categories' switches. A NULL compared makes a CHECK pass, so
+    each comparison of a column that may be empty says first whether it is.
+    """
+
+    __tablename__ = "bot_content"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", name="uq_bot_content_tenant_id"),
+        CheckConstraint(one_of("managed_by", CONTENT_MANAGERS), name="ck_bot_content_managed_by"),
+        CheckConstraint(one_of("check_state", CHECK_STATES), name="ck_bot_content_check_state"),
+        # A check's state and the revision it is of: both, or neither.
+        CheckConstraint(
+            "(check_state IS NULL) = (check_revision IS NULL)", name="ck_bot_content_check_revision"
+        ),
+        # A reason only when it could not be checked, and always then.
+        CheckConstraint(
+            f"(check_state IS NOT NULL AND check_state = '{CHECK_UNAVAILABLE}') = (check_reason IS NOT NULL)",
+            name="ck_bot_content_check_reason",
+        ),
+        # Who last changed the draft, whether Acuven staff, and when: all, or none.
+        CheckConstraint(
+            "(draft_by IS NULL) = (draft_by_staff IS NULL) AND (draft_by IS NULL) = (draft_at IS NULL)",
+            name="ck_bot_content_draft_by",
+        ),
+        TABLE_OPTIONS,
+    )
+
+    id: Mapped[int] = mapped_column(ID, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ID, _fk("tenant", __tablename__, "tenant_id"))
+    # Not a foreign key: the bot is made at the first publish.
+    bot_key: Mapped[str] = mapped_column(String(32))
+    managed_by: Mapped[str] = mapped_column(String(16))
+    # Section 15.2's document.
+    draft: Mapped[dict[str, Any]] = mapped_column(REQUIRED_JSON)
+    revision: Mapped[int] = mapped_column(mysql.INTEGER(unsigned=True), server_default="0")
+    # Empty until someone changes the draft.
+    draft_by: Mapped[str | None] = mapped_column(String(32))
+    draft_by_staff: Mapped[bool | None] = mapped_column(Boolean)
+    draft_at: Mapped[datetime | None] = mapped_column(MOMENT)
+    # `bot_content_version.version`; empty: never published.
+    live_version: Mapped[int | None] = mapped_column(mysql.INTEGER(unsigned=True))
+    check_state: Mapped[str | None] = mapped_column(String(16))
+    check_revision: Mapped[int | None] = mapped_column(mysql.INTEGER(unsigned=True))
+    check_reason: Mapped[str | None] = mapped_column(String(32))
+    checked_at: Mapped[datetime | None] = mapped_column(MOMENT)
+    # The conflicts found; the ids and fingerprints of those dismissed.
+    conflicts: Mapped[list[dict[str, Any]] | None] = mapped_column(NULLABLE_JSON)
+    dismissed: Mapped[list[dict[str, Any]] | None] = mapped_column(NULLABLE_JSON)
+    # The items the AI took for restricted; the ids and fingerprints seen.
+    suspected: Mapped[list[dict[str, Any]] | None] = mapped_column(NULLABLE_JSON)
+    seen: Mapped[dict[str, Any] | None] = mapped_column(NULLABLE_JSON)
+    # Alcohol's and over-the-counter medicine's switches: open only when `open`
+    # is true and `blocked` false; missing or unreadable, closed.
+    restricted_sales: Mapped[dict[str, Any] | None] = mapped_column(NULLABLE_JSON)
+    created_at: Mapped[datetime] = mapped_column(MOMENT)
+    updated_at: Mapped[datetime] = mapped_column(MOMENT)
+
+
+class BotContentVersion(Base):
+    """One version of a tenant's content: each publish, restore, handover or rebuild (section 15.5)."""
+
+    __tablename__ = "bot_content_version"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "version", name="uq_bot_content_version_tenant_id_version"),
+        CheckConstraint(one_of("source", VERSION_SOURCES), name="ck_bot_content_version_source"),
+        # Numbered from 1.
+        CheckConstraint("version <> 0", name="ck_bot_content_version_version"),
+        # The version restored from, on a restore alone and always on one.
+        CheckConstraint(
+            f"(source = '{RESTORE_SOURCE}') = (source_version IS NOT NULL)",
+            name="ck_bot_content_version_source_version",
+        ),
+        # The content and the template it was built with: both, or neither.
+        CheckConstraint(
+            "(content IS NULL) = (template_version IS NULL)", name="ck_bot_content_version_template_version"
+        ),
+        CheckConstraint(
+            f"(source <> '{HANDOVER_SOURCE}' OR content IS NULL)"
+            f" AND (source NOT IN ({', '.join(repr(value) for value in CONTENT_BUILT)}) OR content IS NOT NULL)",
+            name="ck_bot_content_version_content",
+        ),
+        TABLE_OPTIONS,
+    )
+
+    id: Mapped[int] = mapped_column(ID, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ID, _fk("tenant", __tablename__, "tenant_id"))
+    version: Mapped[int] = mapped_column(mysql.INTEGER(unsigned=True))
+    # Section 15.2's document; empty for one handed over, or restored to one.
+    content: Mapped[dict[str, Any] | None] = mapped_column(NULLABLE_JSON)
+    # The `BotConfig` built.
+    config: Mapped[dict[str, Any]] = mapped_column(REQUIRED_JSON)
+    source: Mapped[str] = mapped_column(String(16))
+    # Not a foreign key: that version is deleted later.
+    source_version: Mapped[int | None] = mapped_column(mysql.INTEGER(unsigned=True))
+    template_version: Mapped[int | None] = mapped_column(mysql.SMALLINT(unsigned=True))
+    # Empty for a command's, which is Acuven staff's.
+    username: Mapped[str | None] = mapped_column(String(32))
+    platform_staff: Mapped[bool] = mapped_column(Boolean)
+    # Empty for one handed over.
+    conflicts_checked: Mapped[bool | None] = mapped_column(Boolean)
+    # The restricted categories open: a list, empty when none is.
+    opened: Mapped[list[str]] = mapped_column(REQUIRED_JSON)
+    created_at: Mapped[datetime] = mapped_column(MOMENT)
+
+
+class ContentUpload(Base):
+    """One upload of a file to the content (section 15.5). The file itself is never kept.
+
+    The row stays for 30 days; the result is cleared once applied, discarded or expired.
+    """
+
+    __tablename__ = "content_upload"
+    __table_args__ = (
+        # For the daily cleanup.
+        Index("idx_content_upload_started_at", "started_at"),
+        CheckConstraint(one_of("kind", UPLOAD_KINDS), name="ck_content_upload_kind"),
+        CheckConstraint(one_of("status", UPLOAD_STATUSES), name="ck_content_upload_status"),
+        CheckConstraint(one_of("closed", UPLOAD_CLOSED), name="ck_content_upload_closed"),
+        # A result, or the reason it was cleared, on a ready one alone: exactly one of the two.
+        CheckConstraint(
+            f"(status = '{UPLOAD_READY}' AND (result IS NULL) <> (closed IS NULL))"
+            f" OR (status <> '{UPLOAD_READY}' AND result IS NULL AND closed IS NULL)",
+            name="ck_content_upload_ready",
+        ),
+        CheckConstraint(
+            f"(status = '{UPLOAD_FAILED}') = (error_code IS NOT NULL)", name="ck_content_upload_error_code"
+        ),
+        CheckConstraint(
+            f"(status = '{UPLOAD_PROCESSING}') = (finished_at IS NULL)", name="ck_content_upload_finished_at"
+        ),
+        CheckConstraint("(result IS NULL) = (expires_at IS NULL)", name="ck_content_upload_expires_at"),
+        TABLE_OPTIONS,
+    )
+
+    id: Mapped[int] = mapped_column(ID, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ID, _fk("tenant", __tablename__, "tenant_id"))
+    username: Mapped[str] = mapped_column(String(32))
+    platform_staff: Mapped[bool] = mapped_column(Boolean)
+    filename: Mapped[str] = mapped_column(String(255))
+    kind: Mapped[str] = mapped_column(String(16))
+    size_bytes: Mapped[int] = mapped_column(mysql.INTEGER(unsigned=True))
+    status: Mapped[str] = mapped_column(String(16))
+    # What the AI found, to be checked by the supervisor.
+    result: Mapped[dict[str, Any] | None] = mapped_column(NULLABLE_JSON)
+    closed: Mapped[str | None] = mapped_column(String(16))
+    error_code: Mapped[str | None] = mapped_column(String(32))
+    started_at: Mapped[datetime] = mapped_column(MOMENT)
+    finished_at: Mapped[datetime | None] = mapped_column(MOMENT)
+    # Only while the result is there.
+    expires_at: Mapped[datetime | None] = mapped_column(MOMENT)
