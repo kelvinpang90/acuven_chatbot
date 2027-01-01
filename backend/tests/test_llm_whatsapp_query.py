@@ -38,8 +38,13 @@ TWO_CATEGORIES = {"kind": "categories", "uncategorised": 0, "total": 2, "page": 
     {"ref": "15", "name": {"en": "Personal Care"}, "available_items": 8, "children": []},
     {"ref": "20", "name": {"en": "Household"}, "available_items": 3, "children": []},
 ]}
-OLD = outbox.Choices("Pick one.", "Products", "Products",
-                     [whatsapp.list_row("sku:A-1", "Kettle"), whatsapp.list_row("sku:B-2", "Toaster")])
+def _old(category: str) -> outbox.Choices:
+    """The list the old ERP tools queue for `category`: a new one each time, telling the categories apart."""
+    return outbox.Choices(f"Pick one ({category}).", "Products", "Products",
+                          [whatsapp.list_row("sku:A-1", "Kettle"), whatsapp.list_row("sku:B-2", "Toaster")])
+
+
+OLD = _old("x")
 FILE = outbox.Attachment("media-1", "price-list.pdf", "Our prices")
 FORM = outbox.FlowForm("Book a table", "flow-1", "token-1", "Book", "START", {})
 
@@ -61,7 +66,7 @@ def erp_list(category: str) -> str:
     Args:
         category: The category to list.
     """
-    outbox.add(OLD)
+    outbox.add(_old(category))
     return "Listed."
 
 
@@ -334,7 +339,7 @@ def test_two_old_lists_in_one_offered_sentence_leave_the_last(world, out):  # no
 
     _reply(_bot(), turns, own=[erp_list], offered=_offered())
 
-    assert _sent_out() == _built(FILE, FORM, OLD)
+    assert _sent_out() == _built(FILE, FORM, _old("y"))
 
 
 def _failed():
@@ -390,4 +395,4 @@ def test_without_an_offer_the_lists_are_left_as_the_tools_left_them(out):
     reply, _, _ = _reply(_bot(), turns, own=[erp_list])
 
     assert reply == llm.FALLBACK_REPLY.pick(None)
-    assert _sent_out() == _built(FILE, FORM, OLD, OLD)
+    assert _sent_out() == _built(FILE, FORM, _old("x"), _old("y"))
