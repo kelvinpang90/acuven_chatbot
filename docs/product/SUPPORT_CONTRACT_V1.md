@@ -184,8 +184,8 @@
 
 - 请求与 §4.1 相同，只是没有 `invocation_id` 与 `preview_token`。**不得改变任何东西**。
 - 带联系方式的能力（§12.9）多 `contact_given`、`address_given`，只说填了没有，不带内容。
-- 可以办，HTTP `200`：`{"status": "ready", "summary": "…", "preview_token": "…"}`。`summary` 用 `conversation.locale` 的语言写清楚改什么、多少钱，500 字内，原样显示在顾客的确认卡上；`preview_token` 可选，512 字内，业务系统自己定，调用时原样带回。顾客可能隔一阵才确认，网页最多 10 分钟、WhatsApp 最多 30 分钟；这段时间内 `preview_token` 都要认得，只有内容真的变了才答 `CONFLICT`。
-- 不能办，HTTP `200`：`status` 为 `error`，同 §4.2。例如过了退款期；已经有同一项申请在处理的，答 `CONFLICT`。**照那张单判断，不看是谁提的**：同一位顾客可能一次用会员编号、一次用单据级编号（§6.2），Chatbot 认不出是同一个人。调用时也照这样再查一次。
+- 可以办，HTTP `200`：`{"status": "ready", "summary": "…", "preview_token": "…"}`。`summary` 用 `conversation.locale` 的语言写清楚改什么、多少钱，500 字内，原样显示在顾客的确认卡上；`preview_token` 可选，512 字内，业务系统自己定，调用时原样带回。顾客可能隔一阵才确认，网页最多 10 分钟、WhatsApp 最多 30 分钟；这段时间内 `preview_token` 都要认得，不能只因为隔了一阵就答 `CONFLICT`。
+- 不能办，HTTP `200`：`status` 为 `error`，同 §4.2。例如过了退款期；已经有同一项申请在处理的，答 `CONFLICT`。退款这类有订单的，**照那张单判断，不看是谁提的**：同一位顾客可能一次用会员编号、一次用单据级编号（§6.2），Chatbot 认不出是同一个人。调用时先认 `invocation_id`：同一个的，照原来的结果答（§4.3）；是新的，才照那张单再核对一遍，已有别的申请在处理就答 `CONFLICT`。
 - 单独一个地址，不是在调用里加「只预览」的字段：双方都必须忽略不认识的字段，漏做的系统会把预览当成真的执行。
 
 ### 4.1 请求
