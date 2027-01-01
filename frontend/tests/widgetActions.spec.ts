@@ -408,7 +408,7 @@ for (const [title, failure] of FAILURES) {
 
 test('a card’s words are only text: markup, addresses and asterisks as they are, line breaks kept, a long one in full', async ({ page, sites }) => {
   const bot = cardSite(sites)
-  const { frame, offer } = await openCards(page, bot)
+  const { offer } = await openCards(page, bot)
   const lines = Array.from({ length: 60 }, (_, at) => `Line ${at + 1}: 1 × item, RM ${at + 1}.00`)
   const summary = `<b>Order</b> <img src="x"> <a href="https://evil.example">here</a>\nhttps://www.example.com/refund *RM 59.00* &amp;\n\n${lines.join('\n')}`
   const result = '<script>alert(1)</script> *Done* https://www.example.com/track'
