@@ -99,6 +99,10 @@ expect "the chat window's API gets no address when the edge wrote none" \
 expect "/widget/ goes to the backend" \
   "backend /widget/v1/loader.js from [$VISITOR]" \
   "$(get /widget/v1/loader.js --header "X-Real-IP: $VISITOR")"
+# The business systems' callbacks are the backend's too (DESIGN_INTEGRATION.md 15.19).
+expect "/acuven-support/ goes to the backend" \
+  "backend /acuven-support/v1/callbacks/confirmation from [$VISITOR]" \
+  "$(get /acuven-support/v1/callbacks/confirmation --header "X-Real-IP: $VISITOR")"
 expect "/ is a page" "the page" "$(get /)"
 expect "/console is a page" "the page" "$(get /console)"
 

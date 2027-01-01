@@ -7297,7 +7297,7 @@ tasks:
       一、来源检查、大小、no-store、不许预检照现有的写入。二、哪些能说没有送出、哪些要说不知道，照 15.18，别把不知道说成没有送出。
       测试里的假令牌与凭据用普通单词拼成，不写成 JWT 的样子（eyJ 开头、点号隔开的三段）：推送前的密钥扫描只认形状，假的也会让整个 run 失败。
       明确不碰：流程与规则、限流、窗口、转发（/api/widget/ 已经整段转发）、依赖、文档。含测试预计约 700 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-216
     acceptance_criteria:
@@ -7324,7 +7324,7 @@ tasks:
       照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）第 8 节与 15.19，做新路由 backend/app/routers/support_callbacks.py，把签名模块与 record_callback 接起来；转发规则加 /acuven-support/，写法照 /widget/。
       总开关关着时没有这条路径。没验过签名的，不解开请求体、不碰卡。deploy/proxy.sh 只加一条检查，它由必需检查 integration 执行。
       明确不碰：签名与卡的规则、另外两种回调、共享的 nginx、部署工作流、依赖、文档。含测试预计约 500 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-217
     acceptance_criteria:

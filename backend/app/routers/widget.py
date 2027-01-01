@@ -34,6 +34,34 @@ worker runs (`resolve.serving`), as one set on the event loop would not reach
 it. `GET /config` reads the channel and its bot and nothing else: it writes
 and counts nothing. The credential, the visitor's words and the source are
 never logged.
+
+Members and cards (CHAT-TASK-217, DESIGN_INTEGRATION.md 9 and 15.18). What the
+switch (`business_systems_enabled`) turns on is app.services.webchat_turn's
+(CHAT-TASK-216) and app.services.webchat_actions'; this turns their outcomes
+into status codes.
+
+- `GET /config` has `identity` (the switch on and the channel with an identity
+  key stored, nothing opened) and `actions` (the switch on); off, both false
+  and nothing more is read. A database that cannot say is 503 unavailable.
+- `POST /conversations` takes a `token`: left out, null or empty, the
+  anonymous conversation as before; text, a member's, whose answer has
+  `expires_in` too; anything else 422, the switch on or off. Off, a token is
+  403 identity_refused, never a conversation opened anonymously instead.
+- `POST /messages` answers with `action`, the card the sentence made or
+  null, and `held`.
+- `POST /identity` and the cards' four paths are the second router's,
+  `actions_router`, which `main.py` mounts only with the switch on as well;
+  off, they are the framework's own 404. The writes among them are checked
+  as the writes above, and a card's id not in its form is 404 no_such_action
+  before anything is read.
+- A press not let through whose card the flow read still waiting answers the
+  reason alone, 409, 429 or 503: the card was certainly not sent, and the
+  window keeps the one it has. One the flow cannot say of, or unavailable
+  without a card, is 503 unsure for confirm and cancel, never told as not
+  sent. "Seen" and the list answer unavailable as it is.
+- A card gives the window 15.6's fields and no others: no customer, no
+  integration, no number of the other side's. The token, the credential and
+  what a card says are never logged.
 """
 from __future__ import annotations
 
@@ -48,6 +76,8 @@ from fastapi.responses import JSONResponse, Response
 
 from app.bots import registry as bots_registry
 from app.bots.registry import BotConfig
+from app.config import settings
+from app.integrations import actions, channel_identity
 from app.routers.workbench import (
     CROSS_SITE_REQUEST,
     INVALID_REQUEST,
@@ -57,6 +87,7 @@ from app.routers.workbench import (
     refusal,
     source_address,
 )
+from app.services import webchat_actions as cards
 from app.services import webchat_turn as turn
 from app.services import webchat_visitor
 from app.services.webchat_limits import DAY, MINUTE, OK
@@ -67,6 +98,8 @@ logger = logging.getLogger(__name__)
 
 PREFIX = "/api/widget/v1"
 router = APIRouter(prefix=PREFIX)
+# The paths the business systems' switch turns on (15.18): mounted by `main.py` only with it on.
+actions_router = APIRouter(prefix=PREFIX)
 
 # A write's body, in bytes; a sentence's least and most characters, trimmed.
 MAX_BODY_BYTES = 8 * 1024
@@ -74,6 +107,8 @@ MIN_TEXT_CHARS = 1
 MAX_TEXT_CHARS = 1000
 # A message_id as the browser's crypto.randomUUID makes it, either case.
 MESSAGE_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
+# A card's id, an invocation id as it is stored: a UUID in lower case.
+ACTION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 # WhatsApp's own short link, followed by the channel's number in digits.
 WHATSAPP_LINK = "https://wa.me/"
 BEARER = "bearer"
@@ -81,14 +116,24 @@ BEARER = "bearer"
 # What each outcome of the flow answers with: its status, and its code as it is.
 STATUS = {
     turn.CONVERSATION_ENDED: 401,
+    turn.IDENTITY_EXPIRED: 403,
+    turn.IDENTITY_REFUSED: 403,
     turn.NOT_AVAILABLE: 404,
+    cards.NO_SUCH_ACTION: 404,
     turn.STILL_ANSWERING: 409,
     turn.ANSWERING_ANOTHER: 409,
+    turn.ANOTHER_PERSON: 409,
     MINUTE: 429,
     DAY: 429,
     turn.UNAVAILABLE: 503,
     turn.BUSY: 503,
+    cards.UNSURE: 503,
 }
+
+# What a confirm or a cancel answers as it is when it has no card: the rest is UNSURE (15.18).
+_TOLD_WITHOUT_A_CARD = (
+    cards.CONVERSATION_ENDED, cards.IDENTITY_EXPIRED, cards.NOT_AVAILABLE, cards.NO_SUCH_ACTION,
+)
 
 # A bot that cannot be read: the database, not the bot, is missing.
 _BOT_UNREADABLE = (tenancy_db.InstanceError, sa.exc.SQLAlchemyError)
@@ -98,10 +143,19 @@ CONFIG = "/config"
 CONVERSATIONS = "/conversations"
 MESSAGES = "/messages"
 END = "/conversations/end"
+IDENTITY = "/identity"
+ACTIONS = "/actions"
+CONFIRM = "/actions/{action_id}/confirm"
+CANCEL = "/actions/{action_id}/cancel"
+SEEN = "/actions/{action_id}/seen"
 
 
 def _refused(outcome: str):
     return refusal(STATUS[outcome], outcome)
+
+
+def _engine():
+    return tenancy_db.runtime_engine()
 
 
 # -- the request -----------------------------------------------------------------
@@ -156,11 +210,45 @@ def _sentence(body: dict) -> tuple[str, str]:
     return message_id, text
 
 
+def _token(body: dict, *, required: bool) -> str | None:
+    """A body's `token`: text, None for null, empty or (unless `required`) left out; else 422."""
+    if "token" not in body and required:
+        raise refusal(422, INVALID_REQUEST)
+    token = body.get("token")
+    if token is not None and not isinstance(token, str):
+        raise refusal(422, INVALID_REQUEST)
+    return token or None
+
+
+def _action_id(action_id: str) -> str:
+    """A card's id in its form; else 404 no_such_action, as a card never made, before anything is read."""
+    if not ACTION_ID.fullmatch(action_id):
+        raise _refused(cards.NO_SUCH_ACTION)
+    return action_id
+
+
+def card(shown: actions.Shown | None) -> dict | None:
+    """A card as the window is given it (15.6, 15.18): these fields and no others."""
+    if shown is None:
+        return None
+    return {
+        "id": shown.invocation_id,
+        "status": shown.status,
+        "code": shown.error_code,
+        "summary": shown.summary,
+        "result": shown.result_text,
+        "expires_in": shown.expires_in,
+        "can_recheck": shown.can_recheck,
+        "member": shown.member,
+        "seen": shown.seen,
+    }
+
+
 # -- the channel and its bot -------------------------------------------------------
 
 
-async def _channel(request: Request) -> resolve.ResolvedChannel:
-    """The active web chat channel of the request's site_key, on an active tenant; else 404, or 503."""
+async def _channel(request: Request, *, unavailable: str = turn.UNAVAILABLE) -> resolve.ResolvedChannel:
+    """The active web chat channel of the request's site_key, on an active tenant; else 404, or 503 `unavailable`."""
     site_key = request.query_params.get("site_key")
     if not isinstance(site_key, str) or not resolve.SITE_KEY.fullmatch(site_key):
         raise _refused(turn.NOT_AVAILABLE)
@@ -169,7 +257,7 @@ async def _channel(request: Request) -> resolve.ResolvedChannel:
     except resolve.ChannelUnavailable as error:
         # Its message names the site_key, which is public, and no secret.
         logger.warning("web chat: %s", error)
-        raise _refused(turn.UNAVAILABLE) from None
+        raise _refused(unavailable) from None
     if channel is None or channel.status != resolve.ACTIVE or channel.tenant_status != resolve.ACTIVE:
         raise _refused(turn.NOT_AVAILABLE)
     return channel
@@ -184,6 +272,26 @@ def _bot(channel: resolve.ResolvedChannel) -> tuple[str, BotConfig | None]:
     except _BOT_UNREADABLE:
         return turn.UNAVAILABLE, None
     return (OK, bot) if bot is not None else (turn.NOT_AVAILABLE, None)
+
+
+def _configured(channel: resolve.ResolvedChannel) -> tuple[str, BotConfig | None, bool]:
+    """The channel's bot as `_bot` has it, and whether members are recognised on the channel (15.18).
+
+    With the switch on, whether an identity key is stored, nothing opened: a
+    key that does not open keeps no anonymous visitor out. Off, nothing more
+    is read.
+    """
+    outcome, bot = _bot(channel)
+    if outcome != OK or not settings.business_systems_enabled:
+        return outcome, bot, False
+    try:
+        with _engine().connect() as connection:
+            keyed = channel_identity.has_identity_key(connection, channel.id)
+    except _BOT_UNREADABLE as error:
+        logger.error("web chat channel %s: whether it has an identity key could not be read (%s)", channel.id,
+                     type(error).__name__)
+        return turn.UNAVAILABLE, None, False
+    return OK, bot, keyed
 
 
 def _end(channel: resolve.ResolvedChannel, credential: str | None) -> str:
@@ -212,7 +320,7 @@ async def config(request: Request) -> JSONResponse:
     """What the window shows before anything is said, in the window's language."""
     channel = await _channel(request)
     lang = turn.window_language(request.query_params.get("lang"))
-    outcome, bot = await run_in_threadpool(_bot, channel)
+    outcome, bot, keyed = await run_in_threadpool(_configured, channel)
     if outcome != OK:
         raise _refused(outcome)
     return JSONResponse(
@@ -222,6 +330,8 @@ async def config(request: Request) -> JSONResponse:
             "quick_questions": [getattr(question, lang) for question in bot.quick_questions],
             "whatsapp_url": whatsapp_url(channel),
             "privacy_url": channel.privacy_url,
+            "identity": keyed,
+            "actions": bool(settings.business_systems_enabled),
         },
         headers=NO_STORE,
     )
@@ -229,15 +339,19 @@ async def config(request: Request) -> JSONResponse:
 
 @router.post(CONVERSATIONS)
 async def open_conversation(request: Request) -> JSONResponse:
-    """A new conversation in the window's language, and its credential."""
+    """A new conversation in the window's language, and its credential; a member's with a `token`."""
     body = await _written(request)
+    token = _token(body, required=False)
     channel = await _channel(request)
     opened = await run_in_threadpool(
-        turn.open_conversation, channel, source_address(request), body.get("language")
+        turn.open_conversation, channel, source_address(request), body.get("language"), token
     )
     if opened.outcome != OK:
         raise _refused(opened.outcome)
-    return JSONResponse({"credential": opened.credential}, status_code=201, headers=NO_STORE)
+    answer = {"credential": opened.credential}
+    if token is not None:
+        answer["expires_in"] = opened.expires_in
+    return JSONResponse(answer, status_code=201, headers=NO_STORE)
 
 
 @router.get(MESSAGES)
@@ -260,7 +374,10 @@ async def send_message(request: Request) -> JSONResponse:
     )
     if sent.outcome != OK:
         raise _refused(sent.outcome)
-    return JSONResponse({"reply": sent.reply, "person": sent.person}, headers=NO_STORE)
+    return JSONResponse(
+        {"reply": sent.reply, "person": sent.person, "action": card(sent.action), "held": sent.held},
+        headers=NO_STORE,
+    )
 
 
 @router.post(END)
@@ -281,3 +398,82 @@ async def _no_preflight(request: Request) -> Response:
 
 for _path in (CONFIG, CONVERSATIONS, MESSAGES, END):
     router.add_api_route(_path, _no_preflight, methods=["OPTIONS"], include_in_schema=False)
+
+
+# -- the business systems' paths (15.18) -------------------------------------------
+
+
+def _pressed(pressed: cards.Pressed, *, sure: bool) -> JSONResponse:
+    """What a press came to, as the window is answered.
+
+    200 with the card as it is now, and why the press did not get through
+    when it did not. A card still waiting that the press did not reach is the
+    reason alone. Without a card, a confirm or a cancel (`sure` false) says
+    only what is certain: the rest is UNSURE, never "not sent".
+    """
+    if pressed.outcome == cards.OK and pressed.card is not None:
+        return JSONResponse({"action": card(pressed.card), "not_through": pressed.not_through}, headers=NO_STORE)
+    if pressed.card is not None and pressed.outcome in STATUS:
+        raise _refused(pressed.outcome)
+    if sure and pressed.outcome in STATUS:
+        raise _refused(pressed.outcome)
+    if not sure and pressed.outcome in _TOLD_WITHOUT_A_CARD:
+        raise _refused(pressed.outcome)
+    raise _refused(cards.UNSURE if not sure else turn.UNAVAILABLE)
+
+
+@actions_router.post(IDENTITY)
+async def renew_identity(request: Request) -> JSONResponse:
+    """The conversation's identity renewed with a `token`; null or empty, nobody signed in."""
+    token = _token(await _written(request), required=True)
+    channel = await _channel(request)
+    renewed = await run_in_threadpool(turn.renew, channel, _credential(request), token)
+    if renewed.outcome != OK:
+        raise _refused(renewed.outcome)
+    return JSONResponse({"expires_in": renewed.expires_in}, headers=NO_STORE)
+
+
+@actions_router.get(ACTIONS)
+async def list_actions(request: Request) -> JSONResponse:
+    """The window's cards, oldest first."""
+    channel = await _channel(request)
+    listed = await run_in_threadpool(cards.window_cards, channel, _credential(request))
+    if listed.outcome != cards.OK:
+        raise _refused(listed.outcome)
+    return JSONResponse({"actions": [card(one) for one in listed.cards]}, headers=NO_STORE)
+
+
+@actions_router.post(CONFIRM)
+async def confirm_action(request: Request, action_id: str) -> JSONResponse:
+    """The window pressed "confirm", or "check again"."""
+    await _written(request)
+    invocation_id = _action_id(action_id)
+    channel = await _channel(request, unavailable=cards.UNSURE)
+    pressed = await run_in_threadpool(
+        cards.confirm, channel, _credential(request), source_address(request), invocation_id
+    )
+    return _pressed(pressed, sure=False)
+
+
+@actions_router.post(CANCEL)
+async def cancel_action(request: Request, action_id: str) -> JSONResponse:
+    """The window pressed "cancel"."""
+    await _written(request)
+    invocation_id = _action_id(action_id)
+    channel = await _channel(request, unavailable=cards.UNSURE)
+    pressed = await run_in_threadpool(cards.cancel, channel, _credential(request), invocation_id)
+    return _pressed(pressed, sure=False)
+
+
+@actions_router.post(SEEN)
+async def seen_action(request: Request, action_id: str) -> JSONResponse:
+    """The window showed the card's result."""
+    await _written(request)
+    invocation_id = _action_id(action_id)
+    channel = await _channel(request)
+    pressed = await run_in_threadpool(cards.seen, channel, _credential(request), invocation_id)
+    return _pressed(pressed, sure=True)
+
+
+for _path in (IDENTITY, ACTIONS, CONFIRM, CANCEL, SEEN):
+    actions_router.add_api_route(_path, _no_preflight, methods=["OPTIONS"], include_in_schema=False)

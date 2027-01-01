@@ -10,6 +10,8 @@ export default defineConfig({
       // The chat window's pages and files (DESIGN_WEB_CHAT 6); its API is
       // under /api above.
       '/widget': 'http://localhost:8000',
+      // The business systems' callbacks (DESIGN_INTEGRATION.md 15.19).
+      '/acuven-support': 'http://localhost:8000',
       '/console/stream': 'http://localhost:8000',
       '/console/tools': 'http://localhost:8000',
       '/console/fault-drill': 'http://localhost:8000',
