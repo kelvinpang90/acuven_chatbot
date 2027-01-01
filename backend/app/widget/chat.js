@@ -1706,10 +1706,11 @@
   // Shown once checked; the conversation read back if it is not yet, and its
   // cards asked for once it is.
   function shown() {
+    var reading = !!credential && !recalled
     unmask()
+    if (reading) recall()
     closedAway = false
-    if (credential && !recalled) recall()
-    else if (actions) openedNow()
+    if (!reading && actions) openedNow()
   }
 
   // Opened: covered, a token asked for, and 15.20's table.

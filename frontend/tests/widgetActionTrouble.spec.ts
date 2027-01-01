@@ -579,6 +579,13 @@ test('“no connection” asks GET /actions again every 15 seconds, past four ti
   await button(card, words.retry).click()
   await expect(card.getByRole('status')).toHaveText(words.pending)
   expect(bot.lists).toHaveLength(10)
+  // Waiting for a result now: nothing more till its 15 seconds are up, and still nothing sent.
+  await moment(page)
+  await page.clock.runFor(AGAIN - 1)
+  await moment(page)
+  expect(bot.lists).toHaveLength(10)
+  await page.clock.runFor(1)
+  await expect.poll(() => bot.lists.length).toBe(11)
   expect(bot.presses).toHaveLength(1)
 })
 
