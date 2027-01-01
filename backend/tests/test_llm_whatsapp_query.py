@@ -57,7 +57,7 @@ def _final(text="Here you are."):
 def _reply(bot, offered, answers, *, used=None, tools=None):
     """The reply, and the requests the loop made; `answers` are the model's, in turn."""
     own = patch.object(llm, "get_tools", return_value=tools) if tools is not None else nullcontext()
-    with own,patch.object(llm._client.beta.messages, "parse", side_effect=list(answers)) as parse:
+    with own, patch.object(llm._client.beta.messages, "parse", side_effect=list(answers)) as parse:
         reply = llm.get_reply(bot, _profile(), history=[], used=used, offered=offered)
     return reply, [call.kwargs for call in parse.call_args_list]
 
@@ -90,8 +90,8 @@ def test_without_the_offer_the_request_is_what_it_always_was(world):
 
     assert sent[0] == sent[1] == sent[2]
     assert [tool["name"] for tool in sent[0]["tools"]] == get_bot("retail").tools
-    text = json.dumps(sent[0]["system"], ensure_ascii=False)
-    assert llm.CATALOG_TOOLS_TEXT[:40] not in text and llm.CATALOG_UNAVAILABLE not in text
+    text = "".join(block["text"] for block in sent[0]["system"])
+    assert llm.CATALOG_TOOLS_TEXT not in text and llm.CATALOG_UNAVAILABLE not in text
 
 
 def test_without_the_offer_a_bot_with_no_tools_of_its_own_keeps_the_plain_path(world):
