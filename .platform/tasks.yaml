@@ -8059,7 +8059,7 @@ tasks:
       照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md（下称设计）14.1 的留存与 14.2，改 backend/app/services/llm.py 的 get_reply：多收一个可以不给的参数，把 CHAT-TASK-241 给的能力放进现有的循环，查到商品就用 CHAT-TASK-242 排选单。
       一、不另写循环，不改一句话最多 8 轮。二、输入原样交给 CHAT-TASK-241 检查，照 14.2 写自己的工具类。三、导演台与历史用留存的那一份，tool_calls 留给模型的全文。
       明确不碰：网页窗口的回答与说明、机器人自己的工具、WhatsApp 的流程、依赖、文档。含测试预计约 700 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-241
       - CHAT-TASK-242
