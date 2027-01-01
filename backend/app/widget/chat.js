@@ -390,7 +390,7 @@
   var listTimer = null
   var listTries = 0
   var moving = false
-  var away = false
+  var closedAway = false
 
   var frame, log, foot, input, send, end, chips, dots
   // The confirmation before End chat, while it is open.
@@ -1207,7 +1207,7 @@
   function later() {
     clearTimeout(listTimer)
     listTimer = null
-    if (listTries >= LIST_TRIES || away || shut || stopped || !waitedFor()) return
+    if (listTries >= LIST_TRIES || closedAway || shut || stopped || !waitedFor()) return
     listTries++
     var at = round
     listTimer = setTimeout(function () {
@@ -1398,7 +1398,7 @@
   function shown() {
     unmask()
     if (credential && !recalled) recall()
-    away = false
+    closedAway = false
     askAgain()
   }
 
@@ -1641,7 +1641,7 @@
   // Closed by the window: covered at once, not when it is opened again.
   function closeWindow() {
     // Nothing asked of GET /actions until it is opened again.
-    away = true
+    closedAway = true
     clearTimeout(listTimer)
     listTimer = null
     if (identity && !stopped) {
@@ -1720,8 +1720,8 @@
   // Closed by the window, a loader that does not say "opened" shows it with this focus.
   function focused(event) {
     if (event.target !== window || !input) return
-    var back = away
-    away = false
+    var back = closedAway
+    closedAway = false
     if (shut) return reopened()
     if (masked) return
     if (back) askAgain()
