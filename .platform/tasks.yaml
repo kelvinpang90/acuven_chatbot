@@ -8033,7 +8033,7 @@ tasks:
       照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md（下称设计）第 5 节与 14.3，做新模块 backend/app/services/catalog_options.py：从检查过的答案排出选单，放进外发箱；把点回来的编号与名字拼成一句话。没有别的代码调用它。
       一、固定的字三种语言照 14.3 的表逐字抄。二、外发箱加两个函数：拿掉所有选单、只留最后一张选单；现有的函数不改。
       明确不碰：旧的 ERP 工具与它的选单、WhatsApp 的流程、问模型的循环、网页窗口、依赖、文档。含测试预计约 600 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-206
     acceptance_criteria:
