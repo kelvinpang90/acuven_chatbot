@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { test as base, expect, type Frame, type Locator, type Page, type Request } from '@playwright/test'
 
-// The web chat's page tests (CHAT-TASK-170, 171, 172, 219): the files in backend/app/widget/
+// The web chat's page tests (CHAT-TASK-170, 171, 172, 219, 220): the files in backend/app/widget/
 // read from disk, on a made-up website and a made-up Chatbot, two origins,
 // every request answered here. Not the console's fixtures: those answer one
 // origin, the preview server's, and these never ask it for anything.
@@ -261,10 +261,54 @@ export interface Sentence {
  */
 export type Failure = number | { status: number; detail?: string } | null
 
-/** A reply, or how a sentence fails. */
-export type Reply = { reply: string; person?: boolean } | Failure
+/**
+ * A confirmation card as the window's endpoints give it (CHAT-TASK-220,
+ * DESIGN_INTEGRATION.md 15.18).
+ */
+export interface Card {
+  id: string
+  status: string
+  code: string | null
+  summary: string
+  result: string | null
+  expires_in: number | null
+  can_recheck: boolean
+  member: boolean
+  seen: boolean
+}
 
-export type Held = 'config' | 'recall' | 'reply' | 'open' | 'end' | 'identity'
+/** The summary the boards have, line breaks and all. */
+export const SUMMARY = 'Order 1023\nReturn 1 × Blue T-shirt (M)\nRefund RM 59.00'
+
+const DRAFT: Omit<Card, 'id'> = {
+  status: 'draft',
+  code: null,
+  summary: SUMMARY,
+  result: null,
+  expires_in: 600,
+  can_recheck: false,
+  member: false,
+  seen: false,
+}
+
+/** A card's two endpoints: Check again is a confirm too. */
+export type Press = 'confirm' | 'cancel'
+
+/** What a card's endpoint was given. */
+export interface Pressed {
+  id: string
+  press: Press
+  credential: string | null
+  body: unknown
+}
+
+/** What a press answers: the card as it is now, with why it did not go through; or how it fails. */
+export type Pressing = { action: Card; not_through?: string | null } | Failure
+
+/** A reply, with the card it brings if a test gives one; or how a sentence fails. */
+export type Reply = { reply: string; person?: boolean; action?: Card | null } | Failure
+
+export type Held = 'config' | 'recall' | 'reply' | 'open' | 'end' | 'identity' | 'press'
 
 /** What POST /identity was given (CHAT-TASK-219). */
 export interface Checked {
@@ -331,10 +375,20 @@ export class Chatbot {
   /** POST /identity answers 200 and the identity stays lapsed even so. */
   stayLapsed = false
   expiresIn = 600
+  // Cards (CHAT-TASK-220): only those made with card() have endpoints.
+  /** Every press of a card's button, in order. */
+  readonly presses: Pressed[] = []
+  /** What a press answers, from the card as it was made: by default, confirmed it waits for the team, cancelled it is. */
+  pressed: (press: Press, card: Card) => Pressing = (press, card) => ({
+    action: { ...card, status: press === 'confirm' ? 'pending' : 'cancelled', expires_in: null },
+  })
   private made = 0
+  private cards = 0
+  private readonly sites: Sites
   private readonly gates: Partial<Record<Held, Promise<void>>> = {}
 
   constructor(sites: Sites) {
+    this.sites = sites
     sites.serve(FRAME, {
       body: widgetFile('frame.html').replaceAll('{{COMMIT}}', 'c0ffee'),
       headers: { 'Content-Security-Policy': POLICY },
@@ -346,6 +400,15 @@ export class Chatbot {
     sites.serve(`${API}/conversations/end`, (request) => this.end(request))
     sites.serve(`${API}/messages`, (request) => (request.method() === 'GET' ? this.recall(request) : this.answer(request)))
     sites.serve(`${API}/identity`, (request) => this.identify(request))
+  }
+
+  /** A card waiting to be pressed, unless `fields` say otherwise; its two endpoints answer from now on. */
+  card(fields: Partial<Card> = {}): Card {
+    const card: Card = { ...DRAFT, id: `act_${++this.cards}`, ...fields }
+    for (const press of ['confirm', 'cancel'] as const) {
+      this.sites.serve(`${API}/actions/${card.id}/${press}`, (request) => this.press(request, card, press))
+    }
+    return card
   }
 
   /** Who a token signs in, or null if it is refused. */
@@ -434,7 +497,17 @@ export class Chatbot {
     const reply = this.reply(body.text, sentence)
     if (reply === null || typeof reply === 'number' || 'status' in reply) return failing(reply)
     context.push({ role: 'user', content: body.text }, { role: 'assistant', content: reply.reply })
-    return json({ reply: reply.reply, person: reply.person ?? false })
+    const answer: Record<string, unknown> = { reply: reply.reply, person: reply.person ?? false }
+    if (reply.action !== undefined) Object.assign(answer, { action: reply.action, held: false })
+    return json(answer)
+  }
+
+  private async press(request: Request, card: Card, press: Press): Promise<Served | null> {
+    this.presses.push({ id: card.id, press, credential: bearer(request), body: request.postDataJSON() })
+    await this.gates.press
+    const answer = this.pressed(press, card)
+    if (answer === null || typeof answer === 'number' || 'status' in answer) return failing(answer)
+    return json({ action: answer.action, not_through: answer.not_through ?? null })
   }
 
   private async end(request: Request): Promise<Served | null> {
