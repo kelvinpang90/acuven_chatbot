@@ -474,6 +474,9 @@ test('an anonymous conversation’s card asks for no token before its press', as
 test('401 for a member: a new conversation of theirs, and their cards with no result yet drawn again', async ({ page, sites }) => {
   const bot = memberSite(sites)
   const { frame, words, offer } = await openAs(page, bot, 'ann')
+  // The member's conversation opened with the window is asked once at the
+  // opening (15.21, CHAT-TASK-222); after the 401 nothing more goes with it.
+  await expect.poll(() => bot.lists).toEqual(['credential-1'])
   const made = bot.card({ member: true })
   const card = await offer(made)
   const waiting = bot.card({ status: 'pending', member: true, expires_in: null })
@@ -485,7 +488,7 @@ test('401 for a member: a new conversation of theirs, and their cards with no re
   await expect(frame.locator('.act')).toHaveCount(2)
   await expect(frame.locator('.act').getByRole('status')).toHaveText([words.unsure, words.pending])
   expect(bot.opened.at(-1)).toEqual({ language: 'en', token: 'pass-ann-2' })
-  expect(bot.lists).toEqual(['credential-2'])
+  expect(bot.lists).toEqual(['credential-1', 'credential-2'])
 })
 
 // --- a reply held up (C-3)
@@ -512,8 +515,9 @@ test('held up by a card sent in another tab: it is drawn at the bottom, once', a
   const bot = cardSite(sites)
   const { frame, words, heldUp } = await openCards(page, bot)
   // GET /actions has both; only the one with no result yet holds anything up.
+  // The other was seen already, so it is not drawn as news from another tab (CHAT-TASK-222).
   bot.card({ status: 'sending', expires_in: null })
-  bot.card({ status: 'done', expires_in: null })
+  bot.card({ status: 'done', expires_in: null, seen: true })
   await heldUp('wait')
   await expect(frame.locator('.act')).toHaveCount(1)
   await expect(frame.locator('.log > :last-child').getByRole('status')).toHaveText(words.sending)
@@ -540,9 +544,9 @@ test('held up and GET /actions not answered: the card stays grey and is asked ab
   expect(bot.lists).toHaveLength(2)
 })
 
-// --- asking GET /actions again (15.21)
+// --- asking GET /actions again (15.21): CHAT-TASK-222's timer, in place of 221's four times
 
-test('“no connection” asks GET /actions again every 15 seconds, four times more at most; Try again asks at once, counted afresh', async ({ page, sites }) => {
+test('“no connection” asks GET /actions again every 15 seconds, past four times, while the window is kept up to date; Try again asks at once', async ({ page, sites }) => {
   await pausedClock(page)
   const bot = cardSite(sites)
   bot.pressed = () => null
@@ -553,7 +557,7 @@ test('“no connection” asks GET /actions again every 15 seconds, four times m
   await button(card, words.confirm).click()
   await expect(card.getByRole('status')).toHaveText(words.offline)
   expect(bot.lists).toHaveLength(1)
-  for (let asked = 2; asked <= 5; asked++) {
+  for (let asked = 2; asked <= 7; asked++) {
     await page.clock.runFor(AGAIN - 1)
     await moment(page)
     expect(bot.lists).toHaveLength(asked - 1)
@@ -562,24 +566,26 @@ test('“no connection” asks GET /actions again every 15 seconds, four times m
     await moment(page)
     await expect(card.getByRole('status')).toHaveText(words.offline)
   }
-  await page.clock.runFor(4 * AGAIN)
-  await moment(page)
-  expect(bot.lists).toHaveLength(5)
   expect(bot.presses).toHaveLength(1)
 
-  // Still there after the four, and only asks: it sends nothing again.
+  // Still there, and only asks: it sends nothing again.
   await button(card, words.retry).click()
-  await expect.poll(() => bot.lists.length).toBe(6)
+  await expect.poll(() => bot.lists.length).toBe(8)
   await moment(page)
   await page.clock.runFor(AGAIN)
-  await expect.poll(() => bot.lists.length).toBe(7)
+  await expect.poll(() => bot.lists.length).toBe(9)
   await moment(page)
   bot.listing = () => [{ ...made, status: 'pending', expires_in: null }]
   await button(card, words.retry).click()
   await expect(card.getByRole('status')).toHaveText(words.pending)
-  await page.clock.runFor(4 * AGAIN)
+  expect(bot.lists).toHaveLength(10)
+  // Waiting for a result now: nothing more till its 15 seconds are up, and still nothing sent.
   await moment(page)
-  expect(bot.lists).toHaveLength(8)
+  await page.clock.runFor(AGAIN - 1)
+  await moment(page)
+  expect(bot.lists).toHaveLength(10)
+  await page.clock.runFor(1)
+  await expect.poll(() => bot.lists.length).toBe(11)
   expect(bot.presses).toHaveLength(1)
 })
 

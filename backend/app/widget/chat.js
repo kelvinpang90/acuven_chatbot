@@ -63,11 +63,24 @@
  * 正常答复"): only where the server says it did not go through is it said so.
  * Not known, Confirm and Cancel ask GET /actions what became of the card, and
  * Check again is still not sure; a Confirm nothing can be asked about is
- * "no connection", asked about again every 15 seconds up to four times while
- * the window is open, and at once with its Try again. A member's identity is
- * renewed before Confirm and Check again, and once after the server says it
- * lapsed, the same press sent again. A reply held up by a card before it moves
- * that card to the bottom, as GET /actions has it.
+ * "no connection", asked about again with the cards waiting for a result, and
+ * at once with its Try again. A member's identity is renewed before Confirm
+ * and Check again, and once after the server says it lapsed, the same press
+ * sent again. A reply held up by a card before it moves that card to the
+ * bottom, as GET /actions has it.
+ *
+ * The window keeps its cards up to date by itself (CHAT-TASK-222, 15.21 and
+ * section 8). Opened with a conversation, it asks GET /actions at once, and
+ * draws at the end the cards not on the page that have not been seen; the
+ * team's results among them say "news" first. After that it asks again while
+ * a card waits for a result: every 3 seconds while one is being sent, every
+ * 15 while one waits for the team or is not sure, for at most half an hour
+ * from the window last opened, a sentence or a press; never while the window
+ * is closed or its tab hidden, and at once when it is back. One GET /actions
+ * at a time, and nothing said of one that fails. A card with a result, drawn
+ * in an open window, is told seen, one at a time; a sentence or a press waits
+ * for the one on its way. A card's ten minutes are the server's seconds: at
+ * their end its buttons go grey and GET /actions says what it is now.
  */
 (function () {
   'use strict'
@@ -100,11 +113,22 @@
   var AGAIN = 2000
   var LONGEST = 60000
   var STILL_ANSWERING = 'still_answering'
-  // GET /actions not answered is asked again this often, at most this many times (15.21).
+  // GET /actions is asked this often while a card is being sent, this often
+  // while one waits for its result, and for at most this long from the window
+  // last opened, a sentence or a press, in milliseconds (15.21).
+  var SENDING_AGAIN = 3000
   var LIST_AGAIN = 15000
-  var LIST_TRIES = 4
-  // A card's statuses that have no result yet.
+  var LIST_LONGEST = 30 * 60000
+  // /seen not answered is told again this long after, this many times in all.
+  var SEEN_AGAIN = 3000
+  var SEEN_TRIES = 5
+  // A card's statuses that have no result yet; those told seen once drawn;
+  // the team's, said to be news at an opening.
   var UNFINISHED = ['sending', 'unknown', 'pending']
+  var SEEN = ['approved', 'rejected', 'lapsed', 'expired', 'done', 'failed']
+  var NEWS = ['approved', 'rejected', 'lapsed']
+  // What a card is compared by, to tell whether it is to be drawn again.
+  var FIELDS = ['status', 'code', 'summary', 'result', 'can_recheck', 'member']
   var TOUCH = '(pointer: coarse)'
   var SVG = 'http://www.w3.org/2000/svg'
   // The icons of a card's top row, as the boards draw them.
@@ -202,7 +226,8 @@
       notsent: 'Not submitted. Please press Confirm again.',
       slowcard: 'Too many tries. Wait a minute, then press Confirm again.',
       offline: 'No connection, we can’t tell if this was submitted',
-      offline2: 'Check your connection, then try again. It won’t be submitted twice.'
+      offline2: 'Check your connection, then try again. It won’t be submitted twice.',
+      news: 'There’s an update on your request.'
     },
     zh: {
       launch: '在线咨询',
@@ -263,7 +288,8 @@
       notsent: '没有提交上去，请再按一次「确认」。',
       slowcard: '太频繁了，请过一分钟再按「确认」。',
       offline: '网络断了，还不知道有没有提交',
-      offline2: '请检查网络后重试，不会重复提交。'
+      offline2: '请检查网络后重试，不会重复提交。',
+      news: '您之前的申请有结果了。'
     },
     ms: {
       launch: 'Sembang dengan kami',
@@ -324,7 +350,8 @@
       notsent: 'Tidak dihantar. Sila tekan Sahkan sekali lagi.',
       slowcard: 'Terlalu kerap. Tunggu seminit, kemudian tekan Sahkan semula.',
       offline: 'Tiada sambungan, belum pasti sama ada dihantar',
-      offline2: 'Semak sambungan anda, kemudian cuba lagi. Ia tidak akan dihantar dua kali.'
+      offline2: 'Semak sambungan anda, kemudian cuba lagi. Ia tidak akan dihantar dua kali.',
+      news: 'Ada kemas kini tentang permohonan anda.'
     }
   }
 
@@ -383,14 +410,30 @@
   var actions = false
   var cards = []
   var pressing = null
-  // GET /actions (CHAT-TASK-221): the one on its way, with the round it is
-  // for; the timer that asks again and how often it has; a reply held up
-  // whose cards are still to be moved; and the window closed by itself since.
+  // GET /actions (CHAT-TASK-221, 222): the one on its way, with the round it
+  // is for; a reply held up whose cards are still to be moved; and the window
+  // closed by itself since.
   var listing = null
-  var listTimer = null
-  var listTries = 0
   var moving = false
   var closedAway = false
+  // Asking again (222): the timer and when it is due; when the half hour
+  // started; stopped by a 401 or 404; another wanted once the one on its way
+  // answers; the next to be an opening's; and whether the conversation read
+  // back had nothing in it, nothing said since.
+  var pollTimer = null
+  var pollDue = 0
+  var pollSince = 0
+  var pollHalted = false
+  var pollWanted = false
+  var openingAsk = false
+  var emptyRecall = false
+  // The cards taken away, never drawn again.
+  var dropped = []
+  // /seen (222): the one on its way; the timer to tell it again; a renewal of
+  // the identity it waits for.
+  var seeing = null
+  var seenTimer = null
+  var seenPaused = false
 
   var frame, log, foot, input, send, end, chips, dots
   // The confirmation before End chat, while it is open.
@@ -415,6 +458,8 @@
     whatsapp = https(config.whatsapp_url)
     identity = config.identity === true
     actions = config.actions === true
+    // Only the cards care whether the tab is shown.
+    if (actions) document.addEventListener('visibilitychange', tabTurned)
     draw()
     if (identity) mask('verify')
     tell(READY)
@@ -551,7 +596,9 @@
         return message && (message.role === 'user' || message.role === 'assistant') && typeof message.content === 'string'
       })
       said = messages.length > 0
+      emptyRecall = !said
       welcome(messages)
+      if (actions) openedNow()
     }, function (error) {
       if (at !== round) return
       loading = false
@@ -609,6 +656,7 @@
     var sentence = { id: uuid(), words: words, bubble: bubble('me', words), under: [] }
     log.append(sentence.bubble)
     said = true
+    emptyRecall = false
     attempt(sentence)
     askAgain()
   }
@@ -625,8 +673,11 @@
   // unless it is that once already; again every 2 seconds while it is still
   // being answered, `since` the first time it was; once more with the
   // identity renewed if it had lapsed, unless `lapsed` is that once already.
+  // A /seen on its way is waited for: the two take the same lock.
   function post(sentence, renewed, at, since, lapsed) {
-    prepared(sentence, at).then(function (held) {
+    afterSeen(function () {
+      return prepared(sentence, at)
+    }).then(function (held) {
       return call('POST', '/messages', { credential: held, body: { message_id: sentence.id, text: sentence.words } })
     }).then(function (found) {
       if (at === round) answered(found)
@@ -875,6 +926,9 @@
     send.disabled = !sendable(input.value)
     end.hidden = !said || stopped || masked
     greyCards()
+    if (!actions) return
+    schedule()
+    tellSeen()
   }
 
   // --- confirmation cards (CHAT-TASK-220, DESIGN_INTEGRATION.md 7, 9 and 15.21)
@@ -890,9 +944,13 @@
   function drawCard(given) {
     var state = element('p', { class: 'state', role: 'status' })
     // `board` is what it is drawn as; `waiting`, that it waits for GET /actions, its buttons grey till then.
+    // `expiring`, that its ten minutes are up and the server has not said it
+    // expired, `timer` and `timed` what counts them; `confirmed`, pressed
+    // here; `gone`, not in GET /actions any more; `told` and `seenTries`, of /seen.
     var card = {
       given: given, made: element('div', { class: 'act', role: 'group', tabindex: '-1' }, [state]), state: state,
-      buttons: [], under: null, board: null, waiting: false
+      buttons: [], under: null, board: null, waiting: false,
+      expiring: false, timer: null, timed: null, confirmed: false, gone: false, told: false, seenTries: 0
     }
     cards.push(card)
     log.append(card.made)
@@ -948,8 +1006,35 @@
     if (name === 'offline') card.buttons = [pressButton(card, 'retry', copy.retry, 'yes')]
     if (card.buttons.length > 0) card.made.append(element('div', { class: 'press' }, card.buttons))
     if (name === 'late' && whatsapp) card.made.append(element('a', away(whatsapp, 'wa'), [whatsappIcon(20), copy.go]))
+    timeCard(card)
     greyCard(card)
     if (had) card.made.focus()
+  }
+
+  // Its ten minutes, in the seconds the server gave with it, not by the
+  // computer's clock (README "10 分钟"): at their end its buttons go grey and
+  // GET /actions is asked; only the server says it expired.
+  function timeCard(card) {
+    if (card.timed === card.given) return
+    card.timed = card.given
+    clearTimeout(card.timer)
+    card.timer = null
+    var given = card.given
+    if (given.status !== 'draft') {
+      card.expiring = false
+      return
+    }
+    var seconds = given.expires_in
+    // Still given as up: grey, and asked again with the others.
+    if (typeof seconds !== 'number' || (seconds <= 0 && card.expiring)) return
+    card.expiring = false
+    card.timer = setTimeout(function () {
+      card.timer = null
+      if (!card.made.isConnected) return
+      card.expiring = true
+      update()
+      pollNow(false)
+    }, Math.max(seconds, 0) * 1000)
   }
 
   function pressButton(card, what, words, className) {
@@ -966,9 +1051,10 @@
   // again a member's identity that ends within a minute is renewed (15.20);
   // an anonymous conversation's card asks for no token.
   function press(card, what) {
-    if (!pressable() || !card.made.isConnected) return
+    if (!pressable() || !card.made.isConnected || card.expiring) return
     var at = round
     pressing = card
+    if (what !== 'cancel') card.confirmed = true
     cards.forEach(unwarn)
     if (what !== 'cancel') paint(card, what, null, false)
     update()
@@ -983,10 +1069,13 @@
   }
 
   // The press sent; once more, the same press, with the identity renewed if
-  // the server says it lapsed, unless `lapsed` is that once already.
+  // the server says it lapsed, unless `lapsed` is that once already. A
+  // /seen on its way is waited for, as for a sentence.
   function pressOn(card, what, at, lapsed) {
     var path = '/actions/' + encodeURIComponent(card.given.id) + (what === 'cancel' ? '/cancel' : '/confirm')
-    call('POST', path, { credential: credential, body: {} }).then(function (found) {
+    afterSeen(function () {
+      return call('POST', path, { credential: credential, body: {} })
+    }).then(function (found) {
       if (at !== round) return
       var given = found ? cardFrom(found.action) : null
       if (!given || given.id !== card.given.id) return unanswered(card, what, at, null)
@@ -1048,20 +1137,23 @@
       if (!now && what === 'cancel') {
         pressing = null
         unwarn(card)
+        dropped.push(card.given.id)
         card.made.remove()
         return update()
       }
-      if (!now) return settled(card, 'late', false, null)
+      if (!now) {
+        card.gone = true
+        return settled(card, 'late', false, null)
+      }
       card.given = now
       settled(card, null, false, what === 'cancel' && now.status === 'draft' ? notCancelled() : null)
     }, function () {
       if (at !== round) return
       if (what === 'cancel') return settled(card, null, false, notCancelled())
       if (what === 'recheck') return settled(card, 'unsure', true, null)
-      settled(card, 'offline', false, null)
+      // Asked again with the cards waiting for a result.
       card.waiting = true
-      listTries = 0
-      later()
+      settled(card, 'offline', false, null)
     })
   }
 
@@ -1155,37 +1247,68 @@
   }
 
   // GET /actions; a new one if `fresh`, else the one on its way if there is.
-  // The cards waiting for it are drawn as it says: a "no connection" not in
-  // it is past telling.
-  function listed(fresh) {
-    if (!fresh && listing && listing.at === round) return listing.promise
-    var entry = { at: round }
+  // Only one is on its way at a time: a new one is asked once that answers.
+  // `polled` if it is the window keeping itself up to date, which draws the
+  // cards it did not have.
+  function listed(fresh, polled) {
+    if (listing && listing.at === round) {
+      if (!fresh) return listing.promise
+      var next = function () { return listed(true, polled) }
+      return listing.promise.then(next, next)
+    }
+    var entry = { at: round, opening: !!polled && openingAsk }
+    if (entry.opening) openingAsk = false
     entry.promise = call('GET', '/actions', { credential: credential }).then(function (found) {
       if (listing === entry) listing = null
       if (!found || !Array.isArray(found.actions)) throw new Error('no list')
       var list = found.actions.map(function (value) { return cardFrom(value) }).filter(Boolean)
-      if (entry.at === round) apply(list)
+      if (entry.at === round) apply(list, !!polled, entry.opening)
       return list
     }, function (error) {
       if (listing === entry) listing = null
+      // The opening's news is for the next one that is answered.
+      if (entry.opening && entry.at === round) openingAsk = true
       throw error
     })
     listing = entry
     return entry.promise
   }
 
-  function apply(list) {
-    clearTimeout(listTimer)
-    listTimer = null
-    listTries = 0
+  // The cards on the page drawn again where GET /actions says something else
+  // of them, the one being pressed let be. Not in it: a "no connection" is
+  // past telling; a card whose ten minutes are up is too if it was confirmed
+  // here, else it goes, with no word (15.21). Where `polled`, the cards it
+  // has that are not on the page are drawn at the end if they have not been
+  // seen, or, at an opening of a conversation read back with nothing said in
+  // it, even if they have; at an opening "news" comes before the team's results.
+  function apply(list, polled, opening) {
     var stay = pinned
     var last = null
     cards.forEach(function (card) {
-      if (!card.waiting || !card.made.isConnected) return
-      card.waiting = false
+      if (!card.made.isConnected || card === pressing) return
       var now = inList(list, card.given.id)
-      if (now) card.given = now
-      paint(card, null, !now && card.board === 'offline' ? 'late' : null, false)
+      if (now) {
+        var changed = card.waiting || !same(card.given, now)
+        card.waiting = false
+        card.given = now
+        card.gone = false
+        if (changed) paint(card, null, null, false)
+        else timeCard(card)
+        return
+      }
+      if (card.waiting) {
+        card.waiting = false
+        card.gone = card.board === 'offline'
+        paint(card, null, card.gone ? 'late' : null, false)
+      } else if (card.expiring && card.confirmed) {
+        card.expiring = false
+        card.gone = true
+        paint(card, null, 'late', false)
+      } else if (card.expiring) {
+        dropped.push(card.given.id)
+        unwarn(card)
+        card.made.remove()
+      }
     })
     if (moving) {
       moving = false
@@ -1193,56 +1316,235 @@
         if (given.status === 'sending' || given.status === 'unknown') last = placed(given)
       })
     }
-    if (last && stay) reveal(last.made)
+    var first = null
+    if (polled) {
+      var everySeen = opening && emptyRecall
+      var news = null
+      list.forEach(function (given) {
+        if (find(given.id) || dropped.indexOf(given.id) !== -1) return
+        if (given.seen === true && !everySeen) return
+        if (opening && !news && given.seen !== true && NEWS.indexOf(given.status) !== -1) {
+          news = note(copy.news)
+          log.append(news)
+          if (!first) first = news
+          if (chips) chips.remove()
+          chips = null
+        }
+        var card = drawCard(given)
+        if (!first) first = card.made
+      })
+    }
+    if (stay && (first || last)) reveal(first || last.made)
     update()
+  }
+
+  function same(one, other) {
+    return FIELDS.every(function (name) { return one[name] === other[name] })
   }
 
   function waitedFor() {
     return moving || cards.some(function (card) { return card.waiting && card.made.isConnected })
   }
 
-  // Not answered: asked again in 15 seconds while something waits for it, at
-  // most four times more, never while the window is closed. After that, at
-  // the next sentence, press or opening, with no word of it.
-  function later() {
-    clearTimeout(listTimer)
-    listTimer = null
-    if (listTries >= LIST_TRIES || closedAway || shut || stopped || !waitedFor()) return
-    listTries++
-    var at = round
-    listTimer = setTimeout(function () {
-      listTimer = null
-      if (at === round) refresh()
-    }, LIST_AGAIN)
+  // --- keeping up to date (CHAT-TASK-222, 15.21)
+
+  function ticks() {
+    return window.performance.now()
   }
 
-  function refresh() {
+  function visible() {
+    return document.visibilityState !== 'hidden'
+  }
+
+  // The window open and shown, with a conversation, on a channel with actions.
+  function looking() {
+    return actions && !!credential && !masked && !shut && !closedAway && !stopped && visible()
+  }
+
+  function polling() {
+    return looking() && !pollHalted
+  }
+
+  // How long till GET /actions is asked again: the quickest of the cards
+  // waiting for a result, or null where none does.
+  function interval() {
+    var wait = moving ? LIST_AGAIN : null
+    cards.forEach(function (card) {
+      if (!card.made.isConnected || card === pressing || card.gone) return
+      var status = card.given.status
+      var every = null
+      if (status === 'sending') every = SENDING_AGAIN
+      else if (status === 'pending' || status === 'unknown' || card.expiring || card.waiting || card.board === 'offline' || card.board === 'unsure') every = LIST_AGAIN
+      if (every !== null && (wait === null || every < wait)) wait = every
+    })
+    return wait
+  }
+
+  // The next time asked, kept if it is due sooner; none once the half hour
+  // would be full by then, as it is not asked when it is.
+  function schedule() {
+    if (!polling()) return unschedule()
     if (listing && listing.at === round) return
-    listed(false).catch(later)
+    if (pollWanted) {
+      pollWanted = false
+      return pollNow(false)
+    }
+    var wait = interval()
+    if (wait === null || ticks() - pollSince + wait >= LIST_LONGEST) return unschedule()
+    var due = ticks() + wait
+    if (pollTimer && pollDue <= due) return
+    unschedule()
+    pollDue = due
+    pollTimer = setTimeout(function () {
+      pollTimer = null
+      pollNow(false)
+    }, wait)
   }
 
-  // Asked at once, counted from the start: at a sentence, a press, the
-  // window shown, and "no connection"'s Try again, there at any time.
+  function unschedule() {
+    clearTimeout(pollTimer)
+    pollTimer = null
+  }
+
+  // GET /actions asked now, as an opening's if `opening`; with one on its way, once that answers.
+  function pollNow(opening) {
+    if (!polling() || (!opening && ticks() - pollSince >= LIST_LONGEST)) return
+    if (opening) openingAsk = true
+    if (listing && listing.at === round) {
+      pollWanted = true
+      return
+    }
+    unschedule()
+    var at = round
+    listed(false, true).then(function () {}, function (error) {
+      if (at === round) pollFailed(error)
+    }).then(function () {
+      if (at === round) schedule()
+    })
+  }
+
+  // Never a word of it (15.21). Ended or turned off: nothing more asked till
+  // the next sentence, press or opening, the page as it is. An identity
+  // lapsed: renewed and asked again, or covered. The rest: asked next time.
+  function pollFailed(error) {
+    var status = error && error.status
+    if (status === 401 || status === 404) {
+      pollHalted = true
+      pollWanted = false
+    } else if (status === 403 && error.detail === 'identity_expired' && identity && member) {
+      pollHalted = true
+      expiresAt = 0
+      var at = round
+      renewNow().then(function (renewed) {
+        if (!renewed || at !== round) return
+        pollHalted = false
+        pollNow(false)
+      })
+    }
+  }
+
+  // The window opened, or its tab shown again: asked at once, the half hour
+  // counted afresh, and /seen tried again for the cards it gave up on.
+  function openedNow() {
+    pollSince = ticks()
+    pollHalted = false
+    cards.forEach(function (card) { card.seenTries = 0 })
+    pollNow(true)
+    tellSeen()
+  }
+
+  // A sentence or a press: the half hour counted afresh; asked at once if
+  // something waits for it, else at the next turn.
   function askAgain() {
-    if (!actions || !credential || masked || shut || stopped || !waitedFor()) return
-    clearTimeout(listTimer)
-    listTimer = null
-    listTries = 0
-    refresh()
+    pollSince = ticks()
+    pollHalted = false
+    if (waitedFor()) pollNow(false)
+    else schedule()
   }
 
+  // "No connection"'s Try again, there at any time.
   function askNow() {
     if (!pressable()) return
     cards.forEach(unwarn)
     askAgain()
   }
 
+  function tabTurned() {
+    if (!input) return
+    if (!visible()) return update()
+    if (!closedAway && !shut && !masked && !stopped) openedNow()
+  }
+
+  // /seen (15.21): a card with a result, drawn in the open window and not
+  // seen yet, told so; one at a time, and none while a sentence or a press is
+  // answered. Not answered, or busy, told again 3 seconds on, five times in
+  // all, then at the next opening; an identity lapsed, renewed first; 401,
+  // 404 and the rest, not again.
+  function tellSeen() {
+    if (seeing || seenTimer || seenPaused || answering || pressing || !looking()) return
+    var card = null
+    for (var i = 0; i < cards.length && !card; i++) {
+      var each = cards[i]
+      if (each.made.isConnected && !each.told && each.seenTries < SEEN_TRIES && each.given.seen !== true &&
+          SEEN.indexOf(each.given.status) !== -1) card = each
+    }
+    if (!card) return
+    var at = round
+    var entry = {}
+    card.seenTries++
+    // Told, the card stays as it is drawn: GET /actions says what becomes of it.
+    entry.promise = call('POST', '/actions/' + encodeURIComponent(card.given.id) + '/seen', { credential: credential, body: {} }).then(function () {
+      if (seeing === entry) seeing = null
+      if (at !== round) return
+      card.told = true
+      update()
+    }, function (error) {
+      if (seeing === entry) seeing = null
+      if (at !== round) return
+      var status = error.status
+      if (status === 403 && error.detail === 'identity_expired' && identity && member) {
+        seenPaused = true
+        expiresAt = 0
+        renewNow().then(function () {
+          seenPaused = false
+          if (at === round) update()
+        })
+        return
+      }
+      if (typeof status !== 'number' || status === 409 || status === 429 || status >= 500) {
+        if (card.seenTries < SEEN_TRIES) {
+          seenTimer = setTimeout(function () {
+            seenTimer = null
+            if (at === round) tellSeen()
+          }, SEEN_AGAIN)
+        }
+      } else {
+        card.told = true
+      }
+      update()
+    })
+    seeing = entry
+  }
+
+  // `next` once the /seen on its way has answered, not those after it; with
+  // none on its way, at once, as before there were any.
+  function afterSeen(next) {
+    var on = seeing
+    if (!on) return next()
+    var go = function () { return next() }
+    return on.promise.then(go, go)
+  }
+
   function quiet() {
-    clearTimeout(listTimer)
-    listTimer = null
-    listTries = 0
+    unschedule()
     listing = null
     moving = false
+    pollWanted = false
+    openingAsk = false
+    clearTimeout(seenTimer)
+    seenTimer = null
+    seeing = null
+    seenPaused = false
   }
 
   // The red words under a card go at the next press of any.
@@ -1256,14 +1558,19 @@
   }
 
   // Every card's buttons grey while a sentence or a press is being answered;
-  // a card's own while it waits for GET /actions, but "no connection"'s Try again.
+  // a card's own while it waits for GET /actions, but "no connection"'s Try
+  // again, and once its ten minutes are up.
   function greyCards() {
-    cards = cards.filter(function (card) { return card.made.isConnected })
+    cards = cards.filter(function (card) {
+      if (card.made.isConnected) return true
+      clearTimeout(card.timer)
+      return false
+    })
     cards.forEach(greyCard)
   }
 
   function greyCard(card) {
-    var grey = !pressable() || (card.waiting && card.board !== 'offline')
+    var grey = !pressable() || card.expiring || (card.waiting && card.board !== 'offline')
     var focus = document.activeElement
     card.buttons.forEach(function (made) { made.disabled = grey })
     if (grey && card.buttons.indexOf(focus) !== -1) card.made.focus()
@@ -1335,6 +1642,8 @@
     retryable = null
     recalled = true
     pressing = null
+    emptyRecall = false
+    dropped = []
     quiet()
     welcome([])
     if (was && tellServer) ended(was)
@@ -1394,12 +1703,14 @@
     if (document.hasFocus()) refocus()
   }
 
-  // Shown once checked; the conversation read back if it is not yet.
+  // Shown once checked; the conversation read back if it is not yet, and its
+  // cards asked for once it is.
   function shown() {
+    var reading = !!credential && !recalled
     unmask()
-    if (credential && !recalled) recall()
+    if (reading) recall()
     closedAway = false
-    askAgain()
+    if (!reading && actions) openedNow()
   }
 
   // Opened: covered, a token asked for, and 15.20's table.
@@ -1631,8 +1942,13 @@
   // Only the website the window is in, and only where the channel knows members.
   function heard(event) {
     var data = event.data
-    if (window.parent === window || event.source !== window.parent || !identity) return
+    if (window.parent === window || event.source !== window.parent) return
     if (!data || typeof data !== 'object') return
+    // Where the channel knows no members, "opened" is only for the cards.
+    if (!identity) {
+      if (actions && data.type === OPENED) cameBack()
+      return
+    }
     if (data.type === OPENED) reopened()
     else if (data.type === LOGOUT) loggedOut()
     else if (data.type === TOKEN && asking && data.id === asking.id) asking.done(tokenFrom(data))
@@ -1642,8 +1958,7 @@
   function closeWindow() {
     // Nothing asked of GET /actions until it is opened again.
     closedAway = true
-    clearTimeout(listTimer)
-    listTimer = null
+    unschedule()
     if (identity && !stopped) {
       shut = true
       checks++
@@ -1720,12 +2035,20 @@
   // Closed by the window, a loader that does not say "opened" shows it with this focus.
   function focused(event) {
     if (event.target !== window || !input) return
-    var back = closedAway
+    var again = closedAway
     closedAway = false
     if (shut) return reopened()
     if (masked) return
-    if (back) askAgain()
+    if (again && actions) openedNow()
     refocus()
+  }
+
+  // Opened again where the channel knows no members: told so or given the
+  // focus, whichever comes first.
+  function cameBack() {
+    if (!closedAway) return
+    closedAway = false
+    openedNow()
   }
 
   function refocus() {
