@@ -698,7 +698,7 @@ test('another tab with someone else: this one is cleared and checks the credenti
   await expect(chat.bubbles).toHaveText([CONFIG.greeting])
   await expect(chat.input).toBeVisible()
   await expect.poll(() => bot.identities.filter((checked) => checked.credential === 'credential-2')).toHaveLength(1)
-  expect(bot.ended).toEqual(['credential-1'])
+  await expect.poll(() => bot.ended).toEqual(['credential-1'])
   await ask(chat, 'From here')
   await expect.poll(() => bot.said.at(-1)?.credential).toBe('credential-2')
 })
