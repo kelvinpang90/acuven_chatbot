@@ -8116,7 +8116,7 @@ tasks:
       照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md（下称设计）第 7 节与 14.5，改设置时两头的检查：能力全是商品包里只读、又不用知道顾客是谁的机器人，可以给 WhatsApp 渠道用；其余照旧拒绝。
       一、判断写在 backend/app/integrations/capabilities.py，用 CHAT-TASK-241 在 packs.py 写的那个函数，tenancy 的 service.py 在函数里才导入它，免得互相导入。二、导入机器人与四处选机器人的地方用同一个判断，停用的也算。三、注释与命令说明里「只能给网页用」的话一起改。
       明确不碰：网页渠道的规则、打开能力的条件、对话的流程、迁移与模型、依赖、文档。含测试预计约 700 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-244
     acceptance_criteria:
