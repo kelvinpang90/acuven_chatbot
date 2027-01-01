@@ -129,6 +129,11 @@ async function noid(frame: Frame, words = WORDS.en): Promise<void> {
   await expect(frame.locator('.head').getByRole('button', { name: words.end })).toBeHidden()
 }
 
+/** What is in the input while covered: read off the element, the accessibility tree has none. */
+async function held(frame: Frame): Promise<string> {
+  return frame.locator('.foot textarea').inputValue()
+}
+
 const EARLIER = [CONFIG.greeting, 'Hello', echo('Hello')]
 
 /** A conversation of one sentence for `who`, the window open on it. */
@@ -604,7 +609,7 @@ test('a member’s identity still lapsed after it is renewed: member-noid, the s
   await noid(frame)
   expect(bot.said).toHaveLength(3)
   expect(bot.identities).toHaveLength(1)
-  expect(await chat.input.inputValue()).toBe('Again')
+  expect(await held(frame)).toBe('Again')
 })
 
 for (const [title, who, wait] of [
@@ -624,7 +629,7 @@ for (const [title, who, wait] of [
     await noid(frame)
     await expect(frame.getByRole('img', { name: WORDS.en.typing })).toHaveCount(0)
     expect(bot.said).toEqual([])
-    expect(await chat.input.inputValue()).toBe('Next')
+    expect(await held(frame)).toBe('Next')
   })
 }
 
