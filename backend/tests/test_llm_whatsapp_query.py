@@ -23,7 +23,7 @@ from app.services import audit, llm, outbox, whatsapp
 from app.services import whatsapp_query as query
 from app.tools import registry as tool_registry
 from tests import test_whatsapp_query
-from tests.test_llm import _assistant_message, _tool_events
+from tests.test_llm import _assistant_message, _customer, _tool_events
 from tests.test_whatsapp_query import BROWSE, CHANNEL, FIND, ITEM, PRODUCT, PRODUCTS, _big_page, _ok, _profile
 
 # test_whatsapp_query.py's fixture, bound here for pytest to find by its name.
@@ -395,6 +395,20 @@ def test_an_apology_carries_no_list_and_the_files_and_forms_stay(world, box, las
     assert _pending() == extras
     if last == "eight turns":
         assert len(requests) == llm.MAX_TOOL_ITERATIONS
+
+
+def test_without_offered_the_loop_is_called_as_it_always_was():
+    """The stand-ins elsewhere take six arguments: nothing new rides along."""
+    seen = []
+
+    def looped(*args):
+        seen.append(len(args))
+        return _assistant_message([BetaTextBlock(type="text", text="ok")], "end_turn")
+
+    with patch.object(llm, "_reply_with_tools", looped):
+        llm.get_reply(get_bot("retail"), _customer(), history=[])
+
+    assert seen == [6]
 
 
 def test_no_message_at_all_carries_no_list_either(world, box):

@@ -1022,7 +1022,9 @@ def get_reply(
             # profile object the caller saves once this returns.
             with local.serving(bot, customer):
                 # Records its own usage as it goes: one API call per loop iteration.
-                response = _reply_with_tools(bot, model, system, messages, every_tool, used, looked)
+                # Without `offered` the call is the one it always was, six arguments.
+                extra = () if offered is None else (looked,)
+                response = _reply_with_tools(bot, model, system, messages, every_tool, used, *extra)
         else:
             response = _reply_without_tools(model, system, messages)
             _record_usage(bot, model, response)
