@@ -7618,7 +7618,7 @@ tasks:
     purpose: >-
       照已批准的 docs/product/DESIGN_CONTACT_FORM.md（下称设计）第 4 节最后几条与 12.2 的前半，新建 backend/app/integrations/sensitive.py：两个纯函数，没有别的代码调用。
       写法宁可漏、不可乱挡：电话、手机的机器编号、带字母的订单号不能被当成证件号或卡号。明确不碰：联系方式的检查（CHAT-TASK-229）、依赖、文档。含测试预计约 250 行。
-    status: ready
+    status: done
     depends_on: []
     acceptance_criteria:
       - 带横线的证件号认得，日期不对也认；12 个连着的数字只在月与日合理时认，2 月 29 日认、2 月 30 日不认，60 开头的不认；有测试
