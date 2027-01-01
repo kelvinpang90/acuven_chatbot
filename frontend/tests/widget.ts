@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { test as base, expect, type Frame, type Locator, type Page, type Request } from '@playwright/test'
 
-// The web chat's page tests (CHAT-TASK-170, 171, 172, 219, 220, 221): the files in backend/app/widget/
+// The web chat's page tests (CHAT-TASK-170, 171, 172, 219, 220, 221, 222): the files in backend/app/widget/
 // read from disk, on a made-up website and a made-up Chatbot, two origins,
 // every request answered here. Not the console's fixtures: those answer one
 // origin, the preview server's, and these never ask it for anything.
@@ -311,7 +311,14 @@ export type Reply = { reply: string; person?: boolean; action?: Card | null; hel
 /** What GET /actions answers (CHAT-TASK-221): the cards, or how it fails. */
 export type Listing = Card[] | Failure
 
-export type Held = 'config' | 'recall' | 'reply' | 'open' | 'end' | 'identity' | 'press' | 'list'
+export type Held = 'config' | 'recall' | 'reply' | 'open' | 'end' | 'identity' | 'press' | 'list' | 'seen'
+
+/** What POST /actions/{id}/seen was given (CHAT-TASK-222). */
+export interface Seen {
+  id: string
+  credential: string | null
+  body: unknown
+}
 
 /** What POST /identity was given (CHAT-TASK-219). */
 export interface Checked {
@@ -391,6 +398,11 @@ export class Chatbot {
   readonly lists: (string | null)[] = []
   /** What GET /actions answers: by default every card made, as it is now. */
   listing: () => Listing = () => [...this.now.values()]
+  // Seen (CHAT-TASK-222): told, the card is seen from then on.
+  /** Every /seen, in order. */
+  readonly seens: Seen[] = []
+  /** How the next /seen fail, one each time, before they work again. */
+  readonly seenFails: Failure[] = []
   private made = 0
   private cards = 0
   private readonly sites: Sites
@@ -412,13 +424,14 @@ export class Chatbot {
     sites.serve(`${API}/actions`, (request) => this.list(request))
   }
 
-  /** A card waiting to be pressed, unless `fields` say otherwise; its two endpoints answer from now on. */
+  /** A card waiting to be pressed, unless `fields` say otherwise; its three endpoints answer from now on. */
   card(fields: Partial<Card> = {}): Card {
     const card: Card = { ...DRAFT, id: `act_${++this.cards}`, ...fields }
     this.now.set(card.id, card)
     for (const press of ['confirm', 'cancel'] as const) {
       this.sites.serve(`${API}/actions/${card.id}/${press}`, (request) => this.press(request, card, press))
     }
+    this.sites.serve(`${API}/actions/${card.id}/seen`, (request) => this.see(request, card.id))
     return card
   }
 
@@ -526,9 +539,23 @@ export class Chatbot {
     return json({ action: answer.action, not_through: answer.not_through ?? null })
   }
 
+  private async see(request: Request, id: string): Promise<Served | null> {
+    const credential = bearer(request)
+    this.seens.push({ id, credential, body: request.postDataJSON() })
+    await this.gates.seen
+    const failure = this.seenFails.shift()
+    if (failure !== undefined) return failing(failure)
+    if (this.lapsedFor(credential)) return failing({ status: 403, detail: 'identity_expired' })
+    const card = { ...this.now.get(id)!, seen: true }
+    this.now.set(id, card)
+    return json({ action: card, not_through: null })
+  }
+
   private async list(request: Request): Promise<Served | null> {
-    this.lists.push(bearer(request))
+    const credential = bearer(request)
+    this.lists.push(credential)
     await this.gates.list
+    if (this.lapsedFor(credential)) return failing({ status: 403, detail: 'identity_expired' })
     const answer = this.listing()
     if (Array.isArray(answer)) return json({ actions: answer })
     return failing(answer)

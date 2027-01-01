@@ -512,8 +512,9 @@ test('held up by a card sent in another tab: it is drawn at the bottom, once', a
   const bot = cardSite(sites)
   const { frame, words, heldUp } = await openCards(page, bot)
   // GET /actions has both; only the one with no result yet holds anything up.
+  // The other was seen already, so it is not drawn as news from another tab (CHAT-TASK-222).
   bot.card({ status: 'sending', expires_in: null })
-  bot.card({ status: 'done', expires_in: null })
+  bot.card({ status: 'done', expires_in: null, seen: true })
   await heldUp('wait')
   await expect(frame.locator('.act')).toHaveCount(1)
   await expect(frame.locator('.log > :last-child').getByRole('status')).toHaveText(words.sending)
@@ -540,9 +541,9 @@ test('held up and GET /actions not answered: the card stays grey and is asked ab
   expect(bot.lists).toHaveLength(2)
 })
 
-// --- asking GET /actions again (15.21)
+// --- asking GET /actions again (15.21): CHAT-TASK-222's timer, in place of 221's four times
 
-test('“no connection” asks GET /actions again every 15 seconds, four times more at most; Try again asks at once, counted afresh', async ({ page, sites }) => {
+test('“no connection” asks GET /actions again every 15 seconds, past four times, while the window is kept up to date; Try again asks at once', async ({ page, sites }) => {
   await pausedClock(page)
   const bot = cardSite(sites)
   bot.pressed = () => null
@@ -553,7 +554,7 @@ test('“no connection” asks GET /actions again every 15 seconds, four times m
   await button(card, words.confirm).click()
   await expect(card.getByRole('status')).toHaveText(words.offline)
   expect(bot.lists).toHaveLength(1)
-  for (let asked = 2; asked <= 5; asked++) {
+  for (let asked = 2; asked <= 7; asked++) {
     await page.clock.runFor(AGAIN - 1)
     await moment(page)
     expect(bot.lists).toHaveLength(asked - 1)
@@ -562,24 +563,19 @@ test('“no connection” asks GET /actions again every 15 seconds, four times m
     await moment(page)
     await expect(card.getByRole('status')).toHaveText(words.offline)
   }
-  await page.clock.runFor(4 * AGAIN)
-  await moment(page)
-  expect(bot.lists).toHaveLength(5)
   expect(bot.presses).toHaveLength(1)
 
-  // Still there after the four, and only asks: it sends nothing again.
+  // Still there, and only asks: it sends nothing again.
   await button(card, words.retry).click()
-  await expect.poll(() => bot.lists.length).toBe(6)
+  await expect.poll(() => bot.lists.length).toBe(8)
   await moment(page)
   await page.clock.runFor(AGAIN)
-  await expect.poll(() => bot.lists.length).toBe(7)
+  await expect.poll(() => bot.lists.length).toBe(9)
   await moment(page)
   bot.listing = () => [{ ...made, status: 'pending', expires_in: null }]
   await button(card, words.retry).click()
   await expect(card.getByRole('status')).toHaveText(words.pending)
-  await page.clock.runFor(4 * AGAIN)
-  await moment(page)
-  expect(bot.lists).toHaveLength(8)
+  expect(bot.lists).toHaveLength(10)
   expect(bot.presses).toHaveLength(1)
 })
 
