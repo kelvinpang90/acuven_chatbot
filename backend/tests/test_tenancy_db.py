@@ -60,6 +60,7 @@ from tests.test_business_systems_migration import (
     integration_row,
     key_row,
 )
+from tests.test_bot_content_migration import CONTENT_CHECKS, content_row, upload_row, version_row
 from tests.test_capability_packs_migration import acceptance_row
 from tests.test_crm_link_migration import CRM_USER_CHECK
 from tests.test_webchat_channel_migration import OTHER_SITE_KEY, webchat_row
@@ -107,7 +108,19 @@ REFUSED = [
     # 12.3 widens it: a name none of the 15 packs has, and a check's own result.
     ("integration_acceptance", "pack", "loyalty"),
     ("integration_acceptance", "result", "slow"),
+    # DESIGN_SELF_SERVICE_CONTENT.md section 15.5's.
+    ("bot_content", "managed_by", "both"),
+    ("bot_content", "check_state", "failed"),
+    ("bot_content_version", "source", "import"),
+    ("bot_content_version", "version", 0),
+    ("content_upload", "kind", "xlsm"),
+    ("content_upload", "status", "done"),
+    ("content_upload", "closed", "deleted"),
 ]
+# What keeps a refused value clear of its table's CHECKs across columns, where
+# the row it is tried in is not: an upload of no known status has nothing of a
+# ready one.
+BESIDE = {("content_upload", "status"): {"closed": None}}
 # What keeps a second active reminder of a channel out: no CHECK, so autogenerate
 # does not see what it holds.
 ONE_ACTIVE_REMINDER = "uq_channel_template_channel_id_active_reminder"
@@ -239,6 +252,8 @@ def test_every_check_is_exercised_below():
     # The business systems' and the channel's identity keys, across columns:
     # test_business_systems_migration's.
     exercised |= set(BUSINESS_CHECKS)
+    # The self-service content's, across columns: test_bot_content_migration's.
+    exercised |= set(CONTENT_CHECKS)
     assert set(_checks()) == exercised
 
 
@@ -347,6 +362,11 @@ def test_a_value_outside_a_check_is_refused(migrated, table, column, value):
             # Sent, so a status refused is clear of ck_business_action_sent_at.
             "business_action": action_row(tenant, shop, channel, status="sending", sent_at=MOMENT),
             "integration_acceptance": acceptance_row(shop),
+            # Waiting for a check, so a state refused is clear of ck_bot_content_check_revision.
+            "bot_content": content_row(tenant, check_state="waiting", check_revision=0),
+            "bot_content_version": version_row(tenant),
+            # Ready and cleared, so a reason refused is clear of ck_content_upload_ready.
+            "content_upload": upload_row(tenant, status="ready", finished_at=MOMENT, closed="applied"),
         }
         # What keeps a second row clear of the first one's unique key.
         second = {
@@ -366,11 +386,16 @@ def test_a_value_outside_a_check_is_refused(migrated, table, column, value):
             "integration_capability": {"name": "shop_second"},
             "business_action": {"invocation_id": "invocation-second"},
             "integration_acceptance": {"pack": "orders"},
+            "bot_content": {"tenant_id": beta},
+            "bot_content_version": {"version": 2},
+            "content_upload": {},
         }
         # The row with a value the CHECK allows goes in, so the refusal below
         # is the CHECK's and nothing else's.
         insert(conn, table, rows[table])
-        error = _refused(conn, table, {**rows[table], **second[table], column: value})
+        error = _refused(
+            conn, table, {**rows[table], **second[table], **BESIDE.get((table, column), {}), column: value}
+        )
     finally:
         conn.close()
 
