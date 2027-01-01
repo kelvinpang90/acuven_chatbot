@@ -609,7 +609,9 @@ export function parts(frame: Frame, words = WORDS.en) {
     send: frame.getByRole('button', { name: words.send, exact: true }),
     close: frame.getByRole('button', { name: words.close }),
     chips: frame.locator('.chips .chip'),
-    bubbles: frame.locator('.log .msg:not(.dots)'),
+    // Only those shown: toHaveText and toHaveCount take hidden ones too, so
+    // with the window still covered they would pass before it is checked.
+    bubbles: frame.locator('.log .msg:not(.dots)').filter({ visible: true }),
     dots: frame.getByRole('img', { name: words.typing }),
     person: frame.getByRole('link', { name: words.person }),
     go: frame.getByRole('link', { name: words.go }),

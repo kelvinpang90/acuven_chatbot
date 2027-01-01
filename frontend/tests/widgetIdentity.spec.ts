@@ -582,8 +582,11 @@ test('a token refused when a sentence is said: as not signed in, every sentence 
   const { bot, chat, frame } = await conversation(page, sites, null)
   bot.refuse = true
   await signedIn(page, 'alice')
-  for (const words of ['One', 'Two', 'Three']) await ask(chat, words)
-  await expect(chat.bubbles).toHaveCount(9)
+  // One at a time: while a sentence is being answered, Enter says nothing.
+  for (const [index, words] of ['One', 'Two', 'Three'].entries()) {
+    await ask(chat, words)
+    await expect(chat.bubbles).toHaveCount(5 + 2 * index)
+  }
   expect(bot.opened).toEqual([{ language: 'en' }, { language: 'en', token: 'pass-alice-1' }])
   expect(bot.said.map((sentence) => sentence.credential)).toEqual(Array(4).fill('credential-1'))
   expect(await website(page, (site) => site.asked)).toBe(3)
@@ -695,7 +698,7 @@ test('another tab with someone else: this one is cleared and checks the credenti
   await expect(chat.bubbles).toHaveText([CONFIG.greeting])
   await expect(chat.input).toBeVisible()
   await expect.poll(() => bot.identities.filter((checked) => checked.credential === 'credential-2')).toHaveLength(1)
-  expect(bot.ended).toEqual(['credential-1'])
+  await expect.poll(() => bot.ended).toEqual(['credential-1'])
   await ask(chat, 'From here')
   await expect.poll(() => bot.said.at(-1)?.credential).toBe('credential-2')
 })
