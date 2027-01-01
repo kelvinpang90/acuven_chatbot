@@ -7640,7 +7640,7 @@ tasks:
       照已批准的 docs/product/DESIGN_CONTACT_FORM.md（下称设计）第 4 节与 12.2 的后半，新建 backend/app/integrations/contacts.py：检查、整理、存取的写法、给命令清单的遮法、认 ref。都是纯函数，没有别的代码调用。
       栏的代码照设计第 8 节那张表，州属照 docs/product/SUPPORT_CONTRACT_V1.md 第 12.7 节的 16 个代码。
       明确不碰：存进库、发给业务系统、接口、依赖、文档。含测试预计约 900 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-228
     acceptance_criteria:
