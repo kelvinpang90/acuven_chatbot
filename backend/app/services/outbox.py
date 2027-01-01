@@ -149,6 +149,21 @@ def withdraw(section_title: str) -> None:
         ]
 
 
+def withdraw_all_choices() -> None:
+    """Take back every set of options queued, whoever queued it; files and forms stay."""
+    pending = _pending.get()
+    if pending:
+        pending[:] = [item for item in pending if not isinstance(item, Choices)]
+
+
+def keep_last_choices() -> None:
+    """Keep only the set of options queued last: one reply carries one list (DESIGN_CAPABILITY_PACKS 14.3)."""
+    pending = _pending.get()
+    if pending:
+        last = next((item for item in reversed(pending) if isinstance(item, Choices)), None)
+        pending[:] = [item for item in pending if not isinstance(item, Choices) or item is last]
+
+
 def drain(to: str) -> list[dict]:
     """The queued items as messages for `to`, emptying the queue; each `Unfiled`, filed once it is sent."""
     pending = _pending.get()
