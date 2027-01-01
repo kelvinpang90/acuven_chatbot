@@ -8087,7 +8087,7 @@ tasks:
       照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md（下称设计）14.4 与 14.3 的「点了以后」，改 backend/app/routers/whatsapp_webhook.py：问模型之前读一次这段对话能查什么，交给 get_reply；点了新选单的一行，拼成一句话照现有的路走。
       一、有分配与没有分配的两条流程都接。二、机器人是这段对话正在用的那个。三、这时还没有机器人能设置成这样（CHAT-TASK-245 才放开），所以合并后顾客看不到变化。
       明确不碰：问模型的循环、选单的写法、转同事与分配的规则、运营者网页试聊、设置时的检查、依赖、文档。含测试预计约 700 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-243
     acceptance_criteria:
