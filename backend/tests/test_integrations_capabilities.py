@@ -16,8 +16,9 @@ from app.integrations import capabilities
 from app.integrations import client
 from app.integrations import manifest as manifests
 from app.integrations import packs
+from app.integrations import service as integrations
 from app.tenancy import service
-from tests.test_integrations_packs import READY_ALL, as_written, read
+from tests.test_integrations_packs import READY_ALL, TEXT, as_written, capability, read, schema
 
 ACTOR = "kelvin"
 BASE_URL = "https://shop.example.com"
@@ -318,6 +319,90 @@ def test_the_ordering_pack_needs_its_integrations_catalog_passed_and_a_link_host
     assert _needs(READY_ALL, [("orders", "passed"), ("ordering", "passed")], ["shop.example.com"]) == (
         capabilities.NEEDS_CATALOG,
     )
+
+
+# --- what keeps a bot off WhatsApp (DESIGN_CAPABILITY_PACKS.md 14.5, CHAT-TASK-245)
+
+
+# READY_ALL, and one capability for each reason READY_ALL has none for.
+WHATSAPP = {
+    **READY_ALL,
+    "capabilities": [
+        *READY_ALL["capabilities"],
+        capability("shop_gift_cards", None),
+        capability("shop_browse_writing", "catalog.browse", "write_low", confirmable=True,
+                   input_schema=schema({"category": TEXT})),
+        capability("shop_member_item", "catalog.item", requires_customer=True, input_schema=schema({"item": TEXT})),
+    ],
+}
+# The catalog pack's three: the only ones a bot on WhatsApp may list.
+ON_WHATSAPP = ["shop_browse", "shop_search", "shop_item"]
+# Each capability of WHATSAPP that keeps a bot off WhatsApp, with why, untightened.
+OFF = {
+    "shop_verify": capabilities.VERIFIES,
+    "shop_orders": packs.NOT_CATALOG,
+    "shop_order": packs.NOT_CATALOG,
+    "shop_refund": packs.NOT_CATALOG,
+    "shop_refund_status": packs.NOT_CATALOG,
+    "shop_delivery": packs.NOT_CATALOG,
+    "shop_cart": packs.NOT_CATALOG,
+    "shop_gift_cards": packs.NOT_CATALOG,
+    "shop_browse_writing": packs.WRITES,
+    "shop_member_item": packs.NEEDS_CUSTOMER,
+}
+
+
+def stored(data) -> str:
+    """What the integration's manifest column holds for the manifest `data`, as JSON to write straight in."""
+    return json.dumps(integrations.stored_value(json.dumps(data)))
+
+
+def _judged(name, tightened=False, row=True, listed=True):
+    found = (read(WHATSAPP), as_written(WHATSAPP)) if listed else None
+    return capabilities._off_whatsapp(object() if row else None, found, name, tightened)
+
+
+def test_the_stored_value_these_tests_write_is_read_back():
+    # Else every reason the tenancy tests expect but not_connected would pass for the wrong one.
+    assert integrations.read_stored(json.loads(stored(WHATSAPP)), "shop", "ig_" + "0" * 24) is not None
+
+
+@pytest.mark.parametrize("name", ON_WHATSAPP)
+def test_the_catalog_packs_three_are_given_on_whatsapp(name):
+    assert _judged(name) is None
+
+
+@pytest.mark.parametrize(("name", "reason"), OFF.items())
+def test_every_other_one_keeps_a_bot_off_whatsapp_saying_why(name, reason):
+    assert _judged(name) == reason
+
+
+def test_one_tightened_to_be_confirmed_writes():
+    assert _judged("shop_browse_writing", tightened=True) == packs.WRITES
+    # Tightening means nothing of one read already.
+    assert _judged("shop_browse", tightened=True) is None
+
+
+def test_no_integration_no_manifest_and_not_listed_come_first():
+    assert _judged("shop_browse", row=False) == capabilities.NOT_CONNECTED
+    assert _judged("shop_browse", listed=False) == capabilities.NO_MANIFEST
+    assert _judged("shop_gone") == capabilities.NOT_IN_MANIFEST
+
+
+def test_each_reason_is_said_in_words():
+    assert set(capabilities.OFF_WHATSAPP_SAID) == set(capabilities.OFF_WHATSAPP)
+    assert capabilities.OFF_WHATSAPP[-3:] == packs.NOT_ON_WHATSAPP
+    assert all("schema" not in said for said in capabilities.OFF_WHATSAPP_SAID.values())
+
+
+def test_nothing_is_read_for_a_bot_listing_none():
+    assert capabilities.off_whatsapp(None, tenant_id=1, names=[], lock=True) == ()
+
+
+def test_the_judgement_is_the_packs_modules_own():
+    """14.1 and 14.5 are one function: it is never copied here."""
+    assert "pack_rules.on_whatsapp(" in inspect.getsource(capabilities._off_whatsapp)
+    assert "ON_WHATSAPP" not in inspect.getsource(capabilities._off_whatsapp)
 
 
 # --- the module's place in the app

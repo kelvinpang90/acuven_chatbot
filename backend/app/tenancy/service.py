@@ -62,11 +62,16 @@ never reach one; it has operations of its own, locking in the same order. Its
 bot declares no tool but `request_human_help` (D-4): judged when the channel is
 made, when its bot is changed and when a bot one uses is imported again.
 
-A bot listing business system capabilities answers on web chat channels only
-(DESIGN_INTEGRATION.md I-9, CHAT-TASK-188), judged at both ends, disabled
-channels and bots counted: importing it, and choosing a WhatsApp channel's
-bot in `_chosen_bot`. A channel's identity token keys are
-app.integrations.channel_identity's.
+A bot listing business system capabilities answers on WhatsApp only while
+each of them is given there: in the stored manifest of the tenant's
+integration of its kind, not verifying, and one of the catalog pack's three
+roles, read now and needing no member (DESIGN_CAPABILITY_PACKS.md 14.5,
+CHAT-TASK-245; DESIGN_INTEGRATION.md I-9 before it, CHAT-TASK-188). Any other
+keeps it to web chat channels. Judged at both ends, disabled channels and
+bots counted, by app.integrations.capabilities' `off_whatsapp`: importing it,
+and choosing a WhatsApp channel's bot in `_chosen_bot`; an integration
+disabled or a capability not open yet is no matter, as each use is judged
+again. A channel's identity token keys are app.integrations.channel_identity's.
 """
 from __future__ import annotations
 
@@ -155,7 +160,7 @@ PRIVACY_URL_CHARS = CHANNEL.c.privacy_url.type.length
 # The one tool a web chat channel's bot may declare (D-4).
 WEB_CHAT_TOOLS = ("request_human_help",)
 # Where a bot's configuration lists the business system capabilities it uses,
-# which keep it to web chat channels (DESIGN_INTEGRATION.md I-9).
+# which keep it to web chat channels unless each is given on WhatsApp (DESIGN_CAPABILITY_PACKS.md 14.5).
 BOT_CAPABILITIES = "capabilities"
 SITE_KEY_PREFIX = "ws_"
 SITE_KEY_HEX_DIGITS = 24
@@ -1089,6 +1094,21 @@ def _active_bot(connection: Connection, tenant: sa.Row, bot_key: str, lock: bool
     return found
 
 
+def _off_whatsapp(connection: Connection, tenant: sa.Row, config: object, lock: bool) -> list[str]:
+    """Each business system capability the bot configuration lists that keeps its bot off WhatsApp, said with
+    its reason's code and meaning (DESIGN_CAPABILITY_PACKS.md 14.5); empty when it lists none, or none does."""
+    names = bot_capabilities(config)
+    if not names:
+        return []
+    # Imported here: app.integrations.capabilities imports this module.
+    from app.integrations import capabilities
+
+    return [
+        f"{off.name} ({off.reason}: {capabilities.OFF_WHATSAPP_SAID[off.reason]})"
+        for off in capabilities.off_whatsapp(connection, tenant_id=tenant.id, names=names, lock=lock)
+    ]
+
+
 def _chosen_bot(
     connection: Connection,
     tenant: sa.Row,
@@ -1099,10 +1119,12 @@ def _chosen_bot(
 ) -> int | None:
     """The `bot_id` a WhatsApp channel with this selection is to have.
 
-    Refused, as I-9 has it, when the bot chosen uses business system
-    capabilities, or for a menu while any of the tenant's bots does, disabled
-    or not: enabled again, it would be offered without being judged again.
-    `channel` names the channel in the refusal.
+    Refused when the bot chosen lists a business system capability not given
+    on WhatsApp, or for a menu while any of the tenant's bots does, disabled
+    or not: enabled again, it would be offered without being judged again
+    (DESIGN_CAPABILITY_PACKS.md 14.5). With `lock`, the bots, the
+    integrations and the capabilities are read under shared locks after the
+    tenant's; without, plain reads. `channel` names the channel in the refusal.
     """
     if bot_selection == MENU:
         if tenant.kind != DEMO:
@@ -1113,23 +1135,22 @@ def _chosen_bot(
         if lock:
             query = query.with_for_update(read=True)
         using = [
-            f"{bot.bot_key!r} ({', '.join(names)})"
-            for bot in connection.execute(query)
-            if (names := bot_capabilities(bot.config))
+            f"the bot {bot.bot_key!r}: {'; '.join(off)}"
+            for bot in connection.execute(query).all()
+            if (off := _off_whatsapp(connection, tenant, bot.config, lock))
         ]
         if using:
             raise Refused(
-                f"these bots of the tenant {tenant.slug!r}, disabled ones counted, use business system capabilities: "
-                f"{'; '.join(using)}; a bot that does answers on web chat channels only, so {channel} cannot "
-                f"offer the {MENU}"
+                f"these bots of the tenant {tenant.slug!r}, disabled ones counted, use business system capabilities "
+                f"not given on WhatsApp: {'; and '.join(using)}; so {channel} cannot offer the {MENU}"
             )
         return None
     bot = _active_bot(connection, tenant, bot_key, lock)
-    names = bot_capabilities(bot.config)
-    if names:
+    off = _off_whatsapp(connection, tenant, bot.config, lock)
+    if off:
         raise Refused(
-            f"the bot {bot_key!r} of the tenant {tenant.slug!r} uses business system capabilities "
-            f"({', '.join(names)}): it answers on web chat channels only, not on {channel}"
+            f"the bot {bot_key!r} of the tenant {tenant.slug!r} uses business system capabilities not given on "
+            f"WhatsApp: {'; '.join(off)}; so it cannot answer on {channel}"
         )
     return bot.id
 
@@ -1163,10 +1184,12 @@ def _change(
 def _refuse_capabilities_on_whatsapp(
     connection: Connection, tenant: sa.Row, row: sa.Row | None, bot_key: str, stored: dict[str, Any]
 ) -> None:
-    """Refused when the configuration lists capabilities and the bot `row` (None for a new one) could answer
-    on WhatsApp: a WhatsApp channel's bot, or the tenant has a menu; disabled channels too (I-9).
+    """Refused when the configuration lists a capability not given on WhatsApp and the bot `row` (None for a new
+    one) could answer there: a WhatsApp channel's bot, or the tenant has a menu; disabled channels too
+    (DESIGN_CAPABILITY_PACKS.md 14.5).
 
-    The channels are read under a shared lock, after the tenant's and the bot's.
+    The channels, and then the integrations and the capabilities, are read
+    under shared locks, after the tenant's and the bot's.
     """
     names = bot_capabilities(stored)
     if not names:
@@ -1195,11 +1218,14 @@ def _refuse_capabilities_on_whatsapp(
         listed.append(
             f"the tenant {tenant.slug!r} has these channels offering the {MENU} (phone_number_id): {', '.join(menus)}"
         )
-    if listed:
+    if not listed:
+        return
+    off = _off_whatsapp(connection, tenant, stored, lock=True)
+    if off:
         raise Refused(
             f"the new configuration of the bot {bot_key!r} of the tenant {tenant.slug!r} uses business system "
-            f"capabilities ({', '.join(names)}), and a bot that does answers on web chat channels only: "
-            f"{'; and '.join(listed)}, disabled ones counted; nothing is imported"
+            f"capabilities not given on WhatsApp: {'; '.join(off)}; and {'; and '.join(listed)}, disabled ones "
+            "counted; nothing is imported"
         )
 
 
@@ -1211,10 +1237,11 @@ def import_bot(connection: Connection, *, actor: str, slug: str, config: Any) ->
     as is any import into a database without an instance record. So is a new
     configuration declaring a tool other than `request_human_help` for a bot a
     web chat channel answers with, disabled or not (DESIGN_WEB_CHAT.md D-4),
-    naming the tools and the channels. A configuration listing business
-    system capabilities is refused for a bot a WhatsApp channel answers with,
-    and in a tenant with a channel offering the menu, disabled or not
-    (DESIGN_INTEGRATION.md I-9): enabled again, a channel is not judged again.
+    naming the tools and the channels. A configuration listing a business
+    system capability not given on WhatsApp is refused for a bot a WhatsApp
+    channel answers with, and in a tenant with a channel offering the menu,
+    disabled or not (DESIGN_CAPABILITY_PACKS.md 14.5): enabled again, a
+    channel is not judged again. It names each such capability and why.
     """
     actor = check_actor(actor)
     slug = check_slug(slug)
@@ -1517,7 +1544,8 @@ def set_channel_bot(
 ) -> Outcome:
     """`single` with an active bot of the channel's tenant, or `menu` (demo tenants only) with none.
 
-    Neither while the bot, or for a menu any of the tenant's, uses business system capabilities (I-9).
+    Neither while the bot, or for a menu any of the tenant's, lists a business system capability not given on
+    WhatsApp (DESIGN_CAPABILITY_PACKS.md 14.5).
     """
     actor = check_actor(actor)
     phone_number_id = check_meta_id(phone_number_id, "phone_number_id")

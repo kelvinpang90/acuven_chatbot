@@ -23,6 +23,8 @@ import sqlalchemy as sa
 from app.config import settings
 from app.tenancy import cli, db, service, vault, whatsapp_onboard
 from app.tenancy.whatsapp_onboard import GraphFailed
+from tests.test_business_systems_migration import MOMENT, integration_row
+from tests.test_integrations_capabilities import ON_WHATSAPP, WHATSAPP, stored
 from tests.test_migrations import _snapshot, at_head, insert, raw, template_row
 
 KEY = base64.b64encode(bytes([5]) * 32).decode()
@@ -429,17 +431,18 @@ def test_check_onboarding_refuses_what_create_channel_would(engine, migrated, ch
 @pytest.mark.integration
 @pytest.mark.parametrize("status", ["active", "disabled"])
 def test_check_onboarding_refuses_a_bot_using_capabilities_and_a_menu_beside_one(engine, migrated, status):
-    """DESIGN_INTEGRATION.md I-9: such a bot answers on web chat channels only, judged before the code is spent."""
+    """DESIGN_CAPABILITY_PACKS.md 14.5: one of no business system the tenant has connected keeps the bot off
+    WhatsApp, judged before the code is spent."""
     _world(migrated, kind="demo", bots=("retail", "food"))
     capable = {**_config("food"), "capabilities": ["shop_search_products"]}
     _write(migrated, service.import_bot, actor=ACTOR, slug="acuven", config=capable)
 
     with engine.begin() as connection:
-        with pytest.raises(service.Refused, match=r"'food' .*\(shop_search_products\).*web chat channels only"):
+        with pytest.raises(service.Refused, match=r"'food' .*not given on WhatsApp: shop_search_products \(not_connected"):
             service.check_onboarding(connection, "acuven", APP_ID, "single", "food")
     _write(migrated, service.set_bot_status, actor=ACTOR, slug="acuven", bot_key="food", status=status)
     with engine.begin() as connection:
-        with pytest.raises(service.Refused, match=r"disabled ones counted.*'food' \(shop_search_products\)"):
+        with pytest.raises(service.Refused, match=r"disabled ones counted.*'food': shop_search_products \(not_connected"):
             service.check_onboarding(connection, "acuven", APP_ID, "menu", None)
         # A bot without them is taken as ever.
         assert service.check_onboarding(connection, "acuven", APP_ID, "single", "retail").app_secret == APP_SECRET
@@ -456,10 +459,58 @@ def test_connect_channel_refuses_a_bot_using_capabilities_and_writes_nothing(eng
     _write(migrated, service.import_bot, actor=ACTOR, slug="acuven", config=capable)
     before = _snapshot(migrated)
 
-    with pytest.raises(service.Refused, match=f"web chat channels only, not on the channel with the phone_number_id '{PNID}'"):
+    with pytest.raises(service.Refused, match=f"not_connected.*; so it cannot answer on the channel with the phone_number_id '{PNID}'"):
         _connect(engine)
 
     assert _snapshot(migrated) == before
+
+
+# --- a bot only looking at products (DESIGN_CAPABILITY_PACKS.md 14.5, CHAT-TASK-245)
+
+
+def _shop(url):
+    """The tenant acuven's shop, disabled and none of its capabilities opened, its stored manifest WHATSAPP's."""
+    [tenant] = _rows(url, "SELECT id FROM tenant WHERE slug = 'acuven'")
+    conn = raw(url)
+    try:
+        # The manifest and when it came go in together (ck_integration_manifest).
+        insert(conn, "integration", integration_row(tenant["id"], manifest=stored(WHATSAPP), manifest_at=MOMENT))
+    finally:
+        conn.close()
+
+
+def _lists(url, names, bot_key="retail"):
+    _write(url, service.import_bot, actor=ACTOR, slug="acuven", config={**_config(bot_key), "capabilities": names})
+
+
+@pytest.mark.integration
+def test_check_onboarding_takes_a_bot_only_looking_at_products_without_a_lock(engine, migrated):
+    _world(migrated)
+    _shop(migrated)
+    _lists(migrated, ON_WHATSAPP)
+    sent = []
+    sa.event.listen(engine, "before_cursor_execute", lambda conn, cursor, statement, *rest: sent.append(statement))
+
+    with engine.begin() as connection:
+        assert service.check_onboarding(connection, "acuven", APP_ID, "single", "retail").app_secret == APP_SECRET
+
+    assert any(re.search(r"\bFROM\s+`?integration_capability\b", statement) for statement in sent)
+    assert sent and not any(_locking(statement) for statement in sent)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("name", ["shop_cart", "shop_order", "shop_refund", "shop_gone"])
+def test_check_onboarding_refuses_one_not_for_looking_at_products_naming_it(engine, migrated, name):
+    _world(migrated)
+    _shop(migrated)
+    _lists(migrated, [*ON_WHATSAPP, name])
+
+    with engine.begin() as connection, pytest.raises(service.Refused) as refused:
+        service.check_onboarding(connection, "acuven", APP_ID, "single", "retail")
+
+    message = str(refused.value)
+    assert f"not given on WhatsApp: {name} (" in message
+    assert not any(f"{given} (" in message for given in ON_WHATSAPP)
 
 
 @pytest.mark.integration
@@ -775,6 +826,36 @@ def test_exchange_refuses_before_it_asks_for_the_code(migrated, run, graph, stdi
     assert says in err
     assert lines.lines == 0 and graph.calls == []
     assert _snapshot(migrated) == before
+
+
+@pytest.mark.integration
+def test_exchange_refuses_a_bot_not_only_looking_at_products_before_it_asks_for_the_code(migrated, run, graph, stdin):
+    _world(migrated)
+    _shop(migrated)
+    _lists(migrated, [*ON_WHATSAPP, "shop_delivery"])
+    before = _snapshot(migrated)
+    lines = stdin(LINES)
+
+    code, out, err = run(*_exchange(), stdin=lines)
+
+    assert code == cli.FAILED
+    assert "shop_delivery (not_catalog: " in err
+    assert lines.lines == 0 and graph.calls == []
+    assert _snapshot(migrated) == before
+
+
+@pytest.mark.integration
+def test_exchange_creates_the_channel_of_a_bot_only_looking_at_products(migrated, run, graph, stdin):
+    _world(migrated)
+    _shop(migrated)
+    _lists(migrated, ON_WHATSAPP)
+
+    code, out, err = run(*_exchange(), stdin=stdin(LINES))
+
+    assert (code, err) == (cli.OK, ""), err
+    assert graph.names() == ["exchange_code", "display_number"]
+    [row] = _channels(migrated)
+    assert row["bot_selection"] == "single" and _records(migrated)[-1]["action"] == "channel.create"
 
 
 @pytest.mark.integration

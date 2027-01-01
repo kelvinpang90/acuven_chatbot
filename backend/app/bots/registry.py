@@ -73,7 +73,9 @@ class BotConfig(BaseModel):
     # The business system capabilities this bot may use, by name (DESIGN_INTEGRATION.md
     # 15.9): what it uses is these, of those the tenant has opened, of those the
     # system lists. Whether they exist or are open is not judged here: the
-    # operator chooses the order. A bot with any answers on web chat channels only (I-9).
+    # operator chooses the order. A bot with any answers on web chat channels only, unless
+    # each is given on WhatsApp: the catalog pack's, read and needing no member
+    # (DESIGN_CAPABILITY_PACKS.md 14.5), judged when it is imported and when a channel chooses it.
     # A configuration stored before it has none.
     capabilities: list[str] = []
 

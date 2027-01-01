@@ -60,6 +60,14 @@ manifest says it issues web chat tokens. The keys are app.integrations.service's
 to open. Each one usable carries its input schema as the manifest's text has it
 and the restricted kinds the operator opened, for app.services.webchat_query
 (15.15, CHAT-TASK-214).
+
+DESIGN_CAPABILITY_PACKS.md 7 and 14.5 (CHAT-TASK-245): `off_whatsapp` is
+what app.tenancy.service judges, at both ends, whether a bot listing
+capabilities may answer on WhatsApp by: each one it lists must be in the
+stored manifest of the tenant's integration of its kind, not verifying, and
+given on WhatsApp by app.integrations.packs' `on_whatsapp` at the level in
+effect. The integration disabled, or the capability not open yet, is no
+matter: each use is judged again (14.1). Nothing is written.
 """
 from __future__ import annotations
 
@@ -67,6 +75,7 @@ import hashlib
 import json
 import logging
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -159,6 +168,23 @@ UNOPENABLE_SAID = {
                        "again",
     ACCEPTANCE_UNVERIFIED: "part of the {pack} pack's acceptance could not be verified, which is not passing: "
                            "give what it needs and run it again",
+}
+
+# Why a capability a bot lists keeps the bot off WhatsApp (DESIGN_CAPABILITY_PACKS.md 14.5), in the order they
+# are looked at; the last three are app.integrations.packs' `on_whatsapp`'s.
+NOT_CONNECTED = "not_connected"
+OFF_WHATSAPP = (NOT_CONNECTED, NO_MANIFEST, NOT_IN_MANIFEST, VERIFIES, *pack_rules.NOT_ON_WHATSAPP)
+OFF_WHATSAPP_SAID = {
+    NOT_CONNECTED: "the tenant has connected no business system of its kind",
+    NO_MANIFEST: "its business system has no stored manifest that can be read",
+    NOT_IN_MANIFEST: "the stored manifest does not list it",
+    VERIFIES: "it verifies who a customer is",
+    pack_rules.NOT_CATALOG: (
+        "it is not for looking at products: only the catalog pack's browse, search and item roles are given on "
+        "WhatsApp, not a delivery fee, an order link or one with no role"
+    ),
+    pack_rules.WRITES: "it writes, or is tightened to be confirmed, and WhatsApp has no confirmation card",
+    pack_rules.NEEDS_CUSTOMER: "it needs to know who the customer is, which WhatsApp cannot tell yet",
 }
 
 
@@ -261,6 +287,14 @@ class Ready:
 
     capability: Usable
     endpoint: client.Endpoint
+
+
+@dataclass(frozen=True)
+class OffWhatsApp:
+    """One capability a bot lists that keeps it off WhatsApp, and the first of `OFF_WHATSAPP` that holds."""
+
+    name: str
+    reason: str
 
 
 @dataclass(frozen=True)
@@ -1058,3 +1092,75 @@ def usable_capability(
         )
         return None
     return Ready(judged, outbound.endpoint)
+
+
+# --- what keeps a bot off WhatsApp (DESIGN_CAPABILITY_PACKS.md 14.5)
+
+
+def _off_whatsapp(
+    row: sa.Row | None, listed: tuple[manifests.Manifest, dict[str, dict[str, Any]]] | None, name: str,
+    tightened: bool,
+) -> str | None:
+    """Why the capability `name` keeps a bot off WhatsApp, the first of `OFF_WHATSAPP` that holds; None for nothing.
+
+    `row` is the tenant's integration of its kind, None for none, and `listed` its stored manifest, `_listed`'s.
+    """
+    if row is None:
+        return NOT_CONNECTED
+    if listed is None:
+        return NO_MANIFEST
+    capability = _find(listed[0], name)
+    if capability is None:
+        return NOT_IN_MANIFEST
+    if capability.verifies:
+        return VERIFIES
+    return pack_rules.on_whatsapp(
+        capability.role, manifests.effective_risk(capability, tightened), capability.requires_customer
+    )
+
+
+def off_whatsapp(
+    connection: Connection, *, tenant_id: int, names: Sequence[str], lock: bool
+) -> tuple[OffWhatsApp, ...]:
+    """Each of `names`, the capabilities a bot's configuration lists, that keeps the bot off WhatsApp, in their
+    order and each once; empty when none does (14.5).
+
+    Each is judged by the tenant's integration of its kind, disabled or not,
+    and the manifest stored now; another tenant's is never looked at. Its
+    level is the one in effect with its row's tightening, one never opened
+    untightened; open or not is no matter. With `lock`, the integrations and
+    then their capabilities' rows are read under shared locks, the caller
+    holding the tenant's row already; without, plain reads.
+    """
+    wanted = tuple(dict.fromkeys(names))
+    if not wanted:
+        return ()
+    # A capability's name starts with its kind and an underscore, and a kind has none.
+    kinds = sorted({name.partition("_")[0] for name in wanted})
+    rows = connection.execute(
+        integrations._shared(
+            sa.select(INTEGRATION)
+            .where(INTEGRATION.c.tenant_id == tenant_id, INTEGRATION.c.kind.in_(kinds))
+            .order_by(INTEGRATION.c.id),
+            lock,
+        )
+    ).all()
+    tightened: dict[tuple[int, str], bool] = {}
+    if rows:
+        query = (
+            sa.select(CAPABILITY.c.integration_id, CAPABILITY.c.name, CAPABILITY.c.tightened)
+            .where(CAPABILITY.c.integration_id.in_([row.id for row in rows]), CAPABILITY.c.name.in_(wanted))
+            .order_by(CAPABILITY.c.id)
+        )
+        for current in connection.execute(integrations._shared(query, lock)):
+            tightened[(current.integration_id, current.name)] = bool(current.tightened)
+    by_kind = {row.kind: (row, _listed(row)) for row in rows}
+    off = []
+    for name in wanted:
+        row, listed = by_kind.get(name.partition("_")[0], (None, None))
+        reason = _off_whatsapp(
+            row, listed, name, tightened.get((row.id, name), False) if row is not None else False
+        )
+        if reason is not None:
+            off.append(OffWhatsApp(name, reason))
+    return tuple(off)

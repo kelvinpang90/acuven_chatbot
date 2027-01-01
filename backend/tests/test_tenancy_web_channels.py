@@ -665,6 +665,23 @@ def test_a_bot_only_web_channels_answer_with_is_imported_with_capabilities(engin
 
 
 @pytest.mark.integration
+def test_what_keeps_a_bot_off_whatsapp_is_never_asked_for_a_web_channel(engine, migrated):
+    """DESIGN_CAPABILITY_PACKS.md 14.5 changes WhatsApp's rule only: any capability, of no business system even,
+    still answers on a web chat channel, and the business systems' tables are not read."""
+    ids = _with_web_channel(migrated)
+    capable = json.dumps({"id": "food", "capabilities": CAPABLE, "tools": ["request_human_help"]})
+    _execute(migrated, "UPDATE bot SET config = %s WHERE id = %s", (capable, ids["food"]))
+
+    with _statements(engine) as sent:
+        _run(engine, service.create_web_channel, actor=ACTOR, **{**WEB, "bot_key": "food"})
+        _run(engine, service.set_web_channel_bot, actor=ACTOR, site_key=SITE_KEY, bot_key="food")
+        _run(engine, service.import_bot, actor=ACTOR, slug="acuven", config=_config(capabilities=CAPABLE))
+
+    assert not any(re.search(r"\bFROM\s+`?integration", statement, re.IGNORECASE) for statement in sent)
+    assert [row["bot_id"] for row in _channels(migrated)] == [ids["food"], ids["food"]]
+
+
+@pytest.mark.integration
 def test_a_bot_a_web_and_a_whatsapp_channel_answer_with_is_not_imported_with_capabilities(engine, migrated):
     _both(migrated)
     before = _everything(migrated)
