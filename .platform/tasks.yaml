@@ -7437,7 +7437,7 @@ tasks:
       照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）第 8 节与 15.21，改 backend/app/widget/ 的 chat.js：打开时取回卡，等结果时定时问，报看到了，10 分钟到期。外观、画板与文案照 docs/design/web-chat/ 的 README.md、COPY.md「确认卡与会员身份」一节（Kelvin 2026-12-27 已确认），画板 action-news、action-expired。
       测试里的假令牌与凭据用普通单词拼成，不写成 JWT 的样子（eyJ 开头、点号隔开的三段）：推送前的密钥扫描只认形状，假的也会让整个 run 失败。
       问得多密、什么时候停照 15.21；它取代 CHAT-TASK-221 那套最多 4 次的再问，那几条数次数的断言照此改，别的不放松。只问 GET /actions 与报看到了，不送出任何申请。明确不碰：loader.js、后端、三个按钮的规则、依赖、文档。含测试预计约 800 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-218
       - CHAT-TASK-221
