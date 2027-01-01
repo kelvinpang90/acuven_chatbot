@@ -292,7 +292,7 @@ def test_a_channel_that_cannot_be_read_on_confirm_or_cancel_is_unsure(http, butt
 
 def test_a_card_gives_exactly_the_designs_fields(desk, http):
     credential = _anonymous()
-    done = _card("done", subject=MEMBER, sent_at=NOW, finished_at=NOW, result_text=RESULT, pending_id="RF-1",
+    done = _card("done", subject=MEMBER, sent_at=NOW, finished_at=NOW, result_text=RESULT, pending_id="other-side-pending-ref",
                  customer_ref="web-customer-ref")
     with _answers("read_card", _card("draft")), \
             _answers("confirm", actions.Confirmed(_card("draft"), _card("sending", sent_at=NOW), _send())), \
@@ -305,7 +305,7 @@ def test_a_card_gives_exactly_the_designs_fields(desk, http):
         "id": INVOCATION, "status": "done", "code": None, "summary": SUMMARY, "result": RESULT, "expires_in": None,
         "can_recheck": False, "member": True, "seen": False,
     }, "not_through": None}
-    for kept in (MEMBER, "RF-1", "web-customer-ref", _send().ready.endpoint.public_id, "shop_request_refund"):
+    for kept in (MEMBER, "other-side-pending-ref", "web-customer-ref", _send().ready.endpoint.public_id, "shop_request_refund"):
         assert kept not in response.text
 
 

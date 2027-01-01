@@ -78,7 +78,6 @@ from app.bots import registry as bots_registry
 from app.bots.registry import BotConfig
 from app.config import settings
 from app.integrations import actions, channel_identity
-from app.integrations import service as integrations
 from app.routers.workbench import (
     CROSS_SITE_REQUEST,
     INVALID_REQUEST,
@@ -94,6 +93,7 @@ from app.services import webchat_visitor
 from app.services.webchat_limits import DAY, MINUTE, OK
 from app.tenancy import db as tenancy_db
 from app.tenancy import resolve
+from app.tenancy import service as tenancy
 
 logger = logging.getLogger(__name__)
 
@@ -288,7 +288,7 @@ def _configured(channel: resolve.ResolvedChannel) -> tuple[str, BotConfig | None
     try:
         with _engine().connect() as connection:
             keyed = channel_identity.has_identity_key(connection, channel.id)
-    except integrations.NotFound:
+    except tenancy.NotFound:
         return turn.NOT_AVAILABLE, None, False
     except _BOT_UNREADABLE as error:
         logger.error("web chat channel %s: whether it has an identity key could not be read (%s)", channel.id,
