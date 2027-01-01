@@ -144,7 +144,7 @@ tenant ─┬─ meta_app_link ── meta_app（Meta App：app_id、app_secret�
 
 - **tenant**：`id`、`name`、`kind`（`internal` / `customer` / `demo`，只影响计费模式与 Demo 校验，R-2.2）、`status`（`active` / `suspended` / `closed`）。`demo` 租户只能存在于 Demo 实例。
 - **meta_app**：Meta App 有一个 App 级的 webhook 回调地址；实例里所有经该 App 接入的号码共用它的 `app_secret` 验签。Meta 另有按 WABA 或按号码覆盖回调地址的做法（`override_callback_uri` 一类），本设计未核实，也不依赖它：专属/自托管实例接客户自己的 App（Q-10）；阶段 0～2 每个实例只用自己的 App 级回调。用 Embedded Signup 接入的号码，业务 token 属于这个 App（Acuven 以 Tech Provider 身份持有）。
-- **channel**：WhatsApp 渠道的 `phone_number_id` 全实例唯一（入站路由键）；网页渠道的 `site_key` 是公开标识，可以写在网页上。**核验方式**：WhatsApp 渠道记下用哪个已接入系统的哪项核验能力（契约 §6.2），租户接了多个系统时由运营者指定，未指定 = 该渠道不能用需要顾客身份的能力；网页渠道的身份来自宿主系统令牌，核验方式固定为「网页令牌」。第一版匿名、不核验，也没有接手，列与约束见 [DESIGN_WEB_CHAT.md](DESIGN_WEB_CHAT.md) 4.1。
+- **channel**：WhatsApp 渠道的 `phone_number_id` 全实例唯一（入站路由键）；网页渠道的 `site_key` 是公开标识，可以写在网页上。**核验方式**：WhatsApp 渠道记下用哪个已接入系统的哪项核验能力（契约 §6.2），租户接了多个系统时由运营者指定，未指定 = 该渠道不能用需要顾客身份的能力（**2026-12-31 改**：问租户「认会员的那个系统」，先用来信号码，对不上才核验，见 [DESIGN_WHATSAPP_IDENTITY.md](DESIGN_WHATSAPP_IDENTITY.md)）；网页渠道的身份来自宿主系统令牌，核验方式固定为「网页令牌」。第一版匿名、不核验，也没有接手，列与约束见 [DESIGN_WEB_CHAT.md](DESIGN_WEB_CHAT.md) 4.1。
 - **bot**：现有 `BotConfig`（`bots/registry.py`）的字段原样保留，加 `tenant_id` 与「可用能力」。
 - **integration**：每个租户接一个业务系统一条，同一种系统只接一个（表的样子见 [DESIGN_INTEGRATION.md](DESIGN_INTEGRATION.md) 第 4 节）；同一个网店系统被两个租户用，就是两条，各有密钥。
 
