@@ -8,6 +8,7 @@ from app.bots import registry as bots_registry
 from app.config import settings
 from app.integrations import refresh as business_systems
 from app.routers.internal_crm import router as internal_crm_router
+from app.routers.support_callbacks import router as support_callbacks_router
 from app.routers.whatsapp_webhook import router as whatsapp_webhook_router
 from app.routers.widget import actions_router as widget_actions_router
 from app.routers.widget import router as widget_router
@@ -130,6 +131,10 @@ def create_app() -> FastAPI:
         # (CHAT-TASK-217, DESIGN_INTEGRATION.md 15.18); off, the framework's own 404.
         if settings.business_systems_enabled:
             app.include_router(widget_actions_router)
+    # Both instances, only when BUSINESS_SYSTEMS_ENABLED is on: the business systems' callback of a
+    # staff decision (CHAT-TASK-218, DESIGN_INTEGRATION.md 15.19); off, the framework's own 404.
+    if settings.business_systems_enabled:
+        app.include_router(support_callbacks_router)
     if instance.mounts_demo_routes(env):
         for router in instance.DEMO_ONLY_ROUTERS:
             app.include_router(router)

@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from app.routers.console import router
+from app.routers.support_callbacks import router as support_callbacks_router
 
 # Routes deliberately left unproxied. `/console` itself is the page the SPA
 # renders, and nothing under the prefix should become backend surface by
@@ -106,20 +107,14 @@ def test_every_console_route_is_proxied_by_the_dev_server(_repo):
 
 
 WIDGET_PREFIXES = ("/api/widget/", "/widget/")
+SUPPORT_PREFIX = "/acuven-support/"
 
 
-def test_the_chat_window_is_proxied_with_the_visitors_address(_repo):
-    """The chat window's two prefixes (DESIGN_WEB_CHAT 6), which the tests above
-    never look at because they start from /console routes.
-
-    In nginx each has its own rule handing on the X-Real-IP it was given: under
-    the generic /api/ rule the window would rate-limit every visitor as the one
-    address of infra_nginx, and /widget/ would be answered by the SPA. Under
-    vite, /api already carries the API and /widget has to carry the rest.
-    """
-    nginx = (_repo / "frontend" / "nginx.conf").read_text(encoding="utf-8")
+def _proxied_as_the_window_is(repo: Path, prefixes) -> None:
+    """Each prefix has its own nginx rule to the backend handing on X-Real-IP, and a vite proxy key."""
+    nginx = (repo / "frontend" / "nginx.conf").read_text(encoding="utf-8")
     blocks = dict(re.findall(r"location\s+(?:=\s+)?(\S+)\s*\{([^}]*)\}", nginx))
-    for prefix in WIDGET_PREFIXES:
+    for prefix in prefixes:
         assert prefix in blocks, f"frontend/nginx.conf has no `location {prefix}` rule."
         body = blocks[prefix]
         assert "proxy_pass http://ai_chatbot_backend:8000;" in body, (
@@ -131,13 +126,36 @@ def test_the_chat_window_is_proxied_with_the_visitors_address(_repo):
             "$http_x_real_ip it was given."
         )
 
-    vite = (_repo / "frontend" / "vite.config.ts").read_text(encoding="utf-8")
+    vite = (repo / "frontend" / "vite.config.ts").read_text(encoding="utf-8")
     proxied = set(re.findall(r"'(/[^']*)'\s*:", vite))
-    missing = [p for p in WIDGET_PREFIXES if not _covered(p.rstrip("/"), proxied)]
+    missing = [p for p in prefixes if not _covered(p.rstrip("/"), proxied)]
     assert not missing, (
         f"{missing} are not in the vite proxy map, so they will not work under "
         "`npm run dev`. Add them to frontend/vite.config.ts."
     )
+
+
+def test_the_chat_window_is_proxied_with_the_visitors_address(_repo):
+    """The chat window's two prefixes (DESIGN_WEB_CHAT 6), which the tests above
+    never look at because they start from /console routes.
+
+    In nginx each has its own rule handing on the X-Real-IP it was given: under
+    the generic /api/ rule the window would rate-limit every visitor as the one
+    address of infra_nginx, and /widget/ would be answered by the SPA. Under
+    vite, /api already carries the API and /widget has to carry the rest.
+    """
+    _proxied_as_the_window_is(_repo, WIDGET_PREFIXES)
+
+
+def test_the_business_systems_callbacks_are_proxied_as_the_window_is(_repo):
+    """/acuven-support/ (DESIGN_INTEGRATION.md 15.19), written as /widget/ is.
+
+    Without its nginx rule the callback's POST falls through to the SPA and is
+    answered 405, which the other side does not retry.
+    """
+    paths = [route.path for route in support_callbacks_router.routes]
+    assert paths and all(path.startswith(SUPPORT_PREFIX) for path in paths)
+    _proxied_as_the_window_is(_repo, (SUPPORT_PREFIX,))
 
 
 def test_the_route_list_is_not_empty(_repo):
