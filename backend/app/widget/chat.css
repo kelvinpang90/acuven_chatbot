@@ -78,10 +78,14 @@ button { cursor: pointer; }
 .send { flex: none; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; display: grid; place-items: center; background: var(--wc-me); color: var(--wc-on-me); }
 .send:disabled { background: var(--wc-off); color: var(--wc-off-text); cursor: default; }
 
-/* The channel turned off midway, in place of the log and the input */
+/* The channel turned off midway, in place of the log and the input; and
+   checking who is here, or not able to (member-verify, member-noid, CHAT-TASK-219) */
 .middle { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 32px; text-align: center; }
 .middle h2 { margin: 0; font-size: 18px; }
 .middle p { margin: 0; color: var(--wc-dim); }
+.middle .chip { margin-top: 12px; }
+.spin { width: 28px; height: 28px; border: 3px solid var(--wc-line); border-top-color: var(--wc-me); border-radius: 50%; animation: wc-spin 0.9s linear infinite; }
+@keyframes wc-spin { to { transform: rotate(360deg); } }
 
 /* End chat, asked first; over the whole window, which is the whole frame */
 .veil { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; background: var(--wc-veil); }
@@ -92,4 +96,4 @@ button { cursor: pointer; }
 .sure .yes { border: 0; background: var(--wc-me); color: var(--wc-on-me); }
 .sure .no { margin-top: 8px; border: 1px solid var(--wc-field-line); background: none; }
 
-@media (prefers-reduced-motion: reduce) { .dots b { animation: none; opacity: 0.7; } }
+@media (prefers-reduced-motion: reduce) { .dots b, .spin { animation: none; } .dots b { opacity: 0.7; } }

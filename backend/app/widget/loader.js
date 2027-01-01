@@ -12,10 +12,14 @@
  * then, the next press tries again. A window that was ready is only hidden
  * when closed, so its conversation stays.
  *
- * Only two messages are taken, both from this script's own iframe on the
- * origin this script came from. The commands a website queues in
- * `AcuvenChat.q` as the contract has them, before this runs or after, are
- * taken and not acted upon in this version.
+ * Only its own iframe on the origin this script came from is listened to:
+ * ready, close, and a request for a token (DESIGN_INTEGRATION.md 15.20). The
+ * commands a website queues in `AcuvenChat.q`, before this runs or after, are
+ * done in order: `identityProvider` gives the function a token is asked of,
+ * the later one in place of the earlier; `logout` tells the window, and no
+ * token asked for before it is given. A token goes only to the window, on
+ * that origin, and is never kept or logged. A window that was ready and is
+ * opened again is told so before it is shown.
  *
  * Everything is in a shadow root styled by a constructed style sheet, never a
  * <style>, which a website's CSP may not allow.
@@ -25,8 +29,14 @@
 
   var READY = 'acuven-chat:ready'
   var CLOSE = 'acuven-chat:close'
+  var OPENED = 'acuven-chat:opened'
+  var TOKEN_REQUEST = 'acuven-chat:token-request'
+  var TOKEN = 'acuven-chat:token'
+  var LOGOUT = 'acuven-chat:logout'
   // How long the window has to say it is ready.
   var WAIT_MS = 10000
+  // How long the website's function has to give a token.
+  var TOKEN_MS = 5000
   // From this width the window is a panel in the corner; narrower, the whole screen.
   var WIDE = '(min-width: 600px)'
   // A visual viewport this much shorter than the window has a keyboard under it.
@@ -101,7 +111,6 @@
   if (!api || typeof api !== 'object') api = window.AcuvenChat = {}
   if (api.loaded) return
   api.loaded = true
-  takeCommands(api)
 
   var origin = new URL(script.src, location.href).origin
   var frameAddress = origin + '/widget/v1/frame'
@@ -116,9 +125,14 @@
   var timer = null
   // Where the website was scrolled to while the window covers it.
   var held = null
+  // The website's function that gives a token; counted up at logout: a token
+  // asked for before it is not given, nor one to an iframe gone since.
+  var provider = null
+  var asked = 0
 
   var launch, launchText, panel, inner, head, closeButton, middle
 
+  takeCommands(api)
   if (document.body) mount()
   else document.addEventListener('DOMContentLoaded', mount)
 
@@ -133,8 +147,58 @@
   function takeCommands(api) {
     var queue = api.q
     if (!queue || typeof queue !== 'object') queue = api.q = []
+    var before = Array.isArray(queue) ? queue.slice() : []
     if (Array.isArray(queue)) queue.length = 0
-    queue.push = function () { return 0 }
+    queue.push = function () {
+      for (var i = 0; i < arguments.length; i++) command(arguments[i])
+      return 0
+    }
+    before.forEach(command)
+  }
+
+  function command(item) {
+    if (!Array.isArray(item)) return
+    if (item[0] === 'identityProvider' && typeof item[1] === 'function') provider = item[1]
+    else if (item[0] === 'logout') {
+      asked++
+      if (frame) tellFrame({ type: LOGOUT })
+    }
+  }
+
+  // To the window only, and only on the origin this script came from.
+  function tellFrame(data) {
+    if (frame && frame.contentWindow) frame.contentWindow.postMessage(data, origin)
+  }
+
+  // The website's function asked: a string is the token; nothing, null or no
+  // string at all is no one signed in; a throw, five seconds, or anything else, failed.
+  function give(id) {
+    var at = asked
+    var asker = frame
+    var done = false
+    var timer = setTimeout(function () { answer({ failed: true }) }, TOKEN_MS)
+    function answer(given) {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      if (at !== asked || frame !== asker) return
+      var data = { type: TOKEN, id: id }
+      for (var name in given) data[name] = given[name]
+      tellFrame(data)
+    }
+    var found
+    try {
+      found = provider ? provider() : null
+    } catch (error) {
+      return answer({ failed: true })
+    }
+    Promise.resolve(found).then(function (token) {
+      if (token === null || token === undefined || token === '') answer({ token: null })
+      else if (typeof token === 'string') answer({ token: token })
+      else answer({ failed: true })
+    }, function () {
+      answer({ failed: true })
+    })
   }
 
   // data-lang, else the page's <html lang>, by its first part only; else English.
@@ -233,6 +297,9 @@
       label()
       show('opening')
       makeFrame()
+    } else if (ready) {
+      // Before it is shown, so it can cover what it had.
+      tellFrame({ type: OPENED })
     }
     launch.hidden = true
     panel.hidden = false
@@ -291,6 +358,8 @@
       if (isOpen) frame.focus()
     } else if (data.type === CLOSE) {
       close()
+    } else if (data.type === TOKEN_REQUEST && typeof data.id === 'string' && data.id && data.id.length <= 64) {
+      give(data.id)
     }
   }
 
