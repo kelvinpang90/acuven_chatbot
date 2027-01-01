@@ -683,6 +683,37 @@ def test_why_a_capability_cannot_be_opened_now(role, ran, now, reasons):
     assert packs.unopenable(role, ran, ADDRESS, TENANT_REF, now) == reasons
 
 
+ON_WHATSAPP = [
+    ("browse", "catalog.browse", "read", False, None),
+    ("search", "catalog.search", "read", False, None),
+    ("item", "catalog.item", "read", False, None),
+    ("no role", None, "read", False, "not_catalog"),
+    ("an order", "orders.status", "read", True, "not_catalog"),
+    ("a refund", "refunds.request", "write_confirm", True, "not_catalog"),
+    ("a delivery fee", "delivery.quote", "read", False, "not_catalog"),
+    ("a cart link", "ordering.link", "read", False, "not_catalog"),
+    ("unknown", "catalog.anything", "read", False, "not_catalog"),
+    ("a write", "catalog.item", "write_low", False, "writes"),
+    ("tightened to be confirmed", "catalog.search", "write_confirm", False, "writes"),
+    ("needing a member", "catalog.browse", "read", True, "needs_customer"),
+    ("not a boolean", "catalog.browse", "read", None, "needs_customer"),
+    # The first that holds is said.
+    ("a write needing a member", "catalog.item", "write_low", True, "writes"),
+    ("no role, a write needing a member", None, "write_low", True, "not_catalog"),
+]
+
+
+@pytest.mark.parametrize("role, risk, requires, why", [r[1:] for r in ON_WHATSAPP], ids=[r[0] for r in ON_WHATSAPP])
+def test_only_the_catalogs_three_roles_read_and_needing_no_member_are_given_on_whatsapp(role, risk, requires, why):
+    assert packs.on_whatsapp(role, risk, requires) == why
+
+
+def test_the_whatsapp_roles_and_reasons_are_14_1s():
+    assert packs.ON_WHATSAPP == ("catalog.browse", "catalog.search", "catalog.item")
+    assert packs.NOT_ON_WHATSAPP == ("not_catalog", "writes", "needs_customer")
+    assert not set(packs.ON_WHATSAPP) & set(packs.NOT_IN_CONVERSATION_YET)
+
+
 def test_a_run_against_the_definition_of_the_manifest_counts_and_one_changed_since_does_not():
     ran = run(definition=definition(READY))
     assert packs.void(ran, ADDRESS, TENANT_REF, definition(READY)) is None
