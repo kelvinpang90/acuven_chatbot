@@ -1,11 +1,11 @@
-import type { Frame, Locator, Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import {
   CONFIG,
   DESKTOP,
-  HOST,
   LANGS,
   PHONE,
   SUMMARY,
+  VARIANTS,
   WORDS,
   active,
   ask,
@@ -13,25 +13,27 @@ import {
   design,
   echo,
   expect,
+  look,
+  openBoard,
   opened,
   parts,
   setUp,
   test,
   type Card,
   type Chatbot,
-  type Failure,
   type Lang,
+  type Look,
   type Parts,
   type Sites,
+  type Variant,
 } from './widget'
 
 // The window's confirmation cards (CHAT-TASK-220): DESIGN_INTEGRATION.md
 // sections 7, 9 and 15.21, and the README's "确认卡与会员身份" of
 // docs/design/web-chat/: each status drawn as its action- board, read from
 // disk and set beside the window; the words COPY.md's. What comes of a press
-// not answered with a card is 15.21's "220 单独在的时候"; asking GET /actions,
-// the ten minutes and /seen are not here, and the made-up Chatbot has no
-// GET /actions, so the window asking for it fails the test.
+// not answered as it should be is CHAT-TASK-221's, in widgetActionTrouble.spec.ts;
+// the ten minutes and /seen are not here.
 
 const ACTIONS = { ...CONFIG, actions: true }
 
@@ -67,68 +69,9 @@ function button(card: Locator, name: string): Locator {
 
 // --- beside the boards
 
-// What is compared of a card and its board: every element with its
-// attributes and text, but where a link goes and the focus the window gives
-// it; the computed styles of each part; and the business system's words.
-const PIECES = ['', '.state', '.state svg', '.state .spin', '.what', '.reply', '.next', '.press', '.press button', '.press .yes', '.wa']
-const PROPERTIES = ['display', 'background-color', 'color', 'border-top-color', 'border-top-width', 'border-radius', 'padding', 'margin', 'font-size', 'font-weight', 'line-height', 'white-space', 'min-height', 'gap']
-
-interface Look {
-  shape: unknown
-  styles: (string[] | null)[]
-  summary: string
-  result: string | null
-}
-
-async function look(card: Locator): Promise<Look> {
-  return card.evaluate(
-    (root, [pieces, properties]) => {
-      const kept = (element: Element) =>
-        [...element.attributes]
-          .map((attribute) => attribute.name)
-          .filter((name) => !['tabindex', 'href', 'target', 'rel', 'referrerpolicy'].includes(name))
-          .sort()
-          .map((name) => `${name}=${element.getAttribute(name)}`)
-      const shape = (node: Node): unknown =>
-        node.nodeType === Node.TEXT_NODE
-          ? node.textContent
-          : [(node as Element).tagName.toLowerCase(), ...kept(node as Element), [...node.childNodes].map(shape)]
-      const styles = pieces.map((piece) => {
-        const found = piece ? root.querySelector(piece) : root
-        if (!found) return null
-        const computed = getComputedStyle(found)
-        return properties.map((name) => computed.getPropertyValue(name))
-      })
-      return {
-        shape: shape(root),
-        styles,
-        summary: root.querySelector('.what')?.textContent ?? '',
-        result: root.querySelector('.reply')?.textContent ?? null,
-      }
-    },
-    [PIECES, PROPERTIES] as const,
-  )
-}
-
-// Each board comes in these widths and languages.
-const VARIANTS = [
-  { suffix: 'desktop', lang: 'en', viewport: DESKTOP },
-  { suffix: 'phone', lang: 'en', viewport: PHONE },
-  { suffix: 'desktop-zh', lang: 'zh', viewport: DESKTOP },
-  { suffix: 'phone-zh', lang: 'zh', viewport: PHONE },
-  { suffix: 'phone-ms', lang: 'ms', viewport: PHONE },
-] as const
-
-type Variant = (typeof VARIANTS)[number]
-
 /** The board's card, opened on the website's origin with the design's own CSS. */
 async function board(page: Page, sites: Sites, name: string, variant: Variant): Promise<Look> {
-  const file = `action-${name}-${variant.suffix}.html`
-  sites.serve(`${HOST}/boards/${file}`, { body: design(`boards/${file}`) })
-  sites.serve(`${HOST}/chat.css`, { body: design('chat.css'), type: 'text/css; charset=utf-8' })
-  sites.serve(`${HOST}/action.css`, { body: design('action.css'), type: 'text/css; charset=utf-8' })
-  sites.serve(`${HOST}/favicon.ico`, { body: '', type: 'image/x-icon' })
-  await page.goto(`${HOST}/boards/${file}`)
+  await openBoard(page, sites, name, variant)
   return look(page.locator('.act'))
 }
 
@@ -332,78 +275,6 @@ test('while one card is pressed every other card’s buttons and Send are grey; 
   expect(bot.said.map((sentence) => sentence.text)).not.toContain('And returns?')
 })
 
-// --- not answered with a card (15.21, "220 单独在的时候"), in Chinese: no word of "没有提交" by the window
-
-const FAILURES: [string, Failure][] = [
-  ['no network', null],
-  ['a 502 with no code', { status: 502 }],
-  ['503 busy', { status: 503, detail: 'busy' }],
-  ['503 unsure', { status: 503, detail: 'unsure' }],
-  ['409 answering_another', { status: 409, detail: 'answering_another' }],
-  ['429 for the minute', { status: 429, detail: 'minute' }],
-  ['403 identity_expired', { status: 403, detail: 'identity_expired' }],
-  ['401', 401],
-  ['404 no_such_action', { status: 404, detail: 'no_such_action' }],
-  ['a 200 with no card', { status: 200 }],
-]
-
-// Every line of COPY.md's that says nothing was submitted.
-const NOT_SUBMITTED = ['notsent', 'changed', 'shut', 'expired', 'cancelled'] as const
-
-async function nothingSubmittedSaid(frame: Frame): Promise<void> {
-  for (const key of NOT_SUBMITTED) await expect(frame.locator('body')).not.toContainText(WORDS.zh[key])
-  await expect(frame.locator('body')).not.toContainText('，没有提交')
-}
-
-for (const [title, failure] of FAILURES) {
-  test(`Confirm and Check again answered with ${title} draw “not sure”, never “not submitted”`, async ({ page, sites }) => {
-    const words = WORDS.zh
-    const bot = cardSite(sites, 'zh')
-    bot.pressed = () => failure
-    const { frame, chat, offer } = await openCards(page, bot, 'zh')
-    const card = await offer(bot.card())
-    await button(card, words.confirm).click()
-    await expect(card.getByRole('status')).toHaveText(words.unsure)
-    await expect(card).toHaveClass('act warn')
-    await expect(card.locator('.next')).toHaveText(words.unsure2)
-    await expect(card.getByRole('button')).toHaveText([words.recheck])
-    await nothingSubmittedSaid(frame)
-    await expect(chat.send).toBeDisabled()
-    await chat.input.fill('还在吗')
-    await expect(chat.send).toBeEnabled()
-
-    await button(card, words.recheck).click()
-    await expect(card.locator('.next')).toHaveText(words.still)
-    await expect(button(card, words.recheck)).toBeEnabled()
-    await nothingSubmittedSaid(frame)
-    expect(bot.presses.map((pressed) => pressed.press)).toEqual(['confirm', 'confirm'])
-  })
-
-  test(`Cancel answered with ${title} has its buttons back and says it was not cancelled, with no Check again`, async ({ page, sites }) => {
-    const words = WORDS.zh
-    const bot = cardSite(sites, 'zh')
-    bot.pressed = () => failure
-    const { frame, offer } = await openCards(page, bot, 'zh')
-    const card = await offer(bot.card())
-    await button(card, words.cancel).click()
-    await expect(frame.getByRole('alert')).toHaveText(words.notcancelled)
-    await expect(card).toHaveClass('act')
-    await expect(card.getByRole('status')).toHaveText(words.check)
-    await expect(card.locator('.next')).toHaveText(words.valid)
-    await expect(card.getByRole('button')).toHaveText([words.cancel, words.confirm])
-    await expect(button(card, words.cancel)).toBeEnabled()
-    await expect(frame.getByRole('button', { name: words.recheck })).toHaveCount(0)
-    await nothingSubmittedSaid(frame)
-    expect(await frame.locator('.act + .trouble').count()).toBe(1)
-
-    // The red words go at the next press.
-    bot.pressed = (_press, made) => ({ action: { ...made, status: 'cancelled', expires_in: null } })
-    await button(card, words.cancel).click()
-    await expect(card.getByRole('status')).toHaveText(words.cancelled)
-    await expect(frame.getByRole('alert')).toHaveCount(0)
-  })
-}
-
 // --- the business system's words
 
 test('a card’s words are only text: markup, addresses and asterisks as they are, line breaks kept, a long one in full', async ({ page, sites }) => {
@@ -462,10 +333,12 @@ async function backTo(page: Page, target: Locator): Promise<void> {
 
 test('a card takes no focus; pressed from the keyboard alone, the focus goes to the card as its buttons go, and stays there', async ({ page, sites }) => {
   const bot = cardSite(sites)
-  // The first press not answered; the next one, Check again, answered with done.
+  // The first press not answered, and GET /actions says it is not sure; the next one, Check again, answered with done.
   bot.pressed = (_press, card) => (bot.presses.length === 1 ? 502 : { action: { ...card, status: 'done', expires_in: null } })
   const { frame, chat, offer } = await openCards(page, bot)
-  const card = await offer(bot.card())
+  const made = bot.card()
+  bot.listing = () => [{ ...made, status: 'unknown', can_recheck: true, expires_in: null }]
+  const card = await offer(made)
   await expect(chat.input).toBeFocused()
   await expect(card).toHaveAttribute('tabindex', '-1')
 
@@ -475,7 +348,7 @@ test('a card takes no focus; pressed from the keyboard alone, the focus goes to 
   await expect(card.getByRole('status')).toHaveText(WORDS.en.sending)
   await expect(card).toBeFocused()
   release()
-  // Not answered with a card: "not sure", the focus still on the card.
+  // Not answered: drawn as GET /actions says, the focus still on the card.
   await expect(card.getByRole('status')).toHaveText(WORDS.en.unsure)
   await expect(card).toBeFocused()
 

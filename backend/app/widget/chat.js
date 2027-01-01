@@ -57,10 +57,17 @@
  * words under it and its buttons change, as the status the server gives back
  * says. The business system's words on it are only ever text, line breaks
  * kept, all of them. While a card's press is being answered, or a sentence is,
- * every card's buttons and Send are grey. A press not answered with a card:
- * Confirm and Check again draw "not sure", with Check again; Cancel gives the
- * buttons back and says it was not cancelled. The window never says by itself
- * that nothing was submitted.
+ * every card's buttons and Send are grey.
+ *
+ * A press not answered as it should be (CHAT-TASK-221, the README's "按了没有
+ * 正常答复"): only where the server says it did not go through is it said so.
+ * Not known, Confirm and Cancel ask GET /actions what became of the card, and
+ * Check again is still not sure; a Confirm nothing can be asked about is
+ * "no connection", asked about again every 15 seconds up to four times while
+ * the window is open, and at once with its Try again. A member's identity is
+ * renewed before Confirm and Check again, and once after the server says it
+ * lapsed, the same press sent again. A reply held up by a card before it moves
+ * that card to the bottom, as GET /actions has it.
  */
 (function () {
   'use strict'
@@ -93,6 +100,11 @@
   var AGAIN = 2000
   var LONGEST = 60000
   var STILL_ANSWERING = 'still_answering'
+  // GET /actions not answered is asked again this often, at most this many times (15.21).
+  var LIST_AGAIN = 15000
+  var LIST_TRIES = 4
+  // A card's statuses that have no result yet.
+  var UNFINISHED = ['sending', 'unknown', 'pending']
   var TOUCH = '(pointer: coarse)'
   var SVG = 'http://www.w3.org/2000/svg'
   // The icons of a card's top row, as the boards draw them.
@@ -118,7 +130,8 @@
     expired: ['gone', CLOCK, 'expired', 'again'],
     lapsed: ['gone', CLOCK, 'lapsed', 'again'],
     unsure: ['warn', WARNING, 'unsure', 'unsure2'],
-    late: ['warn', WARNING, 'unsure', 'late']
+    late: ['warn', WARNING, 'unsure', 'late'],
+    offline: ['warn', WARNING, 'offline', 'offline2']
   }
   var WHATSAPP = 'M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2zm0 1.8a8.2 8.2 0 1 1-4.3 15.2l-.3-.2-2.9.8.8-2.9-.2-.3A8.2 8.2 0 0 1 12 3.800zM8.500 7.200c-.2 0-.5 0-.7.3-.3.300-1 1-1 2.300 0 1.400 1 2.700 1.100 2.900.2.200 2 3.100 4.900 4.200 2.400 1 2.900.8 3.400.7.5 0 1.700-.7 1.900-1.300.2-.7.2-1.200.2-1.300-.1-.2-.3-.2-.6-.4l-1.900-.9c-.3-.1-.5-.1-.7.1l-.8 1.100c-.2.200-.300.200-.600.100-.300-.200-1.200-.500-2.300-1.400-.8-.8-1.400-1.700-1.600-2-.1-.2 0-.4.100-.500l.500-.6.300-.5v-.5l-.9-2.100c-.200-.5-.4-.5-.6-.5z'
 
@@ -185,7 +198,11 @@
       approved: 'Approved',
       rejected: 'Not approved',
       lapsed: 'The request expired before it was approved',
-      notcancelled: 'Not cancelled yet. Please press Cancel again. Nothing is submitted unless you press Confirm.'
+      notcancelled: 'Not cancelled yet. Please press Cancel again. Nothing is submitted unless you press Confirm.',
+      notsent: 'Not submitted. Please press Confirm again.',
+      slowcard: 'Too many tries. Wait a minute, then press Confirm again.',
+      offline: 'No connection, we can’t tell if this was submitted',
+      offline2: 'Check your connection, then try again. It won’t be submitted twice.'
     },
     zh: {
       launch: '在线咨询',
@@ -242,7 +259,11 @@
       approved: '已批准',
       rejected: '没有批准',
       lapsed: '申请过期了，没有办理',
-      notcancelled: '还没有取消，请再按一次「取消」。不按「确认」就不会提交。'
+      notcancelled: '还没有取消，请再按一次「取消」。不按「确认」就不会提交。',
+      notsent: '没有提交上去，请再按一次「确认」。',
+      slowcard: '太频繁了，请过一分钟再按「确认」。',
+      offline: '网络断了，还不知道有没有提交',
+      offline2: '请检查网络后重试，不会重复提交。'
     },
     ms: {
       launch: 'Sembang dengan kami',
@@ -299,7 +320,11 @@
       approved: 'Diluluskan',
       rejected: 'Tidak diluluskan',
       lapsed: 'Permohonan tamat tempoh sebelum diluluskan',
-      notcancelled: 'Belum dibatalkan. Sila tekan Batal sekali lagi. Tiada apa-apa dihantar selagi anda tidak tekan Sahkan.'
+      notcancelled: 'Belum dibatalkan. Sila tekan Batal sekali lagi. Tiada apa-apa dihantar selagi anda tidak tekan Sahkan.',
+      notsent: 'Tidak dihantar. Sila tekan Sahkan sekali lagi.',
+      slowcard: 'Terlalu kerap. Tunggu seminit, kemudian tekan Sahkan semula.',
+      offline: 'Tiada sambungan, belum pasti sama ada dihantar',
+      offline2: 'Semak sambungan anda, kemudian cuba lagi. Ia tidak akan dihantar dua kali.'
     }
   }
 
@@ -358,6 +383,14 @@
   var actions = false
   var cards = []
   var pressing = null
+  // GET /actions (CHAT-TASK-221): the one on its way, with the round it is
+  // for; the timer that asks again and how often it has; a reply held up
+  // whose cards are still to be moved; and the window closed by itself since.
+  var listing = null
+  var listTimer = null
+  var listTries = 0
+  var moving = false
+  var closedAway = false
 
   var frame, log, foot, input, send, end, chips, dots
   // The confirmation before End chat, while it is open.
@@ -577,6 +610,7 @@
     log.append(sentence.bubble)
     said = true
     attempt(sentence)
+    askAgain()
   }
 
   function attempt(sentence) {
@@ -754,12 +788,13 @@
       log.append(element('a', away(whatsapp, 'wa'), [whatsappIcon(20), copy.go]))
     }
     var given = actions && found ? cardFrom(found.action) : null
-    var card = given ? drawCard(given) : null
+    var card = given ? placed(given) : null
     if (stay) {
       if (card) reveal(card.made)
       else toBottom()
     }
     update()
+    if (actions && found && found.held === true) heldUp()
   }
 
   // The sentence stays where it is, what happened under it: "failed" and
@@ -821,6 +856,8 @@
     hideDots()
     if (waiting) clearTimeout(waiting)
     waiting = null
+    pressing = null
+    quiet()
     closeSure(false)
     log.replaceWith(element('div', { class: 'middle', role: 'alert' }, [
       element('h2', {}, [copy.off]),
@@ -852,7 +889,11 @@
   // screen reader reads out each new status.
   function drawCard(given) {
     var state = element('p', { class: 'state', role: 'status' })
-    var card = { given: given, made: element('div', { class: 'act', role: 'group', tabindex: '-1' }, [state]), state: state, buttons: [], under: null }
+    // `board` is what it is drawn as; `waiting`, that it waits for GET /actions, its buttons grey till then.
+    var card = {
+      given: given, made: element('div', { class: 'act', role: 'group', tabindex: '-1' }, [state]), state: state,
+      buttons: [], under: null, board: null, waiting: false
+    }
     cards.push(card)
     log.append(card.made)
     paint(card, null, null, false)
@@ -889,6 +930,7 @@
     else if (drawing && drawing[3]) under = copy[drawing[3]]
     var look = turning ? (doing === 'recheck' ? 'warn' : '') : drawing[0]
 
+    card.board = name
     card.made.className = look ? 'act ' + look : 'act'
     card.made.setAttribute('aria-label', top)
     card.state.replaceChildren(turning ? element('span', { class: 'spin' }) : icon(18, drawing[1]), top)
@@ -903,6 +945,7 @@
     card.buttons = []
     if (name === 'check') card.buttons = [pressButton(card, 'cancel', copy.cancel, null), pressButton(card, 'confirm', copy.confirm, 'yes')]
     if (name === 'unsure') card.buttons = [pressButton(card, 'recheck', copy.recheck, 'yes')]
+    if (name === 'offline') card.buttons = [pressButton(card, 'retry', copy.retry, 'yes')]
     if (card.buttons.length > 0) card.made.append(element('div', { class: 'press' }, card.buttons))
     if (name === 'late' && whatsapp) card.made.append(element('a', away(whatsapp, 'wa'), [whatsappIcon(20), copy.go]))
     greyCard(card)
@@ -911,12 +954,17 @@
 
   function pressButton(card, what, words, className) {
     var made = element('button', className ? { type: 'button', class: className } : { type: 'button' }, [words])
-    made.addEventListener('click', function () { press(card, what) })
+    made.addEventListener('click', function () {
+      if (what === 'retry') askNow()
+      else press(card, what)
+    })
     return made
   }
 
   // One press at a time, of any card. Confirm and Check again take the
-  // buttons away and turn; Cancel only greys them.
+  // buttons away and turn; Cancel only greys them. Before Confirm and Check
+  // again a member's identity that ends within a minute is renewed (15.20);
+  // an anonymous conversation's card asks for no token.
   function press(card, what) {
     if (!pressable() || !card.made.isConnected) return
     var at = round
@@ -924,34 +972,277 @@
     cards.forEach(unwarn)
     if (what !== 'cancel') paint(card, what, null, false)
     update()
+    askAgain()
+    var renewing = what !== 'cancel' && identity && member && !(expiresAt !== null && expiresAt - Date.now() >= RENEW_BEFORE)
+    if (!renewing) return pressOn(card, what, at, false)
+    renewNow().then(function (renewed) {
+      if (at !== round) return
+      if (renewed) pressOn(card, what, at, false)
+      else letGo(card)
+    })
+  }
+
+  // The press sent; once more, the same press, with the identity renewed if
+  // the server says it lapsed, unless `lapsed` is that once already.
+  function pressOn(card, what, at, lapsed) {
     var path = '/actions/' + encodeURIComponent(card.given.id) + (what === 'cancel' ? '/cancel' : '/confirm')
     call('POST', path, { credential: credential, body: {} }).then(function (found) {
       if (at !== round) return
       var given = found ? cardFrom(found.action) : null
-      if (!given || given.id !== card.given.id) return unanswered(card, what)
+      if (!given || given.id !== card.given.id) return unanswered(card, what, at, null)
       pressing = null
       card.given = given
+      card.waiting = false
       // Checked again and not through: "still" under it.
       paint(card, null, null, what === 'recheck' && !!found.not_through)
       update()
-    }, function () {
-      if (at === round) unanswered(card, what)
+    }, function (error) {
+      if (at !== round) return
+      var status = error.status
+      if (status === 403 && error.detail === 'identity_expired' && identity && member) {
+        // The card as it was, its buttons grey, until a token comes; none, member-noid.
+        paint(card, null, null, false)
+        if (lapsed) {
+          letGo(card)
+          return mask('noid')
+        }
+        expiresAt = 0
+        return renewNow().then(function (renewed) {
+          if (at !== round) return
+          if (renewed) pressOn(card, what, at, true)
+          else letGo(card)
+        })
+      }
+      if (status === 401) return endedPress()
+      if (status === 404 && error.detail !== 'no_such_action') return stop()
+      unanswered(card, what, at, error)
     })
   }
 
-  // No card came back (15.21, "220 单独在的时候"): Confirm and Check again are
-  // "not sure", with Check again; Cancel has its buttons back and says it was
-  // not, with no Check again, which would send what was to be cancelled.
-  function unanswered(card, what) {
+  // The press given up: the card as the server last said.
+  function letGo(card) {
     pressing = null
-    if (what === 'cancel') {
-      paint(card, null, null, false)
-      card.under = trouble([copy.notcancelled], true)
-      card.made.after(card.under)
-    } else {
-      paint(card, null, 'unsure', what === 'recheck')
+    if (card.made.isConnected) paint(card, null, null, false)
+    update()
+  }
+
+  // Not answered as it should be (README "按了没有正常答复"). It is said not
+  // to have gone through only where the server says so: 503 busy or
+  // unavailable, 409 answering_another, 429. Otherwise Check again is still
+  // not sure, and Confirm and Cancel ask GET /actions what became of the
+  // card: not there, a Confirm is past telling and a Cancel's card goes; not
+  // answered, a Confirm is "no connection" and a Cancel was not cancelled.
+  function unanswered(card, what, at, error) {
+    var status = error ? error.status : 0
+    var code = error ? error.detail : null
+    var missing = status === 404
+    var notThrough = (status === 503 && (code === 'busy' || code === 'unavailable')) || (status === 409 && code === 'answering_another')
+    if (what === 'recheck' && !missing) return settled(card, 'unsure', true, null)
+    if (what === 'cancel' && !missing && (notThrough || status === 429)) return settled(card, null, false, notCancelled())
+    if (what === 'confirm' && notThrough) return settled(card, null, false, trouble([copy.notsent], true))
+    if (what === 'confirm' && status === 429 && code === 'minute') return settled(card, null, false, trouble([copy.slowcard], true))
+    if (what === 'confirm' && status === 429 && code === 'day') return settled(card, null, false, limited())
+    listed(true).then(function (list) {
+      if (at !== round) return
+      var now = inList(list, card.given.id)
+      if (!now && what === 'cancel') {
+        pressing = null
+        unwarn(card)
+        card.made.remove()
+        return update()
+      }
+      if (!now) return settled(card, 'late', false, null)
+      card.given = now
+      settled(card, null, false, what === 'cancel' && now.status === 'draft' ? notCancelled() : null)
+    }, function () {
+      if (at !== round) return
+      if (what === 'cancel') return settled(card, null, false, notCancelled())
+      if (what === 'recheck') return settled(card, 'unsure', true, null)
+      settled(card, 'offline', false, null)
+      card.waiting = true
+      listTries = 0
+      later()
+    })
+  }
+
+  // The press over: the card drawn again, and what is to be under it.
+  function settled(card, board, still, under) {
+    pressing = null
+    paint(card, null, board, still)
+    if (under) {
+      card.under = under
+      card.made.after(under)
     }
     update()
+  }
+
+  function notCancelled() {
+    return trouble([copy.notcancelled], true)
+  }
+
+  // Today's limit, under the card as under a sentence.
+  function limited() {
+    var full = element('div', { class: 'full', role: 'alert' }, [element('p', {}, [copy.limit])])
+    if (whatsapp) full.append(element('a', away(whatsapp, 'wa'), [whatsappIcon(20), copy.go]))
+    return full
+  }
+
+  // The conversation ended (401): a new one, said so, as for a sentence. A
+  // member's cards with no result yet are drawn again, asked for in a new
+  // conversation of theirs.
+  function endedPress() {
+    var was = identity && member
+    pressing = null
+    forget()
+    said = false
+    retryable = null
+    quiet()
+    welcome([], copy.fresh)
+    if (!was) return
+    var at = round
+    token().then(function (answer) {
+      if (at !== round || credential || !answer.token) return null
+      return call('POST', '/conversations', { body: { language: lang, token: answer.token } }).then(function (found) {
+        if (at !== round || credential || !found || typeof found.credential !== 'string' || !found.credential) return null
+        take(found)
+        return listed(true).then(function (list) {
+          if (at !== round) return
+          list.forEach(function (given) {
+            if (UNFINISHED.indexOf(given.status) !== -1 && !find(given.id)) drawCard(given)
+          })
+          update()
+        })
+      })
+    }).catch(function () {
+      // Not opened, or not asked: nothing said, as for any GET /actions.
+    })
+  }
+
+  // The same card given again is drawn again at the bottom, not twice.
+  function placed(given) {
+    var card = find(given.id)
+    if (!card) return drawCard(given)
+    card.given = given
+    card.waiting = false
+    paint(card, null, null, false)
+    log.append(card.made)
+    if (card.under) log.append(card.under)
+    return card
+  }
+
+  function find(id) {
+    for (var i = 0; i < cards.length; i++) {
+      if (cards[i].made.isConnected && cards[i].given.id === id) return cards[i]
+    }
+    return null
+  }
+
+  function inList(list, id) {
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i]
+    return null
+  }
+
+  // A reply held up by a card before it (C-3): the cards sending or not sure
+  // moved to the bottom as GET /actions has them, and those not drawn drawn;
+  // until it answers, the ones drawn are grey.
+  function heldUp() {
+    moving = true
+    cards.forEach(function (card) {
+      if (card.given.status === 'sending' || card.given.status === 'unknown') card.waiting = true
+    })
+    update()
+    askAgain()
+  }
+
+  // GET /actions; a new one if `fresh`, else the one on its way if there is.
+  // The cards waiting for it are drawn as it says: a "no connection" not in
+  // it is past telling.
+  function listed(fresh) {
+    if (!fresh && listing && listing.at === round) return listing.promise
+    var entry = { at: round }
+    entry.promise = call('GET', '/actions', { credential: credential }).then(function (found) {
+      if (listing === entry) listing = null
+      if (!found || !Array.isArray(found.actions)) throw new Error('no list')
+      var list = found.actions.map(function (value) { return cardFrom(value) }).filter(Boolean)
+      if (entry.at === round) apply(list)
+      return list
+    }, function (error) {
+      if (listing === entry) listing = null
+      throw error
+    })
+    listing = entry
+    return entry.promise
+  }
+
+  function apply(list) {
+    clearTimeout(listTimer)
+    listTimer = null
+    listTries = 0
+    var stay = pinned
+    var last = null
+    cards.forEach(function (card) {
+      if (!card.waiting || !card.made.isConnected) return
+      card.waiting = false
+      var now = inList(list, card.given.id)
+      if (now) card.given = now
+      paint(card, null, !now && card.board === 'offline' ? 'late' : null, false)
+    })
+    if (moving) {
+      moving = false
+      list.forEach(function (given) {
+        if (given.status === 'sending' || given.status === 'unknown') last = placed(given)
+      })
+    }
+    if (last && stay) reveal(last.made)
+    update()
+  }
+
+  function waitedFor() {
+    return moving || cards.some(function (card) { return card.waiting && card.made.isConnected })
+  }
+
+  // Not answered: asked again in 15 seconds while something waits for it, at
+  // most four times more, never while the window is closed. After that, at
+  // the next sentence, press or opening, with no word of it.
+  function later() {
+    clearTimeout(listTimer)
+    listTimer = null
+    if (listTries >= LIST_TRIES || closedAway || shut || stopped || !waitedFor()) return
+    listTries++
+    var at = round
+    listTimer = setTimeout(function () {
+      listTimer = null
+      if (at === round) refresh()
+    }, LIST_AGAIN)
+  }
+
+  function refresh() {
+    if (listing && listing.at === round) return
+    listed(false).catch(later)
+  }
+
+  // Asked at once, counted from the start: at a sentence, a press, the
+  // window shown, and "no connection"'s Try again, there at any time.
+  function askAgain() {
+    if (!actions || !credential || masked || shut || stopped || !waitedFor()) return
+    clearTimeout(listTimer)
+    listTimer = null
+    listTries = 0
+    refresh()
+  }
+
+  function askNow() {
+    if (!pressable()) return
+    cards.forEach(unwarn)
+    askAgain()
+  }
+
+  function quiet() {
+    clearTimeout(listTimer)
+    listTimer = null
+    listTries = 0
+    listing = null
+    moving = false
   }
 
   // The red words under a card go at the next press of any.
@@ -964,14 +1255,15 @@
     return !loading && !lost && !answering && !pressing && !stopped && !masked
   }
 
-  // Every card's buttons grey while a sentence or a press is being answered.
+  // Every card's buttons grey while a sentence or a press is being answered;
+  // a card's own while it waits for GET /actions, but "no connection"'s Try again.
   function greyCards() {
     cards = cards.filter(function (card) { return card.made.isConnected })
     cards.forEach(greyCard)
   }
 
   function greyCard(card) {
-    var grey = !pressable()
+    var grey = !pressable() || (card.waiting && card.board !== 'offline')
     var focus = document.activeElement
     card.buttons.forEach(function (made) { made.disabled = grey })
     if (grey && card.buttons.indexOf(focus) !== -1) card.made.focus()
@@ -1043,6 +1335,7 @@
     retryable = null
     recalled = true
     pressing = null
+    quiet()
     welcome([])
     if (was && tellServer) ended(was)
   }
@@ -1105,6 +1398,8 @@
   function shown() {
     unmask()
     if (credential && !recalled) recall()
+    closedAway = false
+    askAgain()
   }
 
   // Opened: covered, a token asked for, and 15.20's table.
@@ -1345,6 +1640,10 @@
 
   // Closed by the window: covered at once, not when it is opened again.
   function closeWindow() {
+    // Nothing asked of GET /actions until it is opened again.
+    closedAway = true
+    clearTimeout(listTimer)
+    listTimer = null
     if (identity && !stopped) {
       shut = true
       checks++
@@ -1421,8 +1720,11 @@
   // Closed by the window, a loader that does not say "opened" shows it with this focus.
   function focused(event) {
     if (event.target !== window || !input) return
+    var back = closedAway
+    closedAway = false
     if (shut) return reopened()
     if (masked) return
+    if (back) askAgain()
     refocus()
   }
 

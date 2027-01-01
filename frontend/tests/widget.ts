@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { test as base, expect, type Frame, type Locator, type Page, type Request } from '@playwright/test'
 
-// The web chat's page tests (CHAT-TASK-170, 171, 172, 219, 220): the files in backend/app/widget/
+// The web chat's page tests (CHAT-TASK-170, 171, 172, 219, 220, 221): the files in backend/app/widget/
 // read from disk, on a made-up website and a made-up Chatbot, two origins,
 // every request answered here. Not the console's fixtures: those answer one
 // origin, the preview server's, and these never ask it for anything.
@@ -305,10 +305,13 @@ export interface Pressed {
 /** What a press answers: the card as it is now, with why it did not go through; or how it fails. */
 export type Pressing = { action: Card; not_through?: string | null } | Failure
 
-/** A reply, with the card it brings if a test gives one; or how a sentence fails. */
-export type Reply = { reply: string; person?: boolean; action?: Card | null } | Failure
+/** A reply, with the card it brings and whether one before holds it up, if a test gives them; or how a sentence fails. */
+export type Reply = { reply: string; person?: boolean; action?: Card | null; held?: boolean } | Failure
 
-export type Held = 'config' | 'recall' | 'reply' | 'open' | 'end' | 'identity' | 'press'
+/** What GET /actions answers (CHAT-TASK-221): the cards, or how it fails. */
+export type Listing = Card[] | Failure
+
+export type Held = 'config' | 'recall' | 'reply' | 'open' | 'end' | 'identity' | 'press' | 'list'
 
 /** What POST /identity was given (CHAT-TASK-219). */
 export interface Checked {
@@ -382,6 +385,12 @@ export class Chatbot {
   pressed: (press: Press, card: Card) => Pressing = (press, card) => ({
     action: { ...card, status: press === 'confirm' ? 'pending' : 'cancelled', expires_in: null },
   })
+  /** Every card made, as the server has it now: a press answered with a card changes it. */
+  readonly now = new Map<string, Card>()
+  /** The credentials GET /actions was given, in order. */
+  readonly lists: (string | null)[] = []
+  /** What GET /actions answers: by default every card made, as it is now. */
+  listing: () => Listing = () => [...this.now.values()]
   private made = 0
   private cards = 0
   private readonly sites: Sites
@@ -400,11 +409,13 @@ export class Chatbot {
     sites.serve(`${API}/conversations/end`, (request) => this.end(request))
     sites.serve(`${API}/messages`, (request) => (request.method() === 'GET' ? this.recall(request) : this.answer(request)))
     sites.serve(`${API}/identity`, (request) => this.identify(request))
+    sites.serve(`${API}/actions`, (request) => this.list(request))
   }
 
   /** A card waiting to be pressed, unless `fields` say otherwise; its two endpoints answer from now on. */
   card(fields: Partial<Card> = {}): Card {
     const card: Card = { ...DRAFT, id: `act_${++this.cards}`, ...fields }
+    this.now.set(card.id, card)
     for (const press of ['confirm', 'cancel'] as const) {
       this.sites.serve(`${API}/actions/${card.id}/${press}`, (request) => this.press(request, card, press))
     }
@@ -498,16 +509,29 @@ export class Chatbot {
     if (reply === null || typeof reply === 'number' || 'status' in reply) return failing(reply)
     context.push({ role: 'user', content: body.text }, { role: 'assistant', content: reply.reply })
     const answer: Record<string, unknown> = { reply: reply.reply, person: reply.person ?? false }
-    if (reply.action !== undefined) Object.assign(answer, { action: reply.action, held: false })
+    if (reply.action !== undefined || reply.held !== undefined) {
+      Object.assign(answer, { action: reply.action ?? null, held: reply.held ?? false })
+    }
     return json(answer)
   }
 
   private async press(request: Request, card: Card, press: Press): Promise<Served | null> {
-    this.presses.push({ id: card.id, press, credential: bearer(request), body: request.postDataJSON() })
+    const credential = bearer(request)
+    this.presses.push({ id: card.id, press, credential, body: request.postDataJSON() })
     await this.gates.press
+    if (this.lapsedFor(credential)) return failing({ status: 403, detail: 'identity_expired' })
     const answer = this.pressed(press, card)
     if (answer === null || typeof answer === 'number' || 'status' in answer) return failing(answer)
+    this.now.set(card.id, answer.action)
     return json({ action: answer.action, not_through: answer.not_through ?? null })
+  }
+
+  private async list(request: Request): Promise<Served | null> {
+    this.lists.push(bearer(request))
+    await this.gates.list
+    const answer = this.listing()
+    if (Array.isArray(answer)) return json({ actions: answer })
+    return failing(answer)
   }
 
   private async end(request: Request): Promise<Served | null> {
@@ -616,6 +640,72 @@ export async function fromBottom(log: Locator): Promise<number> {
 /** Let the frame draw twice, so a scroll is heard. */
 export async function drawn(frame: Frame): Promise<void> {
   await frame.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+}
+
+// --- a card beside its board (CHAT-TASK-220, 221)
+
+// What is compared of a card and its board: every element with its
+// attributes and text, but where a link goes and the focus the window gives
+// it; the computed styles of each part; and the business system's words.
+const PIECES = ['', '.state', '.state svg', '.state .spin', '.what', '.reply', '.next', '.press', '.press button', '.press .yes', '.wa']
+const PROPERTIES = ['display', 'background-color', 'color', 'border-top-color', 'border-top-width', 'border-radius', 'padding', 'margin', 'font-size', 'font-weight', 'line-height', 'white-space', 'min-height', 'gap']
+
+export interface Look {
+  shape: unknown
+  styles: (string[] | null)[]
+  summary: string
+  result: string | null
+}
+
+export async function look(card: Locator): Promise<Look> {
+  return card.evaluate(
+    (root, [pieces, properties]) => {
+      const kept = (element: Element) =>
+        [...element.attributes]
+          .map((attribute) => attribute.name)
+          .filter((name) => !['tabindex', 'href', 'target', 'rel', 'referrerpolicy'].includes(name))
+          .sort()
+          .map((name) => `${name}=${element.getAttribute(name)}`)
+      const shape = (node: Node): unknown =>
+        node.nodeType === Node.TEXT_NODE
+          ? node.textContent
+          : [(node as Element).tagName.toLowerCase(), ...kept(node as Element), [...node.childNodes].map(shape)]
+      const styles = pieces.map((piece) => {
+        const found = piece ? root.querySelector(piece) : root
+        if (!found) return null
+        const computed = getComputedStyle(found)
+        return properties.map((name) => computed.getPropertyValue(name))
+      })
+      return {
+        shape: shape(root),
+        styles,
+        summary: root.querySelector('.what')?.textContent ?? '',
+        result: root.querySelector('.reply')?.textContent ?? null,
+      }
+    },
+    [PIECES, PROPERTIES] as const,
+  )
+}
+
+// Each board comes in these widths and languages.
+export const VARIANTS = [
+  { suffix: 'desktop', lang: 'en', viewport: DESKTOP },
+  { suffix: 'phone', lang: 'en', viewport: PHONE },
+  { suffix: 'desktop-zh', lang: 'zh', viewport: DESKTOP },
+  { suffix: 'phone-zh', lang: 'zh', viewport: PHONE },
+  { suffix: 'phone-ms', lang: 'ms', viewport: PHONE },
+] as const
+
+export type Variant = (typeof VARIANTS)[number]
+
+/** The board, opened on the website's origin with the design's own CSS; `look` is then of its card. */
+export async function openBoard(page: Page, sites: Sites, name: string, variant: Variant): Promise<void> {
+  const file = `action-${name}-${variant.suffix}.html`
+  sites.serve(`${HOST}/boards/${file}`, { body: design(`boards/${file}`) })
+  sites.serve(`${HOST}/chat.css`, { body: design('chat.css'), type: 'text/css; charset=utf-8' })
+  sites.serve(`${HOST}/action.css`, { body: design('action.css'), type: 'text/css; charset=utf-8' })
+  sites.serve(`${HOST}/favicon.ico`, { body: '', type: 'image/x-icon' })
+  await page.goto(`${HOST}/boards/${file}`)
 }
 
 /** A touch screen, as the window asks: `(pointer: coarse)`. */
