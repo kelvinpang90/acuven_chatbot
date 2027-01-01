@@ -7666,7 +7666,7 @@ tasks:
       照已批准的 docs/product/DESIGN_CONTACT_FORM.md（下称设计）第 5.3 节与 12.3，在 backend/app/services/webchat_limits.py 加三个函数：交出去时计一次、看满了没有、按下一步计一次。没有别的代码调用它们。
       写法照现有的计数与键名，来源照现有的摘要。Redis 用不了时与现有的计数不同：答用不了，不改用进程里的记忆。
       明确不碰：现有计数的数目与行为、流程、接口、数据库、依赖、文档。含测试预计约 500 行。
-    status: ready
+    status: done
     depends_on: []
     acceptance_criteria:
       - 会员一天 10 次、匿名的每个来源 30 次、每个接入 200 次或叫的人给的数：最后一次放行、再一次说满了；换一天重新算；两个人共用一个来源的匿名次数加在一起，会员不算进去；有测试
