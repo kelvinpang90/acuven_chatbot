@@ -16,7 +16,9 @@ The integration tests run in CI's integration job (see conftest's `mysql_url`).
 """
 import json
 import logging
+import re
 import threading
+from contextlib import contextmanager
 from unittest.mock import patch
 
 import pymysql
@@ -28,8 +30,9 @@ from app.integrations import manifest as manifests
 from app.integrations import pack_service, packs
 from app.integrations import service as integrations
 from app.tenancy import service
-from tests.test_business_systems_migration import action_row
+from tests.test_business_systems_migration import action_row, capability_row, integration_row
 from tests.test_capability_packs_migration import acceptance_row
+from tests.test_integrations_capabilities import OFF, ON_WHATSAPP, WHATSAPP, stored
 from tests.test_integrations_client import Recorder, reply
 from tests.test_integrations_service_db import (
     ACTOR,
@@ -1655,3 +1658,101 @@ def test_an_open_link_is_not_stopped_by_hosts_cleared_or_the_catalog_gone_and_bo
                     if pack.pack == "ordering")
     assert [issue.code for issue in ordering.issues][:2] == [capabilities.NEEDS_CATALOG, capabilities.NEEDS_LINK_HOSTS]
     assert ordering.open == (CART_NAME,)
+
+
+# --- what keeps a bot off WhatsApp (DESIGN_CAPABILITY_PACKS.md 14.5, CHAT-TASK-245)
+
+
+def _whatsapp_integration(url, tenant_id, public_id="ig_" + "a" * 24, **overrides) -> int:
+    """The tenant's shop, disabled and never opened, its stored manifest WHATSAPP's, written straight in."""
+    return _insert(url, "integration", integration_row(
+        tenant_id, public_id, manifest=stored(WHATSAPP), checked_at=EARLIER, **overrides
+    ))
+
+
+def _off(world, names, tenant_id=None, lock=False) -> dict[str, str]:
+    with world.engine.begin() as connection:
+        found = capabilities.off_whatsapp(
+            connection, tenant_id=world.tenant if tenant_id is None else tenant_id, names=names, lock=lock
+        )
+    return {off.name: off.reason for off in found}
+
+
+def test_off_whatsapp_judges_the_tenants_integration_disabled_and_never_opened(world):
+    _whatsapp_integration(world.url, world.tenant)
+
+    assert _off(world, ON_WHATSAPP) == {}
+    assert _off(world, [*ON_WHATSAPP, *OFF, "shop_gone", "erp_browse"]) == {
+        **OFF, "shop_gone": capabilities.NOT_IN_MANIFEST, "erp_browse": capabilities.NOT_CONNECTED,
+    }
+    assert _rows(world.url, "SELECT * FROM integration_capability") == []
+
+
+def test_off_whatsapp_keeps_the_names_order_and_each_once(world):
+    _whatsapp_integration(world.url, world.tenant)
+
+    with world.engine.begin() as connection:
+        found = capabilities.off_whatsapp(
+            connection, tenant_id=world.tenant, names=["shop_cart", "shop_browse", "shop_verify", "shop_cart"],
+            lock=False,
+        )
+
+    assert found == (
+        capabilities.OffWhatsApp("shop_cart", packs.NOT_CATALOG),
+        capabilities.OffWhatsApp("shop_verify", capabilities.VERIFIES),
+    )
+
+
+def test_another_tenants_integration_of_the_kind_is_not_this_tenants(world):
+    [other] = _rows(world.url, "SELECT id FROM tenant WHERE slug = %s", (OTHER_SLUG,))
+    _whatsapp_integration(world.url, other["id"])
+
+    assert _off(world, ON_WHATSAPP) == dict.fromkeys(ON_WHATSAPP, capabilities.NOT_CONNECTED)
+    assert _off(world, ON_WHATSAPP, tenant_id=other["id"]) == {}
+
+
+def test_a_manifest_that_cannot_be_read_or_none_keeps_a_bot_off(world):
+    made = _whatsapp_integration(world.url, world.tenant)
+    for value in (None, json.dumps(integrations.stored_value("{not json"))):
+        _execute(world.url, "UPDATE integration SET manifest = %s WHERE id = %s", (value, made))
+        assert _off(world, ["shop_browse"]) == {"shop_browse": capabilities.NO_MANIFEST}
+
+
+def test_the_rows_tightening_is_the_level_in_effect(world):
+    made = _whatsapp_integration(world.url, world.tenant)
+    _insert(world.url, "integration_capability", capability_row(made, "shop_browse_writing", tightened=True))
+    _insert(world.url, "integration_capability", capability_row(made, "shop_browse", tightened=True))
+
+    assert _off(world, ["shop_browse_writing", "shop_browse"]) == {"shop_browse_writing": packs.WRITES}
+
+
+@contextmanager
+def _sent(engine):
+    sent = []
+
+    def capture(conn, cursor, statement, *rest):
+        sent.append(statement)
+
+    sa.event.listen(engine, "before_cursor_execute", capture)
+    try:
+        yield sent
+    finally:
+        sa.event.remove(engine, "before_cursor_execute", capture)
+
+
+def _locking(statement: str) -> bool:
+    return statement.rstrip().upper().endswith(("FOR UPDATE", "FOR SHARE", "LOCK IN SHARE MODE"))
+
+
+@pytest.mark.parametrize("lock", [True, False])
+def test_off_whatsapp_reads_the_integrations_and_capabilities_locked_only_when_told(world, lock):
+    made = _whatsapp_integration(world.url, world.tenant)
+    _insert(world.url, "integration_capability", capability_row(made, "shop_browse"))
+
+    with _sent(world.engine) as sent:
+        assert _off(world, ["shop_browse", "shop_cart"], lock=lock) == {"shop_cart": packs.NOT_CATALOG}
+
+    reads = [s for s in sent if re.match(r"^\s*SELECT\b.*\bFROM\s+`?(integration|integration_capability)\b", s,
+                                         re.IGNORECASE | re.DOTALL)]
+    assert any("FROM integration_capability" in s for s in reads)
+    assert [_locking(s) for s in reads] == [lock] * len(reads) and len(reads) == 2

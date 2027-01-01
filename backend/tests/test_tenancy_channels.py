@@ -19,7 +19,10 @@ import sqlalchemy as sa
 
 from app.bots import registry
 from app.config import settings
+from app.integrations import capabilities
 from app.tenancy import db, models, service, vault
+from tests.test_business_systems_migration import capability_row, integration_row
+from tests.test_integrations_capabilities import OFF, ON_WHATSAPP, WHATSAPP, stored
 from tests.test_migrations import (
     at_head,
     bot_row,
@@ -1528,15 +1531,24 @@ def test_a_tenants_channels_are_listed_without_their_business_tokens(engine, mig
     assert TOKEN not in shown
 
 
-# --- a bot using business system capabilities answers on web chat channels only (DESIGN_INTEGRATION.md I-9)
+# --- a bot using capabilities not given on WhatsApp answers on web chat channels only (DESIGN_CAPABILITY_PACKS.md
+# 14.5; DESIGN_INTEGRATION.md I-9 before it). The tenants here have connected no business system.
 
 
 CAPABLE = ["shop_search_products", "shop_get_order"]
 
 
-def _capable(url, bot_id, bot_key="food"):
-    """The bot's stored configuration made to list CAPABLE, written directly."""
-    _execute(url, "UPDATE bot SET config = %s WHERE id = %s", (json.dumps({"id": bot_key, "capabilities": CAPABLE}), bot_id))
+def _said(name, reason=capabilities.NOT_CONNECTED):
+    """How a refusal names one capability keeping a bot off WhatsApp, and why."""
+    return f"{name} ({reason}: {capabilities.OFF_WHATSAPP_SAID[reason]})"
+
+
+NOT_CONNECTED = "; ".join(_said(name) for name in CAPABLE)
+
+
+def _capable(url, bot_id, bot_key="food", names=CAPABLE):
+    """The bot's stored configuration made to list `names`, written directly."""
+    _execute(url, "UPDATE bot SET config = %s WHERE id = %s", (json.dumps({"id": bot_key, "capabilities": names}), bot_id))
 
 
 @pytest.mark.integration
@@ -1549,9 +1561,9 @@ def test_a_whatsapp_channels_bot_is_not_imported_with_capabilities_and_nothing_i
         _run(engine, service.import_bot, actor=ACTOR, slug="acuven", config=_config(capabilities=CAPABLE))
 
     assert str(refused.value) == (
-        "the new configuration of the bot 'retail' of the tenant 'acuven' uses business system capabilities "
-        f"(shop_search_products, shop_get_order), and a bot that does answers on web chat channels only: it answers "
-        f"on these WhatsApp channels (phone_number_id): {PNID}, disabled ones counted; nothing is imported"
+        "the new configuration of the bot 'retail' of the tenant 'acuven' uses business system capabilities not "
+        f"given on WhatsApp: {NOT_CONNECTED}; and it answers on these WhatsApp channels (phone_number_id): {PNID}, "
+        "disabled ones counted; nothing is imported"
     )
     assert _everything(migrated) == before
     # Without capabilities it is imported as ever; a bot no channel answers with takes them.
@@ -1572,7 +1584,7 @@ def test_no_bot_is_imported_with_capabilities_in_a_tenant_offering_the_menu(engi
         _run(engine, service.import_bot, actor=ACTOR, slug="acuven", config=_config(capabilities=CAPABLE))
 
     message = str(refused.value)
-    assert "'retail'" in message and "shop_search_products, shop_get_order" in message
+    assert "'retail'" in message and f"not given on WhatsApp: {NOT_CONNECTED};" in message
     assert f"the tenant 'acuven' has these channels offering the menu (phone_number_id): {PNID}" in message
     assert message.endswith("disabled ones counted; nothing is imported")
     assert _everything(migrated) == before
@@ -1614,8 +1626,8 @@ def test_a_bot_using_capabilities_is_not_chosen_for_a_whatsapp_channel(engine, m
         _run(engine, operation, actor=ACTOR, **arguments)
 
     assert str(refused.value) == (
-        "the bot 'food' of the tenant 'acuven' uses business system capabilities (shop_search_products, "
-        f"shop_get_order): it answers on web chat channels only, not on the channel with the phone_number_id {channel!r}"
+        f"the bot 'food' of the tenant 'acuven' uses business system capabilities not given on WhatsApp: "
+        f"{NOT_CONNECTED}; so it cannot answer on the channel with the phone_number_id {channel!r}"
     )
     assert _everything(migrated) == before
     # A bot without them is chosen as ever.
@@ -1650,8 +1662,8 @@ def test_no_channel_offers_the_menu_while_a_bot_of_the_tenant_uses_capabilities(
 
     message = str(refused.value)
     assert message.startswith(
-        "these bots of the tenant 'acuven', disabled ones counted, use business system capabilities: "
-        "'food' (shop_search_products, shop_get_order); a bot that does answers on web chat channels only"
+        "these bots of the tenant 'acuven', disabled ones counted, use business system capabilities not given on "
+        f"WhatsApp: the bot 'food': {NOT_CONNECTED}; so "
     )
     assert "'retail'" not in message and "'hotel'" not in message
     assert message.endswith("cannot offer the menu")
@@ -1673,3 +1685,151 @@ def test_choosing_a_bot_with_capabilities_reads_the_bots_under_shared_locks(engi
     assert "FROM tenant" in selects[locked[0]]
     assert any("FROM bot" in s for s in selects[locked[0]:])
     assert all(_locking(s) for s in selects[locked[0]:]), selects
+
+
+# --- a bot only looking at products answers on WhatsApp too (DESIGN_CAPABILITY_PACKS.md 7 and 14.5, CHAT-TASK-245)
+
+
+def _shop(url, tenant_id, public_id="ig_" + "a" * 24, **overrides) -> int:
+    """The tenant's shop, disabled and none of its capabilities opened, its stored manifest WHATSAPP's."""
+    return _seed(url, "integration", integration_row(tenant_id, public_id, manifest=stored(WHATSAPP), **overrides))
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("status", ["active", "disabled"])
+def test_a_bot_only_looking_at_products_is_imported_for_a_whatsapp_channel(engine, migrated, status):
+    ids = _with_channel(migrated, status=status)
+    _shop(migrated, ids["tenant"])
+
+    outcome = _run(engine, service.import_bot, actor=ACTOR, slug="acuven", config=_config(capabilities=ON_WHATSAPP))
+
+    assert outcome == service.Outcome(ids["retail"], True)
+    assert _bots(migrated)[0]["config"]["capabilities"] == ON_WHATSAPP
+    assert _records(migrated)[-1]["action"] == "bot.import"
+
+
+@pytest.mark.integration
+def test_a_bot_only_looking_at_products_is_imported_in_a_tenant_offering_the_menu(engine, migrated):
+    ids = _world(migrated, kind="demo", bots=())
+    _seed(migrated, "channel", channel_row(ids["tenant"], ids["app"], PNID, bot_selection="menu", status="disabled"))
+    _shop(migrated, ids["tenant"])
+
+    assert _run(engine, service.import_bot, actor=ACTOR, slug="acuven", config=_config(capabilities=ON_WHATSAPP)).changed
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("operation", "arguments"),
+    [
+        (service.create_channel, {**CHANNEL, "phone_number_id": OTHER_PNID, "bot_key": "food"}),
+        (service.set_channel_bot, {"phone_number_id": PNID, "bot_selection": "single", "bot_key": "food"}),
+        (service.connect_channel, {**CHANNEL, "phone_number_id": OTHER_PNID, "bot_key": "food"}),
+    ],
+    ids=["create_channel", "set_channel_bot", "connect_channel"],
+)
+def test_a_bot_only_looking_at_products_is_chosen_for_a_whatsapp_channel(engine, migrated, operation, arguments):
+    ids = _with_channel(migrated)
+    _shop(migrated, ids["tenant"])
+    _capable(migrated, ids["food"], names=ON_WHATSAPP)
+
+    assert _run(engine, operation, actor=ACTOR, **arguments)
+    assert ids["food"] in [row["bot_id"] for row in _channels(migrated)]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("operation", "arguments"),
+    [
+        (service.create_channel, {**CHANNEL, "phone_number_id": OTHER_PNID, "bot_selection": "menu", "bot_key": None}),
+        (service.set_channel_bot, {"phone_number_id": PNID, "bot_selection": "menu"}),
+    ],
+    ids=["create_channel", "set_channel_bot"],
+)
+def test_a_menu_is_offered_while_the_tenants_bots_only_look_at_products(engine, migrated, operation, arguments):
+    ids = _world(migrated, kind="demo", bots=("retail", "food"))
+    _seed(migrated, "channel", channel_row(ids["tenant"], ids["app"], PNID, bot_id=ids["retail"]))
+    _shop(migrated, ids["tenant"])
+    _capable(migrated, ids["food"], names=ON_WHATSAPP)
+    _execute(migrated, "UPDATE bot SET status = 'disabled' WHERE id = %s", (ids["food"],))
+
+    assert _run(engine, operation, actor=ACTOR, **arguments).changed
+
+
+REFUSED = [*OFF.items(), ("shop_gone", capabilities.NOT_IN_MANIFEST), ("erp_browse", capabilities.NOT_CONNECTED)]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(("name", "reason"), REFUSED, ids=[name for name, _reason in REFUSED])
+def test_one_not_for_looking_at_products_is_refused_at_both_ends_naming_it_and_why(engine, migrated, name, reason):
+    ids = _with_channel(migrated)
+    _shop(migrated, ids["tenant"])
+    listed = [*ON_WHATSAPP, name]
+    _capable(migrated, ids["food"], names=listed)
+    before = _everything(migrated)
+
+    with pytest.raises(service.Refused) as imported:
+        _run(engine, service.import_bot, actor=ACTOR, slug="acuven", config=_config(capabilities=listed))
+    with pytest.raises(service.Refused) as chosen:
+        _run(engine, service.set_channel_bot, actor=ACTOR, phone_number_id=PNID, bot_selection="single", bot_key="food")
+
+    for refused in (imported, chosen):
+        message = str(refused.value)
+        assert f"not given on WhatsApp: {_said(name, reason)};" in message
+        assert not any(f"{given} (" in message for given in ON_WHATSAPP)
+    assert _everything(migrated) == before
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("manifest", [None, json.dumps({"text": "{not json"})], ids=["none", "unreadable"])
+def test_a_manifest_not_there_or_unreadable_is_refused(engine, migrated, manifest):
+    ids = _with_channel(migrated)
+    _shop(migrated, ids["tenant"], manifest=manifest)
+    _capable(migrated, ids["food"], names=ON_WHATSAPP)
+
+    with pytest.raises(service.Refused, match=re.escape(_said("shop_browse", capabilities.NO_MANIFEST))):
+        _run(engine, service.set_channel_bot, actor=ACTOR, phone_number_id=PNID, bot_selection="single", bot_key="food")
+
+
+@pytest.mark.integration
+def test_another_tenants_shop_is_not_this_tenants(engine, migrated):
+    ids = _with_channel(migrated)
+    other = _world(migrated, slug="beta", app_id="1000000002", bots=())
+    _shop(migrated, other["tenant"])
+    before = _everything(migrated)
+
+    with pytest.raises(service.Refused) as refused:
+        _run(engine, service.import_bot, actor=ACTOR, slug="acuven", config=_config(capabilities=ON_WHATSAPP))
+
+    assert "; ".join(_said(name) for name in ON_WHATSAPP) in str(refused.value)
+    assert _everything(migrated) == before
+    assert ids["tenant"] != other["tenant"]
+
+
+# A read of the business systems' tables.
+INTEGRATION_READ = re.compile(r"^\s*SELECT\b.*\bFROM\s+`?(integration|integration_capability)\b", re.IGNORECASE | re.DOTALL)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("operation", "arguments"),
+    [
+        (service.import_bot, {"slug": "acuven", "config": _config(capabilities=ON_WHATSAPP)}),
+        (service.set_channel_bot, {"phone_number_id": PNID, "bot_selection": "single", "bot_key": "food"}),
+        (service.create_channel, {**CHANNEL, "phone_number_id": OTHER_PNID, "bot_key": "food"}),
+    ],
+    ids=["import_bot", "set_channel_bot", "create_channel"],
+)
+def test_the_integrations_and_capabilities_are_locking_reads_after_the_tenant(engine, migrated, operation, arguments):
+    ids = _with_channel(migrated)
+    made = _shop(migrated, ids["tenant"])
+    _seed(migrated, "integration_capability", capability_row(made, "shop_browse"))
+    _capable(migrated, ids["food"], names=ON_WHATSAPP)
+
+    with _statements(engine) as sent:
+        assert _run(engine, operation, actor=ACTOR, **arguments)
+
+    reads = [s for s in sent if INTEGRATION_READ.match(s)]
+    assert len(reads) == 2 and "integration_capability" in reads[1]
+    assert all(_locking(s) for s in reads), reads
+    first = next(index for index, s in enumerate(sent) if TABLE_READ.match(s) and _locking(s))
+    assert "FROM tenant" in sent[first] and sent.index(reads[0]) > first
