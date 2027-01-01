@@ -72,6 +72,12 @@ bots counted, by app.integrations.capabilities' `off_whatsapp`: importing it,
 and choosing a WhatsApp channel's bot in `_chosen_bot`; an integration
 disabled or a capability not open yet is no matter, as each use is judged
 again. A channel's identity token keys are app.integrations.channel_identity's.
+
+A bot whose content is managed on the page (DESIGN_SELF_SERVICE_CONTENT.md
+15.6, CHAT-TASK-226) is not imported until it is taken back; handing it over
+and taking it back are app.content.service's. Importing's two channel checks
+are `check_bot_channels`, which publishing takes too, each refusal of its own
+subclass.
 """
 from __future__ import annotations
 
@@ -96,11 +102,13 @@ from app.tenancy.models import (
     CHANNEL_KINDS,
     HANDOVERS,
     ON_OFF,
+    PAGE_MANAGED,
     REPLY_SCOPES,
     TENANT_KINDS,
     TENANT_STATUSES,
     WHATSAPP_LINK,
     Bot,
+    BotContent,
     ChatbotInstance,
     Channel,
     ConfigChange,
@@ -111,6 +119,7 @@ from app.tenancy.models import (
 TENANT = Tenant.__table__
 META_APP = MetaApp.__table__
 BOT = Bot.__table__
+BOT_CONTENT = BotContent.__table__
 CHANNEL = Channel.__table__
 CONFIG_CHANGE = ConfigChange.__table__
 INSTANCE_TABLE = ChatbotInstance.__tablename__
@@ -199,6 +208,14 @@ class NotFound(Refused):
 
 class AlreadyExists(Refused):
     """A row already has the slug, app_id, phone_number_id or site_key given."""
+
+
+class WebChatToolsRefused(Refused):
+    """A bot a web chat channel answers with would declare a tool it may not (D-4)."""
+
+
+class WhatsAppCapabilitiesRefused(Refused):
+    """A bot that could answer on WhatsApp would list a capability not given there (DESIGN_CAPABILITY_PACKS.md 14.5)."""
 
 
 @dataclass(frozen=True)
@@ -1222,10 +1239,56 @@ def _refuse_capabilities_on_whatsapp(
         return
     off = _off_whatsapp(connection, tenant, stored, lock=True)
     if off:
-        raise Refused(
+        raise WhatsAppCapabilitiesRefused(
             f"the new configuration of the bot {bot_key!r} of the tenant {tenant.slug!r} uses business system "
             f"capabilities not given on WhatsApp: {'; '.join(off)}; and {'; and '.join(listed)}, disabled ones "
             "counted; nothing is imported"
+        )
+
+
+def check_bot_channels(
+    connection: Connection, tenant: sa.Row, row: sa.Row | None, bot_key: str, stored: dict[str, Any]
+) -> None:
+    """Refused when the channels the bot `row` (None for a new one) answers on would not take the configuration
+    `stored`: `WebChatToolsRefused` for a tool a web chat channel's bot may not declare (D-4),
+    `WhatsAppCapabilitiesRefused` for a capability not given on WhatsApp (DESIGN_CAPABILITY_PACKS.md 14.5).
+
+    `bot import`'s two checks, which publishing takes too (DESIGN_SELF_SERVICE_CONTENT.md 15.6). Called with
+    the tenant and the bot locked; the channels, then the integrations and the capabilities, are read under
+    shared locks, disabled ones counted.
+    """
+    if row is not None:
+        refused = web_chat_refused_tools(stored)
+        if refused:
+            sites = connection.execute(
+                sa.select(CHANNEL.c.site_key)
+                .where(CHANNEL.c.bot_id == row.id, CHANNEL.c.kind == WEBCHAT)
+                .order_by(CHANNEL.c.id)
+                .with_for_update(read=True)
+            ).scalars().all()
+            if sites:
+                raise WebChatToolsRefused(
+                    f"the bot {bot_key!r} of the tenant {tenant.slug!r} answers on these web chat channels "
+                    f"(site_key): {', '.join(sites)}, whose bot declares no tool but {', '.join(WEB_CHAT_TOOLS)}; "
+                    f"the new configuration declares {', '.join(refused)}; nothing is imported"
+                )
+    _refuse_capabilities_on_whatsapp(connection, tenant, row, bot_key, stored)
+
+
+def _refuse_page_managed(connection: Connection, tenant: sa.Row, bot_key: str) -> None:
+    """Refused while the bot's content is managed on the page (DESIGN_SELF_SERVICE_CONTENT.md C-3, C-14).
+
+    Read under a shared lock after the tenant's and the bot's, whether the bot is there yet or not.
+    """
+    managed_by = connection.execute(
+        sa.select(BOT_CONTENT.c.managed_by)
+        .where(BOT_CONTENT.c.tenant_id == tenant.id, BOT_CONTENT.c.bot_key == bot_key)
+        .with_for_update(read=True)
+    ).scalar()
+    if managed_by == PAGE_MANAGED:
+        raise Refused(
+            f"the bot {bot_key!r} of the tenant {tenant.slug!r} is managed on the page: take it back to the "
+            "commands first (bot-content disable); nothing is imported"
         )
 
 
@@ -1242,6 +1305,8 @@ def import_bot(connection: Connection, *, actor: str, slug: str, config: Any) ->
     channel answers with, and in a tenant with a channel offering the menu,
     disabled or not (DESIGN_CAPABILITY_PACKS.md 14.5): enabled again, a
     channel is not judged again. It names each such capability and why.
+    A bot whose content is managed on the page is refused, whether it is
+    there yet or not, until it is taken back (DESIGN_SELF_SERVICE_CONTENT.md 15.6).
     """
     actor = check_actor(actor)
     slug = check_slug(slug)
@@ -1255,22 +1320,8 @@ def import_bot(connection: Connection, *, actor: str, slug: str, config: Any) ->
     bot_key, stored = check_bot_tools(config, env)
     tenant = _lock_tenant(connection, slug)
     row = _lock_bot(connection, tenant, bot_key)
-    if row is not None:
-        refused = web_chat_refused_tools(stored)
-        if refused:
-            sites = connection.execute(
-                sa.select(CHANNEL.c.site_key)
-                .where(CHANNEL.c.bot_id == row.id, CHANNEL.c.kind == WEBCHAT)
-                .order_by(CHANNEL.c.id)
-                .with_for_update(read=True)
-            ).scalars().all()
-            if sites:
-                raise Refused(
-                    f"the bot {bot_key!r} of the tenant {slug!r} answers on these web chat channels (site_key): "
-                    f"{', '.join(sites)}, whose bot declares no tool but {', '.join(WEB_CHAT_TOOLS)}; the new "
-                    f"configuration declares {', '.join(refused)}; nothing is imported"
-                )
-    _refuse_capabilities_on_whatsapp(connection, tenant, row, bot_key, stored)
+    _refuse_page_managed(connection, tenant, bot_key)
+    check_bot_channels(connection, tenant, row, bot_key, stored)
     if row is not None:
         return _change(connection, actor, BOT, row, "import", {"config": stored})
     values = {"tenant_id": tenant.id, "bot_key": bot_key, "config": stored, "status": ACTIVE}
