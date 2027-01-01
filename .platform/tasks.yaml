@@ -8002,7 +8002,7 @@ tasks:
       一、检查答案、拿掉限制商品与找不到时说同一句话，用 webchat_query.py 现有的代码；那个文件可以把要共用的函数公开，网页的行为与现有测试的断言不改。
       二、一句话的次数、字数与时间由这个模块记着。三、留存的那一份照 14.1，用现有的 trim.py。四、不写 tool_calls，那一行由现有的循环写。五、不导入 llm.py，「当时没查到」只给一个标记。六、能不能给 WhatsApp 的判断是一个函数，给回可以或第一个原因的代码，放在 backend/app/integrations/packs.py，CHAT-TASK-245 也用它。
       明确不碰：问模型的循环、选单、WhatsApp 的流程、设置时的检查、契约客户端、依赖、文档。含测试预计约 900 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-206
       - CHAT-TASK-216
