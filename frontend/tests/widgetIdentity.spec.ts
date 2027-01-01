@@ -432,7 +432,7 @@ test('covered the moment it is closed; opened again, nothing of it shows until i
   await frame.evaluate(() => {
     const log = document.querySelector<HTMLElement>('.log')!
     const seen: boolean[] = ((window as unknown as { seen: boolean[] }).seen = [])
-    new MutationObserver(() => seen.push(log.hidden)).observe(log, { attributes: true, attributeFilter: ['hidden'] })
+    new MutationObserver(() => seen.push(log.hidden === true)).observe(log, { attributes: true, attributeFilter: ['hidden'] })
   })
   const release = bot.hold('identity')
   await openAgain(page)
