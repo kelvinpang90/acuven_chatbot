@@ -23,7 +23,7 @@ import sqlalchemy as sa
 from app.config import settings
 from app.tenancy import cli, db, service, vault, whatsapp_onboard
 from app.tenancy.whatsapp_onboard import GraphFailed
-from tests.test_business_systems_migration import integration_row
+from tests.test_business_systems_migration import MOMENT, integration_row
 from tests.test_integrations_capabilities import ON_WHATSAPP, WHATSAPP, stored
 from tests.test_migrations import _snapshot, at_head, insert, raw, template_row
 
@@ -473,7 +473,8 @@ def _shop(url):
     [tenant] = _rows(url, "SELECT id FROM tenant WHERE slug = 'acuven'")
     conn = raw(url)
     try:
-        insert(conn, "integration", integration_row(tenant["id"], manifest=stored(WHATSAPP)))
+        # The manifest and when it came go in together (ck_integration_manifest).
+        insert(conn, "integration", integration_row(tenant["id"], manifest=stored(WHATSAPP), manifest_at=MOMENT))
     finally:
         conn.close()
 

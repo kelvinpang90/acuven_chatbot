@@ -21,7 +21,7 @@ from app.bots import registry
 from app.config import settings
 from app.integrations import capabilities
 from app.tenancy import db, models, service, vault
-from tests.test_business_systems_migration import capability_row, integration_row
+from tests.test_business_systems_migration import MOMENT, capability_row, integration_row
 from tests.test_integrations_capabilities import OFF, ON_WHATSAPP, WHATSAPP, stored
 from tests.test_migrations import (
     at_head,
@@ -1691,8 +1691,13 @@ def test_choosing_a_bot_with_capabilities_reads_the_bots_under_shared_locks(engi
 
 
 def _shop(url, tenant_id, public_id="ig_" + "a" * 24, **overrides) -> int:
-    """The tenant's shop, disabled and none of its capabilities opened, its stored manifest WHATSAPP's."""
-    return _seed(url, "integration", integration_row(tenant_id, public_id, manifest=stored(WHATSAPP), **overrides))
+    """The tenant's shop, disabled and none of its capabilities opened, its stored manifest WHATSAPP's.
+
+    The manifest and when it came go in together, or neither (ck_integration_manifest).
+    """
+    row = {"manifest": stored(WHATSAPP), **overrides}
+    row.setdefault("manifest_at", None if row["manifest"] is None else MOMENT)
+    return _seed(url, "integration", integration_row(tenant_id, public_id, **row))
 
 
 @pytest.mark.integration

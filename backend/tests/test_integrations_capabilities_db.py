@@ -1665,8 +1665,10 @@ def test_an_open_link_is_not_stopped_by_hosts_cleared_or_the_catalog_gone_and_bo
 
 def _whatsapp_integration(url, tenant_id, public_id="ig_" + "a" * 24, **overrides) -> int:
     """The tenant's shop, disabled and never opened, its stored manifest WHATSAPP's, written straight in."""
+    # The manifest and when it came go in together (ck_integration_manifest).
     return _insert(url, "integration", integration_row(
-        tenant_id, public_id, manifest=stored(WHATSAPP), checked_at=EARLIER, **overrides
+        tenant_id, public_id, **{"manifest": stored(WHATSAPP), "manifest_at": EARLIER, "checked_at": EARLIER,
+                                 **overrides}
     ))
 
 
@@ -1714,7 +1716,8 @@ def test_another_tenants_integration_of_the_kind_is_not_this_tenants(world):
 def test_a_manifest_that_cannot_be_read_or_none_keeps_a_bot_off(world):
     made = _whatsapp_integration(world.url, world.tenant)
     for value in (None, json.dumps(integrations.stored_value("{not json"))):
-        _execute(world.url, "UPDATE integration SET manifest = %s WHERE id = %s", (value, made))
+        _execute(world.url, "UPDATE integration SET manifest = %s, manifest_at = %s WHERE id = %s",
+                 (value, None if value is None else EARLIER, made))
         assert _off(world, ["shop_browse"]) == {"shop_browse": capabilities.NO_MANIFEST}
 
 
