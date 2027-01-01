@@ -928,21 +928,21 @@
     call('POST', path, { credential: credential, body: {} }).then(function (found) {
       if (at !== round) return
       var given = found ? cardFrom(found.action) : null
-      if (!given || given.id !== card.given.id) return missed(card, what)
+      if (!given || given.id !== card.given.id) return unanswered(card, what)
       pressing = null
       card.given = given
       // Checked again and not through: "still" under it.
       paint(card, null, null, what === 'recheck' && !!found.not_through)
       update()
     }, function () {
-      if (at === round) missed(card, what)
+      if (at === round) unanswered(card, what)
     })
   }
 
   // No card came back (15.21, "220 单独在的时候"): Confirm and Check again are
   // "not sure", with Check again; Cancel has its buttons back and says it was
   // not, with no Check again, which would send what was to be cancelled.
-  function missed(card, what) {
+  function unanswered(card, what) {
     pressing = null
     if (what === 'cancel') {
       paint(card, null, null, false)
