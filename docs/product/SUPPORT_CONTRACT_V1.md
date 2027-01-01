@@ -1,6 +1,6 @@
 # 客服接入契约 v1
 
-> 版本：0.8（契约 `1.4`）｜2026-12-31｜状态：**0.8 加客户登记、报价要求、报修三个包，与请求里的联系方式**（12.9、4.0、4.1），随 [DESIGN_CONTACT_FORM.md](DESIGN_CONTACT_FORM.md)，Kelvin 同日批准做法；Chatbot 这一侧还没有实现。**0.7 加运费包与下单链接包**（12.7、12.8，付款回调 7.3），随 [DESIGN_MORE_PACKS.md](DESIGN_MORE_PACKS.md) 第一批，Kelvin 同日批准做法；其余的包各自开工前再加。Chatbot 这一侧还没有实现。**0.6 在 12.5 加 `restricted` 与 `bookable`**（随 [DESIGN_INDUSTRIES.md](DESIGN_INDUSTRIES.md) 1.0，Kelvin 同日批准做法；没有系统实现过 1.2，所以不升契约版本）；**0.5 为 Kelvin 2026-12-30 批准**（随 [DESIGN_CAPABILITY_PACKS.md](DESIGN_CAPABILITY_PACKS.md)：新增第 12 节能力包；不是本人的订单改答 `NOT_FOUND`；接入要先过验收。Chatbot 仍收 `1.1` 的清单。**Chatbot 这一侧还没有实现 1.2**：做好之前发出的版本仍是 `1.1`，不判断包、不检查答案格式，也还没有验收命令；进度看 `docs/TODO.md`）；0.4 为 Kelvin 2026-12-27 批准（随 [DESIGN_INTEGRATION.md](DESIGN_INTEGRATION.md) 第 10 节：新增预览接口、写入一律先由顾客按确认、补上限；没有系统实现过 `1.0`，所以 Chatbot 只认 `1.1` 起的 `1.x`）；0.3 为 Kelvin 2026-12-10 批准（只改 §10 末段，随 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md)）；0.2 为 Kelvin 2026-11-26 批准，相关待决定问题同日全部按推荐答复。
+> 版本：0.9（契约 `1.5`）｜2027-01-01｜状态：**0.9 加 WhatsApp 按来信号码认人，与在 WhatsApp 上回复「确认」**（6.2、6.3、5.2、5.3），随 [DESIGN_WHATSAPP_IDENTITY.md](DESIGN_WHATSAPP_IDENTITY.md)，Kelvin 2026-12-31 批准做法；Chatbot 这一侧还没有实现。**0.8 加客户登记、报价要求、报修三个包，与请求里的联系方式**（12.9、4.0、4.1），随 [DESIGN_CONTACT_FORM.md](DESIGN_CONTACT_FORM.md)，Kelvin 同日批准做法；Chatbot 这一侧还没有实现。**0.7 加运费包与下单链接包**（12.7、12.8，付款回调 7.3），随 [DESIGN_MORE_PACKS.md](DESIGN_MORE_PACKS.md) 第一批，Kelvin 同日批准做法；其余的包各自开工前再加。Chatbot 这一侧还没有实现。**0.6 在 12.5 加 `restricted` 与 `bookable`**（随 [DESIGN_INDUSTRIES.md](DESIGN_INDUSTRIES.md) 1.0，Kelvin 同日批准做法；没有系统实现过 1.2，所以不升契约版本）；**0.5 为 Kelvin 2026-12-30 批准**（随 [DESIGN_CAPABILITY_PACKS.md](DESIGN_CAPABILITY_PACKS.md)：新增第 12 节能力包；不是本人的订单改答 `NOT_FOUND`；接入要先过验收。Chatbot 仍收 `1.1` 的清单。**Chatbot 这一侧还没有实现 1.2**：做好之前发出的版本仍是 `1.1`，不判断包、不检查答案格式，也还没有验收命令；进度看 `docs/TODO.md`）；0.4 为 Kelvin 2026-12-27 批准（随 [DESIGN_INTEGRATION.md](DESIGN_INTEGRATION.md) 第 10 节：新增预览接口、写入一律先由顾客按确认、补上限；没有系统实现过 `1.0`，所以 Chatbot 只认 `1.1` 起的 `1.x`）；0.3 为 Kelvin 2026-12-10 批准（只改 §10 末段，随 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md)）；0.2 为 Kelvin 2026-11-26 批准，相关待决定问题同日全部按推荐答复。
 >
 > 这是业务系统（网店、CRM、ERP、Stock Core 及以后的项目）把能力开放给顾客侧 AI Chatbot 的约定。E-21 建议「客服侧不为单个系统写专门代码」，本契约就是那条唯一的接法。需求见 [REQUIREMENTS.md](REQUIREMENTS.md) R-3、R-5，设计见 [DESIGN.md](DESIGN.md) §7，待决定问题与答复见 [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md)。
 >
@@ -170,10 +170,11 @@
 | `confirmable` | 可选，仅 `write_low` 有意义：`true` 表示这项能力也支持 §5.3 的「提出—确认」模式，租户才能把它收紧成 `write_confirm` |
 | `input_schema` | JSON Schema 子集：顶层 `object`、`additionalProperties: false`；属性类型限 `string`（须有 `maxLength`）、`integer`、`number`、`boolean`、`enum`、`array`（须有 `maxItems`）。`array` 的元素可以是上述标量，或**一层**对象（对象的属性只能是标量，同样 `additionalProperties: false`），用来表达「商品 + 数量」这类成组输入；不允许更深的嵌套、不允许 `$ref`；任何层级都不能出现 §4.3 的保留字段名。能用的关键词只有：`type`、`properties`、`required`、`additionalProperties`、`items`、`enum`、`minLength`、`maxLength`、`minimum`、`maximum`、`minItems`、`maxItems`、`title`、`description`；有 `enum` 的 `string` 可以不写 `maxLength`。属性名是 1～64 个字母、数字或下划线，不以数字开头；`enum` 是 1～50 个字符串或 1～50 个整数，不混用；关键词只能用在合适的类型上 |
 | `identity.verify` | 该系统提供的渠道核验能力名（§6.2），这些能力的 `risk` 必须是 `read`，且 `requires_customer: false` |
+| `identity.phone` | 可选，`1.5` 起。`true` 表示做了 §6.2 的「按来信号码认人」。没写或写错，只当没做，不影响整份清单 |
 
 **上限**（超出的整份清单不收）：清单 256 KB；能力 50 项；`description` 1,000 字。
 
-除了 `title`、`packs`、`role` 与 `contact`，清单里有任何一处不合规则，整份不收，Chatbot 继续用上一份好的。
+除了 `title`、`packs`、`role`、`contact` 与 `identity.phone`，清单里有任何一处不合规则，整份不收，Chatbot 继续用上一份好的。
 
 ## 4. 调用
 
@@ -209,7 +210,7 @@
 
 - `invocation_id`：UUIDv7，Chatbot 生成，是幂等键。
 - `source`：调用来源（E-04「写操作带来源」）：`service` 固定为 `acuven-chatbot`，`instance` 为 `demo` 或 `production`。业务系统应把它与 `invocation_id`、`conversation.id` 一起写进自己的审计记录。
-- `customer`：没有有效身份时为 `null`。`verified_via` 是 `webchat_token`、核验能力的名字，或 `acceptance`（只有验收命令用；业务系统只对事先准备的测试会员认它）。`subject` 是业务系统自己的顾客标识（由令牌或核验得来，§6），Chatbot 原样回传，不解释；1～128 个可见的 ASCII 字符，不含空格。
+- `customer`：没有有效身份时为 `null`。`verified_via` 是 `webchat_token`、`whatsapp_phone`（`1.5`，按来信号码认出的）、核验能力的名字，或 `acceptance`（只有验收命令用；业务系统只对事先准备的测试会员认它）。`subject` 是业务系统自己的顾客标识（由令牌或核验得来，§6），Chatbot 原样回传，不解释；1～128 个可见的 ASCII 字符，不含空格。
 - `input`：模型给出的参数，已按 `input_schema` 校验。
 - `contact`、`address`：`1.4` 起，只送给 §12.9 的三个角色；顾客自己填的，模型看不到。
 
@@ -252,8 +253,8 @@ HTTP 层：`401` 签名失败；`404` 能力不存在；`5xx` 或超时 = 系统
 | 级别 | Chatbot 做什么 |
 | --- | --- |
 | `read` | 模型提出后直接调用 |
-| `write_low` | 先向业务系统要预览（§4.0），出一张确认卡，顾客**按「确认」**后才调用。由代码强制，打字说「好的」不算（Q-19） |
-| `write_confirm` | 同样先出确认卡、顾客按了才调用；而且只能「提出」：调用后业务系统返回 `pending_confirmation`，Chatbot 把 `summary` 告诉顾客「已提交，等工作人员确认」；结果经 §7.1 回调回来再告知顾客 |
+| `write_low` | 先向业务系统要预览（§4.0），把 `summary` 给顾客看，他确认后才调用。由代码强制，不靠模型判断（Q-19）。网页：出确认卡，要**按「确认」**，打字不算。WhatsApp（`1.5`）：发一条消息，按「确认」按钮，或只打「确认」「Confirm」「Sahkan」，都算；「好的」与语音不算 |
+| `write_confirm` | 同样先给顾客看、他确认了才调用；而且只能「提出」：调用后业务系统返回 `pending_confirmation`，Chatbot 把 `summary` 告诉顾客「已提交，等工作人员确认」；结果经 §7.1 回调回来再告知顾客 |
 
 ### 5.3 需人确认：谁确认、在哪确认
 
@@ -264,10 +265,10 @@ HTTP 层：`401` 签名失败；`404` 能力不存在；`5xx` 或超时 = 系统
 
 流程：
 
-1. 模型提出 `write_confirm` 能力 → Chatbot 要预览、出确认卡 → 顾客按「确认」→ Chatbot 调用（带 `invocation_id`）。
+1. 模型提出 `write_confirm` 能力 → Chatbot 要预览、请顾客确认（§5.2）→ 顾客确认 → Chatbot 调用（带 `invocation_id`）。WhatsApp 上凭来信号码认出的，调用前重新认一次人，不是同一位就不调用。
 2. 业务系统建一条待确认单（展示具体变更：哪张单、哪些商品、多少钱），返回 `pending_confirmation` 与 `pending_id`。
 3. 有权人员在业务系统后台批准或拒绝；业务系统执行或不执行，写自己的审计。
-4. 业务系统回调 Chatbot（§7.1），Chatbot 通知顾客。WhatsApp 24 小时窗口已过时，按模板白名单发通知；没有可用模板就记在对话里，等顾客下次来时告知，并在工作台显示。
+4. 业务系统回调 Chatbot（§7.1），Chatbot 通知顾客。WhatsApp 24 小时窗口已过时，按模板白名单发通知；没有可用模板就记在对话里，等顾客下次来时告知，并在工作台显示。WhatsApp 上告知之前先重新认一次人（§6.2），不是同一位的不说，只在工作台写明。
 5. Chatbot 的工作台只显示待确认单的状态，不提供确认按钮（DESIGN §8.4）。
 
 ## 6. 顾客身份
@@ -281,19 +282,55 @@ HTTP 层：`401` 签名失败；`404` 能力不存在；`5xx` 或超时 = 系统
 - 顾客在宿主系统登出：宿主前端调用 `AcuvenChat.q.push(["logout"])`，窗口立即结束这段对话。**一定要调用**：不调用的话，一直开着的窗口最多 10 分钟内仍显示前一个人的对话。
 - 没有令牌 = 匿名访客：只能用 `requires_customer: false` 的能力（R-5.2）。
 
-### 6.2 渠道（WhatsApp）：业务系统提供的核验能力
+### 6.2 渠道（WhatsApp）：来信号码，或业务系统的核验能力
 
-业务系统在 `identity.verify` 里列出核验能力，Chatbot 在顾客要用 `requires_customer` 能力而对话未核验时引导核验。v1 定义两种形态，业务系统选一种或两种都提供，v1 先做凭据核验，登录链接留给需要账号级身份的系统（如阶段 3 的 CRM、ERP）按契约 1.x 补（Q-05）：
+顾客要用 `requires_customer` 的能力时才认人。业务系统做了「按来信号码认人」的，先用它；对不上，才请顾客提供资料核对。两种至少做一种，WhatsApp 才用得上要身份的能力。做了不等于打开：每一种都要通过验收，再由运营者打开。
+
+**一、按来信号码认人（`1.5`，Kelvin 2026-12-31 定，取代 B-05 在 WhatsApp 上的写法）**
+
+`POST {base_url}/acuven-support/v1/identify/phone`（签名，Chatbot → 业务系统）。清单里写 `"identity": {"phone": true}` 表示有做。
+
+```json
+{ "contract_version": "1.5", "tenant_ref": "acuven-shop-demo",
+  "source": { "service": "acuven-chatbot", "instance": "demo" },
+  "conversation": { "id": "c_...", "channel": "whatsapp", "locale": "zh" },
+  "phone": "+60123456789" }
+```
+
+HTTP `200`，只有两种答复：
+
+```json
+{ "status": "matched", "subject": "member:1024" }
+{ "status": "not_matched" }
+```
+
+`phone` 是 `+` 加国家码的整个号码，来自 WhatsApp 签过名的来信，不是顾客打的，也不是模型填的。业务系统要做到：
+
+1. **比整个号码**，连国家码一起，不能只比后几位。存的号码没有国家码的，照自己的预设国家补上再比；补不了的当作对不上。
+2. 刚好一位才答 `matched`。没有、有几位、那位已停用，都答 `not_matched`，不说是哪一种。
+3. 知道某个号码没有验证过、几个人共用，或顾客说过不要这样认的，可以答 `not_matched`。
+4. `subject` 与 §6.1 的 `sub` 是同一套编号：同一位会员从网页来、从 WhatsApp 来，答一样的。同一位每次都答同一个。**不能拿电话号码当 `subject`**。
+5. 不改任何资料，不新建顾客。号码只用来认人，不存成新资料，不用来发广告。
+6. 限流，并记进自己的审计。
+
+Chatbot 收到 5xx 或超时，重试一次；仍不行，或答复不是上面两种，当作**系统暂时查不到，不是对不上**，也不改用核验能力。
+
+**二、核验能力**
+
+业务系统在 `identity.verify` 里列出。v1 定义两种形态，先做凭据核验，登录链接留给需要账号级身份的系统（如阶段 3 的 CRM、ERP）按契约 1.x 补（Q-05）：
 
 - **凭据核验（challenge）**：顾客在对话里提供该系统现成的查询凭据，业务系统判断真伪并返回 `verified` 与 `subject`。网店的例子：订单号 + 下单电话（网店现有的游客查单方式）。手机号单独不能作为凭据（B-05）；WhatsApp 发送方号码也不能被当作凭据之一自动填入。
+  - 输入的每一项都要是文字，而且由顾客自己在这段对话里打出来。Chatbot 照他打的写法送，例如 `012-345 6789`，由业务系统自己整理；没有真的出现在他的话里的，不送。
+  - 凭订单号核对，证明的只是「能看这一张单」：`subject` 答单据级的，例如 `guest_order:SO-1024`，不答会员的。这个 `subject` 之后只查得到、退得了这一张单，`orders.list` 也只列它。同样的凭据每次答同一个。
+  - 对不上一律答 `VERIFY_FAILED`，不说是订单号错、电话错，还是没有这张单。
+  - 号码已经认出是谁的，不再收凭据。
+  - 失败次数：同一个来信者在同一个渠道，一小时内 5 次 `VERIFY_FAILED`，就不再核对、转给同事；换了对话也接着数。业务系统自己也要限流。
 - **登录链接（login_link）**：Chatbot 调用核验能力得到一个一次性链接（业务系统生成，绑定 `invocation_id`，10 分钟有效），发给顾客；顾客在业务系统网页上登录（用该系统已有的登录与二次验证）；业务系统经 §7.2 回调把 `subject` 交给 Chatbot。
-
-失败次数限制：同一对话每小时最多 5 次核验失败，超过后本对话不再接受核验、建议转人工；业务系统自己也应限流。
 
 ### 6.3 有效期与范围
 
-- 核验结果只绑定**本次对话**，不绑定手机号、不跨对话、不跨渠道生效（B-05、R-5.4）。
-- 过期规则（Q-06）：距最后一条消息空闲 30 分钟或核验后满 4 小时，先到为准。过期后再用需身份的能力要重新核验。
+- 认出或核验的结果只绑定**本次对话**，不跨对话、不跨渠道生效（R-5.4）。凭来信号码认出的，换一段对话就重新问一次，不沿用上次的答复。
+- 过期规则（Q-06）：距最后一条消息空闲 30 分钟或核验后满 4 小时，先到为准。过期后要重新认人或核验。WhatsApp 上过期后的下一句，先认人，再让模型看旧对话；不是同一位就另开一段（[DESIGN_WHATSAPP_IDENTITY.md](DESIGN_WHATSAPP_IDENTITY.md) 3.4）。
 - 网页令牌身份随令牌刷新延续，宿主系统停止续签即失效。
 - 「同一顾客的跨渠道对话显示在一起」（R-1.4）只用于人工接手界面的显示，不授予任何能力调用。
 
@@ -376,7 +413,7 @@ Chatbot 检查 `invocation_id` 属于一次未过期、未用过的登录链接�
 迁移按「对方先提供、我方再切换、最后删除」三步走，每个系统单独进行（阶段 3）：
 
 1. **对方提供契约端点**（在 `erp_os`、`acuven_crm_demo` 仓库登记任务）：把现在零售机器人用到的 12 个工具（10 个 `erp_*`、`crm_lookup_customer`、`crm_create_lead`）按本契约声明成能力，定好风险级别（例如开单、开电子发票、开红字发票按 E-05 判断是否 `write_confirm`），实现调用接口与核验能力；不再需要给 Chatbot 一个管理员账号。
-2. **Chatbot 切换**：Demo 租户为零售机器人接上这两个系统的 integration，机器人配置从本地工具名换成契约能力名；跑完零售剧本的真机演示。零售分两次换：先换看商品的几个（商品包，`requires_customer: false`，WhatsApp 可用），下单、查单、退款等 WhatsApp 上的身份核验另行设计后再换；这之间 ERP 给的商品 `ref` 就是它的商品编号，旧的下单工具才接得上。Demo 的「手机号即身份」在这一步改为核验后才能查（Q-09）。
+2. **Chatbot 切换**：Demo 租户为零售机器人接上这两个系统的 integration，机器人配置从本地工具名换成契约能力名；跑完零售剧本的真机演示。零售分两次换：先换看商品的几个（商品包，`requires_customer: false`，WhatsApp 可用），查单、退款等 §6.2 做好后再换，下单还要等填称呼与地址的设计；这之间 ERP 给的商品 `ref` 就是它的商品编号，旧的下单工具才接得上。Demo 的「手机号即身份」在这一步改为照 §6.2 认人（Q-09）：现在的做法容许差几位国家码、对上几位全部都算，不合 §6.2。
 3. **删除**：删掉 `tools/erp.py`、`tools/crm.py`、`services/erp_client.py`、`services/crm_client.py` 及其配置项与测试。
 
 CRM 关联（原 CRM 收件箱，J-04；按 [DESIGN_CRM_LINK.md](DESIGN_CRM_LINK.md) 切换后 CRM 只收只读副本、提供负责人与登录令牌，不再发回复）：在第 1 步之后改为按本契约 §2 的签名格式、挂在 `/acuven-support/v1/` 下的「CRM 关联」扩展（契约 `1.x` 增加），范围以那份设计第 7 节为准，两边同时切换；切换前现有 `/internal/crm/owner` 与 `/internal/chatbot/events` 原样保留（CRM 发回复的四个接口不等到阶段 3，由 CHAT-TASK-153 删除）。
@@ -391,7 +428,9 @@ Stock Core（含原 Inventory 的平台渠道能力）的接法等它深度融�
 - [ ] 验 Chatbot 的签名、对 Chatbot 的回调签名，两把密钥都支持新旧并存
 - [ ] `write_confirm` 能力：后台有待确认单的列表与批准/拒绝，确认后回调
 - [ ] 网页聊天：签发令牌的后端接口、嵌入脚本、CSP
-- [ ] 渠道核验：至少一种核验能力，带失败限流
+- [ ] WhatsApp 要用订单、退款这类要身份的能力的：按来信号码认人（§6.2），或至少一种核验能力，都带限流
+- [ ] 做按来信号码认人的：自己的测试要证明比的是整个号码、对上几位答 `not_matched`、不新建顾客；并准备一个登记在第一个测试会员名下的号码，和一个登记在两个测试账户名下的号码（不可能重复的系统说明一声）
+- [ ] 做凭据核验的：准备一组对得上的测试凭据
 - [ ] 在自己的仓库登记以上任务；Chatbot 侧只需运营命令接入，不改代码
 - [ ] 声明做了哪些能力包，每个角色照 §12 的输入与答案
 - [ ] 做订单包、退款包的：准备两个测试会员，各一张已知订单：第一位的那张还能退款，第二位的那张已经有一张退款申请（只做订单包的不用申请）
