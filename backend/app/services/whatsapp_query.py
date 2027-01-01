@@ -1,7 +1,8 @@
 """What a WhatsApp sentence may look up, as the model's tools, and one lookup (CHAT-TASK-241).
 
 DESIGN_CAPABILITY_PACKS.md 7 and 14.1, beside app.services.webchat_query; this
-asks no model, and nothing calls it yet: the loop that does is 14.2's.
+asks no model. app.services.llm's `get_reply` gives the offer's tools to its
+loop, after the bot's own (14.2); nothing hands it an offer yet.
 
 `offer` is what the sentence may use now: 15.8's "usable now" for the bot the
 conversation is using (its menu number differs from one conversation to the
