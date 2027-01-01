@@ -9,6 +9,7 @@ from app.config import settings
 from app.integrations import refresh as business_systems
 from app.routers.internal_crm import router as internal_crm_router
 from app.routers.whatsapp_webhook import router as whatsapp_webhook_router
+from app.routers.widget import actions_router as widget_actions_router
 from app.routers.widget import router as widget_router
 from app.routers.widget_page import router as widget_page_router
 from app.routers.workbench import router as workbench_router
@@ -125,6 +126,10 @@ def create_app() -> FastAPI:
     if settings.web_chat_enabled:
         app.include_router(widget_router)
         app.include_router(widget_page_router)
+        # And the members' and the cards' paths only with BUSINESS_SYSTEMS_ENABLED on as well
+        # (CHAT-TASK-217, DESIGN_INTEGRATION.md 15.18); off, the framework's own 404.
+        if settings.business_systems_enabled:
+            app.include_router(widget_actions_router)
     if instance.mounts_demo_routes(env):
         for router in instance.DEMO_ONLY_ROUTERS:
             app.include_router(router)
