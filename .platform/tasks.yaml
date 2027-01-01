@@ -7295,6 +7295,7 @@ tasks:
     purpose: >-
       照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）第 9 节与 15.18，改 backend/app/routers/widget.py：把 CHAT-TASK-216 与 webchat_actions.py 的结果变成接口与状态码。总开关关着时，新的路径都没有。
       一、来源检查、大小、no-store、不许预检照现有的写入。二、哪些能说没有送出、哪些要说不知道，照 15.18，别把不知道说成没有送出。
+      测试里的假令牌与凭据用普通单词拼成，不写成 JWT 的样子（eyJ 开头、点号隔开的三段）：推送前的密钥扫描只认形状，假的也会让整个 run 失败。
       明确不碰：流程与规则、限流、窗口、转发（/api/widget/ 已经整段转发）、依赖、文档。含测试预计约 700 行。
     status: ready
     depends_on:
@@ -7352,6 +7353,7 @@ tasks:
     purpose: >-
       照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）第 5 节与 15.20，改 backend/app/widget/ 的 loader.js、chat.js、chat.css。外观、画板与文案照 docs/design/web-chat/ 的 README.md、COPY.md「确认卡与会员身份」一节（Kelvin 2026-12-27 已确认），画板 member-verify、member-noid、member-signed。
       一、loader.js 收网站给的取令牌函数与登出，四种消息照 15.20。二、窗口每次打开先核对是谁，核对过才显示。三、续期、换人、登出、别的标签页。
+      测试里的假令牌与凭据用普通单词拼成，不写成 JWT 的样子（eyJ 开头、点号隔开的三段）：推送前的密钥扫描只认形状，假的也会让整个 run 失败。
       渠道不认会员的，窗口与现在一样，现有页面测试的断言不改。明确不碰：确认卡（CHAT-TASK-220）、后端、依赖、文档。含测试预计约 1100 行。
     status: ready
     depends_on:
@@ -7407,6 +7409,7 @@ tasks:
     purpose: >-
       照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）第 9 节与 15.21，改 backend/app/widget/ 的 chat.js、chat.css，照 docs/design/web-chat/README.md「按了没有正常答复」那张表做完每一格，并处理有挡着的那一句。外观、画板与文案照 docs/design/web-chat/ 的 README.md、COPY.md「确认卡与会员身份」一节（Kelvin 2026-12-27 已确认），画板 action-notsent、action-offline、action-first、action-late。
       一、只有后端说没有送出，才能写没有提交；不知道就写不知道。二、按之前的续期与到期后再送，用 CHAT-TASK-219 写好的函数，不改它的规则。
+      测试里的假令牌与凭据用普通单词拼成，不写成 JWT 的样子（eyJ 开头、点号隔开的三段）：推送前的密钥扫描只认形状，假的也会让整个 run 失败。
       定时更新、报看到了留给 CHAT-TASK-222。明确不碰：正常答复的画法、打开时的核对、loader.js、后端、依赖、文档。含测试预计约 800 行。
     status: ready
     depends_on:
@@ -7432,6 +7435,7 @@ tasks:
     title: 对接业务系统第二十七步：窗口自己更新卡，再打开时告诉结果
     purpose: >-
       照已批准的 docs/product/DESIGN_INTEGRATION.md（下称设计）第 8 节与 15.21，改 backend/app/widget/ 的 chat.js：打开时取回卡，等结果时定时问，报看到了，10 分钟到期。外观、画板与文案照 docs/design/web-chat/ 的 README.md、COPY.md「确认卡与会员身份」一节（Kelvin 2026-12-27 已确认），画板 action-news、action-expired。
+      测试里的假令牌与凭据用普通单词拼成，不写成 JWT 的样子（eyJ 开头、点号隔开的三段）：推送前的密钥扫描只认形状，假的也会让整个 run 失败。
       问得多密、什么时候停照 15.21；它取代 CHAT-TASK-221 那套最多 4 次的再问，那几条数次数的断言照此改，别的不放松。只问 GET /actions 与报看到了，不送出任何申请。明确不碰：loader.js、后端、三个按钮的规则、依赖、文档。含测试预计约 800 行。
     status: ready
     depends_on:
