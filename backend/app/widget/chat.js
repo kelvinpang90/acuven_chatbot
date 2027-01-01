@@ -448,7 +448,6 @@
   document.addEventListener('keydown', keyed)
   window.addEventListener('message', heard)
   window.addEventListener('storage', storageChanged)
-  document.addEventListener('visibilitychange', tabTurned)
 
   call('GET', '/config', { query: { lang: lang } }).then(start, function () {
     // Nothing said: the loader shows "not available" by itself.
@@ -459,6 +458,8 @@
     whatsapp = https(config.whatsapp_url)
     identity = config.identity === true
     actions = config.actions === true
+    // Only the cards care whether the tab is shown.
+    if (actions) document.addEventListener('visibilitychange', tabTurned)
     draw()
     if (identity) mask('verify')
     tell(READY)
@@ -597,7 +598,7 @@
       said = messages.length > 0
       emptyRecall = !said
       welcome(messages)
-      openedNow()
+      if (actions) openedNow()
     }, function (error) {
       if (at !== round) return
       loading = false
@@ -674,7 +675,7 @@
   // identity renewed if it had lapsed, unless `lapsed` is that once already.
   // A /seen on its way is waited for: the two take the same lock.
   function post(sentence, renewed, at, since, lapsed) {
-    afterSeen().then(function () {
+    afterSeen(function () {
       return prepared(sentence, at)
     }).then(function (held) {
       return call('POST', '/messages', { credential: held, body: { message_id: sentence.id, text: sentence.words } })
@@ -925,6 +926,7 @@
     send.disabled = !sendable(input.value)
     end.hidden = !said || stopped || masked
     greyCards()
+    if (!actions) return
     schedule()
     tellSeen()
   }
@@ -1071,7 +1073,7 @@
   // /seen on its way is waited for, as for a sentence.
   function pressOn(card, what, at, lapsed) {
     var path = '/actions/' + encodeURIComponent(card.given.id) + (what === 'cancel' ? '/cancel' : '/confirm')
-    afterSeen().then(function () {
+    afterSeen(function () {
       return call('POST', path, { credential: credential, body: {} })
     }).then(function (found) {
       if (at !== round) return
@@ -1524,10 +1526,13 @@
     seeing = entry
   }
 
-  // What a sentence or a press waits for: the /seen on its way, not those after it.
-  function afterSeen() {
+  // `next` once the /seen on its way has answered, not those after it; with
+  // none on its way, at once, as before there were any.
+  function afterSeen(next) {
     var on = seeing
-    return on ? on.promise.then(function () {}, function () {}) : Promise.resolve()
+    if (!on) return next()
+    var go = function () { return next() }
+    return on.promise.then(go, go)
   }
 
   function quiet() {
@@ -1704,7 +1709,7 @@
     unmask()
     closedAway = false
     if (credential && !recalled) recall()
-    else openedNow()
+    else if (actions) openedNow()
   }
 
   // Opened: covered, a token asked for, and 15.20's table.
@@ -1940,7 +1945,7 @@
     if (!data || typeof data !== 'object') return
     // Where the channel knows no members, "opened" is only for the cards.
     if (!identity) {
-      if (data.type === OPENED) cameBack()
+      if (actions && data.type === OPENED) cameBack()
       return
     }
     if (data.type === OPENED) reopened()
@@ -2033,7 +2038,7 @@
     closedAway = false
     if (shut) return reopened()
     if (masked) return
-    if (again) openedNow()
+    if (again && actions) openedNow()
     refocus()
   }
 

@@ -474,6 +474,9 @@ test('an anonymous conversation’s card asks for no token before its press', as
 test('401 for a member: a new conversation of theirs, and their cards with no result yet drawn again', async ({ page, sites }) => {
   const bot = memberSite(sites)
   const { frame, words, offer } = await openAs(page, bot, 'ann')
+  // The member's conversation opened with the window is asked once at the
+  // opening (15.21, CHAT-TASK-222); after the 401 nothing more goes with it.
+  await expect.poll(() => bot.lists).toEqual(['credential-1'])
   const made = bot.card({ member: true })
   const card = await offer(made)
   const waiting = bot.card({ status: 'pending', member: true, expires_in: null })
@@ -485,7 +488,7 @@ test('401 for a member: a new conversation of theirs, and their cards with no re
   await expect(frame.locator('.act')).toHaveCount(2)
   await expect(frame.locator('.act').getByRole('status')).toHaveText([words.unsure, words.pending])
   expect(bot.opened.at(-1)).toEqual({ language: 'en', token: 'pass-ann-2' })
-  expect(bot.lists).toEqual(['credential-2'])
+  expect(bot.lists).toEqual(['credential-1', 'credential-2'])
 })
 
 // --- a reply held up (C-3)
