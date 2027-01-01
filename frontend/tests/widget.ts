@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { test as base, expect, type Frame, type Locator, type Page, type Request } from '@playwright/test'
 
-// The web chat's page tests (CHAT-TASK-170, 171, 172): the files in backend/app/widget/
+// The web chat's page tests (CHAT-TASK-170, 171, 172, 219): the files in backend/app/widget/
 // read from disk, on a made-up website and a made-up Chatbot, two origins,
 // every request answered here. Not the console's fixtures: those answer one
 // origin, the preview server's, and these never ask it for anything.
@@ -264,7 +264,13 @@ export type Failure = number | { status: number; detail?: string } | null
 /** A reply, or how a sentence fails. */
 export type Reply = { reply: string; person?: boolean } | Failure
 
-export type Held = 'config' | 'recall' | 'reply' | 'open' | 'end'
+export type Held = 'config' | 'recall' | 'reply' | 'open' | 'end' | 'identity'
+
+/** What POST /identity was given (CHAT-TASK-219). */
+export interface Checked {
+  token: string | null
+  credential: string | null
+}
 
 // The code each status has when a test gives only the status.
 const CODES: Record<number, string> = {
@@ -311,6 +317,20 @@ export class Chatbot {
   readonly openFails: Failure[] = []
   readonly recallFails: Failure[] = []
   readonly endFails: Failure[] = []
+  // Members (CHAT-TASK-219, DESIGN_INTEGRATION.md 15.12, 15.17, 15.18). A
+  // token is made of plain words, `pass-<who>-<n>`; anything else is refused.
+  /** The bodies of POST /identity, with the credential. */
+  readonly identities: Checked[] = []
+  readonly identityFails: Failure[] = []
+  /** Whose each member's conversation is, by credential. */
+  readonly members = new Map<string, string>()
+  /** The member's conversations whose identity has lapsed. */
+  readonly lapsed = new Set<string>()
+  /** Every token refused, as with the website's key set wrong. */
+  refuse = false
+  /** POST /identity answers 200 and the identity stays lapsed even so. */
+  stayLapsed = false
+  expiresIn = 600
   private made = 0
   private readonly gates: Partial<Record<Held, Promise<void>>> = {}
 
@@ -325,6 +345,13 @@ export class Chatbot {
     sites.serve(`${API}/conversations`, (request) => this.open(request))
     sites.serve(`${API}/conversations/end`, (request) => this.end(request))
     sites.serve(`${API}/messages`, (request) => (request.method() === 'GET' ? this.recall(request) : this.answer(request)))
+    sites.serve(`${API}/identity`, (request) => this.identify(request))
+  }
+
+  /** Who a token signs in, or null if it is refused. */
+  subject(token: string): string | null {
+    const found = /^pass-([a-z]+)-\d+$/.exec(token)
+    return this.refuse || !found ? null : found[1]
   }
 
   /** Hold every answer of `what` until the function given back is called. */
@@ -348,13 +375,40 @@ export class Chatbot {
   }
 
   private async open(request: Request): Promise<Served | null> {
-    this.opened.push(request.postDataJSON())
+    const body = request.postDataJSON() as { token?: string | null }
+    this.opened.push(body)
     await this.gates.open
     const failure = this.openFails.shift()
     if (failure !== undefined) return failing(failure)
+    const who = typeof body.token === 'string' && body.token ? this.subject(body.token) : undefined
+    if (who === null) return failing({ status: 403, detail: 'identity_refused' })
     const credential = `credential-${++this.made}`
     this.kept.set(credential, [])
-    return json({ credential }, 201)
+    if (who === undefined) return json({ credential }, 201)
+    this.members.set(credential, who)
+    return json({ credential, expires_in: this.expiresIn }, 201)
+  }
+
+  private async identify(request: Request): Promise<Served | null> {
+    const body = request.postDataJSON() as { token: string | null }
+    const credential = bearer(request)
+    this.identities.push({ token: body.token, credential })
+    await this.gates.identity
+    const failure = this.identityFails.shift()
+    if (failure !== undefined) return failing(failure)
+    if (credential === null || !this.kept.has(credential)) return failing(401)
+    const owner = this.members.get(credential) ?? null
+    const another = { status: 409, detail: 'another_person' }
+    if (body.token === null) return owner === null ? json({ expires_in: null }) : failing(another)
+    const who = this.subject(body.token)
+    if (who === null) return failing({ status: 403, detail: 'identity_refused' })
+    if (who !== owner) return failing(another)
+    if (!this.stayLapsed) this.lapsed.delete(credential)
+    return json({ expires_in: this.expiresIn })
+  }
+
+  private lapsedFor(credential: string | null): boolean {
+    return credential !== null && this.lapsed.has(credential)
   }
 
   private async recall(request: Request): Promise<Served | null> {
@@ -363,6 +417,7 @@ export class Chatbot {
     await this.gates.recall
     const failure = this.recallFails.shift()
     if (failure !== undefined) return failing(failure)
+    if (this.lapsedFor(credential)) return failing({ status: 403, detail: 'identity_expired' })
     const context = credential === null ? undefined : this.kept.get(credential)
     if (context === undefined) return failing(401)
     return json({ messages: context })
@@ -375,6 +430,7 @@ export class Chatbot {
     await this.gates.reply
     const context = sentence.credential === null ? undefined : this.kept.get(sentence.credential)
     if (context === undefined) return failing(401)
+    if (this.lapsedFor(sentence.credential)) return failing({ status: 403, detail: 'identity_expired' })
     const reply = this.reply(body.text, sentence)
     if (reply === null || typeof reply === 'number' || 'status' in reply) return failing(reply)
     context.push({ role: 'user', content: body.text }, { role: 'assistant', content: reply.reply })

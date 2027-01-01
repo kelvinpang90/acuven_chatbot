@@ -38,6 +38,17 @@
  * The AI's words are only ever text in the page: *bold* and https links are
  * the two things made of them, the links opening a new tab with no referrer.
  * Nothing is ever parsed as HTML.
+ *
+ * Where /config says the channel knows members (CHAT-TASK-219,
+ * DESIGN_INTEGRATION.md section 5 and 15.20), the conversation and the input
+ * are hidden whenever the window is opened, from the moment it tells the
+ * website to close, and are shown only once the server has checked who is
+ * here with a token the website gave through the loader. Someone else, no
+ * one, or a logout: the conversation and what was typed go, with no word of
+ * why. Signed in since an anonymous conversation: a member's is opened
+ * before the next sentence, and said to be new. Not known who is here:
+ * member-noid, with Try again. Another tab's credential, changed, is taken
+ * and checked too. Elsewhere the window is as it was.
  */
 (function () {
   'use strict'
@@ -45,6 +56,20 @@
   var API = '/api/widget/v1'
   var READY = 'acuven-chat:ready'
   var CLOSE = 'acuven-chat:close'
+  var OPENED = 'acuven-chat:opened'
+  var TOKEN_REQUEST = 'acuven-chat:token-request'
+  var TOKEN = 'acuven-chat:token'
+  var LOGOUT = 'acuven-chat:logout'
+  // How long the website has to answer for a token: the loader's five seconds and more (15.20).
+  var TOKEN_WAIT = 7000
+  // A member's identity that ends within this is renewed before a sentence (5.1).
+  var RENEW_BEFORE = 60000
+  // Checking who is here takes this long before the spinner shows (README).
+  var SPIN_AFTER = 300
+  // Kept beside the credential where it is a member's.
+  var MEMBER = ':member'
+  // Thrown where what follows is done already.
+  var STALE = { stale: true }
   // The most a sentence may be, in UTF-16 units: never more than the server counts.
   var MAX_LENGTH = 1000
   // The input grows with its words up to this, in pixels, then scrolls (README).
@@ -91,7 +116,11 @@
       fresh: 'Your last chat has ended, so this is a new one.',
       sure: 'End this chat?',
       sure2: 'You won’t be able to see it here again. We keep a record of the conversation.',
-      keep: 'Keep chatting'
+      keep: 'Keep chatting',
+      verify: 'Checking it’s you…',
+      noid: 'We can’t confirm it’s you right now',
+      noid2: 'Your chat is still here. Try again, or refresh the page.',
+      signed: 'You’re signed in, so this is a new chat.'
     },
     zh: {
       launch: '在线咨询',
@@ -116,7 +145,11 @@
       fresh: '上一段对话已结束，这是新的对话。',
       sure: '结束这段对话？',
       sure2: '结束后，这里就看不到了。我们会保留对话记录。',
-      keep: '继续聊'
+      keep: '继续聊',
+      verify: '正在核对您的身份…',
+      noid: '暂时确认不了您的身份',
+      noid2: '对话还在。请重试，或刷新网页。',
+      signed: '您已登录，这是新的对话。'
     },
     ms: {
       launch: 'Sembang dengan kami',
@@ -141,7 +174,11 @@
       fresh: 'Sembang sebelum ini sudah tamat. Ini sembang baharu.',
       sure: 'Tamatkan sembang ini?',
       sure2: 'Anda tidak akan dapat melihatnya di sini lagi. Kami menyimpan rekod perbualan ini.',
-      keep: 'Teruskan sembang'
+      keep: 'Teruskan sembang',
+      verify: 'Mengesahkan identiti anda…',
+      noid: 'Kami tidak dapat mengesahkan identiti anda sekarang',
+      noid2: 'Sembang anda masih ada. Cuba lagi, atau muat semula halaman.',
+      signed: 'Anda telah log masuk, jadi ini sembang baharu.'
     }
   }
 
@@ -173,6 +210,28 @@
   // Whether the log is scrolled to its bottom, as the visitor last left it.
   var pinned = true
 
+  // Members (15.20): whether the channel knows them; whether the credential is
+  // a member's, and when its identity ends, in milliseconds.
+  var identity = false
+  var member = false
+  var expiresAt = null
+  var expiry = null
+  // The conversation and the input hidden, and what is drawn in their place.
+  var masked = false
+  var shade = null
+  var spinning = null
+  // Closed by the window and not shown again yet.
+  var shut = false
+  // Counted up as a check of who is here starts, or is given up: what comes back for one before is let be.
+  var checks = 0
+  // Whether the conversation in hand has been read back.
+  var recalled = true
+  // Until the window is opened again: a token refused, and a website that never answers.
+  var refused = false
+  var silent = false
+  // The token asked for and not yet given.
+  var asking = null
+
   var frame, log, foot, input, send, end, chips, dots
   // The confirmation before End chat, while it is open.
   var veil = null
@@ -184,6 +243,8 @@
   window.addEventListener('focus', focused)
   document.addEventListener('focusin', function (event) { held = event.target })
   document.addEventListener('keydown', keyed)
+  window.addEventListener('message', heard)
+  window.addEventListener('storage', storageChanged)
 
   call('GET', '/config', { query: { lang: lang } }).then(start, function () {
     // Nothing said: the loader shows "not available" by itself.
@@ -192,8 +253,19 @@
   function start(found) {
     config = found || {}
     whatsapp = https(config.whatsapp_url)
+    identity = config.identity === true
     draw()
+    if (identity) mask('verify')
     tell(READY)
+    if (identity) {
+      // Opened the first time: no "opened" comes for it.
+      member = !!credential && storedMember()
+      recalled = !credential
+      if (!credential) welcome([])
+      return check()
+    }
+    // A member's, from before the channel stopped knowing members: not read back (15.20).
+    if (credential && storedMember()) return drop(true)
     if (credential) recall()
     else welcome([])
   }
@@ -203,7 +275,7 @@
   function draw() {
     var close = element('button', { type: 'button', class: 'plain icon', 'aria-label': copy.close },
       [icon(22, ['M6 6l12 12M18 6L6 18'])])
-    close.addEventListener('click', function () { tell(CLOSE) })
+    close.addEventListener('click', closeWindow)
     end = element('button', { type: 'button', class: 'plain' }, [copy.end])
     end.hidden = true
     end.addEventListener('click', confirmEnd)
@@ -248,10 +320,10 @@
   }
 
   // The greeting, then the conversation so far; the quick questions while
-  // nothing is said. Afresh, the note that the last one ended comes first.
-  function welcome(messages, fresh) {
+  // nothing is said. A new one, the note of why comes first.
+  function welcome(messages, why) {
     log.replaceChildren()
-    if (fresh) log.append(note(copy.fresh))
+    if (why) log.append(note(why))
     log.append(bubble('ai', text(config.greeting)))
     var questions = Array.isArray(config.quick_questions) ? config.quick_questions : []
     if (messages.length === 0 && questions.length > 0) {
@@ -302,8 +374,10 @@
 
   // --- the earlier conversation
 
-  function recall() {
+  // A member's identity that has lapsed is renewed and asked once more; still lapsed, member-noid.
+  function recall(again) {
     var at = round
+    recalled = true
     loading = true
     lost = false
     log.replaceChildren()
@@ -325,7 +399,14 @@
         // It has ended: a new one, said so.
         forget()
         said = false
-        return welcome([], true)
+        return welcome([], copy.fresh)
+      }
+      if (error.status === 403 && error.detail === 'identity_expired' && identity && member) {
+        recalled = false
+        if (again) return mask('noid')
+        return renewNow().then(function (renewed) {
+          if (renewed && at === round) recall(true)
+        })
       }
       // Not read back: the credential kept, and only Try again until it is.
       lost = true
@@ -375,31 +456,37 @@
     showDots()
     toBottom()
     update()
-    post(sentence, false, round, null)
+    post(sentence, false, round, null, false)
   }
 
   // Say `sentence`: once more with a new conversation if this one has ended,
   // unless it is that once already; again every 2 seconds while it is still
-  // being answered, `since` the first time it was.
-  function post(sentence, renewed, at, since) {
-    opened(at).then(function (held) {
+  // being answered, `since` the first time it was; once more with the
+  // identity renewed if it had lapsed, unless `lapsed` is that once already.
+  function post(sentence, renewed, at, since, lapsed) {
+    prepared(sentence, at).then(function (held) {
       return call('POST', '/messages', { credential: held, body: { message_id: sentence.id, text: sentence.words } })
     }).then(function (found) {
       if (at === round) answered(found)
     }, function (error) {
-      if (at !== round) return
+      if (at !== round || error === STALE) return
       var status = error.status
       if (status === 401 && !renewed) {
         forget()
-        renew(sentence)
-        return post(sentence, true, at, null)
+        renew(sentence, copy.fresh)
+        return post(sentence, true, at, null, lapsed)
+      }
+      if (status === 403 && error.detail === 'identity_expired' && identity && member) {
+        if (lapsed) return halt(sentence)
+        expiresAt = 0
+        return post(sentence, renewed, at, since, true)
       }
       if (status === 409 && error.detail === STILL_ANSWERING) {
         var first = since === null ? Date.now() : since
         if (Date.now() - first < LONGEST) {
           waiting = setTimeout(function () {
             waiting = null
-            if (at === round) post(sentence, renewed, at, first)
+            if (at === round) post(sentence, renewed, at, first, lapsed)
           }, AGAIN)
           return
         }
@@ -412,23 +499,120 @@
   }
 
   // The conversation's credential, opening one first if there is none yet.
+  // Where the channel knows members, another tab's opened meanwhile is taken
+  // instead, and checked first.
   function opened(at) {
     if (credential) return Promise.resolve(credential)
+    if (identity) {
+      var other = remembered()
+      if (other) {
+        switched(other)
+        return Promise.reject(STALE)
+      }
+    }
     return call('POST', '/conversations', { body: { language: lang } }).then(function (found) {
       if (!found || typeof found.credential !== 'string' || !found.credential) throw new Error('no credential')
       // Ended meanwhile: not kept.
       if (at !== round) throw new Error('ended')
       credential = found.credential
-      remember(credential)
+      member = false
+      remember(credential, false)
       return credential
     })
   }
 
-  // The last one ended: the note, the greeting and the sentence, said again.
-  function renew(sentence) {
+  // Before a sentence where the channel knows members (5.1, 15.20): a
+  // member's identity renewed when it ends within a minute; with an anonymous
+  // conversation or none, a token asked for, and a member's conversation
+  // opened with one. No one signed in, or the website failing, it is said as before.
+  function prepared(sentence, at) {
+    if (!identity) return opened(at)
+    if (credential && member) {
+      if (expiresAt !== null && expiresAt - Date.now() >= RENEW_BEFORE) return Promise.resolve(credential)
+      return renewFor(sentence, at)
+    }
+    if (refused || silent) return opened(at)
+    return token().then(function (answer) {
+      if (at !== round) throw STALE
+      return answer.token ? signIn(answer.token, sentence, at) : opened(at)
+    })
+  }
+
+  function renewFor(sentence, at) {
+    return token().then(function (answer) {
+      if (at !== round) throw STALE
+      if (answer.failed) {
+        halt(sentence)
+        throw STALE
+      }
+      return identify(answer.token).then(function (found) {
+        if (at !== round) throw STALE
+        expires(found)
+        return credential
+      }, function (error) {
+        if (at !== round) throw STALE
+        var status = error.status
+        // Ended, or the channel turned off: as for the sentence itself.
+        if (status === 401 || (status === 404 && error.detail === 'not_available')) throw error
+        if (status === 409 || status === 404) {
+          // Someone else, or the switch just turned off: the sentence goes too.
+          if (status === 404) identity = false
+          wipe()
+          throw STALE
+        }
+        halt(sentence)
+        throw STALE
+      })
+    })
+  }
+
+  // Signed in since: a member's conversation, and the anonymous one ended
+  // once it is open, the sentence said in the new one. The token refused, or
+  // today's new conversations used up with an anonymous one in hand, it is
+  // said where it was, and no token is asked for again until the window is opened again.
+  function signIn(given, sentence, at) {
+    var other = remembered()
+    if (other && other !== credential) {
+      switched(other)
+      throw STALE
+    }
+    return call('POST', '/conversations', { body: { language: lang, token: given } }).then(function (found) {
+      if (at !== round) throw STALE
+      if (!found || typeof found.credential !== 'string' || !found.credential) throw new Error('no credential')
+      var anonymous = credential
+      take(found)
+      if (anonymous) {
+        ended(anonymous)
+        renew(sentence, copy.signed)
+      }
+      return credential
+    }, function (error) {
+      if (at !== round) throw STALE
+      if ((error.status === 403 && error.detail === 'identity_refused') ||
+          (credential && error.status === 429 && error.detail === 'day')) {
+        refused = true
+        return opened(at)
+      }
+      throw error
+    })
+  }
+
+  // Not known who is here: the sentence back in the input, the window covered.
+  function halt(sentence) {
+    hideDots()
+    answering = false
+    clear(sentence)
+    sentence.bubble.remove()
+    input.value = input.value ? sentence.words + '\n' + input.value : sentence.words
+    grow()
+    mask('noid')
+  }
+
+  // A new conversation: the note of why, the greeting and the sentence, said again.
+  function renew(sentence, why) {
     hideDots()
     chips = null
-    log.replaceChildren(note(copy.fresh), bubble('ai', text(config.greeting)), sentence.bubble)
+    log.replaceChildren(note(why), bubble('ai', text(config.greeting)), sentence.bubble)
     showDots()
     toBottom()
   }
@@ -496,6 +680,11 @@
     stopped = true
     loading = false
     answering = false
+    masked = false
+    clearTimeout(spinning)
+    spinning = null
+    if (shade) shade.remove()
+    shade = null
     hideDots()
     if (waiting) clearTimeout(waiting)
     waiting = null
@@ -509,12 +698,12 @@
   }
 
   function sendable(words) {
-    return !loading && !lost && !answering && !stopped && words.trim() !== ''
+    return !loading && !lost && !answering && !stopped && !masked && words.trim() !== ''
   }
 
   function update() {
     send.disabled = !sendable(input.value)
-    end.hidden = !said || stopped
+    end.hidden = !said || stopped || masked
   }
 
   // --- ending the conversation
@@ -554,6 +743,13 @@
   // Ended at once, not waiting for the server, which may well fail: its
   // context runs out by itself then. What comes back after is let be.
   function finish() {
+    drop(true)
+    if (!touch()) input.focus()
+  }
+
+  // The conversation let go and the welcome drawn; the server told it is
+  // ended if `tellServer`, as it is not for another tab's.
+  function drop(tellServer) {
     var was = credential
     round++
     if (waiting) clearTimeout(waiting)
@@ -566,9 +762,356 @@
     lost = false
     said = false
     retryable = null
+    recalled = true
     welcome([])
-    if (!touch()) input.focus()
-    if (was) call('POST', '/conversations/end', { credential: was, body: {} }).catch(function () {})
+    if (was && tellServer) ended(was)
+  }
+
+  function ended(was) {
+    call('POST', '/conversations/end', { credential: was, body: {} }).catch(function () {})
+  }
+
+  // --- who is here (DESIGN_INTEGRATION.md 5.2 and 15.20)
+
+  // The conversation and the input hidden, not covered, so nothing reads them
+  // out; in their place "checking" after a moment, "noid" with Try again, or
+  // nothing while the window is closed. The focus is on the window itself.
+  function mask(kind) {
+    if (stopped) return
+    masked = true
+    clearTimeout(spinning)
+    spinning = null
+    closeSure(false)
+    if (shade) shade.remove()
+    shade = null
+    log.hidden = true
+    foot.hidden = true
+    var focus = document.activeElement
+    if (focus && focus !== document.body && frame.contains(focus)) focus.blur()
+    if (kind === 'verify') {
+      spinning = setTimeout(function () {
+        spinning = null
+        shaded(element('div', { class: 'middle', role: 'status' }, [element('div', { class: 'spin' }), element('p', {}, [copy.verify])]))
+      }, SPIN_AFTER)
+    } else if (kind === 'noid') {
+      var retry = element('button', { type: 'button', class: 'chip' }, [copy.retry])
+      retry.addEventListener('click', retryIdentity)
+      shaded(element('div', { class: 'middle', role: 'alert' }, [element('h2', {}, [copy.noid]), element('p', {}, [copy.noid2]), retry]))
+    }
+    update()
+  }
+
+  function shaded(made) {
+    shade = made
+    log.before(made)
+  }
+
+  // Never while the window is closed: it is checked again when it is opened.
+  function unmask() {
+    if (!masked || shut) return
+    masked = false
+    clearTimeout(spinning)
+    spinning = null
+    if (shade) shade.remove()
+    shade = null
+    log.hidden = false
+    foot.hidden = false
+    if (pinned) toBottom()
+    update()
+    if (document.hasFocus()) refocus()
+  }
+
+  // Shown once checked; the conversation read back if it is not yet.
+  function shown() {
+    unmask()
+    if (credential && !recalled) recall()
+  }
+
+  // Opened: covered, a token asked for, and 15.20's table.
+  function check(retried) {
+    var at = ++checks
+    mask('verify')
+    token().then(function (answer) {
+      if (at !== checks) return
+      if (!credential) return answer.token && !refused ? join(answer.token, at, null) : shown()
+      // A website that never answers is no one signed in, for an anonymous conversation.
+      if (answer.failed && (member || !answer.silent)) return mask('noid')
+      verify(answer.failed ? null : answer.token, at, retried)
+    })
+  }
+
+  function verify(given, at, retried) {
+    identify(given).then(function (found) {
+      if (at !== checks) return
+      expires(found)
+      shown()
+    }, function (error) {
+      if (at !== checks) return
+      var status = error.status
+      var code = error.detail
+      if (status === 404 && code === 'not_available') return stop()
+      // The switch just turned off: no members on this page from now on.
+      if (status === 404) {
+        identity = false
+        if (member) wipe()
+        return shown()
+      }
+      if (given !== null && (status === 409 || status === 401)) {
+        // Whoever had this one, another is here now.
+        if (member) {
+          wipe()
+          return join(given, at, null)
+        }
+        if (status === 401) forget()
+        return join(given, at, status === 409 ? 'kept' : 'gone')
+      }
+      if (given !== null && status === 403 && code === 'identity_refused') {
+        if (!member) {
+          refused = true
+          return verify(null, at, retried)
+        }
+        // Still refused after Try again: no way on but to start afresh.
+        if (retried) {
+          wipe()
+          return shown()
+        }
+      }
+      if (given === null && status === 409) {
+        wipe()
+        return shown()
+      }
+      if (given === null && status === 401) {
+        if (member) wipe()
+        else afresh()
+        return shown()
+      }
+      mask('noid')
+    })
+  }
+
+  // A member's conversation opened at the opening with `given`. `anonymous`
+  // is what became of the anonymous one in hand: 'kept', 'gone', or null for
+  // none. Another tab's opened meanwhile is taken instead, and checked.
+  function join(given, at, anonymous) {
+    var other = remembered()
+    if (other && other !== credential) {
+      adopt(other)
+      return verify(given, at, false)
+    }
+    call('POST', '/conversations', { body: { language: lang, token: given } }).then(function (found) {
+      if (at !== checks) return
+      if (!found || typeof found.credential !== 'string' || !found.credential) return missed(anonymous)
+      var before = credential
+      drop(false)
+      take(found)
+      if (before) ended(before)
+      if (anonymous) welcome([], copy.signed)
+      shown()
+    }, function (error) {
+      if (at !== checks) return
+      if (error.status === 404 && error.detail === 'not_available') return stop()
+      if (error.status === 403 && error.detail === 'identity_refused') refused = true
+      missed(anonymous)
+    })
+  }
+
+  // Not opened: as no one signed in, the anonymous one as it was if it is still there.
+  function missed(anonymous) {
+    if (anonymous === 'gone') afresh()
+    shown()
+  }
+
+  function take(found) {
+    credential = found.credential
+    member = true
+    remember(credential, true)
+    expires(found)
+  }
+
+  function adopt(other) {
+    drop(false)
+    credential = other
+    member = storedMember()
+    recalled = false
+    log.replaceChildren()
+  }
+
+  // Someone else, no one, or logged out: the conversation and what was typed
+  // go, with no word of why.
+  function wipe() {
+    drop(true)
+    input.value = ''
+    grow()
+    update()
+  }
+
+  // Ended, for the same visitor: a new one, said so.
+  function afresh() {
+    drop(false)
+    welcome([], copy.fresh)
+  }
+
+  // While the window is open: renewed as its identity ends, or once asked
+  // for with it lapsed. Resolves true if it was, with what follows done if not.
+  function renewNow() {
+    var at = round
+    return token().then(function (answer) {
+      if (at !== round) return false
+      if (answer.failed) return noid()
+      return identify(answer.token).then(function (found) {
+        if (at !== round) return false
+        expires(found)
+        unmask()
+        return true
+      }, function (error) {
+        if (at !== round) return false
+        var status = error.status
+        if (status === 404 && error.detail === 'not_available') {
+          stop()
+        } else if (status === 404 || status === 409) {
+          if (status === 404) identity = false
+          wipe()
+          unmask()
+        } else if (status === 401) {
+          afresh()
+          unmask()
+        } else {
+          noid()
+        }
+        return false
+      })
+    })
+  }
+
+  function noid() {
+    mask('noid')
+    return false
+  }
+
+  function expires(found) {
+    clearTimeout(expiry)
+    expiry = null
+    var seconds = found && typeof found.expires_in === 'number' ? found.expires_in : null
+    expiresAt = seconds === null ? null : Date.now() + seconds * 1000
+    if (seconds !== null) expiry = setTimeout(lapse, seconds * 1000)
+  }
+
+  // Its identity ends: asked for again while the window is open; hidden, when it is opened.
+  function lapse() {
+    expiry = null
+    if (identity && member && !shut && !masked && !stopped) renewNow()
+  }
+
+  // Try again: the config first, as the channel may not know members any more.
+  function retryIdentity() {
+    var at = ++checks
+    mask('verify')
+    call('GET', '/config', { query: { lang: lang } }).then(function (found) {
+      if (at !== checks) return
+      if (found && found.identity === true) return check(true)
+      identity = false
+      if (member) wipe()
+      shown()
+    }, function () {
+      if (at === checks) mask('noid')
+    })
+  }
+
+  function identify(given) {
+    return call('POST', '/identity', { credential: credential, body: { token: given } })
+  }
+
+  // The website's token, through the loader: { token } with a string or null
+  // for no one, or { failed }, `silent` too if nothing came in TOKEN_WAIT.
+  // One asked for at a time; never kept, never logged.
+  function token() {
+    if (asking) return asking.promise
+    if (silent || window.parent === window) return Promise.resolve({ failed: true, silent: true })
+    var entry = { id: uuid() }
+    entry.promise = new Promise(function (resolve) {
+      entry.timer = setTimeout(function () {
+        if (asking !== entry) return
+        asking = null
+        silent = true
+        resolve({ failed: true, silent: true })
+      }, TOKEN_WAIT)
+      entry.done = function (answer) {
+        clearTimeout(entry.timer)
+        asking = null
+        resolve(answer)
+      }
+    })
+    asking = entry
+    window.parent.postMessage({ type: TOKEN_REQUEST, id: entry.id }, '*')
+    return entry.promise
+  }
+
+  function tokenFrom(data) {
+    if (data.failed === true) return { failed: true }
+    if (data.token === null) return { token: null }
+    if (typeof data.token === 'string' && data.token) return { token: data.token }
+    return { failed: true }
+  }
+
+  // Only the website the window is in, and only where the channel knows members.
+  function heard(event) {
+    var data = event.data
+    if (window.parent === window || event.source !== window.parent || !identity) return
+    if (!data || typeof data !== 'object') return
+    if (data.type === OPENED) reopened()
+    else if (data.type === LOGOUT) loggedOut()
+    else if (data.type === TOKEN && asking && data.id === asking.id) asking.done(tokenFrom(data))
+  }
+
+  // Closed by the window: covered at once, not when it is opened again.
+  function closeWindow() {
+    if (identity && !stopped) {
+      shut = true
+      checks++
+      mask(false)
+    }
+    tell(CLOSE)
+  }
+
+  // Shown again, once for each close: told so, or given the focus by a loader that does not tell.
+  function reopened() {
+    if (!shut) return
+    shut = false
+    refused = false
+    silent = false
+    check(false)
+  }
+
+  function loggedOut() {
+    checks++
+    if (asking) clearTimeout(asking.timer)
+    asking = null
+    wipe()
+    shown()
+  }
+
+  // Another tab's credential: the screen cleared, and the one there now checked; none, the welcome.
+  function storageChanged(event) {
+    if (!identity || (event.key !== storageKey && event.key !== null)) return
+    var now = remembered()
+    if (now !== credential) switched(now)
+  }
+
+  function switched(now) {
+    checks++
+    if (now) mask('verify')
+    drop(false)
+    input.value = ''
+    grow()
+    if (now) {
+      credential = now
+      member = storedMember()
+      recalled = false
+      log.replaceChildren()
+    }
+    if (shut) return mask(false)
+    if (now) check(false)
+    else shown()
   }
 
   // As tall as its words, up to TALLEST; past that it scrolls.
@@ -595,8 +1138,15 @@
   // a touch screen the window itself, so no keyboard pops up. Coming back to
   // something that held it, that gets it back: the browser may have let go of
   // it when the focus left the window. With End chat being asked, that is in the question.
+  // Closed by the window, a loader that does not say "opened" shows it with this focus.
   function focused(event) {
     if (event.target !== window || !input) return
+    if (shut) return reopened()
+    if (masked) return
+    refocus()
+  }
+
+  function refocus() {
     var active = document.activeElement
     if (active && active !== document.body && active !== document.documentElement) return
     if (veil) {
@@ -612,7 +1162,7 @@
     event.preventDefault()
     // The question first, then the window.
     if (veil) closeSure(true)
-    else tell(CLOSE)
+    else closeWindow()
   }
 
   // Tab goes round the question's buttons, and nowhere else.
@@ -728,18 +1278,37 @@
     }
   }
 
-  function remember(value) {
+  // Whether it is a member's goes first, so another tab reads the two together.
+  function remember(value, isMember) {
     try {
+      if (isMember) window.localStorage.setItem(storageKey + MEMBER, '1')
+      else window.localStorage.removeItem(storageKey + MEMBER)
       window.localStorage.setItem(storageKey, value)
     } catch (error) {
       // Not allowed: kept in memory only, and a reload is a new conversation.
     }
   }
 
-  function forget() {
-    credential = null
+  function storedMember() {
     try {
+      return window.localStorage.getItem(storageKey + MEMBER) === '1'
+    } catch (error) {
+      return member
+    }
+  }
+
+  // What is kept goes only if it is this one: another tab may have put its own there.
+  function forget() {
+    var was = credential
+    credential = null
+    member = false
+    expiresAt = null
+    clearTimeout(expiry)
+    expiry = null
+    try {
+      if (window.localStorage.getItem(storageKey) !== was) return
       window.localStorage.removeItem(storageKey)
+      window.localStorage.removeItem(storageKey + MEMBER)
     } catch (error) {
       // Not allowed: there was nothing kept.
     }

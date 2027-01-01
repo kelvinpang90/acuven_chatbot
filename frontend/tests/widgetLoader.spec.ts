@@ -430,7 +430,7 @@ test('the language is the one the page has when the button is pressed', async ({
 
 // --- the contract's queue
 
-test('the commands a website queues, before the loader and after, are taken and not acted upon', async ({ page, sites }) => {
+test('the commands a website queues, before the loader and after, are taken; the function is not called until the window asks', async ({ page, sites }) => {
   const queue = `
     window.AcuvenChat = window.AcuvenChat || { q: [] };
     AcuvenChat.q.push(["identityProvider", async () => { window.asked = true; return null }]);
@@ -455,4 +455,168 @@ test('the commands a website queues, before the loader and after, are taken and 
   await expect(iframe(page)).toBeVisible()
   expect(await page.evaluate(() => (window as unknown as { asked?: boolean }).asked)).toBeUndefined()
   await expect(page.locator('acuven-chat')).toHaveCount(1)
+})
+
+// --- tokens, opened and logout (CHAT-TASK-219, DESIGN_INTEGRATION.md 15.20).
+// The tokens are plain words: the secret scan before a push knows only their shape.
+
+const OPENED = { type: 'acuven-chat:opened' }
+const LOGOUT = { type: 'acuven-chat:logout' }
+const request = (id: string) => ({ type: 'acuven-chat:token-request', id })
+
+// The website's function, as a test sets it: `window.give` is what it does.
+const PROVIDER = `<script>
+window.AcuvenChat = window.AcuvenChat || { q: [] };
+window.calls = 0;
+AcuvenChat.q.push(["identityProvider", function () { window.calls++; return window.give() }]);
+</script>`
+
+/** The window ready, and what it hears kept in it: where each came from, and what. */
+async function readyFrame(page: Page) {
+  await launcher(page).click()
+  const frame = await chatFrame(page)
+  await frame.evaluate(() => {
+    const kept = window as unknown as { got: [string, unknown][] }
+    kept.got = []
+    window.addEventListener('message', (event) => kept.got.push([event.origin, event.data]))
+  })
+  await say(frame, READY)
+  await expect(iframe(page)).toBeVisible()
+  return frame
+}
+
+async function got(frame: Awaited<ReturnType<typeof chatFrame>>): Promise<[string, unknown][]> {
+  return frame.evaluate(() => (window as unknown as { got: [string, unknown][] }).got)
+}
+
+async function gives(page: Page, body: string): Promise<void> {
+  await page.evaluate((code) => {
+    ;(window as unknown as { give: unknown }).give = new Function(code)
+  }, body)
+}
+
+const GIVEN: [string, string, Record<string, unknown>][] = [
+  ['a string', "return 'pass-alice-1'", { token: 'pass-alice-1' }],
+  ['a promise of a string', "return Promise.resolve('pass-alice-2')", { token: 'pass-alice-2' }],
+  ['null', 'return null', { token: null }],
+  ['undefined', 'return undefined', { token: null }],
+  ['an empty string', "return ''", { token: null }],
+  ['a number', 'return 42', { failed: true }],
+  ['a throw', "throw new Error('no token')", { failed: true }],
+  ['a rejected promise', "return Promise.reject(new Error('no token'))", { failed: true }],
+]
+
+for (const [title, body, answer] of GIVEN) {
+  test(`the website's function giving ${title}: the window is answered with its id, on the Chatbot's origin`, async ({ page, sites }) => {
+    sites.host(`${PROVIDER}${embed()}`)
+    await visit(page)
+    await gives(page, body)
+    const frame = await readyFrame(page)
+    await say(frame, request('one'))
+    await expect.poll(() => got(frame)).toEqual([[HOST, { type: 'acuven-chat:token', id: 'one', ...answer }]])
+    expect(await page.evaluate(() => (window as unknown as { calls: number }).calls)).toBe(1)
+  })
+}
+
+test('no function given is no one signed in; five seconds without a token is failed; the later function is used', async ({ page, sites }) => {
+  await page.clock.install()
+  sites.host(embed())
+  await visit(page)
+  const frame = await readyFrame(page)
+  await say(frame, request('none'))
+  await expect.poll(() => got(frame)).toEqual([[HOST, { type: 'acuven-chat:token', id: 'none', token: null }]])
+
+  await page.evaluate(() => {
+    const host = window as unknown as { AcuvenChat: { q: unknown[] } }
+    host.AcuvenChat.q.push(['identityProvider', () => 'pass-first-1'])
+    host.AcuvenChat.q.push(['identityProvider', () => new Promise(() => {})])
+  })
+  await say(frame, request('slow'))
+  await page.clock.runFor(4_000)
+  expect(await got(frame)).toHaveLength(1)
+  await page.clock.runFor(1_000)
+  await expect.poll(async () => (await got(frame))[1]).toEqual([HOST, { type: 'acuven-chat:token', id: 'slow', failed: true }])
+})
+
+test('commands queued before the loader are done in order; logout then tells the window, and a token asked for before it is not given', async ({ page, sites }) => {
+  const queue = `<script>
+    window.AcuvenChat = { q: [] };
+    AcuvenChat.q.push(["identityProvider", function () { return "pass-early-1" }]);
+    AcuvenChat.q.push(["logout"]);
+    AcuvenChat.q.push(["identityProvider", function () { return new Promise(function (resolve) { window.release = resolve }) }]);
+  </script>`
+  sites.host(`${queue}${embed()}`)
+  await visit(page)
+  const frame = await readyFrame(page)
+  // Nothing was there to tell of the logout before the window.
+  expect(await got(frame)).toEqual([])
+
+  await say(frame, request('before'))
+  await expect.poll(() => page.evaluate(() => typeof (window as unknown as { release?: unknown }).release)).toBe('function')
+  await page.evaluate(() => (window as unknown as { AcuvenChat: { q: unknown[] } }).AcuvenChat.q.push(['logout']))
+  await expect.poll(() => got(frame)).toEqual([[HOST, LOGOUT]])
+  await page.evaluate(() => (window as unknown as { release: (token: string) => void }).release('pass-late-1'))
+  await page.waitForTimeout(300)
+  expect(await got(frame)).toEqual([[HOST, LOGOUT]])
+})
+
+test('opened is told to a window that was ready, each time it is shown again, and not the first time', async ({ page, sites }) => {
+  sites.host(embed())
+  await visit(page)
+  const frame = await readyFrame(page)
+  expect(await got(frame)).toEqual([])
+  for (const times of [1, 2]) {
+    await say(frame, CLOSE)
+    await expect(panel(page)).toBeHidden()
+    expect(await got(frame)).toHaveLength(times - 1)
+    await launcher(page).click()
+    await expect(iframe(page)).toBeVisible()
+    await expect.poll(async () => (await got(frame)).length).toBe(times)
+  }
+  expect(await got(frame)).toEqual([
+    [HOST, OPENED],
+    [HOST, OPENED],
+  ])
+})
+
+test('a token is asked for only by its own iframe on the Chatbot’s origin, and given only there', async ({ page, sites }) => {
+  sites.serve(`${CHAT}/other`, { body: '<!doctype html><html><head><link rel="icon" href="data:,"></head><body></body></html>' })
+  sites.serve(`${ELSEWHERE}/forged`, { body: '<!doctype html><html><head><link rel="icon" href="data:,"></head><body></body></html>' })
+  sites.host(`${PROVIDER}${embed()}`)
+  await visit(page)
+  await gives(page, "return new Promise(function (resolve) { window.release = resolve })")
+  const frame = await readyFrame(page)
+  const calls = () => page.evaluate(() => (window as unknown as { calls: number }).calls)
+
+  // The website itself, and another window on the Chatbot's origin.
+  await page.evaluate((data) => window.postMessage(data, '*'), request('page'))
+  await page.evaluate((src) => {
+    const other = document.createElement('iframe')
+    other.src = src
+    document.body.append(other)
+  }, `${CHAT}/other`)
+  const isOther = (found: { url(): string }) => found.url() === `${CHAT}/other`
+  await expect.poll(() => page.frames().some(isOther)).toBe(true)
+  const other = page.frames().find(isOther)!
+  await other.waitForLoadState()
+  await say(other, request('other'))
+  await heard(page, CHAT, 2)
+  expect(await calls()).toBe(0)
+
+  // Its own, asking; then gone to another origin before the token comes: not given there.
+  await say(frame, request('own'))
+  await expect.poll(calls).toBe(1)
+  await frame.goto(`${ELSEWHERE}/forged`)
+  await frame.evaluate(() => {
+    const kept = window as unknown as { got: unknown[] }
+    kept.got = []
+    window.addEventListener('message', (event) => kept.got.push(event.data))
+  })
+  await page.evaluate(() => (window as unknown as { release: (token: string) => void }).release('pass-alice-1'))
+  await page.waitForTimeout(300)
+  expect(await frame.evaluate(() => (window as unknown as { got: unknown[] }).got)).toEqual([])
+  // From another origin, it is not asked at all.
+  await say(frame, request('forged'))
+  await heard(page, ELSEWHERE)
+  expect(await calls()).toBe(1)
 })
