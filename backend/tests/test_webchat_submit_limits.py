@@ -1,6 +1,7 @@
 """The contact form's counts (CHAT-TASK-230, DESIGN_CONTACT_FORM.md 5.3 and 12.3)."""
 import hashlib
 import logging
+import re
 import threading
 import time
 from unittest.mock import patch
@@ -60,8 +61,302 @@ class Clock:
         self.now += seconds
 
 
+# --- a stand-in Redis that runs the scripts' own Lua ---------------------------------
+#
+# No Redis and no Lua come with the tests, so the stand-in reads the scripts'
+# text itself: the part of Lua they are written in, and a SyntaxError for the
+# rest. Its values are strings and its errors ResponseError, as Redis's are.
+
+_LUA_TOKEN = re.compile(r"""\s+|--[^\n]*|(?P<name>[A-Za-z_]\w*)|(?P<number>\d+)"""
+                        r"""|'(?P<sq>[^'\\\n]*)'|"(?P<dq>[^"\\\n]*)"|(?P<op>>=|<=|==|~=|[=<>(){}\[\],.])""")
+_LUA_WORDS = {"local", "if", "then", "elseif", "else", "end", "for", "in", "do", "return",
+              "or", "and", "not", "nil", "true", "false"}
+_BLOCK_END = ("end", "else", "elseif")
+
+
+def _lua_tokens(text):
+    tokens, pos = [], 0
+    while pos < len(text):
+        match = _LUA_TOKEN.match(text, pos)
+        if match is None:
+            raise SyntaxError(f"the stand-in cannot read {text[pos:pos + 20]!r}")
+        pos = match.end()
+        if match["name"] is not None:
+            tokens.append(("word" if match["name"] in _LUA_WORDS else "name", match["name"]))
+        elif match["number"] is not None:
+            tokens.append(("const", int(match["number"])))
+        elif match["sq"] is not None or match["dq"] is not None:
+            tokens.append(("const", match["sq"] if match["sq"] is not None else match["dq"]))
+        elif match["op"] is not None:
+            tokens.append(("op", match["op"]))
+    tokens.append(("eof", None))
+    return tokens
+
+
+class _LuaParser:
+    """A script's statements: local and plain assignment, if, a for over ipairs, return, a call."""
+
+    def __init__(self, text):
+        self.tokens = _lua_tokens(text)
+        self.at = 0
+
+    def _is(self, *values):
+        kind, value = self.tokens[self.at]
+        return kind in ("word", "op") and value in values
+
+    def _ended(self):
+        return self.tokens[self.at][0] == "eof" or self._is(*_BLOCK_END)
+
+    def _take(self, value=None):
+        token = self.tokens[self.at]
+        if value is not None and not self._is(value):
+            raise SyntaxError(f"expected {value!r}, found {token[1]!r}")
+        self.at += 1
+        return token
+
+    def _name(self):
+        kind, value = self._take()
+        if kind != "name":
+            raise SyntaxError(f"expected a name, found {value!r}")
+        return value
+
+    def chunk(self):
+        block = self._block()
+        self._take()
+        if self.tokens[self.at - 1][0] != "eof":
+            raise SyntaxError("text after the script's end")
+        return block
+
+    def _block(self):
+        stats = []
+        while not self._ended():
+            if self._is("return"):
+                self._take()
+                stats.append(("return", None if self._ended() else self._exp()))
+                break
+            stats.append(self._stat())
+        return stats
+
+    def _stat(self):
+        if self._is("local") or (self.tokens[self.at][0] == "name" and self.tokens[self.at + 1] == ("op", "=")):
+            if self._is("local"):
+                self._take()
+            name = self._name()
+            self._take("=")
+            return ("set", name, self._exp())
+        if self._is("if"):
+            self._take()
+            arms, rest = [], []
+            while True:
+                cond = self._exp()
+                self._take("then")
+                arms.append((cond, self._block()))
+                if not self._is("elseif"):
+                    break
+                self._take()
+            if self._is("else"):
+                self._take()
+                rest = self._block()
+            self._take("end")
+            return ("if", arms, rest)
+        if self._is("for"):
+            self._take()
+            first = self._name()
+            self._take(",")
+            second = self._name()
+            self._take("in")
+            pairs = self._exp()
+            self._take("do")
+            body = self._block()
+            self._take("end")
+            return ("for", first, second, pairs, body)
+        exp = self._suffixed()
+        if exp[0] != "call":
+            raise SyntaxError("a statement that is not a call")
+        return ("do", exp)
+
+    def _exp(self):
+        exp = self._and()
+        while self._is("or"):
+            self._take()
+            exp = ("or", exp, self._and())
+        return exp
+
+    def _and(self):
+        exp = self._compare()
+        while self._is("and"):
+            self._take()
+            exp = ("and", exp, self._compare())
+        return exp
+
+    def _compare(self):
+        exp = self._simple()
+        if self._is(">=", "<=", ">", "<", "==", "~="):
+            exp = ("compare", self._take()[1], exp, self._simple())
+        return exp
+
+    def _simple(self):
+        kind, value = self.tokens[self.at]
+        if kind == "const":
+            self._take()
+            return ("const", value)
+        if self._is("nil", "true", "false"):
+            self._take()
+            return ("const", {"nil": None, "true": True, "false": False}[value])
+        if self._is("not"):
+            self._take()
+            return ("not", self._simple())
+        if self._is("{"):
+            self._take()
+            return ("table", self._list("}"))
+        return self._suffixed()
+
+    def _list(self, closing):
+        items = []
+        while not self._is(closing):
+            items.append(self._exp())
+            if not self._is(closing):
+                self._take(",")
+        self._take(closing)
+        return items
+
+    def _suffixed(self):
+        exp = ("name", self._name())
+        while True:
+            if self._is("."):
+                self._take()
+                exp = ("index", exp, ("const", self._name()))
+            elif self._is("["):
+                self._take()
+                key = self._exp()
+                self._take("]")
+                exp = ("index", exp, key)
+            elif self._is("("):
+                self._take()
+                exp = ("call", exp, self._list(")"))
+            else:
+                return exp
+
+
+class _LuaReturn(Exception):
+    def __init__(self, value):
+        self.value = value
+
+
+def _lua_error(text):
+    return redis.exceptions.ResponseError(f"Error running script: {text}")
+
+
+def _truthy(value):
+    return value is not None and value is not False
+
+
+def _is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _tonumber(value):
+    if _is_number(value):
+        return value
+    if isinstance(value, str):
+        for kind in (int, float):
+            try:
+                return kind(value)
+            except ValueError:
+                pass
+    return None
+
+
+def _ipairs(table):
+    if not isinstance(table, dict):
+        raise _lua_error("bad argument to 'ipairs'")
+    pairs, n = [], 1
+    while table.get(n) is not None:
+        pairs.append((n, table[n]))
+        n += 1
+    return pairs
+
+
+def _evaluate(exp, env):
+    kind = exp[0]
+    if kind == "const":
+        return exp[1]
+    if kind == "name":
+        return env.get(exp[1])
+    if kind == "index":
+        table = _evaluate(exp[1], env)
+        if not isinstance(table, dict):
+            raise _lua_error("attempt to index a non-table value")
+        return table.get(_evaluate(exp[2], env))
+    if kind == "call":
+        function = _evaluate(exp[1], env)
+        if not callable(function):
+            raise _lua_error("attempt to call a non-function value")
+        return function(*[_evaluate(arg, env) for arg in exp[2]])
+    if kind == "table":
+        return {n: _evaluate(item, env) for n, item in enumerate(exp[1], 1)}
+    if kind == "or":
+        left = _evaluate(exp[1], env)
+        return left if _truthy(left) else _evaluate(exp[2], env)
+    if kind == "and":
+        left = _evaluate(exp[1], env)
+        return _evaluate(exp[2], env) if _truthy(left) else left
+    if kind == "not":
+        return not _truthy(_evaluate(exp[1], env))
+    op, left, right = exp[1], _evaluate(exp[2], env), _evaluate(exp[3], env)
+    if op in ("==", "~="):
+        same = (left == right if _is_number(left) and _is_number(right)
+                else type(left) is type(right) and (left is right if isinstance(left, dict) else left == right))
+        return same if op == "==" else not same
+    if not (_is_number(left) and _is_number(right)) and not (isinstance(left, str) and isinstance(right, str)):
+        raise _lua_error(f"attempt to compare {type(left).__name__} with {type(right).__name__}")
+    return {">=": left >= right, "<=": left <= right, ">": left > right, "<": left < right}[op]
+
+
+def _execute(block, env):
+    for stat in block:
+        kind = stat[0]
+        if kind == "set":
+            env[stat[1]] = _evaluate(stat[2], env)
+        elif kind == "do":
+            _evaluate(stat[1], env)
+        elif kind == "return":
+            raise _LuaReturn(None if stat[1] is None else _evaluate(stat[1], env))
+        elif kind == "if":
+            for cond, body in stat[1]:
+                if _truthy(_evaluate(cond, env)):
+                    _execute(body, env)
+                    break
+            else:
+                _execute(stat[2], env)
+        else:
+            for first, second in _evaluate(stat[3], env):
+                env[stat[1]], env[stat[2]] = first, second
+                _execute(stat[4], env)
+
+
+def _reply(value):
+    """A script's value as Redis answers it: a number truncated, a table to its first nil."""
+    if not _truthy(value):
+        return None
+    if value is True:
+        return 1
+    if _is_number(value):
+        return int(value)
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        items, n = [], 1
+        while _truthy(value.get(n)):
+            items.append(_reply(value[n]))
+            n += 1
+        return items
+    raise _lua_error("a value Redis cannot answer")
+
+
 class FakeRedis:
-    """The count and submission scripts and `set`, expiries on the same clock, a failure and a wrong answer."""
+    """Runs a script's own text, one at a time as Redis does, on string values with expiries on the
+    module's clock; and `set`, a failure and a wrong answer."""
 
     def __init__(self, clock: Clock):
         self.clock = clock
@@ -93,30 +388,49 @@ class FakeRedis:
         self._check()
         if self.answer is not _RIGHT:
             return self.answer
+        block = _LuaParser(script).chunk()
         keys, argv = args[:numkeys], args[numkeys:]
-        with self.mutex:
-            for key in keys:
-                self._expire_due(key)
-            counts = [int(self.values.get(key, 0)) for key in keys]
-            if script == wl.COUNT_SCRIPT:
-                if counts[0] >= int(argv[0]):
-                    return 0
-                self.values[keys[0]] = counts[0] + 1
-                if keys[0] not in self.expires:
-                    self._set_expiry(keys[0], argv[1])
-                return 1
-            full = numkeys == 2 and (counts[0] >= int(argv[0]) or counts[1] >= int(argv[1]))
-            if script == wl.SUBMIT_LOOK_SCRIPT:
-                return 0 if full else 1
-            if script == wl.SUBMIT_SCRIPT:
-                if full:
-                    return [0, counts[1]]
-                for key, count in zip(keys, counts):
-                    self.values[key] = count + 1
-                    if key not in self.expires:
-                        self._set_expiry(key, argv[2])
-                return [1, counts[1] + 1]
-        raise AssertionError("an unknown script")
+        env = {
+            "KEYS": {n: str(key) for n, key in enumerate(keys, 1)},
+            "ARGV": {n: str(arg) for n, arg in enumerate(argv, 1)},
+            "redis": {"call": self._call},
+            "tonumber": _tonumber,
+            "ipairs": _ipairs,
+        }
+        with self.mutex:  # nothing else runs while a script does
+            try:
+                _execute(block, env)
+            except _LuaReturn as done:
+                return _reply(done.value)
+        return None
+
+    def _call(self, command=None, *args):
+        """redis.call: GET, INCR, TTL and EXPIRE, as Redis answers them to a script."""
+        if not isinstance(command, str) or not all(isinstance(a, str) or _is_number(a) for a in args):
+            raise _lua_error("Lua redis() command arguments must be strings or integers")
+        args = [a if isinstance(a, str) else str(int(a)) for a in args]
+        name = command.upper()
+        if args:
+            key = args[0]
+            self._expire_due(key)
+        if name == "GET" and len(args) == 1:
+            return self.values.get(key, False)  # a missing key is false to a script
+        if name == "INCR" and len(args) == 1:
+            value = _tonumber(self.values.get(key, "0"))
+            if not isinstance(value, int):
+                raise _lua_error("value is not an integer or out of range")
+            self.values[key] = str(value + 1)
+            return value + 1
+        if name == "TTL" and len(args) == 1:
+            if key not in self.values:
+                return -2
+            return round(self.expires[key] - self.clock()) if key in self.expires else -1
+        if name == "EXPIRE" and len(args) == 2 and isinstance(_tonumber(args[1]), int):
+            if key not in self.values:
+                return 0
+            self._set_expiry(key, int(args[1]))
+            return 1
+        raise _lua_error(f"the stand-in has no {name} with {len(args)} arguments")
 
     def set(self, key, value, nx=False, ex=None):
         self._check()
@@ -278,6 +592,44 @@ def test_many_at_once_never_pass_the_limit(backend, same_member):
     assert _counted(limits, fake, wl.SUBMIT_INTEGRATION_PREFIX) == allowed
 
 
+# --- the scripts themselves, in the stand-in ---------------------------------------
+
+
+def _scenario(fake):
+    limits = _on(fake)
+    answers = [_submit(limits, MEMBER, limit=12) for _ in range(11)]
+    answers.append(_full(limits, _member(2), limit=10))
+    answers += [limits.count_contact_step(_channel(), SOURCE) for _ in range(11)]
+    return answers, dict(fake.values), dict(fake.ttls)
+
+
+@pytest.mark.parametrize(("name", "old", "new"), [
+    ("SUBMIT_SCRIPT", "person >= ", "person > "),
+    ("SUBMIT_SCRIPT", "person >= tonumber(ARGV[1])", "person >= ARGV[1]"),
+    ("SUBMIT_SCRIPT", "return {1, used}", "return {1}"),
+    ("SUBMIT_SCRIPT", "key, ARGV[3]", "key, ARGV[2]"),
+    ("SUBMIT_LOOK_SCRIPT", "KEYS[2]", "KEYS[1]"),
+    ("COUNT_SCRIPT", "count >= ", "count > "),
+])
+def test_a_script_written_wrong_shows(clock, name, old, new):
+    answers, _, ttls = right = _scenario(FakeRedis(clock))
+    assert answers == [OK] * 10 + [DAY] + [DAY] + [OK] * 10 + [MINUTE]
+    assert sorted(set(ttls.values())) == [wl.MINUTE_SECONDS, DAY_SECONDS]
+
+    assert old in getattr(wl, name)
+    with patch.object(wl, name, getattr(wl, name).replace(old, new)):
+        assert _scenario(FakeRedis(clock)) != right
+
+
+def test_a_count_found_without_an_expiry_gets_one(fake):
+    limits = _on(fake)
+    key = f"{wl.SUBMIT_INTEGRATION_PREFIX}{settings.chatbot_env}:{INTEGRATION}:2027-01-02"
+    fake.values[key] = "5"
+
+    assert _submit(limits, MEMBER) == OK
+    assert fake.values[key] == "6" and fake.ttls[key] == DAY_SECONDS
+
+
 # --- the keys and the log ---------------------------------------------------------
 
 
@@ -300,7 +652,8 @@ def test_the_keys_hold_digests_and_expire_within_a_day(fake, caplog):
     assert f"{wl.SUBMIT_INTEGRATION_PREFIX}{env}:{INTEGRATION}:2027-01-02" in fake.values
     assert f"{wl.STEP_DAY_PREFIX}{env}:31:{digest}:2027-01-02" in fake.values
     assert set(fake.ttls) == set(fake.values)
-    assert all(0 < ttl <= DAY_SECONDS for ttl in fake.ttls.values())
+    for key, ttl in fake.ttls.items():
+        assert ttl == (wl.MINUTE_SECONDS if key.startswith(wl.SOURCE_MINUTE_PREFIX) else DAY_SECONDS)
     shown = sources + ["2001:db8:1:2::/64", MEMBER]
     for key in fake.values:
         assert not any(text in key for text in shown)
