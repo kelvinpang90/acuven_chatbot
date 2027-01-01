@@ -7411,7 +7411,7 @@ tasks:
       一、只有后端说没有送出，才能写没有提交；不知道就写不知道。二、按之前的续期与到期后再送，用 CHAT-TASK-219 写好的函数，不改它的规则。
       测试里的假令牌与凭据用普通单词拼成，不写成 JWT 的样子（eyJ 开头、点号隔开的三段）：推送前的密钥扫描只认形状，假的也会让整个 run 失败。
       定时更新、报看到了留给 CHAT-TASK-222。明确不碰：正常答复的画法、打开时的核对、loader.js、后端、依赖、文档。含测试预计约 800 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-220
     acceptance_criteria:
