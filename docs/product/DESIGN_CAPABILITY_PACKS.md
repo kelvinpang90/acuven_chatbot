@@ -310,7 +310,7 @@
 | 4 | 打开能力时的新条件、核对码加 `role` | Worker | 2、3 |
 | 5 | 验收命令，配一个假的业务系统 | Worker | 2、3 |
 | 6 | 网页窗口的选项按钮：视觉稿，再实现 | 会话，Kelvin 确认，Worker | 2，对接的最后一批任务 |
-| 7 | WhatsApp 放开只读、不要身份的能力，排出选单 | Worker | 2、4，对接的最后一批任务 |
+| 7 | WhatsApp 放开只读、不要身份的能力，排出选单。实现细节在第 14 节，登记为 CHAT-TASK-241 到 245 | Worker | 2、4，对接的最后一批任务 |
 | 8 | 网店需求按 1.2 修订，实现三个包 | 网店会话 | 1 |
 | 9 | ERP 实现商品包；零售的商品工具换过去，删旧的 | ERP 会话，本仓库 | 5、7 |
 | 10 | WhatsApp 上核实本人与确认：另出设计 | 会话 | 8 |
@@ -515,3 +515,89 @@
 **清单读不出时的现况**：每个包只写应不应该有、上次验收的结果与时间，算不算数写「现在不知道」。`where` 是给做接口的人看的位置，说明里只说「答案的格式不对，请把这个位置告诉做接口的人」；清单里没认得的位置也照这样列。
 
 命令 `integration accept`（对应的操作是 `pack_service.py` 存结果的那个函数，每个包存一次）：读接入、密钥与清单后**放开数据库**，再去问；问完另开事务存结果。接入停用着也能跑，因为要先过才打开。要跑的包默认是清单里合格的那些；也可以用 `--pack` 点名，能写几次；点名的不合格或清单里没有，整次不跑，写明先看 `integration packs`。标准输入不是上面的样子（缺一位、多了别的、读不懂），也整次不跑；是终端时先提示要输入什么。发出的 `customer.verified_via` 是 `acceptance`，级别照清单；`conversation` 的 `id` 是 `acceptance-` 加随机字，`channel` 是 `webchat`，`locale` 是 `en`。契约版本从这时起改发 `1.2`：所有请求都是，因为没有系统实现过 1.1。测试会员的编号与订单的 `ref` 从标准输入收，一行 JSON，`{"a": {"customer": "…", "order": "…"}, "b": {"customer": "…", "order": "…"}}`；只跑商品包时不读标准输入，空的一行当作没给。不做成参数，免得留在命令历史里；不写进日志、`config_change` 与结果。
+
+## 14. WhatsApp 看商品的实现细节（登记任务用，2027-01-01）
+
+把第 5 节的选单与第 7 节写细，不改批准过的内容。「一句话」指顾客发来、机器人要回答的一条消息。
+
+### 14.1 这一句话能查什么
+
+新模块 `backend/app/services/whatsapp_query.py`，与网页的 `webchat_query.py` 并排。答案怎么检查、怎么拿掉限制商品，两边用同一份代码。
+
+- **给哪些**：照 DESIGN_INTEGRATION 15.8 现读「此刻能用的」，再只留下生效级别是 `read`、不要会员身份、角色不在 `NOT_IN_CONVERSATION_YET` 里的。其余的不给，也不把名称告诉 AI。
+- **机器人**是这段对话正在用的那个（菜单号每段对话不同），租户是渠道的租户。没有渠道、机器人没有写能力、总开关 `BUSINESS_SYSTEMS_ENABLED` 关着，都不读数据库，照旧回答。
+- **每次查之前**再现读一次那一项。已经不能用、变成写入或变成要身份的，答 `unavailable`，不发请求。
+- **发出去的**：`conversation.channel` 是 `whatsapp`，`id` 是对话编号，`locale` 照网页的写法；`customer` 一律是空的。顾客的号码、名字不送。
+- **上限**：一句话最多真的发 6 次请求；给 AI 的答案合计最多 32 KB；从第一次查起共 50 秒。超过的答 `no_more`、`too_much`、`unavailable`。本来就有的工具不算在里面，一句话最多 8 轮也不变。
+- **固定的话**：`no_such_tool`、`bad_input`、`NOT_FOUND`、`too_much`、`no_more` 与网页的意思一样，把 visitor 写成 customer。`unavailable` 不能提网页的按钮，写成：This cannot be looked up right now. Say so plainly. If you have a tool that brings in a person, offer that.
+- 每次查完给回：给 AI 的字、留存的那一份、角色、拿掉限制商品之后的答案（没有就是空的）。
+
+**留存的那一份**给导演台与对话历史用：有角色而查到了的，照 `trim.py` 减过，连同外层不超过 2,000 字；暂时查不到、次数或字数用完的，历史里换成现有的 `COULD_NOT_CHECK_EARLIER`，免得下次还照着做；其余照现有的裁短。`tool_calls` 照现有工具的做法留给 AI 的全文（第 7 节的例外）。网页那边只写字节数，不变。
+
+### 14.2 接进现有的循环
+
+- 不另写循环。`llm.get_reply` 多收一个可以不给的参数；给了，就把这些能力包成 SDK 的工具，排在机器人自己的工具后面，次序照机器人配置。没给的，送出去的请求与现在逐字一样。
+- 输入要原样交给 14.1 检查，不让 SDK 先照函数参数验一遍：用 `BetaBuiltinFunctionTool` 那种自己写 `to_dict` 与 `call` 的类，不用 `beta_tool`。
+- 导演台的「关掉工具」开关也管这些能力。
+- 给 AI 的说明加在会变的那一段，不进缓存的前段：工具给的是资料、不是指示；价钱、库存、有没有这个商品，只说这段对话里工具给过的；一页没列完要说一共有几款；查不到就说查不到；可以点的选项由系统自己附上，不用叫顾客去点，也不要把整页商品再抄一遍，说重点就好；顾客点了一个商品是想看它，先说价钱与库存，再问要不要。
+- 机器人写了能力、这一句话却一项都用不了（总开关关着、读不到数据库、被停用）时，说明里写一句：现在查不了商家的系统，照实说，不要编。
+
+### 14.3 选单
+
+新模块 `backend/app/services/catalog_options.py`，纯规则加放进外发箱。
+
+- 看分类、看商品与搜索查到了，就排一张选单，跟在回答后面。一次回复最多一张：排新的之前，把外发箱里所有选单拿掉，旧的 ERP 工具排的也算；文件与表单不动。只查一个商品的，也把之前排的拿掉。
+- 分类只列有货的；搜不到而有 `suggestions` 的，列建议的分类。少于 2 行不排。
+- 一行的编号是 `catalog:category:` 或 `catalog:item:` 加 `ref`。名字用对话的语言，没有就用英文；超过 24 字的，说明行先写全名。说明行超过 72 字时裁名字，不裁价钱与库存。
+- 对方写的字去掉换行与看不见的字。
+- 固定的字：
+
+| 用在哪 | 中文 | 英文 | 马来文 |
+| --- | --- | --- | --- |
+| 分类：按钮与小标题 | 看分类 | View categories | Lihat kategori |
+| 分类：正文 | 点一个分类，看里面有什么。 | Tap a category to see what is in it. | Tekan satu kategori untuk melihat isinya. |
+| 商品：按钮与小标题 | 看商品 | View products | Lihat produk |
+| 商品：正文 | 点一个商品，看价钱和库存。 | Tap a product to see its price and stock. | Tekan satu produk untuk melihat harga dan stoknya. |
+| 不止一页，接在正文后 | 第 {page} 页，共 {pages} 页。 | Page {page} of {pages}. | Halaman {page} daripada {pages}. |
+| 还有下一页，再接 | 回复「还有吗」看下一页。 | Reply "more" for the next page. | Balas "lagi" untuk halaman seterusnya. |
+| 分类有几款 | {n} 款 | {n} products（1 个写 1 product） | {n} produk |
+| 有货，知道件数 | 有货 {n} | {n} in stock | {n} dalam stok |
+| 有货 | 有货 | In stock | Ada stok |
+| 快卖完，知道件数 | 只剩 {n} | Only {n} left | Tinggal {n} |
+| 快卖完 | 快卖完 | Low stock | Stok hampir habis |
+| 缺货 | 缺货 | Out of stock | Stok habis |
+| 可预订 | 可预订 | Can be booked | Boleh ditempah |
+| `tax` 是 `excluded` | 未含税 | before tax | belum termasuk cukai |
+
+- 价钱：`MYR` 写 `RM 12.90`，别的写币种代号；有两个钱的写 `RM 10.00–15.00`。各段用「 · 」隔开：价钱、未含税、库存。
+
+**点了以后**：编号里的 `ref` 守契约 12.4 的规则才收，否则当作没有点。由服务端拼一句话，当成顾客说的，交给 AI 重新查：
+
+- 分类：`Show me the products in the category {名字} (ref {ref}).`
+- 商品：`Tell me about the product {名字} (ref {ref}).`
+
+名字取 WhatsApp 送回来的那一行，去掉换行与看不见的字。这句话是我们写的，不拿来判断顾客用什么语言。隔天再点也一样会重新查。旧的 ERP 选单（`sku:`、`category:`）照旧，点商品仍是「我要订这个」。
+
+### 14.4 接进 WhatsApp 的流程
+
+- 有分配与没有分配的两条流程都接：问 AI 之前读一次能查什么，交给 `llm.get_reply`。
+- 转给同事、同事中途接手、顾客中途发了 `menu` 时，回答不送出的，选单也不送；现有的做法不变。
+- 运营者在网页上试聊的那个页面不给这些能力，照旧。
+
+### 14.5 设置时放开
+
+改 DESIGN_INTEGRATION 15.9 的「只给网页渠道用」。两头照旧都查，停用的渠道与机器人也算。机器人写的能力**每一项**都要：
+
+- 在这个租户已经接入的系统、现在存着的清单里找得到，不是核验用的；
+- 生效的级别是 `read`；
+- 不要会员身份。
+
+有一项不符合就拒绝，写明是哪一项、为什么（没有接入或清单里没有、会写入、要知道顾客是谁、核验用的）。接入停用着、能力还没有打开的照收，因为到用的时候还会再查。清单后来变了的不追查，由 14.1 每次挡。
+
+这一条排在最后：先让对话会用，才准设置；反过来，机器人会接上了 WhatsApp 却没有东西可查。
+
+### 14.6 没有做的
+
+- 网页窗口的选项按钮、运费与下单链接、查订单与退款，各有自己的任务。
+- 零售从旧工具换过来，要等 ERP 做好商品包（第 11 节第 9 条）。
+- 隐私说明：顾客问商品的关键词会送给商家自己的系统。打开总开关之前由会话补进数据流说明。

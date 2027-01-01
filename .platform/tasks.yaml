@@ -7995,3 +7995,148 @@ tasks:
       - lint.check
     creates_branch: true
     creates_pull_request: true
+  - id: CHAT-TASK-241
+    title: WhatsApp 看商品第一步：替 WhatsApp 的对话查一次业务系统
+    purpose: >-
+      照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md（下称设计）第 7 节与 14.1，做新模块 backend/app/services/whatsapp_query.py：这一句话能查什么，与查一次。没有别的代码调用它。
+      一、检查答案、拿掉限制商品与找不到时说同一句话，用 webchat_query.py 现有的代码；那个文件可以把要共用的函数公开，网页的行为与现有测试的断言不改。
+      二、一句话的次数、字数与时间由这个模块记着。三、留存的那一份照 14.1，用现有的 trim.py。四、不写 tool_calls，那一行由现有的循环写。
+      明确不碰：问模型的循环、选单、WhatsApp 的流程、设置时的检查、契约客户端、依赖、文档。含测试预计约 900 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-206
+      - CHAT-TASK-216
+    acceptance_criteria:
+      - 能力里有写入的、收紧成要确认的、要会员身份的、运费与下单链接的，都不给也不提名称；没有渠道、机器人没写能力、总开关关着时没有读数据库；读不到数据库有一种分得出的结果；有测试
+      - 查之前那一项刚停用、刚变成写入、刚变成要身份：没有发请求，答 unavailable；有测试
+      - 送出的请求：渠道是 whatsapp，有对话编号，customer 是空的，整份请求里没有顾客的号码与名字；有测试
+      - 第 7 次没有发请求；答案合计超过 32 KB 的答 too_much；从第一次查起满 50 秒的答 unavailable；用假的时钟；有测试
+      - 留存的那一份连同外层不超过 2000 字，写明少了几条；暂时查不到与次数、字数用完的换成「当时没查到」那一句；给模型的一份没有被减；有测试
+      - 格式不对的答案、限制商品、找不到，与网页同一个结果；固定的话里没有提网页、网站登录与按钮；日志与 repr 里没有答案内容；有测试
+      - 用真库与假的业务系统查一次分类、一次商品；标 integration
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署工作流、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/services/whatsapp_query.py
+      - backend/app/services/webchat_query.py
+      - backend/tests/test_whatsapp_query.py
+      - backend/tests/test_whatsapp_query_db.py
+      - backend/tests/test_webchat_query.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-242
+    title: WhatsApp 看商品第二步：把答案排成可以点的选单
+    purpose: >-
+      照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md（下称设计）第 5 节与 14.3，做新模块 backend/app/services/catalog_options.py：从检查过的答案排出选单，放进外发箱；把点回来的编号与名字拼成一句话。没有别的代码调用它。
+      一、固定的字三种语言照 14.3 的表逐字抄。二、外发箱加一个「拿掉所有选单」的函数，现有的函数不改。
+      明确不碰：旧的 ERP 工具与它的选单、WhatsApp 的流程、问模型的循环、网页窗口、依赖、文档。含测试预计约 600 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-206
+    acceptance_criteria:
+      - 看分类、看商品、搜索与搜不到只有建议的，各排得出选单；没有货的分类不列；少于 2 行不排；没有外发箱时不排；有测试
+      - 排新的之前，旧的 ERP 选单与自己排的都拿掉了，文件与表单还在；只查一个商品也拿掉之前的；有测试
+      - 表里每一格字三种语言逐字核对；不认识的语言用英文；有第几页与下一页那两句；有测试
+      - 长名字：标题 24 字、说明行 72 字之内，全名在前，价钱与库存没有被裁；有测试
+      - 价钱：一个价、两个价、别的币种、未含税；库存五种写法；有测试
+      - 名字里的换行、控制字符与看不见的字都去掉；100 字的 ref 拼出来的编号不超过 200 字；有测试
+      - 点回来的编号：分类与商品各拼出 14.3 那一句；ref 不守规则、前缀不对、是旧的 ERP 编号，都答没有；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署工作流、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 执行并通过
+    allowed_change_paths:
+      - backend/app/services/catalog_options.py
+      - backend/app/services/outbox.py
+      - backend/tests/test_catalog_options.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-243
+    title: WhatsApp 看商品第三步：问模型时带上这些能力
+    purpose: >-
+      照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md（下称设计）14.1 的留存与 14.2，改 backend/app/services/llm.py 的 get_reply：多收一个可以不给的参数，把 CHAT-TASK-241 给的能力放进现有的循环，查到商品就用 CHAT-TASK-242 排选单。
+      一、不另写循环，不改一句话最多 8 轮。二、输入原样交给 CHAT-TASK-241 检查，照 14.2 写自己的工具类。三、导演台与历史用留存的那一份，tool_calls 留给模型的全文。
+      明确不碰：网页窗口的回答与说明、机器人自己的工具、WhatsApp 的流程、依赖、文档。含测试预计约 700 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-241
+      - CHAT-TASK-242
+    acceptance_criteria:
+      - 没给新参数时，送给模型的请求与现在逐字一样，现有测试的断言不改；有测试
+      - 机器人自己的工具与能力一起给，次序固定；只有能力、没有自己工具的机器人也走有工具的那条路；有测试
+      - 输入少一项、多一项、类型不对，都交到 CHAT-TASK-241 那里答 bad_input，循环没有报错；有测试
+      - 导演台的关掉工具之后，能力也没有给；写了能力而一项都用不了时，说明里有「现在查不了」那一句；有测试
+      - 新加的说明只在会变的那一段，缓存的前段逐字不变；有测试
+      - 导演台与历史拿到留存的那一份，tool_calls 拿到全文；查不到的那次在历史里是「当时没查到」；有测试
+      - 查两次之后只剩最后一次的选单；模型中途失败时，给的是现有的道歉，不带选单；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署工作流、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 执行并通过
+    allowed_change_paths:
+      - backend/app/services/llm.py
+      - backend/app/services/whatsapp_query.py
+      - backend/tests/test_llm.py
+      - backend/tests/test_llm_whatsapp_query.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-244
+    title: WhatsApp 看商品第四步：接进 WhatsApp 的对话，点选项会重新查
+    purpose: >-
+      照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md（下称设计）14.4 与 14.3 的「点了以后」，改 backend/app/routers/whatsapp_webhook.py：问模型之前读一次这段对话能查什么，交给 get_reply；点了新选单的一行，拼成一句话照现有的路走。
+      一、有分配与没有分配的两条流程都接。二、机器人是这段对话正在用的那个。三、这时还没有机器人能设置成这样（CHAT-TASK-245 才放开），所以合并后顾客看不到变化。
+      明确不碰：问模型的循环、选单的写法、转同事与分配的规则、运营者网页试聊、设置时的检查、依赖、文档。含测试预计约 700 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-243
+    acceptance_criteria:
+      - 机器人没有写能力、总开关关着：两条流程的回答与现在一样，没有多读数据库；有测试
+      - 两条流程都查得到商品，选单跟在回答后面；菜单号用的是这段对话选的那个机器人；有测试
+      - 读不到数据库时照样回答，没有抛出；有测试
+      - 点分类、点商品各变成设计那一句，当成点选项记进对话，没有改掉顾客的语言；旧的 ERP 选单点了照旧；有测试
+      - 转给同事、同事中途接手、顾客中途发 menu：回答不送出的，选单也没有送；有测试
+      - 同事正在接待时点选项，机器人没有出声；还没选机器人时点旧的选项，给现有的菜单；有测试
+      - 用真库与假的业务系统走一遍：问有什么卖、点一个分类、再点一个商品；发给业务系统的请求里没有号码；标 integration
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署工作流、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/routers/whatsapp_webhook.py
+      - backend/tests/test_whatsapp_webhook.py
+      - backend/tests/test_webhook_single_bot.py
+      - backend/tests/test_webhook_assignment.py
+      - backend/tests/test_whatsapp_catalog.py
+      - backend/tests/test_whatsapp_catalog_db.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
+  - id: CHAT-TASK-245
+    title: WhatsApp 看商品第五步：只看商品的机器人可以接 WhatsApp
+    purpose: >-
+      照已批准的 docs/product/DESIGN_CAPABILITY_PACKS.md（下称设计）第 7 节与 14.5，改设置时两头的检查：能力全是只读、又不用知道顾客是谁的机器人，可以给 WhatsApp 渠道用；其余照旧拒绝。
+      一、判断写在 backend/app/integrations/capabilities.py，tenancy 的 service.py 在函数里才导入它，免得互相导入。二、导入机器人与四处选机器人的地方用同一个判断，停用的也算。三、注释与命令说明里「只能给网页用」的话一起改。
+      明确不碰：网页渠道的规则、打开能力的条件、对话的流程、迁移与模型、依赖、文档。含测试预计约 700 行。
+    status: ready
+    depends_on:
+      - CHAT-TASK-244
+    acceptance_criteria:
+      - 能力全是只读又不要身份：导入配置、建渠道、接入号码、换机器人都收；有菜单的租户也收；有测试
+      - 有一项会写入、被收紧成要确认、要会员身份、核验用的、没有接入、清单里没有或清单读不出：两头都拒绝，写明是哪一项与原因；有测试
+      - 停用的渠道与停用的机器人照样查；接入停用着、能力还没打开的照收；有测试
+      - 别的租户接入了同名的能力，不算这个租户的；有测试
+      - 拒绝时没有写入任何一行，也没有用掉接入号码的一次性代码；有测试
+      - 网页渠道的规则与没有写能力的机器人，行为不变；有测试
+      - 改动只落在 allowed_change_paths；不改 .platform/、CI、部署工作流、迁移与模型；不装依赖；allowed_commands 里的检查全部零退出，skipped 如实报告且不算 passed；以 Draft PR 交付，不合并、不直推；测试由 PR 的必需 CI 检查 unit 与 integration 执行并通过，动到真库的测试标 integration
+    allowed_change_paths:
+      - backend/app/tenancy/service.py
+      - backend/app/integrations/capabilities.py
+      - backend/app/bots/registry.py
+      - backend/app/tenancy/cli.py
+      - backend/tests/test_tenancy_channels.py
+      - backend/tests/test_tenancy_onboarding.py
+      - backend/tests/test_tenancy_web_channels.py
+      - backend/tests/test_integrations_capabilities.py
+      - backend/tests/test_integrations_capabilities_db.py
+      - backend/tests/test_tenancy_cli.py
+    allowed_commands:
+      - lint.check
+    creates_branch: true
+    creates_pull_request: true
