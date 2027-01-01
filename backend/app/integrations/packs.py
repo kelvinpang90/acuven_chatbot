@@ -21,6 +21,10 @@ needs a customer and input schema as the manifest's text has them, by role
 name. The capability's own title and description are not in it; its order in
 the manifest does not matter.
 
+`on_whatsapp` is whether a capability may be given on WhatsApp (14.1, 14.5,
+CHAT-TASK-241): only the catalog pack's three roles, at `read` now and needing
+no member, whatever the web chat is given; the first reason it may not, or None.
+
 `void` is whether a pack's last acceptance run still counts (13.4,
 CHAT-TASK-207): the first reason it does not, or None. Only a run that counts
 has its result looked at, by `unopenable`, which says every reason a
@@ -62,6 +66,15 @@ ORDERING_LINK = answers.ORDERING_LINK
 # Roles the loop that asks the model must not offer yet, even opened, until the batch that puts them into
 # conversations (DESIGN_MORE_PACKS.md 12.1): the model would see the links and make up products' refs.
 NOT_IN_CONVERSATION_YET = (DELIVERY_QUOTE, ORDERING_LINK)
+# The only roles WhatsApp is given (DESIGN_CAPABILITY_PACKS.md 14.1): a delivery fee or a cart link is to be
+# added here on its own, never by following the web chat.
+ON_WHATSAPP = (CATALOG_BROWSE, CATALOG_SEARCH, CATALOG_ITEM)
+
+# Why a capability is not given on WhatsApp (14.1, 14.5), in the order they are looked at.
+NOT_CATALOG = "not_catalog"
+WRITES = "writes"
+NEEDS_CUSTOMER = "needs_customer"
+NOT_ON_WHATSAPP = (NOT_CATALOG, WRITES, NEEDS_CUSTOMER)
 
 # app.integrations.manifest's levels, written out: that module imports this one.
 _READ = "read"
@@ -293,6 +306,25 @@ def definition(manifest: Manifest, as_written: dict[str, dict[str, Any]], pack: 
         fields.append({"role": role, "name": name, **{key: written.get(key) for key in DEFINITION_FIELDS}})
     encoded = json.dumps(_clean(fields), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+# -- WhatsApp ----------------------------------------------------------------------
+
+
+def on_whatsapp(role: object, effective_risk: object, requires_customer: object) -> str | None:
+    """Why a capability taking `role`, at `effective_risk` now, is not given on WhatsApp; None when it is.
+
+    The first of `NOT_ON_WHATSAPP` that holds: no role, or one not in
+    `ON_WHATSAPP`, is `not_catalog`; any level but `read` (a write, or one
+    tightened to be confirmed) is `writes`; needing a member is `needs_customer`.
+    """
+    if role not in ON_WHATSAPP:
+        return NOT_CATALOG
+    if effective_risk != _READ:
+        return WRITES
+    if requires_customer is not False:
+        return NEEDS_CUSTOMER
+    return None
 
 
 # -- acceptance --------------------------------------------------------------------

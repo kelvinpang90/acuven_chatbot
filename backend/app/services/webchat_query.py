@@ -307,41 +307,62 @@ def _fixed(reason: str) -> _Told:
     return _Told(said(reason))
 
 
-def _answered(usable: capabilities.Usable, answer: client.Answer, sent: object) -> _Told:
-    """What the model is told of an answer to the lookup of `usable` with the input `sent`."""
+@dataclass(frozen=True)
+class Reading:
+    """What an answer came to, before any words: `reason`, the fixed words' to say instead (`UNAVAILABLE` or
+    `NOT_FOUND`), or `told`, what the model is told of the other side's words, which count towards the sentence's
+    bytes. `ok` is whether the lookup succeeded; `data` is then a role's answer checked and withheld, None for one
+    with no role. app.services.whatsapp_query reads answers by it too. The repr shows no words."""
+
+    reason: str | None = None
+    told: dict | None = field(default=None, repr=False)
+    ok: bool = False
+    data: Any = field(default=None, repr=False)
+
+
+def reading(usable: capabilities.Usable, answer: client.Answer, sent: object) -> Reading:
+    """What an answer to the lookup of `usable` with the input `sent` came to; never raises."""
     if answer.outcome != client.ANSWERED:
-        return _fixed(UNAVAILABLE)
+        return Reading(UNAVAILABLE)
     role = usable.capability.role
     if answer.status == "error":
         if role is not None and (
             answer.error_code == NOT_FOUND or (answer.error_code == NOT_ALLOWED and _pack(role) in HIDDEN_PACKS)
         ):
-            return _fixed(NOT_FOUND)
+            return Reading(NOT_FOUND)
         told = {"ok": False, "reason": answer.error_code}
         if answer.message is not None:
             told["message"] = answer.message
-        return _Told(encoded(told), counts=True)
+        return Reading(told=told)
     if answer.status != "ok":
-        return _fixed(UNAVAILABLE)
+        return Reading(UNAVAILABLE)
     if role is None:
         given = {"ok": True, "data": answer.data}
         if answer.display is not None:
             given["display"] = answer.display
-        return _Told(encoded(given), counts=True, ok=True)
+        return Reading(told=given, ok=True)
     checked = answers.check_answer(role, answer.data, sent)
     if not checked.ok:
         # The place alone: the rule after it is ours, but a place is all the log needs.
         logger.error("integration %s: %s answered out of form at %s", usable.public_id, usable.name,
                      checked.problem.partition(":")[0])
-        return _fixed(UNAVAILABLE)
+        return Reading(UNAVAILABLE)
     if checked.data is None:
-        return _fixed(NOT_FOUND)
+        return Reading(NOT_FOUND)
     withheld = answers.withhold_restricted(role, checked.data, usable.allowed_restricted)
     if withheld.forbidden_seen:
         logger.error("integration %s: %s answered a kind never sold in the chat", usable.public_id, usable.name)
     if withheld.data is None:
-        return _fixed(NOT_FOUND)
-    return _Told(encoded({"ok": True, "data": withheld.data}), counts=True, ok=True)
+        return Reading(NOT_FOUND)
+    return Reading(told={"ok": True, "data": withheld.data}, ok=True, data=withheld.data)
+
+
+def _answered(usable: capabilities.Usable, answer: client.Answer, sent: object) -> _Told:
+    """What the model is told of an answer to the lookup of `usable` with the input `sent`."""
+    read = reading(usable, answer, sent)
+    if read.reason is not None:
+        return _fixed(read.reason)
+    return _Told(encoded(read.told), counts=True, ok=read.ok)
 
 
 def look_up(

@@ -482,6 +482,25 @@ def test_every_none_of_the_orders_and_refunds_comes_to_the_same_words(world):
     assert all(looked.bytes == 0 and looked.sent for looked in told)
 
 
+def test_reading_an_answer_is_what_the_model_is_told_before_the_words(world):
+    tobacco = {**PRODUCT, "restricted": "tobacco", "variants": []}
+    alcohol = _alcohol()
+
+    assert query.reading(ITEM, client.Answer(client.UNSURE), {"item": "P-1"}) == query.Reading(query.UNAVAILABLE)
+    assert query.reading(ITEM, _ok(tobacco), {"item": "P-1"}) == query.Reading(query.NOT_FOUND)
+    assert query.reading(ORDER, _error("NOT_ALLOWED"), {"order": "A-1"}) == query.Reading(query.NOT_FOUND)
+    assert query.reading(FIND, _error("BUSY", "Later"), {"query": "a"}) == query.Reading(
+        told={"ok": False, "reason": "BUSY", "message": "Later"}
+    )
+    read = query.reading(FIND, _ok(alcohol), {"query": "beer"})
+    assert (read.reason, read.ok, [item["ref"] for item in read.data["items"]]) == (None, True, ["P-1"])
+    assert read.told == {"ok": True, "data": read.data}
+    assert query.reading(SEARCH, _ok({"any": 1}), {"query": "a"}) == query.Reading(
+        told={"ok": True, "data": {"any": 1}}, ok=True
+    )
+    assert "P-1" not in repr(read) and "BUSY" not in repr(query.reading(FIND, _error("BUSY"), {"query": "a"}))
+
+
 def test_the_catalogs_not_allowed_and_other_codes_are_told_with_their_message(world):
     looked = _look(_open(world), ITEM.name, {"item": "P-1"}, answer=_error("NOT_ALLOWED", "Members only"))
 
