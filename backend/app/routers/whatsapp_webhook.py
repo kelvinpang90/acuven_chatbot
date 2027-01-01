@@ -22,6 +22,7 @@ from app.conversations import store as conversation_store
 from app.services import (
     ai_failure,
     audit,
+    catalog_options,
     crm_events,
     doc_store,
     handover,
@@ -32,6 +33,7 @@ from app.services import (
     transcribe,
     whatsapp,
     whatsapp_media,
+    whatsapp_query,
 )
 from app.services import language, message_lines
 from app.services.human_request import asked_for_a_person
@@ -878,6 +880,23 @@ def _find_bot(bot_id: str) -> BotConfig | None:
     if _channel_bot() is None:
         return get_bot(bot_id)
     return tenant_bot(resolve.turn_channel().tenant_slug, bot_id)
+
+
+def _lookups(bot: BotConfig, profile) -> dict:
+    """What this sentence may look up, as `llm.get_reply` takes it (DESIGN_CAPABILITY_PACKS.md 14.4); none, nothing.
+
+    Read once, before the model is asked, for `bot` -- the one this
+    conversation is using -- on the turn's channel (`whatsapp_query.offer`).
+    A bot that names no capability, or the switch off, is no database read and
+    the call as it always was. Never raises: anything `offer` did not expect is
+    a line of log with its type alone, and the customer answered without it.
+    """
+    try:
+        offered = whatsapp_query.offer(resolve.turn_channel(), bot, profile)
+    except Exception as error:
+        logger.error("what the sentence may look up was not read (%s); answered without it", type(error).__name__)
+        return {}
+    return {} if offered is None else {"offered": offered}
 
 
 def _settle_bot(sender: Sender, message: dict) -> None:
@@ -1780,7 +1799,8 @@ def _reply(
         # once that line has rolled out of the history window.
         used: list[ToolCall] = []
         reply = llm.get_reply(
-            bot, profile, profile.history, image=image, document=doc_store.get(sender.key), used=used
+            bot, profile, profile.history, image=image, document=doc_store.get(sender.key), used=used,
+            **_lookups(bot, profile),
         )
         # A turn takes seconds and several tool calls, and the moment somebody
         # reaches for the console is the moment the bot is visibly struggling --
@@ -1977,7 +1997,8 @@ def _reply_assigning(
         with human.assigning(turn):
             try:
                 reply = llm.get_reply(
-                    bot, profile, profile.history, image=image, document=doc_store.get(sender.key), used=used
+                    bot, profile, profile.history, image=image, document=doc_store.get(sender.key), used=used,
+                    **_lookups(bot, profile),
                 )
             except Exception as error:
                 if turn.answer is None and not turn.gone:
@@ -2140,6 +2161,21 @@ def _handle_interactive_reply(sender: Sender, interactive: dict, keywords: str =
             return _start_conversation(sender.key, bot)
         finally:
             audit.close()
+
+    asked = catalog_options.tapped(selected_id, selected.get("title"))
+    if asked is not None:
+        # A row of a catalog list (DESIGN_CAPABILITY_PACKS.md 14.3): looked up
+        # again, whenever it is tapped. The sentence is ours, so it says nothing
+        # of their language, and a product's name never hands over. As a row of
+        # the category menu: in the message that set the group it is answered,
+        # or, if it reads as asking for a person, only recorded.
+        return _handle_text_message(
+            sender,
+            asked,
+            source=audit.INTERACTIVE,
+            their_words="",
+            keywords=GROUPED if keywords == GROUPED else NO_KEYWORDS,
+        )
 
     said = _resolve_quick_question(profile.bot_id, selected_id) or _resolve_product_choice(
         selected_id, str(selected.get("title") or "")
