@@ -21,7 +21,7 @@ import httpx
 import pytest
 
 from app.config import settings
-from app.integrations import client, signing
+from app.integrations import client, contacts, signing
 
 SECRET = "orange-river-paper-window"
 KEY_VERSION = 3
@@ -86,19 +86,20 @@ class Recorder:
         return answer(request)
 
 
-def invoke(*answers, risk="read", seconds_left=50.0, customer=CUSTOMER, preview_token=None):
+def invoke(*answers, risk="read", seconds_left=50.0, customer=CUSTOMER, preview_token=None, **contact):
     recorder = Recorder(*answers)
     answer = client.invoke(ENDPOINT, "shop_order_status", invocation_id=INVOCATION_ID, risk=risk,
                            tenant_ref=TENANT_REF, conversation=CONVERSATION, customer=customer, input=INPUT,
-                           preview_token=preview_token, seconds_left=seconds_left, transport_factory=recorder)
+                           preview_token=preview_token, seconds_left=seconds_left, transport_factory=recorder,
+                           **contact)
     return answer, recorder
 
 
-def preview(*answers, risk="write_confirm", customer=CUSTOMER, seconds_left=50.0):
+def preview(*answers, risk="write_confirm", customer=CUSTOMER, seconds_left=50.0, **given):
     recorder = Recorder(*answers)
     answer = client.preview(ENDPOINT, "shop_request_refund", risk=risk, tenant_ref=TENANT_REF,
                             conversation=CONVERSATION, customer=customer, input=INPUT,
-                            seconds_left=seconds_left, transport_factory=recorder)
+                            seconds_left=seconds_left, transport_factory=recorder, **given)
     return answer, recorder
 
 
@@ -118,7 +119,7 @@ CALLS = {
 
 def expected_body(**changes) -> dict:
     body = {
-        "contract_version": "1.3", "invocation_id": INVOCATION_ID, "tenant_ref": TENANT_REF,
+        "contract_version": "1.4", "invocation_id": INVOCATION_ID, "tenant_ref": TENANT_REF,
         "source": {"service": "acuven-chatbot", "instance": "demo"},
         "conversation": {"id": "c_77", "channel": "webchat", "locale": "zh"},
         "customer": {"subject": SUBJECT, "verified_via": "webchat_token", "verified_at": "2026-11-26T08:00:00Z"},
@@ -925,3 +926,225 @@ def test_our_own_mistake_raises_without_the_value_and_sends_nothing(change):
 def test_a_preview_is_only_for_a_write():
     with pytest.raises(ValueError):
         preview(READY, risk="read")
+
+
+# -- contact details (DESIGN_CONTACT_FORM.md 6 and 12.4, SUPPORT_CONTRACT_V1.md 12.9) ---
+
+
+ADDRESS = contacts.Address(line1="12, Jalan Hidden 5", line2=None, postcode="68000", city="Ampang-hidden",
+                           state="MY-10")
+CONTACT = contacts.Contact(name="陈美玲", phone="+60123456789", email=None, address=None)
+WITH_ADDRESS = contacts.Contact(name="陈美玲", phone=None, email="hidden@example.test", address=ADDRESS)
+CONTACT_HIDDEN = ("陈美玲", "60123456789", "hidden@example.test", "Jalan Hidden", "Ampang-hidden", "68000")
+
+# The bodies as they went out before contact details, word for word, at version 1.3.
+BEFORE = (
+    '{"contract_version":"1.3",%s"tenant_ref":"acuven-shop-demo",'
+    '"source":{"service":"acuven-chatbot","instance":"demo"},'
+    '"conversation":{"id":"c_77","channel":"webchat","locale":"zh"},'
+    '"customer":{"subject":"member:secret-1024","verified_via":"webchat_token","verified_at":"2026-11-26T08:00:00Z"},'
+    '"risk":"%s","input":{"order_no":"AS-hidden-0007","note":"蓝色"}%s}'
+)
+
+
+def before(risk, *, invocation=True, token=None) -> bytes:
+    text = BEFORE % (f'"invocation_id":"{INVOCATION_ID}",' if invocation else "", risk,
+                     f',"preview_token":"{token}"' if token else "")
+    return text.replace('"contract_version":"1.3"', '"contract_version":"1.4"').encode("utf-8")
+
+
+@pytest.mark.parametrize("given", [{}, {"contact_given": False, "address_given": False}], ids=["left out", "false"])
+def test_a_preview_without_contact_details_is_the_bytes_of_before_but_the_version(given):
+    _, recorder = preview(READY, risk="write_low", **given)
+    assert recorder.requests[0].content == before("write_low", invocation=False)
+
+
+@pytest.mark.parametrize("given", [{}, {"contact": None}], ids=["left out", "none"])
+@pytest.mark.parametrize("risk, token", [("read", None), ("write_low", None), ("write_confirm", "tok-1")])
+def test_a_call_without_contact_details_is_the_bytes_of_before_but_the_version(given, risk, token):
+    _, recorder = invoke(OK, risk=risk, preview_token=token, **given)
+    assert recorder.requests[0].content == before(risk, token=token)
+
+
+@pytest.mark.parametrize("given", [{"contact_given": True}, {"contact_given": True, "address_given": True}],
+                         ids=["contact", "contact and address"])
+def test_a_preview_says_only_what_was_filled_in(redis, given):
+    answer, recorder = preview(READY, risk="write_low", **given)
+
+    assert answer.outcome == client.ANSWERED
+    [request] = recorder.requests
+    # Only `true` is ever written: what was not filled in has no field.
+    assert json.loads(request.content) == expected_body(invocation_id=..., risk="write_low", **given)
+    assert verified_request(request) == signing.ACCEPTED
+
+
+def test_a_preview_takes_no_contact_details_at_all():
+    recorder = Recorder(READY)
+    with pytest.raises(TypeError):
+        client.preview(ENDPOINT, "shop_request_refund", risk="write_low", tenant_ref=TENANT_REF,
+                       conversation=CONVERSATION, customer=None, input=INPUT, contact=WITH_ADDRESS,
+                       seconds_left=10, transport_factory=recorder)
+    assert recorder.made == 0
+
+    _, sent = preview(READY, contact_given=True, address_given=True)
+    content = sent.requests[0].content.decode("utf-8")
+    assert '"contact":' not in content and '"address":' not in content
+    for hidden in CONTACT_HIDDEN:
+        assert hidden not in content
+
+
+@pytest.mark.parametrize("risk", ["write_low", "write_confirm"])
+def test_a_call_carries_the_contact_details_and_no_address_without_one(redis, risk):
+    answer, recorder = invoke(OK if risk == "write_low" else PENDING, risk=risk, contact=CONTACT)
+
+    assert answer.outcome == client.ANSWERED
+    [request] = recorder.requests
+    assert json.loads(request.content) == expected_body(
+        risk=risk, contact={"name": "陈美玲", "phone": "+60123456789", "email": None})
+    assert b'"email":null' in request.content
+    # Not escaped, as the rest of the body.
+    assert "陈美玲".encode("utf-8") in request.content and b"\\u" not in request.content
+    assert verified_request(request) == signing.ACCEPTED
+
+
+def test_a_call_carries_the_address_in_six_cells_the_country_fixed(redis):
+    _, recorder = invoke(OK, risk="write_low", preview_token="tok-1", contact=WITH_ADDRESS)
+
+    [request] = recorder.requests
+    assert json.loads(request.content) == expected_body(
+        risk="write_low", preview_token="tok-1",
+        contact={"name": "陈美玲", "phone": None, "email": "hidden@example.test"},
+        address={"line1": "12, Jalan Hidden 5", "line2": None, "postcode": "68000", "city": "Ampang-hidden",
+                 "state": "MY-10", "country": "MY"})
+    assert verified_request(request) == signing.ACCEPTED
+
+
+def test_the_signature_covers_the_contact_details(redis):
+    _, recorder = invoke(OK, risk="write_low", contact=WITH_ADDRESS)
+    [request] = recorder.requests
+    headers = {name.lower(): value for name, value in request.headers.items()}
+    target = request.url.raw_path.decode("ascii")
+
+    for before_, after in [(b"hidden@example.test", b"other1@example.test"), (b'"MY-10"', b'"MY-11"'),
+                           ("陈美玲".encode("utf-8"), "陈美琳".encode("utf-8"))]:
+        changed = request.content.replace(before_, after)
+        assert changed != request.content
+        assert verified("POST", target, headers, changed) == signing.REJECTED
+    assert verified("POST", target, headers, request.content) == signing.ACCEPTED
+
+
+def test_the_details_read_back_from_where_they_are_kept_go_out_as_the_same_bytes():
+    # A call asked again carries the same details (12.9), read back from action_contact.
+    _, first = invoke(OK, risk="write_low", contact=WITH_ADDRESS)
+    _, again = invoke(OK, risk="write_low", contact=contacts.loads(contacts.dumps(WITH_ADDRESS)))
+    assert first.requests[0].content == again.requests[0].content
+
+
+@pytest.mark.parametrize("call", [
+    lambda recorder: client.preview(ENDPOINT, "shop_request_refund", risk="write_low", tenant_ref=TENANT_REF,
+                                    conversation=CONVERSATION, customer=None, input=INPUT, address_given=True,
+                                    seconds_left=10, transport_factory=recorder),
+    lambda recorder: client.preview(ENDPOINT, "shop_request_refund", risk="write_low", tenant_ref=TENANT_REF,
+                                    conversation=CONVERSATION, customer=None, input=INPUT, contact_given=1,
+                                    seconds_left=10, transport_factory=recorder),
+    lambda recorder: client.preview(ENDPOINT, "shop_request_refund", risk="write_low", tenant_ref=TENANT_REF,
+                                    conversation=CONVERSATION, customer=None, input=INPUT, contact_given=True,
+                                    address_given="hidden", seconds_left=10, transport_factory=recorder),
+], ids=["address without contact", "contact not a boolean", "address not a boolean"])
+def test_a_preview_told_wrongly_what_was_filled_in_raises_and_sends_nothing(call):
+    recorder = Recorder(READY)
+    with pytest.raises(ValueError) as raised:
+        call(recorder)
+    assert "hidden" not in str(raised.value)
+    assert recorder.made == 0
+
+
+@pytest.mark.parametrize("risk, contact", [
+    ("read", CONTACT),
+    ("read", WITH_ADDRESS),
+    ("write_low", {"name": "陈美玲", "phone": "+60123456789", "email": None}),
+    ("write_low", contacts.dumps(CONTACT)),
+    ("write_low", ADDRESS),
+    ("write_low", replace(CONTACT, name="")),
+    ("write_low", replace(CONTACT, phone=None)),
+    ("write_low", replace(CONTACT, phone=60123456789)),
+    ("write_low", replace(CONTACT, address={"line1": "12, Jalan Hidden 5"})),
+    ("write_low", replace(WITH_ADDRESS, address=replace(ADDRESS, country="SG"))),
+    ("write_low", replace(WITH_ADDRESS, address=replace(ADDRESS, state="Selangor-hidden"))),
+    ("write_low", replace(WITH_ADDRESS, address=replace(ADDRESS, line1=None))),
+], ids=["a read", "a read with an address", "a dict", "the kept text", "an address", "no name", "neither phone "
+        "nor email", "phone not text", "address a dict", "another country", "state not a code", "no first line"])
+def test_contact_details_a_call_does_not_take_raise_and_send_nothing(risk, contact):
+    recorder = Recorder(OK)
+    with pytest.raises(ValueError) as raised:
+        client.invoke(ENDPOINT, "shop_order_status", invocation_id=INVOCATION_ID, risk=risk, tenant_ref=TENANT_REF,
+                      conversation=CONVERSATION, customer=None, input=INPUT, contact=contact, seconds_left=10,
+                      transport_factory=recorder)
+    message = str(raised.value) + repr(raised.value)
+    for hidden in (*CONTACT_HIDDEN, "hidden"):
+        assert hidden not in message
+    assert recorder.made == 0
+
+
+def echoing(kind):
+    """An exception of `kind` whose message is the body sent, as a careless transport might raise."""
+    def make(request):
+        raise kind(request.content.decode("utf-8"), request=request)
+    return make
+
+
+def test_no_log_exception_or_repr_shows_the_contact_details_whatever_the_answer(caplog):
+    caplog.set_level(logging.DEBUG)
+    echoed = "陈美玲 hidden@example.test 12, Jalan Hidden 5 Ampang-hidden 68000"
+    answers = [
+        reply(body={"status": "ok", "data": {"ref": "E-1", "echo": echoed}, "display": echoed}),
+        reply(body={"status": "error", "error": {"code": "INVALID_INPUT", "message": echoed}}),
+        reply(body={"status": "done", "display": echoed}),
+        reply(500, raw=echoed.encode("utf-8")),
+        reply(raw=echoed.encode("utf-8")),
+        echoing(httpx.ReadTimeout),
+        echoing(httpx.ConnectTimeout),
+        echoing(httpx.ConnectError),
+        echoing(httpx.RemoteProtocolError),
+    ]
+    results = [invoke(answer, risk="write_low", contact=WITH_ADDRESS)[0] for answer in answers]
+    results.append(preview(reply(body={"status": "ready", "summary": echoed}), contact_given=True,
+                           address_given=True)[0])
+
+    assert [result.outcome for result in results] == [
+        client.ANSWERED, client.ANSWERED, client.UNSURE, client.UNSURE, client.UNSURE, client.UNSURE,
+        client.NOT_SENT, client.NOT_SENT, client.UNSURE, client.ANSWERED]
+    shown = [caplog.text, repr(CONTACT), repr(WITH_ADDRESS), repr(ADDRESS)] + [repr(result) for result in results]
+    for text in shown:
+        for hidden in CONTACT_HIDDEN:
+            assert hidden not in text
+    assert len([record for record in caplog.records if record.name == client.__name__]) == len(results)
+
+
+@pytest.mark.parametrize("behave", [silent, slow_body], ids=["silent", "slow body"])
+def test_a_call_with_contact_details_that_times_out_logs_none_of_them(short, one_thread, serve, caplog, behave):
+    caplog.set_level(logging.DEBUG)
+    server = serve(behave)
+    answer = client.invoke(replace(ENDPOINT, base_url=server.url), "shop_order_status", invocation_id=INVOCATION_ID,
+                           risk="write_low", tenant_ref=TENANT_REF, conversation=CONVERSATION, customer=None,
+                           input=INPUT, contact=WITH_ADDRESS, seconds_left=5)
+    pool_is_free()
+
+    assert answer.outcome == client.UNSURE
+    [raw] = server.received
+    assert "hidden@example.test".encode() in raw
+    for hidden in CONTACT_HIDDEN:
+        assert hidden not in caplog.text and hidden not in repr(answer)
+
+
+def test_a_call_with_contact_details_that_cannot_connect_logs_none_of_them(caplog):
+    caplog.set_level(logging.DEBUG)
+    with socket.create_server(("127.0.0.1", 0)) as closed:
+        url = f"http://127.0.0.1:{closed.getsockname()[1]}"
+    answer = client.invoke(replace(ENDPOINT, base_url=url), "shop_order_status", invocation_id=INVOCATION_ID,
+                           risk="write_low", tenant_ref=TENANT_REF, conversation=CONVERSATION, customer=None,
+                           input=INPUT, contact=WITH_ADDRESS, seconds_left=5)
+
+    assert answer.outcome == client.NOT_SENT
+    for hidden in CONTACT_HIDDEN:
+        assert hidden not in caplog.text and hidden not in repr(answer)

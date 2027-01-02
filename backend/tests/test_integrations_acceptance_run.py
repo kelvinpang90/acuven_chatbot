@@ -87,13 +87,13 @@ def test_every_pack_of_a_shop_that_keeps_to_the_contract_passes_through_the_clie
     assert signed.refused == 0
 
 
-def test_the_business_system_is_sent_version_1_3_the_acceptance_member_and_no_customers_conversation():
+def test_the_business_system_is_sent_version_1_4_the_acceptance_member_and_no_customers_conversation():
     signed = _signed()
 
     acceptance_run.ask(_plan(), signed.shop.members(), transport_factory=signed)
 
     bodies = signed.bodies
-    assert bodies and {body["contract_version"] for body in bodies} == {"1.3"}
+    assert bodies and {body["contract_version"] for body in bodies} == {"1.4"}
     conversations = {json.dumps(body["conversation"], sort_keys=True) for body in bodies}
     assert len(conversations) == 1
     conversation = bodies[0]["conversation"]
@@ -178,7 +178,7 @@ def test_all_five_packs_of_a_shop_that_keeps_to_the_contract_pass_through_the_cl
     runs = _ask_links(_links_plan(), signed)
 
     assert [(run.pack, run.result) for run in runs] == [(pack, "passed") for pack in FIVE]
-    assert {body["contract_version"] for body in signed.bodies} == {"1.3"}
+    assert {body["contract_version"] for body in signed.bodies} == {"1.4"}
     # Three links opened on the shop's web site, each once.
     assert len(signed.opened_requests) == 3 and signed.refused == 0
 
