@@ -31,6 +31,12 @@ only those app.integrations.packs knows are kept, and an unknown one is as not
 written. A `packs` that is not a list of text, or a `role` that is not text, is
 as not written too, and its place (`packs`, `capabilities[3].role`) goes into
 `ignored`, without what was written.
+
+`contact` (DESIGN_CONTACT_FORM.md 12.6, CHAT-TASK-233) never refuses either,
+and is not put into `ignored`: only a capability taking one of the contact
+roles reads it, into `address_rule`, and one not written, of the wrong type or
+with an address not known is None, which app.integrations.packs tells as its
+pack's problem. Any other capability's is not looked at.
 """
 from __future__ import annotations
 
@@ -98,6 +104,9 @@ class Capability:
     verifies: bool
     # A role app.integrations.packs knows; None for none, an unknown one or one not text.
     role: str | None = None
+    # `contact.address`, one of packs.ADDRESS_RULES, for a capability taking one of packs.CONTACT_ROLES only;
+    # None for any other, or one not written or wrong.
+    address_rule: str | None = None
 
 
 @dataclass(frozen=True)
@@ -295,7 +304,14 @@ def _capability(raw: object, where: str, kind: str, ignored: list[str]) -> Capab
         input_schema=schema,
         verifies=False,
         role=role,
+        address_rule=_address_rule(raw.get("contact")) if role in pack_rules.CONTACT_ROLES else None,
     )
+
+
+def _address_rule(raw: object) -> str | None:
+    """`contact.address` when it is one of the rules; None for anything else. Never refuses."""
+    address = raw.get("address") if isinstance(raw, dict) else None
+    return address if isinstance(address, str) and address in pack_rules.ADDRESS_RULES else None
 
 
 def _title(raw: object) -> Title:

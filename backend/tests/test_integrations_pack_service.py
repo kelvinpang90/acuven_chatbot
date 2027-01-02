@@ -15,12 +15,14 @@ import pytest
 from app.integrations import acceptance, capabilities, pack_service, packs
 from app.integrations.pack_service import Issue
 from app.tenancy import service
-from tests.test_integrations_packs import READY, READY_ALL, as_written, changed, of, read
+from tests.test_integrations_packs import READY, READY_1_4, READY_ALL, as_written, changed, of, read
 
 BASE_URL = "https://shop.example.com"
 TENANT_REF = "tenant-apple"
 RAN_AT = datetime(2026, 12, 30, 9, 0, 0)
 SHOP_HOST = "shop.example.com"
+# The packs up to 1.3 (DESIGN_MORE_PACKS.md 12.4), before the contact packs.
+PACKS_1_3 = ("catalog", "orders", "refunds", "delivery", "ordering")
 
 
 def _definition(data, pack):
@@ -82,10 +84,14 @@ def test_the_delivery_and_ordering_packs_are_taken_in_the_designs_order():
     assert pack_service.check_packs(list(packs.PACKS)) == list(packs.PACKS)
 
 
-@pytest.mark.parametrize("named_only", ["booking", "enquiry"])
-def test_booking_and_enquiry_are_still_only_named(named_only):
-    with pytest.raises(service.Refused, match="booking, enquiry are only named so far"):
-        pack_service.check_packs(["delivery", named_only])
+def test_booking_is_still_only_named():
+    with pytest.raises(service.Refused, match="only named so far: booking"):
+        pack_service.check_packs(["delivery", "booking"])
+
+
+def test_the_enquiry_quotes_and_service_packs_are_taken_in_the_designs_order():
+    assert pack_service.check_packs(["service", "catalog", "enquiry", "quotes", "enquiry"]) == [
+        "catalog", "enquiry", "quotes", "service"]
 
 
 @pytest.mark.parametrize("given", ["catalog", None, {"catalog": True}, ["catalog", 1]])
@@ -178,8 +184,8 @@ def test_setting_link_hosts_needs_hosts_or_clear_never_both_nor_neither(argument
 
 
 def test_every_pack_ready_and_passed_has_nothing_to_tell():
-    runs = {pack: _run(READY_ALL, pack=pack) for pack in packs.PACKS}
-    status = _status(READY_ALL, expected=packs.PACKS, runs=runs,
+    runs = {pack: _run(READY_1_4, pack=pack) for pack in packs.PACKS}
+    status = _status(READY_1_4, expected=packs.PACKS, runs=runs,
                      opened=[("shop_browse", "catalog.browse"), ("shop_order", None)], link_hosts=[SHOP_HOST])
 
     assert (status.expected_packs, status.manifest_read, status.issues) == (packs.PACKS, True, ())
@@ -198,7 +204,7 @@ def test_every_pack_ready_and_passed_has_nothing_to_tell():
 
 def test_the_delivery_and_ordering_packs_are_shown_ready_and_not_run_in_the_designs_order():
     # The ordering pack's own two needs met (DESIGN_MORE_PACKS.md 12.4), so that only its run is said.
-    status = _status(READY_ALL, expected=packs.PACKS, runs={"catalog": _run(READY_ALL)}, link_hosts=[SHOP_HOST])
+    status = _status(READY_ALL, expected=PACKS_1_3, runs={"catalog": _run(READY_ALL)}, link_hosts=[SHOP_HOST])
 
     found = _packs(status)
     assert list(found) == ["catalog", "orders", "refunds", "delivery", "ordering"]
@@ -415,7 +421,7 @@ TABLE_12_5 = {
 ALL_CODES = sorted({
     *TABLE_13_6, *TABLE_12_5, *packs.UNOPENABLE, *capabilities.UNOPENABLE, *pack_service.STATUS_CODES,
     packs.ROLE_MISSING, packs.ROLE_TWICE, packs.WRONG_LEVEL, packs.WRONG_CUSTOMER, packs.INPUT_MISSING,
-    packs.INPUT_EXTRA,
+    packs.INPUT_EXTRA, "contact_missing", "contact_in_input",
 })
 # What the other side, or a check, could have put in a parameter: none of it may be in a sentence.
 HOSTILE = {
@@ -497,6 +503,50 @@ def test_the_delivery_and_ordering_packs_and_roles_have_their_plain_names():
     for explained in (delivery, ordering, quote, link):
         assert not re.search(r"[A-Za-z]", explained.zh), explained.zh
         assert not TECHNICAL.search(explained.en), explained.en
+
+
+def test_the_contact_packs_and_roles_have_their_plain_names():
+    names = {"enquiry": ("「客户登记」", "customer enquiry functions"),
+             "quotes": ("「报价要求」", "quote request functions"),
+             "service": ("「报修」", "repair and complaint functions")}
+    for pack, (zh, en) in names.items():
+        explained = pack_service.explain(Issue(pack_service.PACK_MISSING, {"pack": pack}))
+        assert (zh in explained.zh, en in explained.en) == (True, True), pack
+    roles = {"enquiry.submit": ("把顾客的需求交给店家跟进", "a customer's enquiry on to the shop"),
+             "quotes.request": ("提交顾客的报价要求", "a customer's request for a quote"),
+             "service.report": ("提交顾客的报修或投诉", "a customer's repair request or complaint")}
+    for role, (zh, en) in roles.items():
+        explained = pack_service.explain(Issue(packs.ROLE_MISSING, {"role": role}))
+        assert (zh in explained.zh, en in explained.en) == (True, True), role
+        assert not re.search(r"[A-Za-z]", explained.zh), explained.zh
+        assert not TECHNICAL.search(explained.en), explained.en
+
+
+@pytest.mark.parametrize("code", ["contact_missing", "contact_in_input"])
+def test_the_contact_roles_two_problems_are_codes_explained_in_both_languages(code):
+    assert code in pack_service.PROBLEM_CODES and code in pack_service.CODES
+    assert pack_service.PROBLEM_CODES[-2:] == ("contact_missing", "contact_in_input")
+    zh, en = pack_service.EXPLANATIONS[code]
+    assert zh.strip() and en.strip()
+    explained = pack_service.explain(Issue(code, {"role": "service.report", "capability": "shop_repair"}))
+    assert "提交顾客的报修或投诉" in explained.zh and "repair request or complaint" in explained.en
+    assert "shop_repair" not in explained.zh + explained.en
+    assert "请做接口的人" in explained.zh
+
+
+def test_a_contact_packs_problems_are_in_its_status():
+    data = copy.deepcopy(READY_1_4)
+    quote = next(written for written in data["capabilities"] if written["name"] == "shop_quote")
+    quote["contact"] = {"address": "sometimes"}
+    quote["input_schema"]["properties"]["phone"] = {"type": "string", "maxLength": 20}
+
+    quotes = _packs(_status(data, expected=packs.PACKS))["quotes"]
+
+    assert (quotes.in_manifest, quotes.ready) == (True, False)
+    assert [issue for issue in quotes.issues if issue.code in pack_service.PROBLEM_CODES] == [
+        Issue("contact_missing", {"role": "quotes.request", "capability": "shop_quote"}),
+        Issue("contact_in_input", {"role": "quotes.request", "capability": "shop_quote"}),
+    ]
 
 
 def test_the_ordering_packs_two_reasons_are_explained_in_both_languages():

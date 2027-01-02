@@ -8,6 +8,7 @@ serves the shop's cart links as its web site. Reading the plan from the
 database and storing the results is test_integrations_acceptance_run_db.py's;
 which packs a plan takes is read here from stand-ins for the database.
 """
+import copy
 import json
 import logging
 from contextlib import contextmanager
@@ -21,10 +22,10 @@ from app.config import settings
 from app.integrations import acceptance, acceptance_run, capabilities, client, signing
 from app.integrations import manifest as manifests
 from app.integrations import service as integrations
-from app.tenancy import cli, service
+from app.tenancy import cli, db, service
 from tests import fake_business_system as fake
 from tests.test_integrations_cli import _cli
-from tests.test_integrations_packs import READY, READY_ALL, as_written, read
+from tests.test_integrations_packs import READY, READY_1_4, READY_ALL, as_written, read
 
 SECRET = "example-key-orange-river-paper-window"
 PUBLIC_ID = "ig_" + "b" * 24
@@ -336,6 +337,102 @@ def test_a_pack_named_not_ready_is_refused(stored_manifest):
         _prepare(["ordering"])
 
     assert "has no ready ordering pack" in str(refused.value) and "nothing was sent" in str(refused.value)
+
+
+CONTACT_PACKS = ("enquiry", "quotes", "service")
+
+
+def test_the_contact_packs_are_skipped_and_said_when_no_pack_is_named(stored_manifest):
+    """DESIGN_CONTACT_FORM.md 12.6 (CHAT-TASK-233): they have no checks until CHAT-TASK-240."""
+    stored_manifest.data = READY_1_4
+
+    plan = _prepare()
+
+    assert acceptance_run.NOT_CHECKED_YET == CONTACT_PACKS
+    assert (plan.packs, plan.skipped) == (FIVE, CONTACT_PACKS)
+    assert set(plan.definitions) == set(FIVE)
+
+
+def test_nothing_is_skipped_without_the_contact_packs_ready(stored_manifest):
+    assert _prepare().skipped == ()
+    broken = copy.deepcopy(READY_1_4)
+    broken["capabilities"] = [written for written in broken["capabilities"] if written["name"] != "shop_quote"]
+    stored_manifest.data = broken
+
+    plan = _prepare()
+
+    assert (plan.packs, plan.skipped) == (FIVE, ("enquiry", "service"))
+
+
+@pytest.mark.parametrize("named", [["enquiry"], ["quotes"], ["service"], ["catalog", "service"]])
+def test_a_contact_pack_named_is_refused_saying_it_cannot_be_checked_yet(stored_manifest, named):
+    stored_manifest.data = READY_1_4
+
+    with pytest.raises(service.Refused) as refused:
+        _prepare(named)
+
+    said = str(refused.value)
+    assert f"not a pack that can be checked yet: {named[-1]};" in said and "nothing was sent" in said
+
+
+def test_a_contact_pack_named_and_not_ready_is_said_not_ready_first(stored_manifest):
+    with pytest.raises(service.Refused) as refused:
+        _prepare(["enquiry"])
+
+    assert "has no ready enquiry pack" in str(refused.value)
+
+
+def test_only_the_contact_packs_ready_is_no_pack_to_run_saying_they_were_left_out(stored_manifest):
+    data = copy.deepcopy(READY_1_4)
+    data["capabilities"] = [written for written in data["capabilities"] if written.get("role") in (
+        "enquiry.submit", "quotes.request", "service.report")]
+    data["identity"] = {"webchat_token": True}
+    stored_manifest.data = data
+
+    with pytest.raises(service.Refused) as refused:
+        _prepare()
+
+    said = str(refused.value)
+    assert "no ready pack to run but enquiry, quotes, service, which cannot be checked yet" in said
+    assert "nothing was sent" in said
+
+
+@pytest.fixture
+def cli_engine(monkeypatch, stored_manifest):
+    """`accept` as the operator runs it, reaching the database only through `_Engine`."""
+    monkeypatch.setenv("CHATBOT_ENV", "demo")
+    monkeypatch.setenv("MYSQL_URL", "mysql://ops:demo-password@db:3306/acuven_chatbot")
+    stored_manifest.data = READY_1_4
+    made = _Engine()
+    with patch.object(db, "engine_from_url", return_value=made), patch.object(cli, "_check_instance"):
+        yield made
+
+
+ACCEPT = (cli.INTEGRATION, "accept", "--actor", "kelvin", "--slug", "acuven", "--kind", "shop")
+
+
+@pytest.mark.parametrize("pack", CONTACT_PACKS)
+def test_the_command_naming_a_contact_pack_sends_nothing_and_exits_1(monkeypatch, cli_engine, pack):
+    with patch.object(acceptance_run, "ask") as ask, patch.object(acceptance_run, "store") as store:
+        code, out, err = _cli(monkeypatch, *ACCEPT, "--pack", pack)
+
+    assert code == cli.FAILED
+    assert f"not a pack that can be checked yet: {pack};" in err and "nothing was sent" in err
+    assert (ask.called, store.called) == (False, False)
+
+
+def test_the_command_says_the_contact_packs_it_skipped(monkeypatch, cli_engine):
+    runs = tuple(acceptance.PackRun(pack, "passed", ()) for pack in FIVE)
+    stored = tuple(SimpleNamespace(pack=pack, stored=True, why=None) for pack in FIVE)
+    with patch.object(acceptance_run, "ask", return_value=runs) as ask, \
+            patch.object(acceptance_run, "store", return_value=stored):
+        code, out, err = _cli(monkeypatch, *ACCEPT)
+
+    assert (code, err) == (cli.OK, "")
+    lines = out.splitlines()
+    assert lines[0].endswith(": catalog, orders, refunds, delivery, ordering")
+    assert lines[1] == "skipped, as they cannot be checked yet: enquiry, quotes, service"
+    assert ask.call_args.args[0].packs == FIVE
 
 
 def test_the_commands_help_names_the_new_packs(monkeypatch):

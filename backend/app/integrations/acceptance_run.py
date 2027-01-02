@@ -7,8 +7,11 @@ connection is held while the business system is asked:
 - `prepare` reads, in a short transaction of its own, the integration, its
   current outbound key, its stored manifest and its link hosts, and which packs
   to run: the manifest's ready ones, or those named, each of which must be
-  ready. No key, a manifest that cannot be read or no pack to run is refused,
-  saying which, and nothing is sent. Whether the integration is enabled, or any
+  ready. The enquiry, quotes and service packs have no checks yet
+  (DESIGN_CONTACT_FORM.md 12.6): ready, they are skipped and named in
+  `skipped`; named, the run is refused, after a pack not ready is. No key, a
+  manifest that cannot be read or no pack to run is refused, saying which,
+  and nothing is sent. Whether the integration is enabled, or any
   capability open, is not asked: a pack is run so that its capabilities can be
   opened.
 - `ask` runs app.integrations.acceptance's checks through the contract's
@@ -73,6 +76,9 @@ CALL_SECONDS = 10.0
 # Packs that ask as the test members, and the one that asks at the operator's places.
 MEMBER_PACKS = (pack_rules.ORDERS, pack_rules.REFUNDS)
 PLACES_PACK = pack_rules.DELIVERY
+# Packs with no checks yet (DESIGN_CONTACT_FORM.md 12.6, until CHAT-TASK-240): skipped, and said, when no pack is
+# named; a run naming one is refused.
+NOT_CHECKED_YET = (pack_rules.ENQUIRY, pack_rules.QUOTES, pack_rules.SERVICE)
 MEMBERS_FORM = '{"a": {"customer": "...", "order": "..."}, "b": {"customer": "...", "order": "..."}}'
 # Standard input's field of the places.
 PLACES_KEY = "delivery"
@@ -107,6 +113,8 @@ class Plan:
     ran_at: datetime
     # The hosts an order link may use when the run started; None for none registered.
     link_hosts: tuple[str, ...] | None = field(default=None, repr=False)
+    # The ready packs of `NOT_CHECKED_YET` left out of a run naming none, in `PACKS` order.
+    skipped: tuple[str, ...] = ()
 
     @property
     def needs_members(self) -> bool:
@@ -158,6 +166,7 @@ def _plan(connection: Connection, actor: str, slug: str, kind: str, named: Seque
         )
     manifest, written = listed
     ready = [judged.pack for judged in pack_rules.judge(manifest) if judged.ready]
+    skipped: list[str] = []
     if named:
         wanted = pack_service.check_packs(list(named))
         missing = [pack for pack in wanted if pack not in ready]
@@ -166,12 +175,21 @@ def _plan(connection: Connection, actor: str, slug: str, kind: str, named: Seque
                 f"the manifest of {whose} has no ready {', '.join(missing)} pack: see what it lacks with "
                 "integration packs; nothing was sent"
             )
+        # Not ready is said first (DESIGN_MORE_PACKS.md 12.5).
+        unchecked = [pack for pack in wanted if pack in NOT_CHECKED_YET]
+        if unchecked:
+            raise service.Refused(
+                f"not a pack that can be checked yet: {', '.join(unchecked)}; the acceptance checks of the "
+                f"{', '.join(NOT_CHECKED_YET)} packs are still to come; nothing was sent"
+            )
     else:
-        wanted = ready
+        wanted = [pack for pack in ready if pack not in NOT_CHECKED_YET]
+        skipped = [pack for pack in ready if pack in NOT_CHECKED_YET]
     if not wanted:
+        left_out = f" but {', '.join(skipped)}, which cannot be checked yet" if skipped else ""
         raise service.Refused(
-            f"the manifest of {whose} has no ready pack to run: see what each lacks with integration packs; "
-            "nothing was sent"
+            f"the manifest of {whose} has no ready pack to run{left_out}: see what each lacks with integration "
+            "packs; nothing was sent"
         )
     return Plan(
         actor=actor,
@@ -186,6 +204,7 @@ def _plan(connection: Connection, actor: str, slug: str, kind: str, named: Seque
         definitions={pack: pack_rules.definition(manifest, written, pack) for pack in wanted},
         ran_at=integrations._now(),
         link_hosts=pack_service._link_hosts(row.link_hosts),
+        skipped=tuple(skipped),
     )
 
 

@@ -6,7 +6,11 @@ no database, no network, no clock. app.integrations.manifest reads `packs` and
 
 `ROLES` is the one table of roles: each one's pack, level, whether it needs a
 customer and its inputs; the delivery and ordering packs are DESIGN_MORE_PACKS.md
-12.4's (CHAT-TASK-210), and their roles are `NOT_IN_CONVERSATION_YET`. Which
+12.4's (CHAT-TASK-210), and their roles are `NOT_IN_CONVERSATION_YET`; so are
+the enquiry, quotes and service packs' (DESIGN_CONTACT_FORM.md 12.6,
+CHAT-TASK-233), the `CONTACT_ROLES`, whose capability must also say in
+`contact` whether an address is asked, and may not take any of
+`CONTACT_RESERVED` as an input. Which
 packs the program takes is `PACKS` alone, never the database's CHECK. `judge` answers, for each pack the manifest declares
 or one of its capabilities takes a role in, whether it is ready and, if not,
 its problems: a code, a role and a capability's name (empty for none). A pack
@@ -17,9 +21,9 @@ it fills no role, is no second one and brings in no pack.
 
 `definition` is a ready pack's fingerprint: the SHA-256, in 64 hexadecimal
 digits, of each role's name with its capability's name, level, whether it
-needs a customer and input schema as the manifest's text has them, by role
-name. The capability's own title and description are not in it; its order in
-the manifest does not matter.
+needs a customer and input schema as the manifest's text has them, and for a
+contact role its `contact` too, by role name. The capability's own title and
+description are not in it; its order in the manifest does not matter.
 
 `on_whatsapp` is whether a capability may be given on WhatsApp (14.1, 14.5,
 CHAT-TASK-241): only the catalog pack's three roles, at `read` now and needing
@@ -49,10 +53,13 @@ ORDERS = "orders"
 REFUNDS = "refunds"
 DELIVERY = "delivery"
 ORDERING = "ordering"
-# The packs known, in this order everywhere (DESIGN_MORE_PACKS.md 12.4).
-PACKS = (CATALOG, ORDERS, REFUNDS, DELIVERY, ORDERING)
+ENQUIRY = "enquiry"
+QUOTES = "quotes"
+SERVICE = "service"
+# The packs known, in this order everywhere (DESIGN_MORE_PACKS.md 12.4, DESIGN_CONTACT_FORM.md 12.6).
+PACKS = (CATALOG, ORDERS, REFUNDS, DELIVERY, ORDERING, ENQUIRY, QUOTES, SERVICE)
 # Only named so far (3): declared, they are not known and are ignored.
-NAMED_ONLY = ("booking", "enquiry")
+NAMED_ONLY = ("booking",)
 
 CATALOG_BROWSE = answers.CATALOG_BROWSE
 CATALOG_SEARCH = answers.CATALOG_SEARCH
@@ -63,9 +70,15 @@ REFUNDS_REQUEST = "refunds.request"
 REFUNDS_STATUS = answers.REFUNDS_STATUS
 DELIVERY_QUOTE = answers.DELIVERY_QUOTE
 ORDERING_LINK = answers.ORDERING_LINK
+ENQUIRY_SUBMIT = "enquiry.submit"
+QUOTES_REQUEST = "quotes.request"
+SERVICE_REPORT = "service.report"
+# The roles the customer's contact form is for (DESIGN_CONTACT_FORM.md 6): only they read `contact`.
+CONTACT_ROLES = (ENQUIRY_SUBMIT, QUOTES_REQUEST, SERVICE_REPORT)
 # Roles the loop that asks the model must not offer yet, even opened, until the batch that puts them into
-# conversations (DESIGN_MORE_PACKS.md 12.1): the model would see the links and make up products' refs.
-NOT_IN_CONVERSATION_YET = (DELIVERY_QUOTE, ORDERING_LINK)
+# conversations (DESIGN_MORE_PACKS.md 12.1, DESIGN_CONTACT_FORM.md 12.1): the model would see the links and make
+# up products' refs, or ask for a phone number itself.
+NOT_IN_CONVERSATION_YET = (DELIVERY_QUOTE, ORDERING_LINK, *CONTACT_ROLES)
 # The only roles WhatsApp is given (DESIGN_CAPABILITY_PACKS.md 14.1): a delivery fee or a cart link is to be
 # added here on its own, never by following the web chat.
 ON_WHATSAPP = (CATALOG_BROWSE, CATALOG_SEARCH, CATALOG_ITEM)
@@ -78,7 +91,13 @@ NOT_ON_WHATSAPP = (NOT_CATALOG, WRITES, NEEDS_CUSTOMER)
 
 # app.integrations.manifest's levels, written out: that module imports this one.
 _READ = "read"
+_WRITE_LOW = "write_low"
 _WRITE_CONFIRM = "write_confirm"
+
+# What `contact.address` may be (SUPPORT_CONTRACT_V1.md 12.9), from asking least to most.
+ADDRESS_RULES = ("none", "optional", "required")
+# Names a contact role's inputs may not have, at any depth and in any case: the form's, never the model's.
+CONTACT_RESERVED = frozenset({"contact", "address", "phone", "email", "contact_given", "address_given"})
 
 # What an input's schema must be.
 TEXT = "string"
@@ -98,6 +117,11 @@ WRONG_LEVEL = "wrong_level"
 WRONG_CUSTOMER = "wrong_customer"
 INPUT_MISSING = "input_missing"
 INPUT_EXTRA = "input_extra"
+# A contact role's only (DESIGN_CONTACT_FORM.md 12.6): no right `contact`, or a reserved name in its inputs.
+CONTACT_MISSING = "contact_missing"
+CONTACT_IN_INPUT = "contact_in_input"
+PROBLEMS = (ROLE_MISSING, ROLE_TWICE, WRONG_LEVEL, WRONG_CUSTOMER, INPUT_MISSING, INPUT_EXTRA, CONTACT_MISSING,
+            CONTACT_IN_INPUT)
 
 # An acceptance run's results (13.3).
 PASSED = "passed"
@@ -159,9 +183,19 @@ ROLES: dict[str, Role] = dict([
     _role(DELIVERY_QUOTE, DELIVERY, _READ, False, Input("state", TEXT, False), Input("postcode", TEXT, False),
           Input("country", TEXT, False, may_be_absent=True), Input("lines", ITEMS, False, may_be_absent=True)),
     _role(ORDERING_LINK, ORDERING, _READ, False, Input("lines", ITEMS, True)),
+    # SUPPORT_CONTRACT_V1.md 12.9: all text; those that may be absent may not be required.
+    _role(ENQUIRY_SUBMIT, ENQUIRY, _WRITE_LOW, False, Input("topic", TEXT, True), Input("details", TEXT, True),
+          Input("area", TEXT, False, may_be_absent=True), Input("preferred_time", TEXT, False, may_be_absent=True)),
+    _role(QUOTES_REQUEST, QUOTES, _WRITE_LOW, False, Input("topic", TEXT, True), Input("details", TEXT, True),
+          Input("area", TEXT, False, may_be_absent=True), Input("preferred_time", TEXT, False, may_be_absent=True)),
+    _role(SERVICE_REPORT, SERVICE, _WRITE_LOW, False, Input("topic", TEXT, True), Input("details", TEXT, True),
+          Input("reference", TEXT, False, may_be_absent=True), Input("area", TEXT, False, may_be_absent=True),
+          Input("preferred_time", TEXT, False, may_be_absent=True)),
 ])
 
 DEFINITION_FIELDS = ("risk", "requires_customer", "input_schema")
+# In a contact role's fingerprint too, as written: a change to it is to be accepted again (12.9).
+CONTACT_FIELD = "contact"
 # A UTF-16 half with no other half, made U+FFFD before encoding, as app.integrations.capabilities does.
 LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 REPLACEMENT = "�"
@@ -232,7 +266,26 @@ def _capability(role: Role, capability: Capability) -> list[Problem]:
     if capability.requires_customer != role.requires_customer:
         codes.append(WRONG_CUSTOMER)
     codes.extend(_inputs(role, capability.input_schema))
+    if role.name in CONTACT_ROLES:
+        if capability.address_rule not in ADDRESS_RULES:
+            codes.append(CONTACT_MISSING)
+        if _has_contact_name(capability.input_schema):
+            codes.append(CONTACT_IN_INPUT)
     return [Problem(code, role.name, capability.name) for code in codes]
+
+
+def _has_contact_name(schema: inputs.Schema) -> bool:
+    """Whether any property name, at any depth, is one of `CONTACT_RESERVED`, whatever its case."""
+    stack = [schema]
+    while stack:
+        node = stack.pop()
+        for name, sub in node.properties:
+            if name.lower() in CONTACT_RESERVED:
+                return True
+            stack.append(sub)
+        if node.items is not None:
+            stack.append(node.items)
+    return False
 
 
 def _inputs(role: Role, schema: inputs.Schema) -> list[str]:
@@ -303,7 +356,8 @@ def definition(manifest: Manifest, as_written: dict[str, dict[str, Any]], pack: 
     for role in sorted(role.name for role in _roles_of(pack)):
         name = holders[role].name
         written = as_written.get(name, {})
-        fields.append({"role": role, "name": name, **{key: written.get(key) for key in DEFINITION_FIELDS}})
+        kept = (*DEFINITION_FIELDS, CONTACT_FIELD) if role in CONTACT_ROLES else DEFINITION_FIELDS
+        fields.append({"role": role, "name": name, **{key: written.get(key) for key in kept}})
     encoded = json.dumps(_clean(fields), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
