@@ -17,7 +17,11 @@ started on is `UNSURE` when its time runs out even if it had not connected: a
 lookup goes on after the client is closed, and sends.
 
 The body is the contract's, encoded once and signed (app.integrations.signing),
-and those bytes are what go out. Each attempt has a new request id and
+and those bytes are what go out. For the three roles of SUPPORT_CONTRACT_V1.md
+12.9 (CHAT-TASK-231), a preview says only whether contact details and an
+address were filled in, `contact_given` and `address_given`; a call carries the
+tidied details themselves, `contact` and, when there is one, `address`. Given
+none of them, the body is what it was before them, but for its version. Each attempt has a new request id and
 timestamp and a client of its own, which follows no redirect, reads no proxy
 from the environment, reuses no connection and asks for no compression. Only a
 `read` call is tried again, once, after a 5xx or a timeout, with what is left
@@ -32,9 +36,9 @@ its next read or read timeout. The thread also looks at the time and the size
 at every piece of the body.
 
 Logged: the capability's name, the public id, the invocation id, the outcome
-and the time taken. Never the key, the address, the customer, the input or
-anything the other side answered, and none of them is in an exception or a
-repr. httpx and httpcore log the full address, so their records are dropped
+and the time taken. Never the key, the address, the customer, the input, the contact
+details or anything the other side answered, and none of them is in an
+exception or a repr. httpx and httpcore log the full address, so their records are dropped
 when made on the pool's threads, or while closing a client from outside; any
 other thread's are logged as before.
 """
@@ -56,6 +60,7 @@ from typing import Any
 import httpx
 
 from app.config import settings
+from app.integrations import contacts
 from app.integrations import manifest as manifests
 from app.integrations import signing
 
@@ -68,9 +73,10 @@ SIGNATURE_REFUSED = "signature_refused"
 NO_CAPABILITY = "no_capability"
 UNSURE = "unsure"
 
-# Every request says 1.3 from the acceptance of the delivery and ordering packs on (DESIGN_MORE_PACKS.md 12.5);
+# Every request says 1.4 from the contact details on (DESIGN_CONTACT_FORM.md 12.1), which only adds to 1.3;
+# 1.3 from the acceptance of the delivery and ordering packs on (DESIGN_MORE_PACKS.md 12.5);
 # 1.2 before it, which no system implemented 1.1 before (DESIGN_CAPABILITY_PACKS.md 8 and 13.6).
-CONTRACT_VERSION = "1.3"
+CONTRACT_VERSION = "1.4"
 SERVICE = "acuven-chatbot"
 PATH_PREFIX = "/acuven-support/v1"
 
@@ -185,13 +191,27 @@ def fetch_manifest(endpoint: Endpoint, kind: str, *, seconds_left: float,
 
 def preview(endpoint: Endpoint, capability: str, *, risk: str, tenant_ref: str,
             conversation: Conversation, customer: Customer | None, input: dict,
+            contact_given: bool = False, address_given: bool = False,
             seconds_left: float, transport_factory: TransportFactory | None = None) -> Answer:
-    """`POST /preview/{capability}` for a write at its effective level, once; no invocation id."""
+    """`POST /preview/{capability}` for a write at its effective level, once; no invocation id.
+
+    `contact_given` and `address_given` say the customer filled in the form,
+    and an address on it (12.9); what they filled in is never sent here.
+    """
     if risk not in _WRITES:
         raise ValueError("a preview is only for write_low or write_confirm")
+    if not isinstance(contact_given, bool) or not isinstance(address_given, bool):
+        raise ValueError("whether contact details and an address were given is not a boolean")
+    if address_given and not contact_given:
+        raise ValueError("an address was given without contact details")
     path = f"{PATH_PREFIX}/preview/{_capability(capability)}"
+    given: dict[str, Any] = {}
+    if contact_given:
+        given["contact_given"] = True
+    if address_given:
+        given["address_given"] = True
     body = _body(invocation_id=None, risk=risk, tenant_ref=tenant_ref, conversation=conversation,
-                 customer=customer, input=input, preview_token=None)
+                 customer=customer, input=input, contact=given, preview_token=None)
     started = time.monotonic()
     raw = _call(endpoint, "POST", path, body, seconds_left=seconds_left, limit=ANSWER_BYTES,
                 retry=False, transport_factory=transport_factory)
@@ -200,11 +220,17 @@ def preview(endpoint: Endpoint, capability: str, *, risk: str, tenant_ref: str,
 
 def invoke(endpoint: Endpoint, capability: str, *, invocation_id: str, risk: str, tenant_ref: str,
            conversation: Conversation, customer: Customer | None, input: dict,
-           preview_token: str | None = None, seconds_left: float,
+           preview_token: str | None = None, contact: contacts.Contact | None = None, seconds_left: float,
            transport_factory: TransportFactory | None = None) -> Answer:
-    """`POST /invoke/{capability}` at its effective level; a `read` is tried again once, the rest are not."""
+    """`POST /invoke/{capability}` at its effective level; a `read` is tried again once, the rest are not.
+
+    `contact` is the customer's tidied details from the form, sent as 12.9
+    writes them; only a write takes them.
+    """
     if risk not in manifests.RISKS:
         raise ValueError("the level is not one of read, write_low, write_confirm")
+    if contact is not None and risk == manifests.READ:
+        raise ValueError("a read does not carry contact details")
     if not isinstance(invocation_id, str) or _INVOCATION_ID.fullmatch(invocation_id) is None:
         raise ValueError("the invocation id is not 1 to 36 visible ASCII characters")
     if preview_token is not None and not (isinstance(preview_token, str)
@@ -212,7 +238,7 @@ def invoke(endpoint: Endpoint, capability: str, *, invocation_id: str, risk: str
         raise ValueError("the preview token is not text of at most 512 characters")
     path = f"{PATH_PREFIX}/invoke/{_capability(capability)}"
     body = _body(invocation_id=invocation_id, risk=risk, tenant_ref=tenant_ref, conversation=conversation,
-                 customer=customer, input=input, preview_token=preview_token)
+                 customer=customer, input=input, contact=_contact(contact), preview_token=preview_token)
     started = time.monotonic()
     raw = _call(endpoint, "POST", path, body, seconds_left=seconds_left, limit=ANSWER_BYTES,
                 retry=risk == manifests.READ, transport_factory=transport_factory)
@@ -258,9 +284,38 @@ def _customer(customer: Customer | None) -> dict | None:
             "verified_at": _utc(customer.verified_at)}
 
 
+def _texts(*values: object, nullable: bool) -> bool:
+    return all((value is None and nullable) or (isinstance(value, str) and value) for value in values)
+
+
+def _contact(contact: contacts.Contact | None) -> dict:
+    """The fields 12.9 adds to a call: none without details, `contact` and maybe `address` with them."""
+    if contact is None:
+        return {}
+    if not isinstance(contact, contacts.Contact):
+        raise ValueError("the contact details are not the tidied ones")
+    if not (_texts(contact.name, nullable=False) and _texts(contact.phone, contact.email, nullable=True)
+            and (contact.phone is not None or contact.email is not None)):
+        raise ValueError("the contact details are not the tidied ones")
+    fields: dict[str, Any] = {"contact": {"name": contact.name, "phone": contact.phone, "email": contact.email}}
+    address = contact.address
+    if address is None:
+        return fields
+    if not (isinstance(address, contacts.Address) and _texts(address.line1, address.city, nullable=False)
+            and _texts(address.line2, address.postcode, nullable=True)
+            and address.state in contacts.STATES and address.country == contacts.COUNTRY):
+        raise ValueError("the address is not a tidied one")
+    fields["address"] = {"line1": address.line1, "line2": address.line2, "postcode": address.postcode,
+                         "city": address.city, "state": address.state, "country": contacts.COUNTRY}
+    return fields
+
+
 def _body(*, invocation_id: str | None, risk: str, tenant_ref: str, conversation: Conversation,
-          customer: Customer | None, input: dict, preview_token: str | None) -> bytes:
-    """The contract's request body (4.1, and 4.0 without the invocation id), as the bytes that are signed."""
+          customer: Customer | None, input: dict, contact: dict, preview_token: str | None) -> bytes:
+    """The contract's request body (4.1, and 4.0 without the invocation id), as the bytes that are signed.
+
+    `contact` holds the fields of 12.9, put after the input; empty for every other capability.
+    """
     if not isinstance(conversation, Conversation):
         raise ValueError("the conversation is not a Conversation")
     if not isinstance(tenant_ref, str) or not tenant_ref:
@@ -278,6 +333,7 @@ def _body(*, invocation_id: str | None, risk: str, tenant_ref: str, conversation
         risk=risk,
         input=input,
     )
+    fields.update(contact)
     if preview_token is not None:
         fields["preview_token"] = preview_token
     try:

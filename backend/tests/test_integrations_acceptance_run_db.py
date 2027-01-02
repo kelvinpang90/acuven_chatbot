@@ -171,7 +171,7 @@ def test_the_whole_way_from_connecting_to_opening_a_capability_with_a_role(world
     assert _views(world)[BROWSE].enabled
 
     # What the business system was sent.
-    assert {body["contract_version"] for body in signed.bodies} == {"1.3"}
+    assert {body["contract_version"] for body in signed.bodies} == {"1.4"}
     assert {body["customer"]["verified_via"] for body in signed.bodies if body["customer"]} == {"acceptance"}
     assert {body["conversation"]["id"][:len("acceptance-")] for body in signed.bodies} == {"acceptance-"}
     assert signed.shop.sent == [] and signed.refused == 0
@@ -232,7 +232,7 @@ def test_the_whole_way_with_the_delivery_and_ordering_packs_to_opening_both(worl
         assert _views(world)[name].enabled
 
     # What the business system was sent, and what its web site was asked: three links, nothing of the contract.
-    assert {body["contract_version"] for body in signed.bodies} == {"1.3"}
+    assert {body["contract_version"] for body in signed.bodies} == {"1.4"}
     assert signed.shop.sent == [] and signed.refused == 0
     assert len(signed.opened_requests) == 3
     for request in signed.opened_requests:
