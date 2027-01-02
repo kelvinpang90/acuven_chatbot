@@ -3,7 +3,7 @@ from unittest.mock import Mock, patch
 import httpx
 import pytest
 
-from app.config import settings
+from app.config import Settings, settings
 from app.services import transcribe
 
 # What WhatsApp actually puts on a voice note. The codecs parameter is the part
@@ -56,6 +56,28 @@ def test_the_call_carries_the_key_the_model_and_the_language_hint(api_key):
     # Without it the model settles on one language and transliterates the rest,
     # which is exactly the sentence a Malaysian customer speaks.
     assert call.kwargs["data"]["prompt"] == transcribe.LANGUAGE_HINT
+
+
+def test_the_expected_languages_go_out_as_a_list_one_field_each(api_key):
+    """Read off the request httpx builds, not off the arguments: an array goes to
+    this API as one `languages[]` field for each language in it."""
+    sent = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request.read().decode("utf-8", "replace"))
+        return httpx.Response(200, json={"text": "ok"})
+
+    with httpx.Client(transport=httpx.MockTransport(answer)) as client:
+        with patch.object(transcribe.httpx, "post", client.post):
+            transcribe.transcribe(OGG_BYTES, VOICE_NOTE_MIME)
+
+    fields = [part.split("\r\n\r\n", 1)[1].rstrip("\r\n-") for part in sent[0].split('name="languages[]"')[1:]]
+    assert [field.split("\r\n")[0] for field in fields] == ["en", "ms", "zh"]
+
+
+def test_the_default_model_is_one_openai_still_runs():
+    """`whisper-1` and the `gpt-4o-transcribe` family stop on 2027-02-26."""
+    assert Settings.model_fields["transcription_model"].default == "gpt-transcribe"
 
 
 def test_every_audio_type_whatsapp_sends_maps_to_an_extension_openai_accepts(api_key):
