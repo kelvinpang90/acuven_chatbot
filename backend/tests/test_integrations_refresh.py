@@ -1,7 +1,8 @@
-"""The business systems' switch, the checks it brings, and the thread fetching manifests (CHAT-TASK-191, 195).
+"""The business systems' switch, the checks it brings, and the thread fetching manifests (CHAT-TASK-191, 195, 237).
 
-DESIGN_INTEGRATION.md 3.2 (I-4, I-10), 15.11 and 15.13's cleaning, without a
-database: what is due, the cards to clear, and the keys that do not open, are
+DESIGN_INTEGRATION.md 3.2 (I-4, I-10), 15.11 and 15.13's cleaning, and the
+thread running with the web chat on and the switch off
+(DESIGN_CONTACT_FORM.md 12.9), without a database: what is due, the cards to clear, and the keys that do not open, are
 read from a real one in test_integrations_refresh_db.py. The lifespan's part
 is in test_instance.py and the switch check's in test_switch_check.py.
 """
@@ -63,7 +64,9 @@ def test_switched_off_nothing_is_checked_nor_read(monkeypatch):
         refresh.check_keys()
 
 
-def test_switched_off_no_thread_starts():
+def test_switched_off_with_the_web_chat_off_no_thread_starts(monkeypatch):
+    """CHAT-TASK-237: the thread comes with the web chat window; with both off there is none."""
+    monkeypatch.setattr(settings, "web_chat_enabled", False)
     assert refresh.start() is None
     assert refresh._thread is None
     assert "business-systems" not in [thread.name for thread in threading.enumerate()]
@@ -390,6 +393,75 @@ def test_a_round_that_raises_is_logged_and_the_thread_goes_on(switched_on, no_cl
     assert not thread.is_alive()
     said = [record.getMessage() for record in caplog.records if record.name == refresh.logger.name]
     assert said and set(said) == {"Looking for the manifests due failed (RuntimeError)"}
+
+
+@pytest.fixture
+def web_chat_only(monkeypatch):
+    """The switch off and the web chat on, with no key, no Redis, and no key ever read (CHAT-TASK-237)."""
+    monkeypatch.setattr(settings, "business_systems_enabled", False)
+    monkeypatch.setattr(settings, "web_chat_enabled", True)
+    monkeypatch.setattr(settings, "chatbot_secrets_key", "")
+    monkeypatch.setattr(settings, "chatbot_secrets_key_previous", "")
+    monkeypatch.setattr(settings, "redis_url", "")
+    monkeypatch.setattr(tenancy_db, "runtime_engine", lambda: _Engine())
+    monkeypatch.setattr(refresh, "clock", lambda: NOW)
+    monkeypatch.setattr(vault, "load_keys", _no_key_read)
+
+
+def _no_key_read():
+    raise AssertionError("read a key")
+
+
+def test_switched_off_with_the_web_chat_on_the_thread_cleans_and_fetches_nothing(web_chat_only, monkeypatch, caplog):
+    cleaned = threading.Event()
+    seen = []
+
+    def clean(engine, now, stopping=None):
+        seen.append(("clean", now))
+        cleaned.set()
+        return []
+
+    def fetch(engine, now, stopping=None):
+        seen.append(("fetch", now))
+        return []
+
+    monkeypatch.setattr(refresh, "clean_cards", clean)
+    monkeypatch.setattr(refresh, "refresh_due", fetch)
+    monkeypatch.setattr(refresh, "due", lambda connection, now: seen.append(("due", now)) or [])
+    monkeypatch.setattr(refresh, "check_configuration", lambda: seen.append(("check", None)))
+    with caplog.at_level(logging.DEBUG, logger=refresh.logger.name):
+        thread = refresh.start()
+        assert thread is not None and thread.is_alive() and thread.daemon
+        assert cleaned.wait(5)
+        refresh.stop()
+
+    assert not thread.is_alive()
+    assert seen == [("clean", NOW)]
+    assert [record for record in caplog.records if record.name == refresh.logger.name] == []
+
+
+def test_switched_off_cleaning_that_raises_is_logged_and_the_next_round_cleans_again(web_chat_only, monkeypatch, caplog):
+    calls = []
+    twice = threading.Event()
+
+    def raises(engine, now, stopping=None):
+        calls.append(now)
+        if len(calls) >= 2:
+            twice.set()
+        raise RuntimeError("the database's own words")
+
+    monkeypatch.setattr(refresh, "clean_cards", raises)
+    monkeypatch.setattr(refresh, "refresh_due", lambda engine, now, stopping=None: calls.append("fetched"))
+    monkeypatch.setattr(refresh, "INTERVAL_SECONDS", 0.01)
+    with caplog.at_level(logging.ERROR, logger=refresh.logger.name):
+        thread = refresh.start()
+        assert twice.wait(5)
+        refresh.stop()
+
+    assert not thread.is_alive()
+    assert "fetched" not in calls and len(calls) >= 2
+    said = [record.getMessage() for record in caplog.records if record.name == refresh.logger.name]
+    assert said and set(said) == {"Clearing the cards no one looks at failed (RuntimeError)"}
 
 
 def test_started_again_after_stopping_is_a_new_thread(rounds):

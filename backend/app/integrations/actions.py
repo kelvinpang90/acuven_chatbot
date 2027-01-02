@@ -50,6 +50,14 @@ written: cancelled, expired, taken the place of, sent back to the form, or
 cleared. The contact row is locked after the card's. What the other side wrote,
 the summary and the reason it refused, is stored as any other text of theirs,
 neither compared nor masked. Nothing calls these yet.
+
+CHAT-TASK-237 gives the window a form's card (12.9's last paragraphs): a
+`form` is listed as a `draft` is, with the seconds it has left; a card with an
+`address_rule` has its `form`, its `brief` while a `form`, and its contact
+details in full with their version and `ref`, read from `action_contact` with
+no lock. Details that cannot be read leave that card without them and unable
+to be checked again, the other cards as they were; nothing is written. A card
+with no form is listed as before, its details never read.
 """
 from __future__ import annotations
 
@@ -125,6 +133,10 @@ NO_ANSWER = "no_answer"
 HELD = "held"
 
 INPUT_TEXT = "text"
+# What a form's `brief` is made of, in this order, a line each (DESIGN_CONTACT_FORM.md 5.1 and 12.9).
+BRIEF_FIELDS = ("topic", "details", "reference", "area", "preferred_time")
+# The cards whose details should be there; another's may be gone by the rules, and is not logged missing.
+HOLDS_CONTACT = (DRAFT, SENDING, UNKNOWN)
 
 
 @dataclass(frozen=True)
@@ -156,7 +168,8 @@ class Card:
     `stored` is the status the row has, `status` the actual one. `can_recheck`
     is whether "check again" is offered (15.13): an actual `unknown` not late,
     and, with the code `CLOSED`, its capability usable again now.
-    `address_rule` is the form's as it was made, None for a card with no form.
+    `address_rule` is the form's as it was made, None for a card with no form;
+    `brief` what the form is for, only while it is an actual `form`.
     """
 
     id: int
@@ -183,6 +196,7 @@ class Card:
     finished_at: datetime | None
     seen_at: datetime | None
     address_rule: str | None = None
+    brief: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -284,9 +298,14 @@ class Shown:
     """One card of the window's list (15.6), all of it worked out here: the window does not go by its own clock.
 
     `status` is the actual one; `result_text` is None when it is the summary
-    over again; `expires_in` the whole seconds a `draft` has left, rounded up,
-    None for any other; `member` whether it is a member's; `seen` whether
-    "seen" was reported. The repr shows nothing the customer or the other side wrote.
+    over again; `expires_in` the whole seconds a `draft` or `form` has left,
+    rounded up, None for any other; `member` whether it is a member's; `seen`
+    whether "seen" was reported. The repr shows nothing the customer or the other side wrote.
+
+    A form's card (DESIGN_CONTACT_FORM.md 8) has `form`, its address rule;
+    `brief` while a `form`; `contact` in full and its `version` when its
+    details could be read; `ref` whenever they are kept. Every one is None for
+    a card with no form.
     """
 
     invocation_id: str
@@ -298,6 +317,11 @@ class Shown:
     can_recheck: bool
     member: bool
     seen: bool
+    form: str | None = None
+    brief: str | None = field(default=None, repr=False)
+    contact: contacts.Contact | None = field(default=None, repr=False)
+    version: str | None = field(default=None, repr=False)
+    ref: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -413,17 +437,18 @@ def listed(
 ) -> bool:
     """Whether the window's list has a card of the asker's (15.13), by its actual status; every bound once reached.
 
-    A `draft` waiting is listed; one cancelled or expired for `WITHDRAWN_MINUTES`
-    after `finished_at`, a `draft` at its expiry as if expired then; one still
-    open for `OPEN_DAYS` after `sent_at`; a result not told for `UNTOLD_DAYS`
-    after `finished_at`, one told for `TOLD_MINUTES` after `seen_at`, however
-    long ago it was done. Whose conversation it may be from is `_mine`'s.
+    A `draft` or `form` waiting is listed; one cancelled or expired for
+    `WITHDRAWN_MINUTES` after `finished_at`, a `draft` or `form` at its expiry
+    as if expired then; one still open for `OPEN_DAYS` after `sent_at`; a
+    result not told for `UNTOLD_DAYS` after `finished_at`, one told for
+    `TOLD_MINUTES` after `seen_at`, however long ago it was done. Whose
+    conversation it may be from is `_mine`'s.
     """
     state = actual(status, sent_at, expires_at, now).status
-    if state == DRAFT:
+    if state in WAITING:
         return True
     if state in WITHDRAWN:
-        finished = expires_at if status == DRAFT else finished_at
+        finished = expires_at if status in WAITING else finished_at
         return finished is not None and now - finished < timedelta(minutes=WITHDRAWN_MINUTES)
     if state in OPEN:
         return sent_at is not None and now - sent_at < timedelta(days=OPEN_DAYS)
@@ -435,6 +460,14 @@ def listed(
 def seconds_left(expires_at: datetime, now: datetime) -> int:
     """The whole seconds a draft has left, rounded up: one still waiting never shows 0."""
     return max(0, math.ceil((expires_at - now).total_seconds()))
+
+
+def brief(input: dict[str, Any]) -> str:
+    """What the form is for, made from its input: each of `BRIEF_FIELDS` filled in, a line each, with no field names,
+    as those follow the customer's language (DESIGN_CONTACT_FORM.md 5.1 and 12.9)."""
+    return "\n".join(
+        value for name in BRIEF_FIELDS if isinstance(value := input.get(name), str) and value.strip()
+    )
 
 
 def _settle(values: dict[str, Any], row: sa.Row, now: datetime) -> dict[str, Any]:
@@ -572,6 +605,7 @@ def _card(row: sa.Row, now: datetime, usable: bool | None) -> Card:
         finished_at=row.finished_at,
         seen_at=row.seen_at,
         address_rule=row.address_rule,
+        brief=brief(input_of(row.input)) if row.address_rule is not None and state.status == FORM else None,
     )
 
 
@@ -1209,7 +1243,17 @@ def clear_card(connection: Connection, action_id: int, now: datetime) -> bool:
     return bool(emptied)
 
 
-def _shown(card: Card, now: datetime) -> Shown:
+def _reading(connection: Connection, card: Card) -> contact_store.Reading:
+    """A form's card's details, read without a lock; missing where they should be is logged, by the invocation id."""
+    reading = contact_store.read_contact(connection, card.invocation_id)
+    if reading.outcome == contact_store.MISSING and card.status in HOLDS_CONTACT:
+        logger.warning("business action %s: %s, its contact details are missing", card.invocation_id, card.status)
+    return reading
+
+
+def _shown(card: Card, now: datetime, reading: contact_store.Reading | None = None) -> Shown:
+    """The card as the window has it; a form's card with its details as `reading` found them, none if not read."""
+    found = reading is not None and reading.found
     return Shown(
         invocation_id=card.invocation_id,
         status=card.status,
@@ -1217,23 +1261,38 @@ def _shown(card: Card, now: datetime) -> Shown:
         summary=card.summary,
         # What pending_confirmation brought is stored there; the window has it only when it differs (15.6).
         result_text=None if card.result_text == card.summary else card.result_text,
-        expires_in=seconds_left(card.expires_at, now) if card.status == DRAFT else None,
-        can_recheck=card.can_recheck,
+        expires_in=seconds_left(card.expires_at, now) if card.status in WAITING else None,
+        # A form's card is checked again only with the details it was sent with (DESIGN_CONTACT_FORM.md 12.9).
+        can_recheck=card.can_recheck and (card.address_rule is None or found),
         member=card.subject is not None,
         seen=card.seen_at is not None,
+        form=card.address_rule,
+        brief=card.brief,
+        contact=reading.contact if found else None,
+        version=reading.version if found else None,
+        ref=None if reading is None else reading.ref,
     )
 
 
-def shown(card: Card, now: datetime) -> Shown:
-    """One card as the window's list gives it, for the flow to answer a press with (CHAT-TASK-196)."""
-    return _shown(card, now)
+def shown(card: Card, now: datetime, connection: Connection | None = None) -> Shown:
+    """One card as the window's list gives it, for the flow to answer a press with (CHAT-TASK-196).
+
+    With `connection`, a form's card has its details read as the list reads
+    them; without, it has none and cannot be checked again. A card with no
+    form is the same either way.
+    """
+    if connection is None or card.address_rule is None:
+        return _shown(card, now)
+    return _shown(card, now, _reading(connection, card))
 
 
 def window_cards(connection: Connection, *, who: Who, bot_id: int, now: datetime) -> list[Shown]:
     """The window's list (15.6, 15.13), oldest first: the asker's cards `listed` has. Read without a lock.
 
     A member's from any of their conversations, but those never sent only
-    from this one; an anonymous visitor's from this conversation only.
+    from this one; an anonymous visitor's from this conversation only. A form's
+    card has its details as `shown` with a connection reads them: one that
+    cannot be read leaves the others as they are, and nothing is written.
     """
     here = ACTION.c.conversation_id == who.conversation_id
     rows = connection.execute(
@@ -1244,7 +1303,7 @@ def window_cards(connection: Connection, *, who: Who, bot_id: int, now: datetime
             # Wider than `listed`, which judges each row: only to read no more than is needed.
             sa.or_(
                 sa.and_(
-                    ACTION.c.status == DRAFT,
+                    ACTION.c.status.in_(WAITING),
                     ACTION.c.expires_at > integrations._sql(now - timedelta(minutes=WITHDRAWN_MINUTES)),
                 ),
                 ACTION.c.sent_at > integrations._sql(now - timedelta(days=OPEN_DAYS)),
@@ -1268,7 +1327,8 @@ def window_cards(connection: Connection, *, who: Who, bot_id: int, now: datetime
             if key not in usable:
                 usable[key] = _usable(connection, row, bot_id, lock=False) is not None
             answer = usable[key]
-        shown.append(_shown(_card(row, now, answer), now))
+        card = _card(row, now, answer)
+        shown.append(_shown(card, now, None if card.address_rule is None else _reading(connection, card)))
     return shown
 
 

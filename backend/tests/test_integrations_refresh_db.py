@@ -1,6 +1,8 @@
 """Which manifests are due, which cards are cleared, and which keys do not open, against a database.
 
-CHAT-TASK-191 and 195: DESIGN_INTEGRATION.md 15.11 and 15.13's cleaning.
+CHAT-TASK-191 and 195: DESIGN_INTEGRATION.md 15.11 and 15.13's cleaning;
+237: the thread clearing the forms due with the switch off and the web chat on
+(DESIGN_CONTACT_FORM.md 7 and 12.9), from test_integrations_contact_actions_db.py's world.
 Every test here is marked `integration` and starts from a database migrated
 to head as the demo instance, its rows written straight in; the cards' from
 test_integrations_actions_db.py's world, a shop connected with its two writes
@@ -31,11 +33,14 @@ from tests.test_integrations_actions_db import (
     _confirm,
     _put,
     _row,
+    anonymous,
     member,
 )
 from tests.test_integrations_actions_db import NOW as CARDS_NOW
-from tests.test_integrations_capabilities_db import CANCEL, REFUND, _ready
-from tests.test_integrations_service_db import WAIT, _execute, _world, keys
+from tests.test_integrations_capabilities_db import CANCEL, REFUND, _contact_ready, _ready
+from tests.test_integrations_contact_actions_db import ANSWERED, FIRM, _drafted, _formed
+from tests.test_integrations_service_db import NOW as FORMS_NOW
+from tests.test_integrations_service_db import WAIT, _execute, _rows, _world, keys
 from tests.test_migrations import at_head, bot_row, insert, raw, tenant_row
 from tests.test_webchat_channel_migration import webchat_row
 
@@ -48,6 +53,7 @@ MOMENT = "2026-12-30 08:00:00.000"
 AN_HOUR_AGO = "2026-12-30 11:00:00.000"
 NOT_QUITE_AN_HOUR_AGO = "2026-12-30 11:00:00.001"
 TWO_HOURS_AGO = "2026-12-30 10:00:00.000"
+THIRD_CONVERSATION = "c0ffee00-0000-4000-8000-000000000003"
 
 
 def _insert(url, table, values) -> int:
@@ -329,6 +335,7 @@ def test_the_thread_clears_the_cards_each_round_before_fetching(cards, monkeypat
         return []
 
     monkeypatch.setattr(settings, "business_systems_enabled", True)
+    monkeypatch.setattr(settings, "web_chat_enabled", True)
     monkeypatch.setattr(tenancy_db, "runtime_engine", lambda: world.engine)
     monkeypatch.setattr(refresh, "clock", lambda: CARDS_NOW)
     monkeypatch.setattr(refresh, "refresh_due", fetch_round)
@@ -343,3 +350,64 @@ def test_the_thread_clears_the_cards_each_round_before_fetching(cards, monkeypat
     assert (row["status"], row["finished_at"], row["input"], row["preview_token"]) == (
         "expired", CARDS_NOW, None, None
     )
+
+
+# --- the switch off and the web chat on (CHAT-TASK-237, DESIGN_CONTACT_FORM.md 7 and 12.9)
+
+
+@pytest.fixture
+def forms(mysql_url, monkeypatch):
+    """test_integrations_contact_actions_db.py's world: the shop's enquiry, a contact role, and its refund opened."""
+    with patch.object(integrations, "_now", return_value=FORMS_NOW), keys():
+        world = _world(mysql_url, monkeypatch, "demo")
+        try:
+            yield world, _contact_ready(world, FIRM, REFUND)
+        finally:
+            world.engine.dispose()
+
+
+def _no_key_read():
+    raise AssertionError("read a key")
+
+
+def test_switched_off_the_thread_clears_the_forms_due_and_their_details_and_fetches_nothing(forms, monkeypatch):
+    world, _shop = forms
+    expired, _ = _drafted(world, member(world))
+    form = _formed(world, member(world, OTHER_CONVERSATION)).invocation_id
+    waiting, _ = _drafted(world, anonymous(world, THIRD_CONVERSATION), started=ANSWERED,
+                          answered=ANSWERED + timedelta(seconds=1))
+    # The first draft is due 10 minutes after ANSWERED; the form and the other draft are not yet.
+    at = ANSWERED + timedelta(minutes=10)
+    cleaned = threading.Event()
+    real_clean = refresh.clean_cards
+    tried = []
+
+    def clean(engine, now, stopping=None):
+        try:
+            return real_clean(engine, now, stopping)
+        finally:
+            cleaned.set()
+
+    monkeypatch.setattr(settings, "business_systems_enabled", False)
+    monkeypatch.setattr(settings, "web_chat_enabled", True)
+    monkeypatch.setattr(settings, "redis_url", "")
+    monkeypatch.setattr(vault, "load_keys", _no_key_read)
+    monkeypatch.setattr(tenancy_db, "runtime_engine", lambda: world.engine)
+    monkeypatch.setattr(refresh, "clock", lambda: at)
+    monkeypatch.setattr(refresh, "clean_cards", clean)
+    monkeypatch.setattr(refresh, "refresh_due", lambda engine, now, stopping=None: tried.append(now))
+    monkeypatch.setattr(refresh, "due", lambda connection, now: tried.append(now) or [])
+    monkeypatch.setattr(integrations, "fetch_manifest", lambda engine, integration_id: tried.append(integration_id))
+    # No key set: clearing asks for none. Not monkeypatch's, which would undo the fixture's keys() afterwards.
+    with patch.multiple(settings, chatbot_secrets_key="", chatbot_secrets_key_previous=""):
+        try:
+            assert refresh.start() is not None
+            assert cleaned.wait(10)
+        finally:
+            refresh.stop()
+
+    assert tried == []
+    row = _row(world, expired)
+    assert (row["status"], row["finished_at"], row["input"], row["preview_token"]) == ("expired", at, None, None)
+    assert _row(world, form)["status"] == "form" and _row(world, waiting)["status"] == "draft"
+    assert [kept["invocation_id"] for kept in _rows(world.url, "SELECT * FROM action_contact")] == [waiting]

@@ -1,8 +1,10 @@
 """The business systems' switch, their manifests fetched every hour, and the checks before they run.
 
-CHAT-TASK-191. DESIGN_INTEGRATION.md 3.2 (I-4, I-10) and 15.11. All of it
-does nothing while BUSINESS_SYSTEMS_ENABLED is off: no thread, no other
-setting read, no table read.
+CHAT-TASK-191. DESIGN_INTEGRATION.md 3.2 (I-4, I-10) and 15.11. While
+BUSINESS_SYSTEMS_ENABLED is off the checks read no other setting and no
+table, and no manifest is fetched; the cards are cleared all the same
+whenever the web chat window is on (CHAT-TASK-237, DESIGN_CONTACT_FORM.md 7
+and 12.9): contact details already filled in are deleted with the switch off.
 
 The checks: `check_configuration`, run by the lifespan and by the deploy's
 switch check alike, refuses the switch on without WEB_CHAT_ENABLED, without a
@@ -14,7 +16,9 @@ table, column and row. The lifespan does not ask that: one bad row must not
 keep the whole customer service down after a restart. Both refuse with
 InstanceError, naming what is missing, never a value.
 
-The thread: `start` looks every `INTERVAL_SECONDS`, the first time at once,
+The thread: `start` runs it while WEB_CHAT_ENABLED is on, the switch or not;
+with the web chat off there is none, and the cards wait until it is on again.
+With the switch on, it looks every `INTERVAL_SECONDS`, the first time at once,
 for the integrations due -- the tenant active, the integration enabled, and
 never checked or last checked `DUE_AFTER` ago or more -- and fetches their
 manifests one at a time with app.integrations.service's `fetch_manifest`,
@@ -25,12 +29,14 @@ a deploy only now and then fetch one twice. `stop` waits at most
 `STOP_SECONDS`.
 
 Each round first clears the cards no one looks at any more (CHAT-TASK-195,
-15.13): `clean_cards` finds them with app.integrations.actions'
-`cards_to_clear` and clears each by its primary key in a transaction of its
-own, run again once on a deadlock: a `draft` at its expiry becomes `expired`,
-and an `unknown` 23 hours after it was first sent has its input and preview
-token emptied. One failing is logged and the next is cleared; cleaning
-failing does not keep the manifests from being fetched.
+15.13), the switch or not: `clean_cards` finds them with
+app.integrations.actions' `cards_to_clear` and clears each by its primary key
+in a transaction of its own, run again once on a deadlock: a `draft` or
+`form` at its expiry becomes `expired`, a form's contact details deleted with
+it, and an `unknown` 23 hours after it was first sent has its input and
+preview token emptied. It needs no key and no other setting. One failing is
+logged and the next is cleared; cleaning failing does not keep the manifests
+from being fetched, nor the next round from cleaning.
 
 Logged: an integration's or a card's id and an error's type, nothing else.
 """
@@ -216,36 +222,43 @@ _thread: threading.Thread | None = None
 _stopping = threading.Event()
 
 
-def _run(stopping: threading.Event) -> None:
+def _run(stopping: threading.Event, fetching: bool) -> None:
     while not stopping.is_set():
         now = clock()
         try:
             clean_cards(tenancy_db.runtime_engine(), now, stopping)
-        except Exception as error:  # the manifests are fetched all the same
+        except Exception as error:  # the manifests are fetched all the same, and the next round cleans again
             logger.error("Clearing the cards no one looks at failed (%s)", type(error).__name__)
-        try:
-            refresh_due(tenancy_db.runtime_engine(), now, stopping)
-        except Exception as error:  # the next round tries again
-            logger.error("Looking for the manifests due failed (%s)", type(error).__name__)
+        if fetching:
+            try:
+                refresh_due(tenancy_db.runtime_engine(), now, stopping)
+            except Exception as error:  # the next round tries again
+                logger.error("Looking for the manifests due failed (%s)", type(error).__name__)
         stopping.wait(INTERVAL_SECONDS)
 
 
 def start() -> threading.Thread | None:
-    """The fetching thread, started when BUSINESS_SYSTEMS_ENABLED is on and none runs; None when it is off."""
+    """The thread, started when WEB_CHAT_ENABLED is on and none runs; None when it is off.
+
+    It clears the cards every round; it fetches the manifests only when
+    BUSINESS_SYSTEMS_ENABLED is on, as read now.
+    """
     global _thread, _stopping
-    if not settings.business_systems_enabled:
+    if not settings.web_chat_enabled:
         return None
     with _thread_lock:
         if _thread is not None and _thread.is_alive():
             return _thread
         _stopping = threading.Event()
-        _thread = threading.Thread(target=_run, args=(_stopping,), name="business-systems", daemon=True)
+        _thread = threading.Thread(
+            target=_run, args=(_stopping, settings.business_systems_enabled), name="business-systems", daemon=True
+        )
         _thread.start()
         return _thread
 
 
 def stop() -> None:
-    """Stop the thread after the manifest it is fetching; waits at most STOP_SECONDS."""
+    """Stop the thread after the card it is clearing or the manifest it is fetching; waits at most STOP_SECONDS."""
     global _thread
     with _thread_lock:
         thread, _thread = _thread, None
