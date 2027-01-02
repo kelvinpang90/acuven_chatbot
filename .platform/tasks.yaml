@@ -7936,7 +7936,7 @@ tasks:
       照已批准的 docs/product/DESIGN_CONTACT_FORM.md（下称设计）第 7 节「命令」与 12.11 的前半，新建 backend/app/integrations/contact_admin.py，并在 backend/app/tenancy/cli.py 加 contact 一组三条命令：find、show、delete。只有 Acuven 的人在服务器上用。
       写法照现有的命令：要找的东西从标准输入读，写操作有 --actor。逐个列出全部命令的现有测试加上新的三条，别的断言不动。
       明确不碰：卡的规则、业务系统那一份、页面、迁移与模型、文档。含测试预计约 900 行。看个人资料的范围有变，合并前由 Kelvin 批准。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-238
     acceptance_criteria:
