@@ -589,7 +589,12 @@ def make_card(
     preview was asked for and it did not fail (`SENT_MEANWHILE`); or when the
     preview token has a lone surrogate (`BAD_TOKEN`). Made, every other `draft`
     of the conversation is cancelled, or expired and taken as seen.
+
+    One whose customer fills in a form (an `address_rule`, DESIGN_CONTACT_FORM.md 12.1) is a programming error:
+    no card it could confirm is made before the form is filled in.
     """
+    if usable.address_rule is not None:
+        raise ValueError("a capability with an address rule is carded only through its contact form")
     if usable.effective_risk not in WRITE_RISKS:
         raise ValueError("a card is only for write_low or write_confirm")
     if has_lone_surrogate(preview_token):

@@ -1759,3 +1759,259 @@ def test_off_whatsapp_reads_the_integrations_and_capabilities_locked_only_when_t
                                          re.IGNORECASE | re.DOTALL)]
     assert any("FROM integration_capability" in s for s in reads)
     assert [_locking(s) for s in reads] == [lock] * len(reads) and len(reads) == 2
+
+
+# --- the contact form's address rule on opening, loosening and using (CHAT-TASK-234, DESIGN_CONTACT_FORM.md 12.7)
+
+
+DETAILS = {"type": "string", "maxLength": 1000}
+ENQUIRY = {
+    "name": "shop_enquiry", "role": "enquiry.submit", "description": "Pass a customer's enquiry to the shop.",
+    "risk": "write_low", "requires_customer": False, "contact": {"address": "none"},
+    "input_schema": _schema({"topic": TEXT, "details": DETAILS, "area": TEXT}, ["topic", "details"]),
+}
+ENQUIRY_NAME = ENQUIRY["name"]
+# The same capability before it took the role: opened outside the packs.
+NO_CONTACT_ROLE = {key: value for key, value in ENQUIRY.items() if key not in ("role", "contact")}
+
+
+def _asking(address, **more) -> dict:
+    """ENQUIRY asking for `address`."""
+    return {**ENQUIRY, "contact": {"address": address}, **more}
+
+
+def _enquiry(world, *listed, accepted=True) -> integrations.Created:
+    """`listed` (ENQUIRY, unless given) connected, and the enquiry pack's run against it passed unless not `accepted`."""
+    listed = listed or (ENQUIRY,)
+    made = _connect(world, *listed)
+    if accepted:
+        _insert(world.url, "integration_acceptance", acceptance_row(
+            made.id, "enquiry", definition=_pack_definition(manifest(*listed), "enquiry"),
+        ))
+    return made
+
+
+def _contact_ready(world, *listed) -> integrations.Created:
+    """`_enquiry`, the contact role and every other of `listed` opened, the integration enabled and the bot listing
+    them all, the contact role first."""
+    listed = listed or (ENQUIRY,)
+    made = _enquiry(world, *listed)
+    names = [capability["name"] for capability in listed]
+    for capability in listed:
+        _open(world, capability["name"], outside_packs=capability.get("role") is None)
+    _enable(world, made.id)
+    _lists(world, *names)
+    return made
+
+
+@pytest.mark.parametrize("address", packs.ADDRESS_RULES)
+def test_opening_a_contact_role_records_its_address_rule_and_any_other_none(world, address):
+    made = _enquiry(world, _asking(address), REFUND)
+    code = _code(world, ENQUIRY_NAME)
+
+    _open_role(world, ENQUIRY_NAME, code=code)
+    _open(world, REFUND_NAME)
+
+    rows = _capabilities(world.url)
+    enquiry = rows[ENQUIRY_NAME]
+    assert (enquiry["enabled"], enquiry["opened_role"], enquiry["opened_address"]) == (1, "enquiry.submit", address)
+    assert rows[REFUND_NAME]["opened_address"] is None
+    opened, other = _ours(world.url)
+    assert opened["changes"] == {
+        "integration_id": {"from": None, "to": made.id},
+        "name": {"from": None, "to": ENQUIRY_NAME},
+        "enabled": {"from": None, "to": True},
+        "tightened": {"from": None, "to": False},
+        "opened_risk": {"from": None, "to": "write_low"},
+        "opened_requires_customer": {"from": None, "to": False},
+        "opened_role": {"from": None, "to": "enquiry.submit"},
+        "opened_address": {"from": None, "to": address},
+        "review_code": code,
+    }
+    assert "opened_address" not in other["changes"]
+    # The same again writes nothing.
+    assert _open_role(world, ENQUIRY_NAME).changed is False
+    views = _views(world)
+    assert (views[ENQUIRY_NAME].address_rule, views[ENQUIRY_NAME].opened_address) == (address, address)
+    assert (views[REFUND_NAME].address_rule, views[REFUND_NAME].opened_address) == (None, None)
+
+
+def test_a_contact_role_whose_pack_never_passed_is_still_not_opened(world):
+    _enquiry(world, accepted=False)
+    view = _views(world)[ENQUIRY_NAME]
+    assert view.unopenable == (capabilities.NOT_RUN,)
+
+    _refused(world, r"cannot be opened now \(not_run\)", name=ENQUIRY_NAME, code=view.review_code,
+             outside_packs=False)
+    assert ENQUIRY_NAME not in _capabilities(world.url)
+
+
+def test_only_the_contact_changed_the_old_review_code_is_refused(world):
+    made = _enquiry(world)
+    old = _code(world, ENQUIRY_NAME)
+    now = manifest(_asking("optional"))
+    _store(world, made.id, now)
+    # Accepted again as it is now: only the review code stands in the way.
+    _run_set(world, made, "definition = %s", (_pack_definition(now, "enquiry"),))
+
+    _refused(world, f"review code {old} is not that of {ENQUIRY_NAME}", name=ENQUIRY_NAME, code=old,
+             outside_packs=False)
+    assert _code(world, ENQUIRY_NAME) != old
+    assert _open_role(world, ENQUIRY_NAME).changed
+
+
+def test_the_review_shows_the_address_rule_before_opening(world):
+    _enquiry(world, _asking("required"))
+
+    reviewed = _read(world, capabilities.review, SLUG, "shop", ENQUIRY_NAME).capability
+
+    assert (reviewed.role, reviewed.address_rule, reviewed.opened_address) == ("enquiry.submit", "required", None)
+    assert reviewed.unusable == (capabilities.INTEGRATION_DISABLED, capabilities.NOT_OPEN)
+
+
+@pytest.mark.parametrize(
+    ("opened", "now"),
+    [("none", "optional"), ("optional", "required"), ("none", "required")],
+    ids=["none to optional", "optional to required", "none to required"],
+)
+def test_more_of_an_address_asked_suspends_it_and_records_the_address(world, opened, now):
+    made = _enquiry(world, _asking(opened), SEARCH)
+    _open_role(world, ENQUIRY_NAME)
+    _open(world, SEARCH_NAME)
+
+    checked = _store(world, made.id, manifest(_asking(now), SEARCH))
+
+    assert checked.suspended == (ENQUIRY_NAME,)
+    rows = _capabilities(world.url)
+    enquiry = rows[ENQUIRY_NAME]
+    assert (enquiry["enabled"], enquiry["suspended_at"], enquiry["opened_address"]) == (0, NOW, opened)
+    assert rows[SEARCH_NAME]["enabled"] == 1
+    record = _ours(world.url)[-1]
+    assert (record["actor"], record["action"], record["target_id"]) == (
+        "system", "integration_capability.suspend", enquiry["id"]
+    )
+    assert record["changes"] == {
+        "enabled": {"from": True, "to": False},
+        "suspended_at": {"from": None, "to": NOW_SQL},
+        "loosened": {
+            "risk": {"from": "write_low", "to": "write_low"},
+            "requires_customer": {"from": False, "to": False},
+            "address": {"from": opened, "to": now},
+        },
+    }
+    assert capabilities.SUSPENDED in _views(world)[ENQUIRY_NAME].unusable
+    # Opened again, it records what is asked now.
+    _run_set(world, made, "definition = %s", (_pack_definition(manifest(_asking(now), SEARCH), "enquiry"),))
+    assert _open_role(world, ENQUIRY_NAME).changed
+    assert _capabilities(world.url)[ENQUIRY_NAME]["opened_address"] == now
+
+
+@pytest.mark.parametrize(
+    ("opened", "now"),
+    [("optional", "none"), ("required", "optional"), ("required", "none"), ("optional", "optional")],
+    ids=["optional to none", "required to optional", "required to none", "the same"],
+)
+def test_less_of_an_address_asked_suspends_nothing_and_is_used_as_asked_now(world, opened, now):
+    made = _contact_ready(world, _asking(opened))
+    records = len(_records(world.url))
+
+    checked = _store(world, made.id, manifest(_asking(now)))
+
+    assert checked.suspended == ()
+    assert len(_records(world.url)) == records
+    assert _capabilities(world.url)[ENQUIRY_NAME]["opened_address"] == opened
+    [usable] = _usable(world)
+    assert (usable.name, usable.address_rule) == (ENQUIRY_NAME, now)
+    assert _one(world, ENQUIRY_NAME, lock=True).capability.address_rule == now
+
+
+def _opened_outside_the_packs(world):
+    """Opened with no role, and so no address rule; it takes the role since."""
+    made = _connect(world, NO_CONTACT_ROLE)
+    _open(world, ENQUIRY_NAME)
+    return made, None
+
+
+def _opened_before_the_column(world):
+    """Opened with the role, the address rule not recorded: as it would be written before this column was."""
+    made = _enquiry(world)
+    _open_role(world, ENQUIRY_NAME)
+    _execute(world.url, "UPDATE integration_capability SET opened_address = NULL WHERE name = %s", (ENQUIRY_NAME,))
+    return made, "enquiry.submit"
+
+
+@pytest.mark.parametrize("opening", [_opened_outside_the_packs, _opened_before_the_column],
+                         ids=["outside the packs", "not recorded"])
+def test_one_opened_with_no_address_rule_that_asks_for_one_now_is_looser(world, opening):
+    made, role = opening(world)
+    _enable(world, made.id)
+    _lists(world, ENQUIRY_NAME)
+    if role is None:
+        # No role yet: used as before.
+        assert _names(world) == [ENQUIRY_NAME]
+    else:
+        # Judged looser before any manifest is stored: not used.
+        assert _names(world) == [] and _one(world, ENQUIRY_NAME, lock=True) is None
+
+    checked = _store(world, made.id, manifest(ENQUIRY))
+
+    assert checked.suspended == (ENQUIRY_NAME,)
+    loosened = _ours(world.url)[-1]["changes"]["loosened"]
+    assert loosened["address"] == {"from": None, "to": "none"}
+    # A role taken since is no looser by itself.
+    assert "role" not in loosened
+    assert _names(world) == []
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        NO_CONTACT_ROLE | {"role": "enquiry.submit"},
+        _asking("always"),
+        {**ENQUIRY, "contact": "none"},
+        {**ENQUIRY, "input_schema": _schema({"topic": TEXT, "details": DETAILS, "phone": TEXT}, ["topic", "details"])},
+        {**ENQUIRY, "input_schema": _schema({"topic": TEXT, "details": DETAILS, "Contact_Given": {"type": "boolean"}},
+                                            ["topic", "details"])},
+    ],
+    ids=["no contact", "a rule not known", "not an object", "a reserved input", "another case"],
+)
+def test_a_contact_gone_wrong_or_a_reserved_input_stops_it_unsuspended_until_put_right(world, broken):
+    made = _contact_ready(world, ENQUIRY, SEARCH)
+    assert _names(world) == [ENQUIRY_NAME, SEARCH_NAME]
+    records = len(_records(world.url))
+
+    checked = _store(world, made.id, manifest(broken, SEARCH))
+
+    assert checked.suspended == ()
+    assert len(_records(world.url)) == records
+    row = _capabilities(world.url)[ENQUIRY_NAME]
+    assert (row["enabled"], row["suspended_at"], row["opened_address"]) == (1, None, "none")
+    assert _names(world) == [SEARCH_NAME]
+    assert _one(world, ENQUIRY_NAME) is None and _one(world, ENQUIRY_NAME, lock=True) is None
+    assert _views(world)[ENQUIRY_NAME].unusable == (capabilities.CONTACT_UNREADY,)
+
+    # Put right, it is used again without being opened again.
+    _store(world, made.id, manifest(ENQUIRY, SEARCH))
+    assert _names(world) == [ENQUIRY_NAME, SEARCH_NAME]
+    assert _one(world, ENQUIRY_NAME, lock=True).capability.address_rule == "none"
+    assert _views(world)[ENQUIRY_NAME].unusable == ()
+    assert len(_records(world.url)) == records
+
+
+def test_the_reserved_names_stop_no_capability_but_a_contact_roles(world):
+    """DESIGN_CONTACT_FORM.md 6: another capability taking `phone` as before is used as before."""
+    phone = {**SEARCH, "input_schema": _schema({"phone": TEXT, "email": TEXT})}
+    browse = {**BROWSE, "contact": "anything"}
+    made = _catalog(world)
+    _open_role(world)
+    _store(world, made.id, manifest(browse, FIND, ITEM, phone))
+    _open(world, SEARCH_NAME)
+    _enable(world, made.id)
+    _lists(world, BROWSE_NAME, SEARCH_NAME)
+
+    assert _names(world) == [BROWSE_NAME, SEARCH_NAME]
+    for usable in _usable(world):
+        assert usable.address_rule is None
+    views = _views(world)
+    assert views[BROWSE_NAME].unusable == views[SEARCH_NAME].unusable == ()
+    assert _capabilities(world.url)[BROWSE_NAME]["opened_address"] is None

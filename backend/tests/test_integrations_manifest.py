@@ -695,3 +695,59 @@ def test_a_role_gone_or_another_since_it_was_opened_is_looser(now, opened_role, 
 def test_a_role_unchanged_does_not_hide_a_lower_level():
     before = _with_role("orders.status")
     assert manifest.loosened(before, False, "write_confirm", before.requires_customer, "orders.status") is True
+
+
+# -- an address rule recorded on opening (DESIGN_CONTACT_FORM.md 12.7, CHAT-TASK-234) --
+
+
+def _asking(address):
+    """A contact role's capability asking for `address`; None writes no `contact`."""
+    return _contact_role(**({"contact": {"address": address}} if address is not None else {}))
+
+
+def _loosened(now, opened_address):
+    return manifest.loosened(now, False, "write_low", False, "enquiry.submit", opened_address)
+
+
+@pytest.mark.parametrize("opened, now, looser", [
+    ("none", "optional", True),
+    ("optional", "required", True),
+    ("none", "required", True),
+    ("optional", "none", False),
+    ("required", "optional", False),
+    ("required", "none", False),
+    ("none", "none", False),
+    ("optional", "optional", False),
+    ("required", "required", False),
+    # None recorded: opened before it took a contact role.
+    (None, "none", True),
+    (None, "required", True),
+    # None asked now: `contact` gone or wrong is unready, not looser.
+    ("none", None, False),
+    ("required", None, False),
+    (None, None, False),
+], ids=["none to optional", "optional to required", "none to required", "optional to none",
+        "required to optional", "required to none", "none both", "optional both", "required both",
+        "none recorded, none asked", "none recorded, required", "contact gone", "required, contact gone",
+        "neither"])
+def test_more_of_an_address_asked_than_on_opening_is_looser(opened, now, looser):
+    capability = _asking(now)
+    assert manifest.address_loosened(capability, opened) is looser
+    assert _loosened(capability, opened) is looser
+
+
+def test_no_address_recorded_keeps_what_was_compared_before():
+    """One opened with no address rule, and asking for none now: every other capability, as before."""
+    before = read(EXAMPLE).capabilities[2]
+    assert manifest.loosened(before, False, manifest.effective_risk(before, False), before.requires_customer,
+                             None, None) is False
+    assert manifest.loosened(before, False, manifest.effective_risk(before, False), before.requires_customer) is False
+
+
+def test_an_address_unchanged_does_not_hide_a_lower_level():
+    assert manifest.loosened(_asking("required"), False, "write_confirm", False, "enquiry.submit", "required") is True
+
+
+def test_an_unknown_recorded_address_rule_raises():
+    with pytest.raises(ValueError, match="address rule"):
+        manifest.address_loosened(_asking("none"), "sometimes")

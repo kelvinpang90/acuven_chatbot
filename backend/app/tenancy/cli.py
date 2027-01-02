@@ -1998,6 +1998,10 @@ UNUSABLE = {
     capabilities.NO_WEBCHAT_TOKEN: (
         "it needs a member, and the manifest does not say it issues web chat tokens (identity.webchat_token)"
     ),
+    capabilities.CONTACT_UNREADY: (
+        "its contact is missing or wrong in the manifest, or its inputs take a name the contact form keeps for "
+        "itself: it is used again once the business system puts that right, without opening it again"
+    ),
 }
 # What each reason a capability cannot be opened now means (DESIGN_CAPABILITY_PACKS.md 13.4).
 UNOPENABLE = {
@@ -2058,7 +2062,15 @@ def _role_line(view: capabilities.CapabilityView) -> str:
     def said(value: str | None) -> str:
         return "-" if value is None else transcribed(value)
 
-    return f"role={said(view.role)}  pack={said(view.pack)}  opened_role={said(view.opened_role)}"
+    line = f"role={said(view.role)}  pack={said(view.pack)}  opened_role={said(view.opened_role)}"
+    if _asks_contact(view):
+        line += f"  address={said(view.address_rule)}  opened_address={said(view.opened_address)}"
+    return line
+
+
+def _asks_contact(view: capabilities.CapabilityView) -> bool:
+    """Whether the address rule is shown: a contact role's, or one opened with one (DESIGN_CONTACT_FORM.md 12.7)."""
+    return view.role in pack_rules.CONTACT_ROLES or view.opened_address is not None
 
 
 def _unopenable_line(view: capabilities.CapabilityView) -> str:
@@ -2112,6 +2124,11 @@ def _review_lines(args: argparse.Namespace, reviewed: capabilities.Review) -> li
         f"requires_customer: {_said(view.requires_customer)}",
         f"role: {'-' if view.role is None else transcribed(view.role)}",
         f"pack: {'-' if view.pack is None else transcribed(view.pack)}",
+        *(
+            [f"address: {'-' if view.address_rule is None else transcribed(view.address_rule)} (asking for more of "
+             "an address later suspends it)"]
+            if _asks_contact(view) else []
+        ),
         f"input_schema: {transcribed(view.input_schema)}",
         f"review_code: {view.review_code}",
         _unusable_line(view),

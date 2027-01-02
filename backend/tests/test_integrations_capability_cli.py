@@ -160,6 +160,7 @@ def test_the_list_says_every_field_and_every_reason_it_cannot_be_used(monkeypatc
         capabilities.TENANT_INACTIVE, capabilities.INTEGRATION_DISABLED, capabilities.NO_MANIFEST,
         capabilities.NOT_IN_MANIFEST, capabilities.NOT_OPEN, capabilities.SUSPENDED, capabilities.VERIFIES,
         capabilities.LOCAL_TOOL, capabilities.NOT_MEMBER_SYSTEM, capabilities.NO_WEBCHAT_TOKEN,
+        capabilities.CONTACT_UNREADY,
     )
     views = [
         _view(unusable=every),
@@ -464,6 +465,51 @@ def test_a_refusal_for_the_pack_gives_no_hint(monkeypatch, engine):
 
     assert code == cli.FAILED
     assert "(acceptance_failed)" in err and "--outside-packs" not in err
+
+
+# --- the contact form's address rule (CHAT-TASK-234)
+
+
+def test_the_list_says_a_contact_roles_address_rule_and_why_it_is_unready(monkeypatch, engine):
+    views = [
+        _view(name="shop_repair", role="service.report", pack="service", enabled=True, opened_role="service.report",
+              address_rule="required", opened_address="optional", unusable=()),
+        _view(name="shop_enquiry", role="enquiry.submit", pack="enquiry", enabled=True,
+              opened_role="enquiry.submit", opened_address="none", unusable=(capabilities.CONTACT_UNREADY,)),
+    ]
+
+    with patch.object(capabilities, "list_capabilities", return_value=views):
+        code, out, err = _cli(monkeypatch, cli.CAPABILITY, "list", *NAMED)
+
+    assert (code, err) == (cli.OK, "")
+    lines = out.splitlines()
+    assert ("    role=service.report  pack=service  opened_role=service.report  address=required  "
+            "opened_address=optional") in lines
+    assert ("    role=enquiry.submit  pack=enquiry  opened_role=enquiry.submit  address=-  "
+            "opened_address=none") in lines
+    said = cli.UNUSABLE[capabilities.CONTACT_UNREADY]
+    assert f"    cannot be used now: {capabilities.CONTACT_UNREADY} ({said})" in lines
+    assert "without opening it again" in said
+
+
+def test_the_review_of_a_contact_role_says_its_address_rule(monkeypatch, engine):
+    view = _view(name="shop_quote", role="quotes.request", pack="quotes", address_rule="optional",
+                 requires_customer=False, unopenable=())
+
+    code, out, err, _, _ = _open(monkeypatch, reviewed=_review(view, notes=()))
+
+    assert code == cli.FAILED
+    assert "address: optional (asking for more of an address later suspends it)" in out.splitlines()
+
+
+def test_no_address_rule_is_said_of_any_other_capability(monkeypatch, engine):
+    view = _view(role="orders.status", pack="orders", unopenable=())
+
+    with patch.object(capabilities, "list_capabilities", return_value=[view]):
+        _, listed, _ = _cli(monkeypatch, cli.CAPABILITY, "list", *NAMED)
+    _, reviewed, _, _, _ = _open(monkeypatch, reviewed=_review(view))
+
+    assert "address" not in listed and "address:" not in reviewed
 
 
 @pytest.mark.parametrize(("given", "tightened"), [("true", True), ("false", False)])

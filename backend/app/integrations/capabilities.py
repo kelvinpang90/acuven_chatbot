@@ -17,7 +17,7 @@ changes nothing writes anything. Moments are the application's.
 
 A capability new in a manifest is off (I-2): it has no row until it is opened.
 Opening needs its review code, the first 12 hexadecimal digits of the SHA-256
-of eight of its fields, its `role` among them, as the manifest's text has them
+of nine of its fields, its `role` and `contact` among them, as the manifest's text has them
 -- the text, because the parsed input schema has lost its properties'
 descriptions, which the model reads too -- and is refused unless that is the
 code of the manifest stored now. It records the level in effect, whether a
@@ -68,6 +68,14 @@ stored manifest of the tenant's integration of its kind, not verifying, and
 given on WhatsApp by app.integrations.packs' `on_whatsapp` at the level in
 effect. The integration disabled, or the capability not open yet, is no
 matter: each use is judged again (14.1). Nothing is written.
+
+DESIGN_CONTACT_FORM.md 6 and 12.7 (CHAT-TASK-234): `contact` is reviewed
+too, so every review code changed once. Opening records the capability's
+`address_rule` as `opened_address`, None for any but a contact role. Asking
+for more of an address than on opening, or any when none was recorded, is
+looser, and its suspension records `address`. A contact role with no right
+`contact` now, or a reserved name among its inputs, is `contact_unready`:
+not usable, not suspended, usable again once the manifest is put right.
 """
 from __future__ import annotations
 
@@ -106,7 +114,7 @@ ACTIVE = integrations.ACTIVE
 
 # What the review code is made from, as the manifest's text has them (15.8); one not written is null.
 REVIEWED_FIELDS = (
-    "name", "title", "description", "risk", "requires_customer", "confirmable", "input_schema", "role",
+    "name", "title", "description", "risk", "requires_customer", "confirmable", "input_schema", "role", "contact",
 )
 REVIEW_CODE_DIGITS = 12
 REVIEW_CODE = re.compile(rf"[0-9a-f]{{{REVIEW_CODE_DIGITS}}}")
@@ -134,6 +142,8 @@ VERIFIES = "verifies"
 LOCAL_TOOL = "local_tool"
 NOT_MEMBER_SYSTEM = "not_member_system"
 NO_WEBCHAT_TOKEN = "no_webchat_token"
+# A contact role's `contact` missing or wrong now, or a reserved name in its inputs (DESIGN_CONTACT_FORM.md 12.7).
+CONTACT_UNREADY = "contact_unready"
 
 # Why a capability cannot be opened now (DESIGN_CAPABILITY_PACKS.md 13.4), apart from why it cannot be used.
 PACK_NOT_READY = pack_rules.PACK_NOT_READY
@@ -217,6 +227,10 @@ class CapabilityView:
     reason it cannot be opened now (DESIGN_CAPABILITY_PACKS.md 13.4), empty
     when the manifest does not list it: apart from `unusable`, as an open one
     is used whatever it says.
+
+    `address_rule` is whether the manifest asks for an address now, None for
+    any but a contact role or one whose `contact` is missing or wrong;
+    `opened_address` the one it was opened with (DESIGN_CONTACT_FORM.md 12.7).
     """
 
     name: str
@@ -237,6 +251,8 @@ class CapabilityView:
     pack: str | None = None
     opened_role: str | None = None
     unopenable: tuple[str, ...] = ()
+    address_rule: str | None = None
+    opened_address: str | None = None
 
 
 @dataclass(frozen=True)
@@ -265,6 +281,10 @@ class Usable:
     it, as `schema_text` gives it: the parsed one has lost its properties'
     descriptions, which the model reads (15.15). `allowed_restricted` is the
     restricted kinds the operator opened on the integration, empty for none.
+
+    `address_rule` is whether the customer's form asks for an address, as the
+    manifest stored now has it: None for any but a contact role, which then
+    needs no form (DESIGN_CONTACT_FORM.md 12.7).
     """
 
     integration_id: int
@@ -279,6 +299,7 @@ class Usable:
     sends_customer: bool
     input_schema: str | None = field(default=None, repr=False)
     allowed_restricted: tuple[str, ...] = ()
+    address_rule: str | None = None
 
 
 @dataclass(frozen=True)
@@ -356,6 +377,18 @@ def schema_text(written: dict[str, Any]) -> str:
 def as_written(text: str) -> dict[str, dict[str, Any]]:
     """Each capability of a manifest's text by name, as written; the text is one `read_manifest` took."""
     return {written["name"]: written for written in json.loads(text)["capabilities"]}
+
+
+def contact_unready(capability: manifests.Capability) -> bool:
+    """Whether a contact role's capability cannot be used as the manifest has it now (DESIGN_CONTACT_FORM.md 12.7):
+    no right `contact`, or a reserved name among its inputs, as app.integrations.packs judges its pack by. Any
+    other capability never is."""
+    if capability.role not in pack_rules.CONTACT_ROLES:
+        return False
+    return (
+        capability.address_rule not in pack_rules.ADDRESS_RULES
+        or pack_rules._has_contact_name(capability.input_schema)
+    )
 
 
 def tightenable(capability: manifests.Capability) -> bool:
@@ -586,8 +619,9 @@ def open_capability(
     member and the manifest issues no web chat token, another integration knows
     the tenant's members, or this one would know them now in a tenant members
     have written in and `same_members` is not said. Opened, it records the
-    level in effect, whether a member is needed and its role, and clears its
-    suspension; `outside_packs` goes into its config_change.
+    level in effect, whether a member is needed, its role and its address
+    rule, and clears its suspension; `outside_packs` goes into its
+    config_change.
     """
     actor = service.check_actor(actor)
     slug = service.check_slug(slug)
@@ -663,6 +697,7 @@ def open_capability(
         "opened_risk": manifests.effective_risk(capability, tightened),
         "opened_requires_customer": capability.requires_customer,
         "opened_role": capability.role,
+        "opened_address": capability.address_rule,
         "suspended_at": None,
     }
     current = _lock_capability(connection, row.id, name)
@@ -760,7 +795,7 @@ def suspend_loosened(connection: Connection, row: sa.Row, manifest: manifests.Ma
         capability = listed.get(current.name)
         if capability is None or not manifests.loosened(
             capability, current.tightened, current.opened_risk, current.opened_requires_customer,
-            current.opened_role,
+            current.opened_role, current.opened_address,
         ):
             continue
         connection.execute(
@@ -775,6 +810,9 @@ def suspend_loosened(connection: Connection, row: sa.Row, manifest: manifests.Ma
         if current.opened_role is not None and capability.role != current.opened_role:
             # A role gone or another (DESIGN_CAPABILITY_PACKS.md 3.2).
             loosened["role"] = {"from": current.opened_role, "to": capability.role}
+        if manifests.address_loosened(capability, current.opened_address):
+            # More of an address asked, or one asked of one opened without (DESIGN_CONTACT_FORM.md 12.7).
+            loosened["address"] = {"from": current.opened_address, "to": capability.address_rule}
         _record(
             connection, actor=SYSTEM, operation="suspend", tenant_id=row.tenant_id, capability_id=current.id,
             changes={
@@ -853,6 +891,8 @@ def list_capabilities(connection: Connection, slug: str, kind: str, *, lock: boo
                 unusable.append(NOT_MEMBER_SYSTEM)
             if not manifest.webchat_token:
                 unusable.append(NO_WEBCHAT_TOKEN)
+        if capability is not None and contact_unready(capability):
+            unusable.append(CONTACT_UNREADY)
         views.append(
             CapabilityView(
                 name=name,
@@ -875,6 +915,8 @@ def list_capabilities(connection: Connection, slug: str, kind: str, *, lock: boo
                 unopenable=(
                     _unopenable(row, manifest, written, capability, runs) if capability is not None else ()
                 ),
+                address_rule=capability.address_rule if capability is not None else None,
+                opened_address=current.opened_address if current is not None else None,
             )
         )
     return views
@@ -982,7 +1024,8 @@ def _judge(
     and the bot's list, which are the callers': the integration enabled, the
     capability open, listed and not verifying, no looser by the manifest stored
     now than when it was opened, no local tool's name; needing a member, the
-    integration the member system and its manifest issuing web chat tokens.
+    integration the member system and its manifest issuing web chat tokens;
+    a contact role's `contact` right (DESIGN_CONTACT_FORM.md 12.7).
     """
     if row.status != ACTIVE or not current.enabled or listed is None:
         return None
@@ -991,8 +1034,11 @@ def _judge(
     if capability is None or capability.verifies or current.name in tools:
         return None
     if manifests.loosened(
-        capability, current.tightened, current.opened_risk, current.opened_requires_customer, current.opened_role
+        capability, current.tightened, current.opened_risk, current.opened_requires_customer, current.opened_role,
+        current.opened_address,
     ):
+        return None
+    if contact_unready(capability):
         return None
     sends_customer = row.id == member_system and manifest.webchat_token
     if capability.requires_customer and not sends_customer:
@@ -1010,6 +1056,7 @@ def _judge(
         sends_customer=sends_customer,
         input_schema=schema_text(written[current.name]),
         allowed_restricted=_allowed_restricted(row.allowed_restricted),
+        address_rule=capability.address_rule,
     )
 
 
