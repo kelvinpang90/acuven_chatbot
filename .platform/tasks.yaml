@@ -7820,7 +7820,7 @@ tasks:
     purpose: >-
       照已批准的 docs/product/DESIGN_CONTACT_FORM.md（下称设计）第 7 节与 12.8，新建 backend/app/integrations/contact_store.py：写、读、删、记送出时间、记 ref。用现有的 vault 加密，都在叫的人的事务里。没有别的代码调用它。
       明确不碰：卡的状态（CHAT-TASK-236、238）、命令、迁移与模型、依赖、文档。含测试预计约 450 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-229
       - CHAT-TASK-232
