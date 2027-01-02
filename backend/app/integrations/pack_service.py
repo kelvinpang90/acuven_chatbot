@@ -49,7 +49,8 @@ module's own words, the roles' and packs' plain names and numbers: nothing the
 business system wrote, no place, no code, no technical word. Every code of
 13.1, 13.4 and 13.6's table has both, written here once; 204 to 206 add none,
 211 the two reasons the ordering pack's capability cannot be opened, 212
-DESIGN_MORE_PACKS.md 12.5's codes and check 11's `not_applicable`. A code
+DESIGN_MORE_PACKS.md 12.5's codes and check 11's `not_applicable`, 233
+DESIGN_CONTACT_FORM.md 12.6's two problems of a contact role. A code
 said both as a reason and by a check, `needs_catalog`, is one code with one
 explanation.
 """
@@ -109,10 +110,10 @@ NOT_STORED = (pack_rules.ADDRESS_CHANGED, pack_rules.TENANT_REF_CHANGED, pack_ru
               LINK_HOSTS_CHANGED, NEWER_RUN)
 DEFINITION = re.compile(r"[0-9a-f]{64}")
 
-# 13.1's problems, in their order.
+# 13.1's problems, in their order, and then DESIGN_CONTACT_FORM.md 12.6's two (CHAT-TASK-233).
 PROBLEM_CODES = (
     pack_rules.ROLE_MISSING, pack_rules.ROLE_TWICE, pack_rules.WRONG_LEVEL, pack_rules.WRONG_CUSTOMER,
-    pack_rules.INPUT_MISSING, pack_rules.INPUT_EXTRA,
+    pack_rules.INPUT_MISSING, pack_rules.INPUT_EXTRA, pack_rules.CONTACT_MISSING, pack_rules.CONTACT_IN_INPUT,
 )
 # 13.6's table, every code an acceptance check may give, with its parameters.
 ACCEPTANCE_PARAMS: dict[str, tuple[str, ...]] = {
@@ -255,7 +256,7 @@ def check_packs(packs: object) -> list[str]:
     if unknown:
         raise service.Refused(
             f"not a pack known: {', '.join(map(repr, unknown))}; the packs are {', '.join(pack_rules.PACKS)} "
-            f"({', '.join(pack_rules.NAMED_ONLY)} are only named so far)"
+            f"(only named so far: {', '.join(pack_rules.NAMED_ONLY)})"
         )
     return [pack for pack in pack_rules.PACKS if pack in names]
 
@@ -683,10 +684,13 @@ PACK_NAMES = {
     ZH: {
         pack_rules.CATALOG: "商品", pack_rules.ORDERS: "订单查询", pack_rules.REFUNDS: "退款",
         pack_rules.DELIVERY: "运费与送达", pack_rules.ORDERING: "下单链接",
+        pack_rules.ENQUIRY: "客户登记", pack_rules.QUOTES: "报价要求", pack_rules.SERVICE: "报修",
     },
     EN: {
         pack_rules.CATALOG: "product", pack_rules.ORDERS: "order lookup", pack_rules.REFUNDS: "refund",
         pack_rules.DELIVERY: "delivery charge", pack_rules.ORDERING: "order link",
+        pack_rules.ENQUIRY: "customer enquiry", pack_rules.QUOTES: "quote request",
+        pack_rules.SERVICE: "repair and complaint",
     },
 }
 ROLE_NAMES = {
@@ -700,6 +704,9 @@ ROLE_NAMES = {
         pack_rules.REFUNDS_STATUS: "看退款申请办到哪了",
         pack_rules.DELIVERY_QUOTE: "查送到某地的运费与几天到",
         pack_rules.ORDERING_LINK: "给商品与数量，拿回付款的链接",
+        pack_rules.ENQUIRY_SUBMIT: "把顾客的需求交给店家跟进",
+        pack_rules.QUOTES_REQUEST: "提交顾客的报价要求",
+        pack_rules.SERVICE_REPORT: "提交顾客的报修或投诉",
     },
     EN: {
         pack_rules.CATALOG_BROWSE: "browsing products by category",
@@ -711,6 +718,9 @@ ROLE_NAMES = {
         pack_rules.REFUNDS_STATUS: "showing how a refund request stands",
         pack_rules.DELIVERY_QUOTE: "saying what delivery to a place costs and how many days it takes",
         pack_rules.ORDERING_LINK: "giving a link to pay for the products and numbers chosen",
+        pack_rules.ENQUIRY_SUBMIT: "passing a customer's enquiry on to the shop to follow up",
+        pack_rules.QUOTES_REQUEST: "sending a customer's request for a quote",
+        pack_rules.SERVICE_REPORT: "sending a customer's repair request or complaint",
     },
 }
 # Said for a parameter that is missing or not known.
@@ -784,6 +794,19 @@ EXPLANATIONS: dict[str, tuple[str, str]] = {
         f"{_ZH_BUILDER}改成可以不填。",
         f"The function for {{role}} insists on a detail outside the agreement, or on one that may be left out, and "
         f"the assistant cannot know what to give. {_EN_BUILDER} make it optional.",
+    ),
+    # a contact role's two (DESIGN_CONTACT_FORM.md 12.6)
+    pack_rules.CONTACT_MISSING: (
+        f"「{{role}}」这项功能没有照约定写明要不要请顾客填地址：不要、可填还是必填。{_ZH_BUILDER}照约定写上。",
+        f"The function for {{role}} does not say, as agreed, whether customers are asked for an address: not at "
+        f"all, if they like, or always. {_EN_BUILDER} say it as agreed.",
+    ),
+    pack_rules.CONTACT_IN_INPUT: (
+        f"「{{role}}」这项功能要机器人填顾客的联系方式，例如电话、电邮或地址。联系方式由顾客自己在表里填，"
+        f"机器人不能经手。{_ZH_BUILDER}把这几项从机器人要填的资料里拿掉。",
+        f"The function for {{role}} asks the assistant for the customer's contact details, such as a phone number, "
+        f"an email or an address. Customers fill those in themselves on a form, and the assistant never handles "
+        f"them. {_EN_BUILDER} take them out of what the assistant gives.",
     ),
     # why a capability cannot be opened (13.4)
     pack_rules.PACK_NOT_READY: (

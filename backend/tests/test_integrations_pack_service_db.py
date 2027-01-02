@@ -131,6 +131,21 @@ def test_the_delivery_and_ordering_packs_are_written_in_the_designs_order(world)
     assert _status(world).expected_packs == ("catalog", "delivery", "ordering")
 
 
+def test_the_enquiry_quotes_and_service_packs_are_written_and_said_missing(world):
+    """DESIGN_CONTACT_FORM.md 12.6 (CHAT-TASK-233): the three packs are known, in the design's order."""
+    _connect(world, SEARCH)
+
+    assert _set_packs(world, ["service", "catalog", "enquiry", "quotes", "service"]).changed is True
+
+    assert _stored(world, "expected_packs") == ["catalog", "enquiry", "quotes", "service"]
+    status = _status(world)
+    assert status.expected_packs == ("catalog", "enquiry", "quotes", "service")
+    found = {pack.pack: pack for pack in status.packs}
+    for pack in ("enquiry", "quotes", "service"):
+        assert (found[pack].expected, found[pack].in_manifest) == (True, False)
+        assert found[pack].issues[0] == pack_service.Issue(pack_service.PACK_MISSING, {"pack": pack})
+
+
 @pytest.mark.parametrize("given", [["catalog", "loyalty"], ["booking"], "catalog"])
 def test_a_pack_not_known_is_refused_and_nothing_written(world, given):
     _connect(world, SEARCH)

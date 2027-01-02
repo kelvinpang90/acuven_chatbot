@@ -94,7 +94,8 @@ transaction while the business system is asked, and reads test members a and
 b and the delivery pack's places from standard input, one line of JSON, only
 when a pack it runs needs them, after the database is let go and before
 anything is asked (CHAT-TASK-213). It exits 1 when a pack is not stored, or
-did not pass.
+did not pass. The enquiry, quotes and service packs cannot be checked yet
+(CHAT-TASK-233): ready, they are skipped and said so; named, nothing is sent.
 
 The `capability` commands (CHAT-TASK-190, DESIGN_INTEGRATION.md 3.3, 15.8 and
 15.10) are app.integrations.capabilities' three writes and its list, a
@@ -1860,7 +1861,9 @@ def _integration_packs(connection: Connection, args: argparse.Namespace, inputs:
 ACCEPT_DESCRIPTION = (
     "Runs the program's acceptance checks against the business system, for every pack the manifest has ready, or "
     "those given with --pack, once for each; costs no AI. Refused, with nothing sent, without a current outbound "
-    "key, a manifest that can be read, or a ready pack to run. A disabled integration is run too: a pack passes "
+    "key, a manifest that can be read, or a ready pack to run. The enquiry, quotes and service packs cannot be "
+    "checked yet: ready, they are skipped and said so; given with --pack, nothing is sent and it exits 1. "
+    "A disabled integration is run too: a pack passes "
     "before its capabilities are opened. Writes are only previewed, never sent. For the orders and refunds packs "
     "test members a and b, and for the delivery pack a place delivered to and one not, are read from standard "
     f"input as one line of JSON, {acceptance_run.INPUT_FORM}; each left out when not given, unserved null for a "
@@ -1915,6 +1918,8 @@ def _integration_accept(engine: Engine, args: argparse.Namespace, inputs: dict[s
     runs = acceptance_run.ask(plan, given.members if plan.needs_members else None, places=places)
     stored = {done.pack: done for done in acceptance_run.store(engine, plan, runs)}
     lines = [f"the acceptance of {_integration_named(args)} (public id {plan.public_id}): {', '.join(plan.packs)}"]
+    if plan.skipped:
+        lines.append(f"skipped, as they cannot be checked yet: {', '.join(plan.skipped)}")
     code = OK
     for run in runs:
         done = stored[run.pack]

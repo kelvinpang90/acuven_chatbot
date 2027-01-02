@@ -533,10 +533,68 @@ def test_known_packs_are_kept_once_each_in_the_tables_order():
     assert read(data).ignored == ()
 
 
-def test_the_delivery_and_ordering_packs_are_kept_and_booking_and_enquiry_still_ignored():
-    data = changed(_set("packs", ["ordering", "enquiry", "delivery", "booking", "catalog", "ordering"]))
+def test_the_delivery_and_ordering_packs_are_kept_and_booking_still_ignored():
+    data = changed(_set("packs", ["ordering", "booking", "delivery", "booking", "catalog", "ordering"]))
     assert read(data).packs == ("catalog", "delivery", "ordering")
     assert read(data).ignored == ()
+
+
+def test_the_enquiry_quotes_and_service_packs_are_kept_in_the_tables_order():
+    data = changed(_set("packs", ["service", "booking", "enquiry", "catalog", "quotes", "service"]))
+    assert read(data).packs == ("catalog", "enquiry", "quotes", "service")
+    assert read(data).ignored == ()
+
+
+# -- contact (DESIGN_CONTACT_FORM.md 12.6, CHAT-TASK-233) --------------------------
+
+
+def _contact_role(role="enquiry.submit", **more):
+    return only(with_capabilities(capability("shop_enquiry", "write_low", role=role, **more)))
+
+
+@pytest.mark.parametrize("role", ["enquiry.submit", "quotes.request", "service.report"])
+@pytest.mark.parametrize("address", ["none", "optional", "required"])
+def test_a_contact_roles_address_rule_is_read(role, address):
+    found = _contact_role(role, contact={"address": address})
+    assert (found.role, found.address_rule) == (role, address)
+
+
+@pytest.mark.parametrize("contact", [
+    "none", ["none"], 1, True, None, {}, {"address": "sometimes"}, {"address": "None"}, {"address": None},
+    {"address": 0}, {"address": ["none"]}, {"address": {"none": True}}, {"Address": "none"},
+], ids=repr)
+def test_a_contact_wrong_is_no_rule_and_the_manifest_is_taken(contact):
+    found = _contact_role(contact=contact)
+    assert (found.role, found.address_rule) == ("enquiry.submit", None)
+    assert read(with_capabilities(capability("shop_enquiry", "write_low", role="enquiry.submit",
+                                             contact=contact))).ignored == ()
+
+
+def test_no_contact_is_no_rule():
+    assert _contact_role().address_rule is None
+
+
+def test_a_contact_with_a_field_more_keeps_its_rule():
+    assert _contact_role(contact={"address": "optional", "note": "x"}).address_rule == "optional"
+
+
+@pytest.mark.parametrize("role", [None, "catalog.item", "orders.status", "delivery.quote", "booking.slots", 7])
+def test_any_other_capabilitys_contact_is_not_looked_at(role):
+    more = {"role": role} if role is not None else {}
+    with_contact = only(with_capabilities(capability("shop_note", contact={"address": "required"}, **more)))
+    wrong = only(with_capabilities(capability("shop_note", contact="anything", **more)))
+    without = only(with_capabilities(capability("shop_note", **more)))
+    assert with_contact == wrong == without
+    assert with_contact.address_rule is None
+
+
+def test_the_reserved_contact_names_are_taken_in_any_capabilitys_inputs():
+    names = ("contact", "address", "phone", "email", "contact_given", "address_given", "Phone")
+    schema = {"type": "object", "properties": {name: {"type": "string", "maxLength": 20} for name in names},
+              "additionalProperties": False}
+    for role in ({}, {"role": "catalog.item"}, {"role": "enquiry.submit"}):
+        found = only(with_capabilities(capability("shop_note", "write_low", input_schema=schema, **role)))
+        assert [name for name, _ in found.input_schema.properties] == list(names)
 
 
 def test_the_delivery_and_ordering_roles_are_kept():
