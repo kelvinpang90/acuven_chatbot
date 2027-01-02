@@ -19,7 +19,9 @@ capability was opened with, from DESIGN_CAPABILITY_PACKS.md section 13.3;
 0018 the ordering links' hosts and every pack an acceptance result may be
 of, from DESIGN_MORE_PACKS.md section 12.3; 0019 the self-service content's
 draft, every version published and every upload, from
-DESIGN_SELF_SERVICE_CONTENT.md section 15.5), and
+DESIGN_SELF_SERVICE_CONTENT.md section 15.5; 0020 the contact form's
+`form` cards, address rules, daily limit and the details filled in, from
+DESIGN_CONTACT_FORM.md section 12.5), and
 tests/test_tenancy_db.py compares them with Alembic's autogenerate so neither
 can drift from the other unnoticed. The
 migration does not import this module: a migration is frozen once it has run,
@@ -134,8 +136,11 @@ REVOKED = "revoked"
 RISKS = ("read", "write_low", "write_confirm")
 # What a write may be: a read is never a `business_action`.
 WRITE_RISKS = ("write_low", "write_confirm")
-# Section 7.2's, in its order.
+# Section 7.2's, in its order, after DESIGN_CONTACT_FORM.md's `form` (5.1),
+# added by migration 0020: waiting for the customer to fill the form in.
+FORM = "form"
 ACTION_STATUSES = (
+    FORM,
     "draft",
     "sending",
     "unknown",
@@ -149,7 +154,13 @@ ACTION_STATUSES = (
     "expired",
 )
 # Never sent: these have no `sent_at`, and every other one has.
-UNSENT_ACTION_STATUSES = ("draft", "cancelled", "expired")
+UNSENT_ACTION_STATUSES = (FORM, "draft", "cancelled", "expired")
+# Whether a business system wants the customer's address (DESIGN_CONTACT_FORM.md
+# G-3). The same three as `app.integrations.contacts.ADDRESS_RULES`, copied for
+# the reason `INSTANCES` is; tests/test_tenancy_db.py keeps them equal.
+ADDRESS_RULES = ("none", "optional", "required")
+# An integration's contacts a day (section 12.5); empty is the code's 200.
+CONTACT_DAILY_LIMITS = (1, 10000)
 # The packs `integration_acceptance.pack`'s CHECK takes, since migration 0018:
 # all of DESIGN_MORE_PACKS.md section 2's, in its order, so that no later
 # batch has to change the database. Only that CHECK reads it. Which packs the
@@ -1004,6 +1015,10 @@ class Integration(Base):
         CheckConstraint(one_of("status", INTEGRATION_STATUSES), name="ck_integration_status"),
         # The last good manifest and when it came: both, or neither.
         CheckConstraint("(manifest IS NULL) = (manifest_at IS NULL)", name="ck_integration_manifest"),
+        CheckConstraint(
+            f"contact_daily_limit BETWEEN {CONTACT_DAILY_LIMITS[0]} AND {CONTACT_DAILY_LIMITS[1]}",
+            name="ck_integration_contact_daily_limit",
+        ),
         TABLE_OPTIONS,
     )
 
@@ -1034,6 +1049,9 @@ class Integration(Base):
     # added by migration 0018: a list of text. Empty: none registered, or
     # cleared; never an empty list.
     link_hosts: Mapped[list[str] | None] = mapped_column(NULLABLE_JSON)
+    # Its contacts a day (DESIGN_CONTACT_FORM.md section 12.5), added by
+    # migration 0020. Empty: the code's 200.
+    contact_daily_limit: Mapped[int | None] = mapped_column(mysql.INTEGER(unsigned=True))
 
 
 class IntegrationKey(Base):
@@ -1081,6 +1099,9 @@ class IntegrationCapability(Base):
             " AND suspended_at IS NULL)",
             name="ck_integration_capability_enabled",
         ),
+        CheckConstraint(
+            one_of("opened_address", ADDRESS_RULES), name="ck_integration_capability_opened_address"
+        ),
         TABLE_OPTIONS,
     )
 
@@ -1099,6 +1120,10 @@ class IntegrationCapability(Base):
     # The role it took when it was opened (DESIGN_CAPABILITY_PACKS.md section
     # 3.2), added by migration 0017. Empty: opened without one, or before this column.
     opened_role: Mapped[str | None] = mapped_column(String(32))
+    # Whether it wanted the customer's address when it was opened
+    # (DESIGN_CONTACT_FORM.md section 12.5), added by migration 0020. Empty:
+    # opened without a contact form, or before this column.
+    opened_address: Mapped[str | None] = mapped_column(String(8))
 
 
 class IntegrationAcceptance(Base):
@@ -1152,6 +1177,9 @@ class BusinessAction(Base):
             f"({one_of('status', UNSENT_ACTION_STATUSES)}) = (sent_at IS NULL)",
             name="ck_business_action_sent_at",
         ),
+        CheckConstraint(one_of("address_rule", ADDRESS_RULES), name="ck_business_action_address_rule"),
+        # A form always knows which form it is.
+        CheckConstraint(f"status <> '{FORM}' OR address_rule IS NOT NULL", name="ck_business_action_form"),
         TABLE_OPTIONS,
     )
 
@@ -1186,6 +1214,48 @@ class BusinessAction(Base):
     sent_at: Mapped[datetime | None] = mapped_column(MOMENT)
     finished_at: Mapped[datetime | None] = mapped_column(MOMENT)
     seen_at: Mapped[datetime | None] = mapped_column(MOMENT)
+    # Whether the business system wanted an address when the form was made
+    # (DESIGN_CONTACT_FORM.md 5.1), added by migration 0020. Empty: no form.
+    address_rule: Mapped[str | None] = mapped_column(String(8))
+
+
+class ActionContact(Base):
+    """The details a customer filled in for one card (DESIGN_CONTACT_FORM.md sections 7 and 12.5).
+
+    `invocation_id` is the card's, but not a foreign key: the card is deleted
+    at its retention, this row is not. Only `contact_enc` holds the details,
+    encrypted.
+    """
+
+    __tablename__ = "action_contact"
+    __table_args__ = (
+        UniqueConstraint("invocation_id", name="uq_action_contact_invocation_id"),
+        Index("idx_action_contact_tenant_id_ref", "tenant_id", "ref"),
+        Index("idx_action_contact_tenant_id_subject", "tenant_id", "subject"),
+        Index("idx_action_contact_tenant_id_sent_at", "tenant_id", "sent_at"),
+        # 32 lowercase hexadecimal digits, whatever the column's collation.
+        CheckConstraint("REGEXP_LIKE(version, '^[0-9a-f]{32}$', 'c')", name="ck_action_contact_version"),
+        TABLE_OPTIONS,
+    )
+
+    id: Mapped[int] = mapped_column(ID, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ID, _fk("tenant", __tablename__, "tenant_id"))
+    integration_id: Mapped[int] = mapped_column(ID, _fk("integration", __tablename__, "integration_id"))
+    channel_id: Mapped[int] = mapped_column(ID, _fk("channel", __tablename__, "channel_id"))
+    # As `business_action`'s columns of the same names.
+    conversation_id: Mapped[str] = mapped_column(CHAR(36))
+    subject: Mapped[str | None] = mapped_column(String(128, collation=CASE_SENSITIVE))
+    capability: Mapped[str] = mapped_column(String(48))
+    invocation_id: Mapped[str] = mapped_column(String(36, collation=CASE_SENSITIVE))
+    # Random, new at each write (C-5).
+    version: Mapped[str] = mapped_column(CHAR(32))
+    # The business system's number for it, once it has one.
+    ref: Mapped[str | None] = mapped_column(String(100, collation=CASE_SENSITIVE))
+    # The name, phone, email and address, as `app.integrations.contacts.dumps` writes them.
+    contact_enc: Mapped[bytes] = mapped_column(SECRET)
+    created_at: Mapped[datetime] = mapped_column(MOMENT)
+    # Empty until sent.
+    sent_at: Mapped[datetime | None] = mapped_column(MOMENT)
 
 
 class BotContent(Base):

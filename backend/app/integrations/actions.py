@@ -62,7 +62,7 @@ logger = logging.getLogger(__name__)
 ACTION = integrations.ACTION
 INTEGRATION = integrations.INTEGRATION
 
-DRAFT, SENDING, UNKNOWN, PENDING, DONE, FAILED, APPROVED, REJECTED, LAPSED, CANCELLED, EXPIRED = ACTION_STATUSES
+FORM, DRAFT, SENDING, UNKNOWN, PENDING, DONE, FAILED, APPROVED, REJECTED, LAPSED, CANCELLED, EXPIRED = ACTION_STATUSES
 # A result nothing changes any more: the input and the preview token are emptied, `finished_at` written.
 SETTLED = (DONE, FAILED, APPROVED, REJECTED, LAPSED, CANCELLED, EXPIRED)
 # Sent and still waiting for a result; a result the business system gave; never sent and over.

@@ -17,9 +17,10 @@ from alembic.migration import MigrationContext
 from sqlalchemy import CheckConstraint
 
 from app import instance
-from app.integrations import answers, packs
+from app.integrations import answers, contacts, packs
 from app.tenancy import db
 from app.tenancy.models import (
+    ADDRESS_RULES,
     INSTANCES,
     META_COLUMNS,
     OPENABLE_RESTRICTED,
@@ -62,6 +63,7 @@ from tests.test_business_systems_migration import (
 )
 from tests.test_bot_content_migration import CONTENT_CHECKS, content_row, upload_row, version_row
 from tests.test_capability_packs_migration import acceptance_row
+from tests.test_contact_form_migration import CONTACT_CHECKS, contact_row
 from tests.test_crm_link_migration import CRM_USER_CHECK
 from tests.test_webchat_channel_migration import OTHER_SITE_KEY, webchat_row
 
@@ -116,6 +118,11 @@ REFUSED = [
     ("content_upload", "kind", "xlsm"),
     ("content_upload", "status", "done"),
     ("content_upload", "closed", "deleted"),
+    # DESIGN_CONTACT_FORM.md section 12.5's.
+    ("business_action", "address_rule", "always"),
+    ("integration_capability", "opened_address", "always"),
+    ("integration", "contact_daily_limit", 0),
+    ("action_contact", "version", "A" * 32),
 ]
 # What keeps a refused value clear of its table's CHECKs across columns, where
 # the row it is tried in is not: an upload of no known status has nothing of a
@@ -179,6 +186,10 @@ def test_the_instances_are_the_ones_the_app_knows():
 def test_the_restricted_categories_are_the_ones_the_integrations_know():
     assert set(OPENABLE_RESTRICTED) == answers.OPENABLE
     assert len(OPENABLE_RESTRICTED) == len(answers.OPENABLE)
+
+
+def test_the_address_rules_are_the_ones_the_contacts_know():
+    assert ADDRESS_RULES == contacts.ADDRESS_RULES
 
 
 def test_every_pack_the_integrations_know_may_be_stored():
@@ -254,6 +265,8 @@ def test_every_check_is_exercised_below():
     exercised |= set(BUSINESS_CHECKS)
     # The self-service content's, across columns: test_bot_content_migration's.
     exercised |= set(CONTENT_CHECKS)
+    # The contact form's, across columns: test_contact_form_migration's.
+    exercised |= set(CONTACT_CHECKS)
     assert set(_checks()) == exercised
 
 
@@ -367,6 +380,7 @@ def test_a_value_outside_a_check_is_refused(migrated, table, column, value):
             "bot_content_version": version_row(tenant),
             # Ready and cleared, so a reason refused is clear of ck_content_upload_ready.
             "content_upload": upload_row(tenant, status="ready", finished_at=MOMENT, closed="applied"),
+            "action_contact": contact_row(tenant, shop, channel),
         }
         # What keeps a second row clear of the first one's unique key.
         second = {
@@ -389,6 +403,7 @@ def test_a_value_outside_a_check_is_refused(migrated, table, column, value):
             "bot_content": {"tenant_id": beta},
             "bot_content_version": {"version": 2},
             "content_upload": {},
+            "action_contact": {"invocation_id": "invocation-second"},
         }
         # The row with a value the CHECK allows goes in, so the refusal below
         # is the CHECK's and nothing else's.
