@@ -53,7 +53,8 @@ def test_a_member_ref_or_invocation_id_is_taken_as_written(key, value):
     [
         ("", "nothing to find"),
         ("\n", "nothing to find"),
-        ("0123456789", "not a JSON object"),
+        ('"0123456789"', "not a JSON object"),
+        ("0123456789", "not JSON"),
         ('{"phone": "0123456789"', "not JSON"),
         ('["phone", "0123456789"]', "not a JSON object"),
         ("{}", "0 keys"),
