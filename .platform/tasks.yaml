@@ -7787,7 +7787,7 @@ tasks:
       照已批准的 docs/product/DESIGN_CONTACT_FORM.md（下称设计）第 6 节「清单」与 12.7，改 capabilities.py 与 manifest.py 里变松的判断：核对码、打开时记下地址要求、变松、用不了的新原因，以及 Usable 多带的地址要求。
       make_card 遇到带地址要求的能力一律抛 ValueError，是 actions.py 在这一条里唯一的改动。
       明确不碰：出表与存联系方式（CHAT-TASK-236）、别的打开条件、迁移与模型、文档。含测试预计约 600 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-232
       - CHAT-TASK-233
