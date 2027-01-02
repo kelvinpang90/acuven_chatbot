@@ -7877,7 +7877,7 @@ tasks:
       照已批准的 docs/product/DESIGN_CONTACT_FORM.md（下称设计）第 7 节「给窗口的」、第 8 节卡的四项与 12.9 的最后两段：改 backend/app/integrations/actions.py 给窗口的清单，改 backend/app/integrations/refresh.py，后台线程改成网页窗口开着就起。
       清理每次都跑，拉清单仍要总开关打开。现有测试只有「总开关关着就没有线程」那几条照设计改。
       明确不碰：卡的状态怎么走、接口、页面、迁移与模型、文档。含测试预计约 500 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-236
     acceptance_criteria:
