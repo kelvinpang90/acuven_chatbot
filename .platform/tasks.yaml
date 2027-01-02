@@ -7690,7 +7690,7 @@ tasks:
     purpose: >-
       照已批准的 docs/product/DESIGN_CONTACT_FORM.md（下称设计）第 6 节「请求」与 12.4，改 backend/app/integrations/client.py：预览只说填了没有，调用才带内容。样子照 docs/product/SUPPORT_CONTRACT_V1.md 第 12.9 节。
       发出的契约版本改成 1.4，写死旧版本的断言跟着改。明确不碰：签名、重试与时限、谁来叫它、依赖、文档。含测试预计约 350 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-213
       - CHAT-TASK-229
