@@ -36,7 +36,8 @@ as not written too, and its place (`packs`, `capabilities[3].role`) goes into
 and is not put into `ignored`: only a capability taking one of the contact
 roles reads it, into `address_rule`, and one not written, of the wrong type or
 with an address not known is None, which app.integrations.packs tells as its
-pack's problem. Any other capability's is not looked at.
+pack's problem. Any other capability's is not looked at. Asking for more of
+an address than on opening is looser (12.7, CHAT-TASK-234): `address_loosened`.
 """
 from __future__ import annotations
 
@@ -332,8 +333,26 @@ def effective_risk(capability: Capability, tightened: bool) -> str:
     return capability.risk
 
 
+def address_loosened(capability: Capability, opened_address: str | None) -> bool:
+    """Whether the capability asks for more of an address now than when it was opened (DESIGN_CONTACT_FORM.md 12.7).
+
+    `none`, `optional` and `required` ask more in that order. None recorded
+    -- opened before it took a contact role -- and one asked now is looser
+    too; none asked now, a `contact` gone or wrong included, never is.
+    """
+    if opened_address is not None and opened_address not in pack_rules.ADDRESS_RULES:
+        raise ValueError("the recorded address rule is not one of none, optional, required")
+    now = capability.address_rule
+    if now is None:
+        return False
+    return opened_address is None or (
+        pack_rules.ADDRESS_RULES.index(now) > pack_rules.ADDRESS_RULES.index(opened_address)
+    )
+
+
 def loosened(capability: Capability, tightened: bool, opened_risk: str,
-             opened_requires_customer: bool, opened_role: str | None = None) -> bool:
+             opened_requires_customer: bool, opened_role: str | None = None,
+             opened_address: str | None = None) -> bool:
     """Whether the capability now is looser than when it was opened (I-3).
 
     Compares the effective level now with the effective level recorded on
@@ -341,11 +360,13 @@ def loosened(capability: Capability, tightened: bool, opened_risk: str,
     tightened capability whose `confirmable` went away has loosened too.
     A role recorded on opening that is gone or another now is looser as well
     (DESIGN_CAPABILITY_PACKS.md 3.2); none recorded -- opened without one, or
-    before roles were -- never is, a role taken since included.
+    before roles were -- never is, a role taken since included. So is asking
+    for more of an address, `address_loosened`.
     """
     if opened_risk not in RISKS:
         raise ValueError("the recorded level is not one of read, write_low, write_confirm")
     now = effective_risk(capability, tightened)
     return (RISKS.index(now) < RISKS.index(opened_risk)
             or (opened_requires_customer and not capability.requires_customer)
-            or (opened_role is not None and capability.role != opened_role))
+            or (opened_role is not None and capability.role != opened_role)
+            or address_loosened(capability, opened_address))

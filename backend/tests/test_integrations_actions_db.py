@@ -17,6 +17,7 @@ have given them.
 
 The integration tests run in CI's integration job (see conftest's `mysql_url`).
 """
+import dataclasses
 import itertools
 import json
 import logging
@@ -32,10 +33,12 @@ from tests.test_business_systems_migration import action_row
 from tests.test_integrations_capabilities_db import (
     CANCEL,
     CANCEL_NAME,
+    ENQUIRY_NAME,
     REFUND,
     REFUND_NAME,
     _bot,
     _close,
+    _contact_ready,
     _free,
     _one,
     _open,
@@ -196,6 +199,30 @@ def test_a_card_tightened_is_made_at_the_level_in_effect(world, shop):
     _tighten(world, REFUND_NAME, True)
 
     assert _card(world, member(world)).risk == "write_confirm"
+
+
+def test_a_contact_role_makes_no_card_before_its_form_is_filled_in(world):
+    """DESIGN_CONTACT_FORM.md 12.1: a capability with an address rule is refused, and nothing is written."""
+    _contact_ready(world)
+    usable = _usable(world, ENQUIRY_NAME)
+    assert usable.address_rule == "none"
+
+    with pytest.raises(ValueError, match="address rule"):
+        _make(world, anonymous(world), name=ENQUIRY_NAME, input={"topic": "A leak", "details": "Under the sink"})
+
+    assert _cards(world) == []
+
+
+@pytest.mark.parametrize("address", ["none", "optional", "required"])
+def test_any_capability_carrying_an_address_rule_makes_no_card_and_leaves_the_drafts(world, shop, address):
+    draft = _card(world, member(world))
+    before = _cards(world)
+
+    with pytest.raises(ValueError, match="address rule"):
+        _make(world, member(world), usable=dataclasses.replace(_usable(world), address_rule=address))
+
+    assert _cards(world) == before
+    assert _row(world, draft.invocation_id)["status"] == "draft"
 
 
 def test_a_new_card_cancels_the_conversations_draft_still_waiting(world, shop):

@@ -93,6 +93,22 @@ def test_the_role_as_written_is_in_the_code(role):
     assert capabilities.code_of({**REFUND, "role": None}) == capabilities.code_of(REFUND)
 
 
+@pytest.mark.parametrize(
+    "contact",
+    [{"address": "none"}, {"address": "required"}, {"address": "sometimes"}, "none"],
+    ids=["none", "required", "an unknown rule", "not an object"],
+)
+def test_the_contact_as_written_is_in_the_code(contact):
+    """DESIGN_CONTACT_FORM.md 12.7: `contact` changed, the old code is no longer the one."""
+    assert capabilities.REVIEWED_FIELDS[-1] == "contact"
+    enquiry = {**REFUND, "role": "enquiry.submit"}
+    with_contact = {**enquiry, "contact": contact}
+
+    assert capabilities.code_of(with_contact) != capabilities.code_of(enquiry)
+    assert capabilities.code_of(with_contact) != capabilities.code_of({**enquiry, "contact": {"address": "optional"}})
+    assert capabilities.code_of({**enquiry, "contact": None}) == capabilities.code_of(enquiry)
+
+
 def test_a_field_not_reviewed_key_order_and_spacing_keep_the_code():
     reordered = json.loads(json.dumps(dict(reversed(list(REFUND.items())))))
 
@@ -147,6 +163,44 @@ def test_only_a_confirmable_write_low_can_be_tightened():
     assert not capabilities.tightenable(_capability("write_low", False))
     assert not capabilities.tightenable(_capability("read", False))
     assert not capabilities.tightenable(_capability("write_confirm", False))
+
+
+def _contact_role(role="enquiry.submit", contact=(("address", "none"),), **properties) -> manifests.Capability:
+    """A capability read from a manifest; `contact` None writes none."""
+    written = capability(
+        "shop_enquiry", role, "write_low", input_schema=schema({"topic": TEXT, "details": TEXT, **properties},
+                                                             ["topic", "details"]),
+        **({"contact": dict(contact)} if contact is not None else {}),
+    )
+    (found,) = read({**READY_ALL, "identity": {}, "packs": [], "capabilities": [written]}).capabilities
+    return found
+
+
+@pytest.mark.parametrize("role", packs.CONTACT_ROLES)
+def test_a_contact_role_with_a_right_contact_and_no_reserved_name_is_ready(role):
+    for rule in packs.ADDRESS_RULES:
+        assert not capabilities.contact_unready(_contact_role(role, contact={"address": rule}))
+
+
+@pytest.mark.parametrize(
+    ("contact", "properties"),
+    [
+        (None, {}),
+        ({"address": "sometimes"}, {}),
+        ({"address": "none"}, {"phone": TEXT}),
+        ({"address": "none"}, {"Email": TEXT}),
+        ({"address": "none"}, {"visits": {"type": "array", "maxItems": 3, "items": schema({"address_given": TEXT})}}),
+    ],
+    ids=["no contact", "a rule not known", "a reserved input", "in another case", "deeper"],
+)
+def test_a_contact_role_with_no_right_contact_or_a_reserved_name_is_unready(contact, properties):
+    assert capabilities.contact_unready(_contact_role(contact=contact, **properties))
+
+
+@pytest.mark.parametrize("role", [None, "catalog.item", "refunds.request"])
+def test_any_other_capability_is_never_unready(role):
+    """DESIGN_CONTACT_FORM.md 6: another capability's `contact` is not looked at, and its reserved names are taken."""
+    assert not capabilities.contact_unready(_contact_role(role, contact=None, phone=TEXT))
 
 
 def test_the_local_tools_are_both_instances():
@@ -238,6 +292,19 @@ def test_the_schema_as_written_and_the_kinds_opened_default_to_none_and_the_sche
     told = capabilities.Usable(**{**usable.__dict__, "input_schema": written, "allowed_restricted": ("alcohol",)})
     assert json.loads(told.input_schema) == REFUND["input_schema"]
     assert "The order's number" not in repr(told) and "alcohol" in repr(told)
+
+
+def test_the_address_rule_defaults_to_none_and_the_new_reason_comes_last():
+    """DESIGN_CONTACT_FORM.md 12.7: one made without it, as the tests before it make it, asks for no form."""
+    assert _usable().address_rule is None
+    assert capabilities.CapabilityView(
+        name="shop_x", enabled=False, tightened=False, suspended_at=None, opened_risk=None,
+        opened_requires_customer=None, risk=None, effective_risk=None, requires_customer=None, title=None,
+        description=None, input_schema=None, review_code=None, unusable=(),
+    ).address_rule is None
+    assert capabilities.CONTACT_UNREADY == "contact_unready"
+    reasons = inspect.getsource(capabilities.list_capabilities)
+    assert reasons.index("NO_WEBCHAT_TOKEN") < reasons.index("CONTACT_UNREADY")
 
 
 # --- refused before the database is touched
