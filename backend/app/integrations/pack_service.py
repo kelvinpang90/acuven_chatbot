@@ -50,7 +50,8 @@ business system wrote, no place, no code, no technical word. Every code of
 13.1, 13.4 and 13.6's table has both, written here once; 204 to 206 add none,
 211 the two reasons the ordering pack's capability cannot be opened, 212
 DESIGN_MORE_PACKS.md 12.5's codes and check 11's `not_applicable`, 233
-DESIGN_CONTACT_FORM.md 12.6's two problems of a contact role. A code
+DESIGN_CONTACT_FORM.md 12.6's two problems of a contact role, 240 12.11's
+`preview_untested`. A code
 said both as a reason and by a check, `needs_catalog`, is one code with one
 explanation.
 """
@@ -155,6 +156,8 @@ ACCEPTANCE_PARAMS: dict[str, tuple[str, ...]] = {
     "link_given": (),
     # Check 11's result for a shop delivering everywhere, its own code.
     "not_applicable": (),
+    # DESIGN_CONTACT_FORM.md 12.11's only one (CHAT-TASK-240): check 18 not said.
+    "preview_untested": (),
 }
 ACCEPTANCE_CODES = tuple(ACCEPTANCE_PARAMS)
 # Each once, in this order.
@@ -1023,6 +1026,14 @@ EXPLANATIONS: dict[str, tuple[str, str]] = {
         "说过所有地方都送，所以不用检查送不到的地方。如果不是这样，请联系我们改。",
         "You said you deliver everywhere, so no place you do not deliver to was checked. If that is not so, ask "
         "us to change it.",
+    ),
+    # the enquiry, quotes and service packs' check 18 (DESIGN_CONTACT_FORM.md 12.11)
+    "preview_untested": (
+        "还没有确认系统有自己的测试，证明顾客还没按确认、只是先看看的时候，系统不会把申请记下来。没有确认，这一条不算通过。"
+        f"{_ZH_BUILDER}确认有这样的测试，再联系我们重新检查。",
+        "Nobody has yet confirmed that your system has its own test showing that, while a customer only looks "
+        "ahead before confirming, nothing of the request is kept. Until that is confirmed, this is not passing. "
+        f"{_EN_BUILDER} confirm there is such a test, then ask us to check again.",
     ),
 }
 

@@ -1,4 +1,4 @@
-"""Running an acceptance against a business system, from the database and back (CHAT-TASK-206, CHAT-TASK-213).
+"""Running an acceptance against a business system, from the database and back (CHAT-TASK-206, 213 and 240).
 
 DESIGN_CAPABILITY_PACKS.md 6.1, 13.5 and 13.6; DESIGN_MORE_PACKS.md 12.5. The
 `integration accept` command's work, in three steps, so that no transaction or
@@ -7,13 +7,14 @@ connection is held while the business system is asked:
 - `prepare` reads, in a short transaction of its own, the integration, its
   current outbound key, its stored manifest and its link hosts, and which packs
   to run: the manifest's ready ones, or those named, each of which must be
-  ready. The enquiry, quotes and service packs have no checks yet
-  (DESIGN_CONTACT_FORM.md 12.6): ready, they are skipped and named in
-  `skipped`; named, the run is refused, after a pack not ready is. No key, a
-  manifest that cannot be read or no pack to run is refused, saying which,
-  and nothing is sent. Whether the integration is enabled, or any
-  capability open, is not asked: a pack is run so that its capabilities can be
-  opened.
+  ready. The enquiry, quotes and service packs are run as any other
+  (CHAT-TASK-240); the operator names, in `preview_tested`, those whose
+  business system has its own test that a preview keeps nothing
+  (DESIGN_CONTACT_FORM.md 12.11), and one named that this run does not check is
+  refused. No key, a manifest that cannot be read or no pack to run is
+  refused, saying which, and nothing is sent. Whether the integration is
+  enabled, or any capability open, is not asked: a pack is run so that its
+  capabilities can be opened.
 - `ask` runs app.integrations.acceptance's checks through the contract's
   client, with no database at all; a link is opened by
   app.integrations.link_check, against the hosts the plan read, and the time
@@ -41,7 +42,9 @@ Every request says what it is: `customer.verified_via` is `acceptance` for a
 test member and the customer is none for no one; the conversation is
 `acceptance-` and random digits, on `webchat` in `en`, no customer's; the level
 is the manifest's. `read` invokes only a capability whose level is `read`, and
-`preview` only previews: there is no way here to send a write. A role no ready
+`preview` only previews: there is no way here to send a write. A contact role
+is previewed by no one with `contact_given` and `address_given` as the check
+asks, and never any contact details. A role no ready
 pack's capability takes is not asked, and is not reached as no capability.
 
 Nothing here logs, prints or keeps a key, a test member, an order, a place, a
@@ -76,9 +79,8 @@ CALL_SECONDS = 10.0
 # Packs that ask as the test members, and the one that asks at the operator's places.
 MEMBER_PACKS = (pack_rules.ORDERS, pack_rules.REFUNDS)
 PLACES_PACK = pack_rules.DELIVERY
-# Packs with no checks yet (DESIGN_CONTACT_FORM.md 12.6, until CHAT-TASK-240): skipped, and said, when no pack is
-# named; a run naming one is refused.
-NOT_CHECKED_YET = (pack_rules.ENQUIRY, pack_rules.QUOTES, pack_rules.SERVICE)
+# Packs whose check 18 the operator says (DESIGN_CONTACT_FORM.md 12.11).
+CONTACT_PACKS = acceptance.CONTACT_PACKS
 MEMBERS_FORM = '{"a": {"customer": "...", "order": "..."}, "b": {"customer": "...", "order": "..."}}'
 # Standard input's field of the places.
 PLACES_KEY = "delivery"
@@ -113,8 +115,8 @@ class Plan:
     ran_at: datetime
     # The hosts an order link may use when the run started; None for none registered.
     link_hosts: tuple[str, ...] | None = field(default=None, repr=False)
-    # The ready packs of `NOT_CHECKED_YET` left out of a run naming none, in `PACKS` order.
-    skipped: tuple[str, ...] = ()
+    # The contact packs of `packs` whose business system the operator said tests that a preview keeps nothing.
+    preview_tested: tuple[str, ...] = ()
 
     @property
     def needs_members(self) -> bool:
@@ -141,7 +143,8 @@ class Given:
 # --- before asking, in a transaction of its own
 
 
-def _plan(connection: Connection, actor: str, slug: str, kind: str, named: Sequence[str] | None) -> Plan:
+def _plan(connection: Connection, actor: str, slug: str, kind: str, named: Sequence[str] | None,
+          preview_tested: Sequence[str] | None) -> Plan:
     tenant = connection.execute(sa.select(integrations.TENANT.c.id).where(integrations.TENANT.c.slug == slug)).first()
     if tenant is None:
         raise service.NotFound(f"no tenant has the slug {slug!r}")
@@ -166,7 +169,6 @@ def _plan(connection: Connection, actor: str, slug: str, kind: str, named: Seque
         )
     manifest, written = listed
     ready = [judged.pack for judged in pack_rules.judge(manifest) if judged.ready]
-    skipped: list[str] = []
     if named:
         wanted = pack_service.check_packs(list(named))
         missing = [pack for pack in wanted if pack not in ready]
@@ -175,21 +177,20 @@ def _plan(connection: Connection, actor: str, slug: str, kind: str, named: Seque
                 f"the manifest of {whose} has no ready {', '.join(missing)} pack: see what it lacks with "
                 "integration packs; nothing was sent"
             )
-        # Not ready is said first (DESIGN_MORE_PACKS.md 12.5).
-        unchecked = [pack for pack in wanted if pack in NOT_CHECKED_YET]
-        if unchecked:
-            raise service.Refused(
-                f"not a pack that can be checked yet: {', '.join(unchecked)}; the acceptance checks of the "
-                f"{', '.join(NOT_CHECKED_YET)} packs are still to come; nothing was sent"
-            )
     else:
-        wanted = [pack for pack in ready if pack not in NOT_CHECKED_YET]
-        skipped = [pack for pack in ready if pack in NOT_CHECKED_YET]
+        wanted = list(ready)
     if not wanted:
-        left_out = f" but {', '.join(skipped)}, which cannot be checked yet" if skipped else ""
         raise service.Refused(
-            f"the manifest of {whose} has no ready pack to run{left_out}: see what each lacks with integration "
-            "packs; nothing was sent"
+            f"the manifest of {whose} has no ready pack to run: see what each lacks with integration packs; "
+            "nothing was sent"
+        )
+    tested = pack_service.check_packs(list(preview_tested or ()))
+    # Said for a pack this run does not check: the operator meant another run (DESIGN_CONTACT_FORM.md 12.11).
+    stray = [pack for pack in tested if pack not in wanted or pack not in CONTACT_PACKS]
+    if stray:
+        raise service.Refused(
+            f"said to test its previews, but not a pack of {', '.join(CONTACT_PACKS)} this run checks: "
+            f"{', '.join(stray)}; nothing was sent"
         )
     return Plan(
         actor=actor,
@@ -204,16 +205,23 @@ def _plan(connection: Connection, actor: str, slug: str, kind: str, named: Seque
         definitions={pack: pack_rules.definition(manifest, written, pack) for pack in wanted},
         ran_at=integrations._now(),
         link_hosts=pack_service._link_hosts(row.link_hosts),
-        skipped=tuple(skipped),
+        preview_tested=tuple(tested),
     )
 
 
-def prepare(engine: Engine, *, actor: str, slug: str, kind: str, packs: Sequence[str] | None = None) -> Plan:
-    """What the run starts from, read and let go of before anything is asked; `packs` None for every ready one."""
+def prepare(engine: Engine, *, actor: str, slug: str, kind: str, packs: Sequence[str] | None = None,
+            preview_tested: Sequence[str] | None = None) -> Plan:
+    """What the run starts from, read and let go of before anything is asked; `packs` None for every ready one.
+
+    `preview_tested` are the contact packs whose business system, the
+    operator says, has its own test that a preview keeps nothing; each must be
+    one this run checks.
+    """
     actor = service.check_actor(actor)
     slug = service.check_slug(slug)
     kind = integrations.check_kind(kind)
-    return integrations._transaction(engine, lambda connection: _plan(connection, actor, slug, kind, packs))
+    return integrations._transaction(
+        engine, lambda connection: _plan(connection, actor, slug, kind, packs, preview_tested))
 
 
 _REFUSED = (
@@ -384,12 +392,25 @@ def ask(
         )
         return _reply(answer, {"summary": answer.summary})
 
+    def contact_preview(role: str, input: dict, contact_given: bool, address_given: bool) -> acceptance.Reply:
+        capability = holders.get(role)
+        if capability is None or capability.risk not in (manifests.WRITE_LOW, manifests.WRITE_CONFIRM):
+            return acceptance.Reply(unreached=client.NO_CAPABILITY)
+        # By no one, and only whether the form was filled in: there are no contact details to send.
+        answer = client.preview(
+            plan.endpoint, capability.name, risk=capability.risk, tenant_ref=plan.tenant_ref,
+            conversation=conversation, customer=None, input=input, contact_given=contact_given,
+            address_given=address_given, seconds_left=CALL_SECONDS, transport_factory=transport_factory,
+        )
+        return _reply(answer, {"status": answer.status, "summary": answer.summary})
+
     def open_link(url: str, hosts: tuple[str, ...]) -> str:
         return link_check.open_link(url, hosts, transport_factory=link_transport_factory)
 
     return acceptance.accept(
         plan.manifest, plan.packs, read, preview, members, places=places, link_hosts=plan.link_hosts or (),
-        now=now or _utc_now, open_link=open_link,
+        now=now or _utc_now, open_link=open_link, contact_preview=contact_preview,
+        preview_tested=plan.preview_tested,
     )
 
 

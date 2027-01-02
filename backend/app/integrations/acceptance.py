@@ -1,4 +1,4 @@
-"""Accepting a business system's packs: the checks the program runs (CHAT-TASK-204, CHAT-TASK-205, CHAT-TASK-212).
+"""Accepting a business system's packs: the checks the program runs (CHAT-TASK-204, 205, 212 and 240).
 
 DESIGN_CAPABILITY_PACKS.md 6.1 and 13.6. Pure: no database, no network, no
 clock; nothing calls this yet.
@@ -36,6 +36,18 @@ is a call to count, nor its time check 9's. Checking the ordering pack without
 them is a mistake of the program, and raises. Check 11 of a shop delivering
 everywhere is `not_applicable`, a result that leaves the pack's as it is. No
 result holds a place, a link, a host or a product.
+
+The enquiry, quotes and service packs (CHAT-TASK-240, DESIGN_CONTACT_FORM.md 6
+and 12.11) run last, checks 16 to 18, each with check 9. They are only ever
+previewed, asked by no one, through `contact_preview`, a function more that
+takes the role, the input and whether contact details and an address were
+filled in; checking one of them without it is a mistake of the program, and
+raises. Nothing of a customer's contact details is ever sent: there are none.
+The input is only `topic` and `details`, fixed English saying it is a test,
+cut to the manifest's most. Check 18 asks nothing: it is whether the operator
+said, in `preview_tested`, that the business system has its own test that a
+preview keeps nothing; a pack not said is `unverified`. A pack said that is
+not checked this run is refused before anything is asked.
 """
 from __future__ import annotations
 
@@ -116,18 +128,21 @@ LINK_HOST = "link_host"
 LINK_NOT_OPENED = "link_not_opened"
 LINK_EXPIRY = "link_expiry"
 LINK_GIVEN = "link_given"
+# DESIGN_CONTACT_FORM.md 12.11's only one: check 18 not said.
+PREVIEW_UNTESTED = "preview_untested"
 CODES = (BAD_ANSWER, ERROR_ANSWER, UNREACHABLE, NOT_REACHED, TOO_MANY_CALLS, DUPLICATES, COUNT_MISMATCH,
          FORBIDDEN_GOODS, INCOMPLETE, ITEM_WRONG, SEARCH_MISSED, NO_SUGGESTIONS, UNCATEGORISED, NO_STOCK,
          NO_TEST_MEMBERS, IDENTITY_NOT_ASKED, OWN_ORDER_MISSING, OTHER_ORDER_MISSING, OTHER_ORDER_SEEN,
          WRONG_ERROR, NEEDS_ORDERS, NEEDS_REFUND, PREVIEW_REFUSED, REQUEST_CREATED, SLOW_CODE,
          NO_PLACES, NOT_SERVED, SERVED, NEEDS_CATALOG, NO_LINK, LINK_HOST, LINK_NOT_OPENED, LINK_EXPIRY, LINK_GIVEN,
-         NOT_APPLICABLE)
+         NOT_APPLICABLE, PREVIEW_UNTESTED)
 
 # What `wrong_error` found when it was no error: an empty answer, or one with something in it; check 12's
-# quote.
+# quote; check 17's answer, by its status.
 EMPTY = "empty"
 ANSWERED = "answer"
 OK = "ok"
+READY = "ready"
 
 # Each pack's checks, in the order they run.
 CATALOG_CHECKS = ("2", "2b", "3", "4", "5", "2a", "9")
@@ -135,6 +150,18 @@ ORDERS_CHECKS = ("6", "7", "9")
 REFUNDS_CHECKS = ("6", "7", "8", "9")
 DELIVERY_CHECKS = ("10", "11", "12", "9")
 ORDERING_CHECKS = ("13", "14", "15", "9")
+CONTACT_CHECKS = ("16", "17", "18", "9")
+
+# The enquiry, quotes and service packs, each with its one role (DESIGN_CONTACT_FORM.md 6).
+CONTACT_PACKS = tuple(packs.ROLES[role].pack for role in packs.CONTACT_ROLES)
+CONTACT_ROLE = {packs.ROLES[role].pack: role for role in packs.CONTACT_ROLES}
+NO_ADDRESS, OPTIONAL_ADDRESS, REQUIRED_ADDRESS = packs.ADDRESS_RULES
+# What a contact role is sent (12.11): fixed English saying it is a test, cut to the manifest's most.
+CONTACT_INPUT = (
+    ("topic", "Acceptance test, please ignore"),
+    ("details", "This is a test of Acuven Support's acceptance run, only previewed: nothing is to be done, and no "
+                "customer's contact details are in it."),
+)
 
 DELIVERY_QUOTE = answers.DELIVERY_QUOTE
 ORDERING_LINK = answers.ORDERING_LINK
@@ -190,6 +217,8 @@ class Reply:
 
 
 Ask = Callable[[str, dict, "str | None"], Reply]
+# A contact role's preview, by no one: the role, the input, and whether contact details and an address were given.
+ContactAsk = Callable[[str, dict, bool, bool], Reply]
 
 
 @dataclass(frozen=True)
@@ -254,17 +283,25 @@ OpenLink = Callable[[str, "tuple[str, ...]"], str]
 def accept(manifest: Manifest, to_check: Iterable[str], read: Ask, preview: Ask,
            members: Members | None = None, *, places: Places | None = None,
            link_hosts: Iterable[str] | None = None, now: Callable[[], datetime] | None = None,
-           open_link: OpenLink | None = None) -> tuple[PackRun, ...]:
+           open_link: OpenLink | None = None, contact_preview: ContactAsk | None = None,
+           preview_tested: Iterable[str] = ()) -> tuple[PackRun, ...]:
     """Each pack asked for, in app.integrations.packs' order, with its checks; never sends a write.
 
     Test members a and b that are one member, or have one order, are refused
     before anything is asked; so is a place not delivered to beside
-    "everywhere", and the ordering pack without `now` or `open_link`.
+    "everywhere", the ordering pack without `now` or `open_link`, a contact
+    pack without `contact_preview`, and a pack in `preview_tested` that is not
+    a contact pack checked this run.
     """
     to_check = set(to_check)
     for pack in to_check:
         if pack not in packs.PACKS:
             raise ValueError("not a pack")
+    tested = set(preview_tested)
+    if tested - (to_check & set(CONTACT_PACKS)):
+        raise ValueError("said to test its previews: a pack that is not a contact pack checked this run")
+    if to_check & set(CONTACT_PACKS) and contact_preview is None:
+        raise ValueError("checking the enquiry, quotes or service pack needs a way to preview its role")
     given = members if members is not None and members.given else None
     if given is not None and (given.a_customer == given.b_customer or given.a_order == given.b_order):
         raise ValueError("test members a and b must be two members, each with an order of their own")
@@ -282,9 +319,10 @@ def accept(manifest: Manifest, to_check: Iterable[str], read: Ask, preview: Ask,
         packs.DELIVERY: lambda ask: _delivery(ask, places),
         # Ready by 13.1 whether it runs this time or not.
         packs.ORDERING: lambda ask: _ordering(ask, judged.get(packs.CATALOG, False), hosts, now, open_link),
+        **{pack: (lambda ask, pack=pack: _contact(manifest, pack, ask, pack in tested)) for pack in CONTACT_PACKS},
     }
     calls = _Calls()
-    return tuple(run[pack](_Asker(read, preview, calls)) for pack in packs.PACKS if pack in to_check)
+    return tuple(run[pack](_Asker(read, preview, calls, contact_preview)) for pack in packs.PACKS if pack in to_check)
 
 
 def pick(groups: Iterable[Iterable[Any]], key: Callable[[Any], str] = lambda entry: entry["ref"],
@@ -338,9 +376,10 @@ class _Asker:
     """One pack's calls, reads and previews alike: counts them, keeps the slowest and every forbidden entry seen,
     and stops when it must."""
 
-    def __init__(self, read: Ask, preview: Ask, calls: _Calls) -> None:
+    def __init__(self, read: Ask, preview: Ask, calls: _Calls, contact_preview: ContactAsk | None = None) -> None:
         self.read = read
         self.previewing = preview
+        self.contact_previewing = contact_preview
         self.calls = calls
         self.made = 0
         self.slowest = 0.0
@@ -352,6 +391,12 @@ class _Asker:
 
     def preview(self, role: str, input: dict, member: str | None = None) -> Reply:
         return self._ask(self.previewing, role, input, member)
+
+    def contact(self, role: str, input: dict, contact_given: bool, address_given: bool) -> Reply:
+        """A contact role previewed by no one, saying whether contact details and an address were given."""
+        given = self.contact_previewing
+        return self._ask(lambda asked, sent, _member: given(asked, sent, contact_given, address_given),
+                         role, input, None)
 
     def _ask(self, ask: Ask, role: str, input: dict, member: str | None) -> Reply:
         if self.not_reached:
@@ -1062,3 +1107,70 @@ def _refused(ask: _Asker, input: dict, reasons: tuple[str, ...], errors: tuple[s
     if reason in reasons:
         return _passed()
     return _failed(WRONG_ERROR, expected=reasons[0], found=reason)
+
+
+# -- the enquiry, quotes and service packs (DESIGN_CONTACT_FORM.md 12.11) ----------
+
+
+def _contact(manifest: Manifest, pack: str, ask: _Asker, tested: bool) -> PackRun:
+    role = CONTACT_ROLE[pack]
+    holder = next(capability for capability in manifest.capabilities
+                  if capability.role == role and not capability.verifies)
+    rule, input = holder.address_rule, _contact_input(holder)
+    checks = [
+        _run("16", ask, lambda judge: _given(ask, role, input, rule, judge)),
+        _run("17", ask, lambda judge: _not_given(ask, role, input, rule, judge)),
+        _run("18", ask, lambda judge: _passed() if tested else _unverified(PREVIEW_UNTESTED)),
+        _slow("9", ask),
+    ]
+    return PackRun(pack, _result(checks), tuple(checks))
+
+
+def _contact_input(capability: Any) -> dict:
+    """`topic` and `details`, each its fixed words cut to the manifest's most; the first of an enum instead."""
+    properties = dict(capability.input_schema.properties)
+    input = {}
+    for name, text in CONTACT_INPUT:
+        schema = properties[name]
+        if schema.enum:
+            input[name] = schema.enum[0]
+        else:
+            input[name] = text if schema.max_length is None else text[:schema.max_length]
+    return input
+
+
+def _given(ask: _Asker, role: str, input: dict, rule: str, judge: _Judge) -> Verdict:
+    """Check 16: contact details said given, and an address when one is required, or with and without one when it
+    may be, is `ready` each time."""
+    if rule == NO_ADDRESS:
+        asked = ((True, False),)
+    elif rule == REQUIRED_ADDRESS:
+        asked = ((True, True),)
+    else:
+        asked = ((True, False), (True, True))
+    for contact_given, address_given in asked:
+        reply = ask.contact(role, input, contact_given, address_given)
+        if reply.error is not None:
+            # Saying no (NOT_ALLOWED, CONFLICT) too: these have no reason to refuse.
+            judge.fail(ERROR_ANSWER, {"error": _error(reply.error)})
+        elif not _ready(reply.data):
+            judge.fail(BAD_ANSWER, {"where": "answer.summary"})
+    return _passed()
+
+
+def _status(data: Any) -> str:
+    status = data.get("status") if isinstance(data, dict) else None
+    return status if status in (OK, READY) else READY
+
+
+def _not_given(ask: _Asker, role: str, input: dict, rule: str, judge: _Judge) -> Verdict:
+    """Check 17: no contact details said given is INVALID_INPUT; so are contact details without an address where
+    one is required."""
+    asked = ((False, False), (True, False)) if rule == REQUIRED_ADDRESS else ((False, False),)
+    for contact_given, address_given in asked:
+        reply = ask.contact(role, input, contact_given, address_given)
+        if reply.error is None:
+            judge.fail(WRONG_ERROR, {"expected": INVALID_INPUT, "found": _status(reply.data)})
+        elif reply.error != INVALID_INPUT:
+            judge.fail(WRONG_ERROR, {"expected": INVALID_INPUT, "found": _error(reply.error)})
+    return _passed()
