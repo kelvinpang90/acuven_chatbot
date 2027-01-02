@@ -7551,7 +7551,7 @@ tasks:
       一、锁的次序照 15.6，不独占租户行，否则会与登录互相等死。交给页面与收回给以后的命令用，收连接与操作人，拒绝用租户服务现有的那一种；页面用的走 manage.change。二、import_bot 原来对网页与 WhatsApp 渠道的两样核对抽成一个公用函数，CHAT-TASK-227 也用它，行为与错误的字不变。
       三、test_tenancy_service.py 里引用租户服务的名单加上新模块，别的断言不动。四、日志与变更记录里没有资料的内容、公司名与文件名。
       明确不碰：命令、接口、发布与退回（CHAT-TASK-227）、打开酒与非处方药、查矛盾、迁移与模型、文档。含测试预计约 1,000 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-223
       - CHAT-TASK-225
