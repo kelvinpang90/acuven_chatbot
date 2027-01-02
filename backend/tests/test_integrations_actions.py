@@ -55,6 +55,16 @@ def test_the_actual_status_counts_each_bound_once_reached(status, sent_at, expir
 
 
 @pytest.mark.parametrize(
+    ("expires_at", "expected"),
+    [(NOW + MS, actions.Actual("form")), (NOW, actions.Actual("expired")), (NOW - MS, actions.Actual("expired"))],
+    ids=["waiting", "at its expiry", "after it"],
+)
+def test_a_form_expires_as_a_draft_does(expires_at, expected):
+    """DESIGN_CONTACT_FORM.md 12.9: a `form` at its expiry is `expired`, whether or not the cleaning thread came."""
+    assert actions.actual("form", None, expires_at, NOW) == expected
+
+
+@pytest.mark.parametrize(
     ("state", "holds"),
     [
         (actions.Actual("sending"), True),
@@ -221,6 +231,30 @@ def test_the_reprs_show_nothing_the_customer_or_the_other_side_wrote():
                        "token-secret"):
             assert hidden not in shown
     assert "shop_request_refund" in repr(card) and "shop_request_refund" in repr(recent)
+
+
+def test_the_contact_forms_reprs_show_neither_the_input_nor_what_the_other_side_wrote():
+    """CHAT-TASK-236: what "next" asks and each step's card."""
+    card = actions.Card(
+        id=1, invocation_id="0190", tenant_id=1, integration_id=2, channel_id=7,
+        conversation_id="c0ffee00-0000-4000-8000-000000000001", customer_ref="visitor-blue-door",
+        subject="member-green-tree", capability="shop_enquiry", risk="write_low", stored="cancelled",
+        status="cancelled", late=False, can_recheck=False, error_code="REFUSED",
+        summary="We call +60123456789", result_text="Not in Sabah, 陈小明", pending_id=None, created_at=NOW,
+        expires_at=LATER, sent_at=None, finished_at=NOW, seen_at=None, address_rule="required",
+    )
+    ask = actions.Ask(None, "0190", "write_low", "required", {"topic": "A leak", "details": "Under the sink"},
+                      asked_at=NOW)
+    stepped = actions.Stepped(card, card, actions.NO_ANSWER, ask)
+
+    for shown in (repr(ask), repr(stepped)):
+        for hidden in ("member-green-tree", "visitor-blue-door", "+60123456789", "陈小明", "A leak", "Under the sink"):
+            assert hidden not in shown
+    assert "required" in repr(card) and "no_answer" in repr(stepped)
+
+
+def test_a_card_made_before_the_form_has_no_address_rule():
+    assert actions.Card.__dataclass_fields__["address_rule"].default is None
 
 
 def test_what_the_model_is_told_has_no_result_text_number_or_subject():

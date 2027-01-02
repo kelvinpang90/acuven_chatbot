@@ -38,6 +38,18 @@ lock the tenant's row shared and the card's FOR UPDATE, as an answer does; a
 callback too. Clearing changes one row by its primary key, only while it is
 still what it was found as, so that a card being pressed meanwhile is never
 expired once sent. The flow around these is 196's and 197's.
+
+CHAT-TASK-236 adds the contact form's card (DESIGN_CONTACT_FORM.md 5.1 and
+12.9): making a form (`form`, `FORM_MINUTES`, its `address_rule` kept);
+"next" in three steps, as no request may be out with a transaction open --
+`start_next` before the business system is asked, whose changes the caller
+commits whatever comes after, then `next_accepted` or `next_refused` with its
+answer; and "edit". A card with an `address_rule` that is never handed over
+has its contact details deleted in the same transaction as its status is
+written: cancelled, expired, taken the place of, sent back to the form, or
+cleared. The contact row is locked after the card's. What the other side wrote,
+the summary and the reason it refused, is stored as any other text of theirs,
+neither compared nor masked. Nothing calls these yet.
 """
 from __future__ import annotations
 
@@ -53,7 +65,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection
 
-from app.integrations import capabilities, client
+from app.integrations import capabilities, client, contact_store, contacts
 from app.integrations import service as integrations
 from app.tenancy.models import ACTION_STATUSES, UNSENT_ACTION_STATUSES, WRITE_RISKS
 
@@ -77,8 +89,11 @@ CALLBACK_STATUSES = {"approved": APPROVED, "rejected": REJECTED, "expired": LAPS
 # A `sending` this long after `sent_at` is `unknown` (7.2); an `unknown` this long after is late (C-2, C-3).
 SENDING_SECONDS = 30
 RECHECK_HOURS = 23
-# How long a card waits for the customer, from when it is written (7.1).
+# How long a card waits for the customer, from when it is written (7.1); a form, from when it is made or sent back.
 CARD_MINUTES = 10
+FORM_MINUTES = 30
+# Never sent, still waiting for the customer.
+WAITING = (FORM, DRAFT)
 # The window's list (15.6, 15.13): a result not yet told for this long after `finished_at`, one told for this
 # long after `seen_at`, a card cancelled or expired this long after `finished_at`, one still open after `sent_at`.
 UNTOLD_DAYS = 30
@@ -92,6 +107,8 @@ RECENT = 5
 RISK_CHANGED = "RISK_CHANGED"
 CLOSED = "CLOSED"
 UNAVAILABLE = "UNAVAILABLE"
+# The other side said plainly it will not take what the form was for (DESIGN_CONTACT_FORM.md 5.1).
+REFUSED = "REFUSED"
 
 # What `make_card` came to, but a card made: held back by a `sending` or an `unknown` (C-3); the
 # capability, its level, address or tenant_ref not what the preview was made with; the same request sent
@@ -100,6 +117,12 @@ MADE = "made"
 CHANGED = "changed"
 SENT_MEANWHILE = "sent_meanwhile"
 BAD_TOKEN = "bad_token"
+
+# Why "next" or "edit" left a card as it was (DESIGN_CONTACT_FORM.md 8's `not_through`): no usable answer from
+# the other side, held back by another request (C-3), or the details pressed on not the ones kept now (C-5),
+# which is `CHANGED` as well.
+NO_ANSWER = "no_answer"
+HELD = "held"
 
 INPUT_TEXT = "text"
 
@@ -133,6 +156,7 @@ class Card:
     `stored` is the status the row has, `status` the actual one. `can_recheck`
     is whether "check again" is offered (15.13): an actual `unknown` not late,
     and, with the code `CLOSED`, its capability usable again now.
+    `address_rule` is the form's as it was made, None for a card with no form.
     """
 
     id: int
@@ -158,6 +182,7 @@ class Card:
     sent_at: datetime | None
     finished_at: datetime | None
     seen_at: datetime | None
+    address_rule: str | None = None
 
 
 @dataclass(frozen=True)
@@ -198,6 +223,38 @@ class Cancelled:
 
     before: Card
     card: Card
+
+
+@dataclass(frozen=True)
+class Ask:
+    """What "next" lets through to the business system: a preview of the form's card, asked for at `asked_at`.
+
+    `ready` is the capability as it was then, under which the answer is judged;
+    `risk` and `address_rule` the card's own. The repr shows neither the input,
+    the address nor the key.
+    """
+
+    ready: capabilities.Ready = field(repr=False)
+    invocation_id: str
+    risk: str
+    address_rule: str
+    input: dict[str, Any] = field(repr=False)
+    asked_at: datetime
+
+
+@dataclass(frozen=True)
+class Stepped:
+    """A step of "next" or "edit": the card under the locks before anything was written, and after.
+
+    `not_through` is why the card was left as it was (`NO_ANSWER`, `HELD`,
+    `CHANGED`), None when it was not asked about; `ask` what to ask the
+    business system, only from `start_next`.
+    """
+
+    before: Card
+    card: Card
+    not_through: str | None = None
+    ask: Ask | None = None
 
 
 # What a callback came to, but no card (None): written; the same result there already; another kept.
@@ -258,7 +315,7 @@ class Recent:
 
 def actual(status: str, sent_at: datetime | None, expires_at: datetime, now: datetime) -> Actual:
     """The actual status (15.13), the one function every rule here and the flow's reads go by."""
-    if status == DRAFT and now >= expires_at:
+    if status in WAITING and now >= expires_at:
         return Actual(EXPIRED)
     if status == SENDING and now - sent_at >= timedelta(seconds=SENDING_SECONDS):
         status = UNKNOWN
@@ -514,6 +571,7 @@ def _card(row: sa.Row, now: datetime, usable: bool | None) -> Card:
         sent_at=row.sent_at,
         finished_at=row.finished_at,
         seen_at=row.seen_at,
+        address_rule=row.address_rule,
     )
 
 
@@ -528,8 +586,20 @@ def _view(connection: Connection, row: sa.Row, bot_id: int, now: datetime, lock:
     return _card(row, now, usable)
 
 
+def _drops_contact(row: sa.Row, status: str) -> bool:
+    """Whether writing `status` over a form's card hands nothing over, so its details go (DESIGN_CONTACT_FORM.md 7)."""
+    return row.address_rule is not None and row.status in WAITING and status != row.status and (
+        status in (FORM, *WITHDRAWN)
+    )
+
+
 def _write(connection: Connection, row: sa.Row, values: dict[str, Any], now: datetime) -> sa.Row:
-    """`values` written over the card, those that differ only, settled as `_settle` has it; the row after."""
+    """`values` written over the card, those that differ only, settled as `_settle` has it; the row after.
+
+    A form's card sent back to the form, cancelled or expired has its contact
+    details deleted in the same transaction, after the card is written; one
+    that cannot be deleted raises, and the caller's rollback leaves both.
+    """
     values = _settle(values, row, now)
     mapping = row._mapping
     changed = {
@@ -542,7 +612,36 @@ def _write(connection: Connection, row: sa.Row, values: dict[str, Any], now: dat
     connection.execute(
         ACTION.update().where(ACTION.c.id == row.id).values(**changed, updated_at=integrations._sql(now))
     )
+    if _drops_contact(row, values.get("status", row.status)):
+        contact_store.delete_contact(connection, row.invocation_id)
     return _row(connection, row.id, lock=True)
+
+
+def _back_to_form(now: datetime) -> dict[str, Any]:
+    """A `draft` sent back to its form, as "edit" has it: `FORM_MINUTES` anew, no summary, no preview token."""
+    return {
+        "status": FORM,
+        "summary": "",
+        "preview_token": None,
+        "expires_at": integrations._sql(now + timedelta(minutes=FORM_MINUTES)),
+    }
+
+
+def _expiring(row: sa.Row, now: datetime) -> dict[str, Any]:
+    """A form's card at its expiry written expired, however long the cleaning thread has not come; else nothing."""
+    if row.address_rule is not None and row.status in WAITING and actual_of(row, now).status == EXPIRED:
+        return {"status": EXPIRED}
+    return {}
+
+
+def _form_changed(ready: capabilities.Ready | None, row: sa.Row) -> dict[str, Any] | None:
+    """A form's card whose capability is not usable now, `CLOSED`, or whose level or address rule is not the card's,
+    `RISK_CHANGED` (12.9): `usable_capability` judges looser first, so looser is `CLOSED`. None when neither."""
+    if ready is None:
+        return {"status": CANCELLED, "error_code": CLOSED}
+    if (ready.capability.effective_risk, ready.capability.address_rule) != (row.risk, row.address_rule):
+        return {"status": CANCELLED, "error_code": RISK_CHANGED}
+    return None
 
 
 def holding_back(connection: Connection, *, who: Who, capability: str, now: datetime) -> str | None:
@@ -562,6 +661,22 @@ def read_card(connection: Connection, *, invocation_id: str, who: Who, bot_id: i
     if row is None or not _mine(row, who):
         return None
     return _view(connection, row, bot_id, now, lock=False)
+
+
+def _take_the_place(connection: Connection, who: Who, now: datetime) -> None:
+    """Every `draft` and `form` of the conversation cancelled, or expired and taken as seen, for a new one."""
+    waiting = connection.execute(
+        sa.select(ACTION)
+        .where(ACTION.c.conversation_id == who.conversation_id, ACTION.c.status.in_(WAITING))
+        .order_by(ACTION.c.id)
+        .with_for_update()
+    ).all()
+    for old in waiting:
+        if actual_of(old, now).status == EXPIRED:
+            # The new card is there: no "expired" is to be said of the old one.
+            _write(connection, old, {"status": EXPIRED, "seen_at": integrations._sql(now)}, now)
+        else:
+            _write(connection, old, {"status": CANCELLED}, now)
 
 
 def make_card(
@@ -588,7 +703,7 @@ def make_card(
     (`CHANGED`); when the same person sent the same capability since the
     preview was asked for and it did not fail (`SENT_MEANWHILE`); or when the
     preview token has a lone surrogate (`BAD_TOKEN`). Made, every other `draft`
-    of the conversation is cancelled, or expired and taken as seen.
+    and `form` of the conversation is cancelled, or expired and taken as seen.
 
     One whose customer fills in a form (an `address_rule`, DESIGN_CONTACT_FORM.md 12.1) is a programming error:
     no card it could confirm is made before the form is filled in.
@@ -617,18 +732,7 @@ def make_card(
         return Made(CHANGED)
     if _sent_since(connection, who, usable.name, asked_at):
         return Made(SENT_MEANWHILE)
-    open_drafts = connection.execute(
-        sa.select(ACTION)
-        .where(ACTION.c.conversation_id == who.conversation_id, ACTION.c.status == DRAFT)
-        .order_by(ACTION.c.id)
-        .with_for_update()
-    ).all()
-    for draft in open_drafts:
-        if actual_of(draft, now).status == EXPIRED:
-            # The new card is there: no "expired" is to be said of the old one.
-            _write(connection, draft, {"status": EXPIRED, "seen_at": integrations._sql(now)}, now)
-        else:
-            _write(connection, draft, {"status": CANCELLED}, now)
+    _take_the_place(connection, who, now)
     at = integrations._sql(now)
     action_id = connection.execute(
         ACTION.insert().values(
@@ -651,6 +755,241 @@ def make_card(
         )
     ).inserted_primary_key[0]
     return Made(MADE, _card(_row(connection, action_id, lock=True), now, None))
+
+
+# --- the contact form (CHAT-TASK-236, DESIGN_CONTACT_FORM.md 5.1 and 12.9)
+
+
+def make_form(
+    connection: Connection,
+    *,
+    tenant_id: int,
+    bot_id: int,
+    who: Who,
+    customer_ref: str,
+    usable: capabilities.Usable,
+    input: dict[str, Any],
+    now: datetime,
+) -> Made:
+    """A new form for a write whose customer fills in their contact details, unless 12.9 says otherwise.
+
+    As `make_card`, less the preview: `usable` is the capability as it was when
+    the model asked for it. Nothing is written when a card of the same person
+    and capability holds it back (`SENDING` or `UNKNOWN`, C-3), or when the
+    capability is not usable now or its level or address rule is not `usable`'s
+    (`CHANGED`). Made, it is a `form` with no summary, created `now`, expiring
+    `FORM_MINUTES` after, with the address rule it was made with; every other
+    `draft` and `form` of the conversation is cancelled, or expired and taken
+    as seen, their contact details deleted.
+    """
+    if usable.address_rule is None:
+        raise ValueError("only a capability with an address rule has a contact form")
+    if usable.effective_risk not in WRITE_RISKS:
+        raise ValueError("a card is only for write_low or write_confirm")
+    stored = stored_input(input)
+    _lock(connection, tenant_id, usable.integration_id)
+    # Read before the cards, so that every row of the capability's is locked before any card's.
+    ready = capabilities.usable_capability(
+        connection, tenant_id=tenant_id, bot_id=bot_id, name=usable.name, lock=True
+    )
+    held = _holding_back(connection, who, usable.name, now, lock=True)
+    if held is not None:
+        return Made(held)
+    if ready is None or (
+        ready.capability.integration_id, ready.capability.effective_risk, ready.capability.address_rule
+    ) != (usable.integration_id, usable.effective_risk, usable.address_rule):
+        return Made(CHANGED)
+    _take_the_place(connection, who, now)
+    at = integrations._sql(now)
+    action_id = connection.execute(
+        ACTION.insert().values(
+            tenant_id=tenant_id,
+            integration_id=usable.integration_id,
+            channel_id=who.channel_id,
+            conversation_id=who.conversation_id,
+            customer_ref=customer_ref,
+            subject=who.subject,
+            capability=usable.name,
+            risk=usable.effective_risk,
+            invocation_id=new_invocation_id(now),
+            status=FORM,
+            input=stored,
+            preview_token=None,
+            summary="",
+            created_at=at,
+            updated_at=at,
+            expires_at=integrations._sql(now + timedelta(minutes=FORM_MINUTES)),
+            address_rule=usable.address_rule,
+        )
+    ).inserted_primary_key[0]
+    return Made(MADE, _card(_row(connection, action_id, lock=True), now, None))
+
+
+def _locked_pressed(
+    connection: Connection, invocation_id: str, who: Who, bot_id: int
+) -> tuple[sa.Row, capabilities.Ready | None] | None:
+    """The asker's card and its capability under `confirm`'s locks; None when there is none or not theirs."""
+    found = _find(connection, invocation_id)
+    if found is None or not _mine(found, who):
+        return None
+    _lock(connection, found.tenant_id, found.integration_id)
+    # The card's tenant, integration and capability never change: asked before the card is locked.
+    ready = _usable(connection, found, bot_id, lock=True)
+    row = _row(connection, found.id, lock=True)
+    return (row, ready) if _mine(row, who) else None
+
+
+def start_next(connection: Connection, *, invocation_id: str, who: Who, bot_id: int, now: datetime) -> Stepped | None:
+    """Pressing "next", before the business system is asked: the caller commits what is written here, whatever after.
+
+    Only a form's card `form` or `draft` changes; any other is answered as it
+    is. At its expiry it is expired. A `draft` goes back to its form as "edit"
+    sends it, its contact details deleted, so that an answer lost on the way
+    never leaves the old ones to be sent. Then it is cancelled with `CLOSED`
+    or `RISK_CHANGED` when its capability is not usable now or not what the
+    card was made with; left as it is, `HELD`, when a card of the same person
+    and capability holds it back (C-3); otherwise `ask` is what to preview.
+    None when there is no such card or it is not the asker's.
+    """
+    locked = _locked_pressed(connection, invocation_id, who, bot_id)
+    if locked is None:
+        return None
+    row, ready = locked
+    before = _card(row, now, ready is not None)
+    if row.address_rule is None or row.status not in WAITING:
+        return Stepped(before, before)
+    expiring = _expiring(row, now)
+    if expiring:
+        return Stepped(before, _card(_write(connection, row, expiring, now), now, None))
+    if row.status == DRAFT:
+        row = _write(connection, row, _back_to_form(now), now)
+    changed = _form_changed(ready, row)
+    if changed is not None:
+        return Stepped(before, _card(_write(connection, row, changed, now), now, None))
+    owner = Who(row.channel_id, row.conversation_id, row.subject)
+    if _holding_back(connection, owner, row.capability, now, lock=True, besides=row.id) is not None:
+        return Stepped(before, _card(row, now, None), HELD)
+    ask = Ask(ready, row.invocation_id, row.risk, row.address_rule, input_of(row.input), asked_at=now)
+    return Stepped(before, _card(row, now, None), ask=ask)
+
+
+def next_accepted(
+    connection: Connection,
+    *,
+    ask: Ask,
+    who: Who,
+    bot_id: int,
+    summary: str,
+    preview_token: str | None,
+    contact: contacts.Contact,
+    now: datetime,
+) -> Stepped | None:
+    """The business system previewed the form's card as `summary`: judged again under the locks (12.9).
+
+    A card no longer a `form` is answered as it is, this answer dropped. At its
+    expiry it is expired, whenever "next" was pressed. Cancelled with `CLOSED`
+    or `RISK_CHANGED` as `start_next` has it. Left a `form`, `NO_ANSWER`, when
+    the capability's address or tenant_ref is not the one `ask` went to, the
+    same person sent the same capability since `ask` was asked for and it did
+    not fail, or the preview token has a lone surrogate; `HELD` when C-3 holds
+    it back. Otherwise its contact details are kept and it is a `draft`: the
+    summary as the other side wrote it, its lone surrogates alone made U+FFFD,
+    created when `ask` was asked for, expiring `CARD_MINUTES` after `now`.
+
+    Details that cannot be encrypted raise `contact_store.CannotSeal`: the
+    caller rolls back and takes it as no answer. None when there is no such
+    card or it is not the asker's.
+    """
+    locked = _locked_pressed(connection, ask.invocation_id, who, bot_id)
+    if locked is None:
+        return None
+    row, ready = locked
+    before = _card(row, now, ready is not None)
+    if row.address_rule is None or row.status != FORM or actual_of(row, now).status == EXPIRED:
+        return Stepped(before, _card(_write(connection, row, _expiring(row, now), now), now, ready is not None))
+    changed = _form_changed(ready, row)
+    if changed is not None:
+        return Stepped(before, _card(_write(connection, row, changed, now), now, None))
+    owner = Who(row.channel_id, row.conversation_id, row.subject)
+    asked = ask.ready.capability
+    if (
+        (ready.capability.base_url, ready.capability.tenant_ref) != (asked.base_url, asked.tenant_ref)
+        or has_lone_surrogate(preview_token)
+        or _sent_since(connection, owner, row.capability, ask.asked_at, besides=row.id)
+    ):
+        return Stepped(before, before, NO_ANSWER)
+    if _holding_back(connection, owner, row.capability, now, lock=True, besides=row.id) is not None:
+        return Stepped(before, before, HELD)
+    after = _write(connection, row, {
+        "status": DRAFT,
+        "summary": cleaned(summary),
+        "preview_token": preview_token,
+        "created_at": integrations._sql(ask.asked_at),
+        "expires_at": integrations._sql(now + timedelta(minutes=CARD_MINUTES)),
+    }, now)
+    contact_store.write_contact(
+        connection,
+        tenant_id=row.tenant_id,
+        integration_id=row.integration_id,
+        channel_id=row.channel_id,
+        conversation_id=row.conversation_id,
+        subject=row.subject,
+        capability=row.capability,
+        invocation_id=row.invocation_id,
+        contact=contact,
+        now=now,
+    )
+    return Stepped(before, _card(after, now, None))
+
+
+def next_refused(
+    connection: Connection, *, invocation_id: str, who: Who, bot_id: int, reason: str | None, now: datetime
+) -> Stepped | None:
+    """The business system said plainly it will not take the form's card: judged again under the locks (12.9).
+
+    A `form` is cancelled with `REFUSED` and the reason as its result text, as
+    the other side wrote it, its lone surrogates alone made U+FFFD; so too when
+    its capability closed or changed meanwhile, as the reason says more. At its
+    expiry it is expired instead, whenever "next" was pressed. Any other card
+    is answered as it is. No contact details were ever kept for it. None when
+    there is no such card or it is not the asker's.
+    """
+    row = _locked_mine(connection, invocation_id, who)
+    if row is None:
+        return None
+    before = _view(connection, row, bot_id, now, lock=False)
+    values = _expiring(row, now)
+    if not values and row.address_rule is not None and row.status == FORM:
+        values = {"status": CANCELLED, "error_code": REFUSED, "result_text": cleaned(reason)}
+    after = _write(connection, row, values, now)
+    return Stepped(before, _view(connection, after, bot_id, now, lock=False))
+
+
+def edit(
+    connection: Connection, *, invocation_id: str, who: Who, bot_id: int, version: object, now: datetime
+) -> Stepped | None:
+    """Pressing "edit" on a form's card: a `draft` goes back to its form, its contact details deleted (12.9).
+
+    At its expiry it is expired. Details missing or unreadable send it back
+    whatever the version; details kept under another version than the one
+    pressed on leave it as it is, `CHANGED` (C-5). Any other card, a `draft`
+    with no form included, is answered as it is. None when there is no such
+    card or it is not the asker's.
+    """
+    row = _locked_mine(connection, invocation_id, who)
+    if row is None:
+        return None
+    before = _view(connection, row, bot_id, now, lock=False)
+    if row.address_rule is None or row.status != DRAFT:
+        return Stepped(before, before)
+    values = _expiring(row, now)
+    if not values:
+        reading = contact_store.read_contact(connection, row.invocation_id, lock=True)
+        if reading.found and reading.version != version:
+            return Stepped(before, before, CHANGED)
+        values = _back_to_form(now)
+    after = _write(connection, row, values, now)
+    return Stepped(before, _view(connection, after, bot_id, now, lock=False))
 
 
 def confirm(connection: Connection, *, invocation_id: str, who: Who, bot_id: int, now: datetime) -> Confirmed | None:
@@ -750,16 +1089,17 @@ def _locked_mine(connection: Connection, invocation_id: str, who: Who) -> sa.Row
 
 
 def cancel(connection: Connection, *, invocation_id: str, who: Who, bot_id: int, now: datetime) -> Cancelled | None:
-    """Pressing "cancel": a `draft` is cancelled, or expired at its expiry; any other card is left as it is.
+    """Pressing "cancel": a `draft` or `form` is cancelled, or expired at its expiry; any other card is left as it is.
 
-    None when there is no such card or it is not the asker's.
+    A form's card has its contact details deleted with it. None when there is
+    no such card or it is not the asker's.
     """
     row = _locked_mine(connection, invocation_id, who)
     if row is None:
         return None
     before = _view(connection, row, bot_id, now, lock=False)
     values: dict[str, Any] = {}
-    if row.status == DRAFT:
+    if row.status in WAITING:
         values = {"status": EXPIRED if actual_of(row, now).status == EXPIRED else CANCELLED}
     after = _write(connection, row, values, now)
     return Cancelled(before, _view(connection, after, bot_id, now, lock=False))
@@ -809,7 +1149,7 @@ def record_callback(
 
 
 def cards_to_clear(connection: Connection, now: datetime) -> list[int]:
-    """The cards the cleaning thread clears at `now`, by id: a `draft` at its expiry or after, and an
+    """The cards the cleaning thread clears at `now`, by id: a `draft` or `form` at its expiry or after, and an
     actual `unknown` `RECHECK_HOURS` after it was first sent that still has its input or preview token.
 
     A plain read, locking nothing: each is cleared on its own by `clear_card`.
@@ -820,7 +1160,7 @@ def cards_to_clear(connection: Connection, now: datetime) -> list[int]:
             sa.select(ACTION.c.id)
             .where(
                 sa.or_(
-                    sa.and_(ACTION.c.status == DRAFT, ACTION.c.expires_at <= integrations._sql(now)),
+                    sa.and_(ACTION.c.status.in_(WAITING), ACTION.c.expires_at <= integrations._sql(now)),
                     sa.and_(
                         ACTION.c.status.in_((SENDING, UNKNOWN)),
                         ACTION.c.sent_at <= late,
@@ -836,18 +1176,25 @@ def cards_to_clear(connection: Connection, now: datetime) -> list[int]:
 def clear_card(connection: Connection, action_id: int, now: datetime) -> bool:
     """One card cleared by its primary key, only while it is still what `cards_to_clear` found; whether it was.
 
-    A `draft` at its expiry is `expired`, finished at its expiry, its input
-    and preview token emptied; an unknown that can no longer be sent has only
-    those two emptied, its status left. Each update has its condition, so a
-    card pressed meanwhile and sent is never written expired.
+    A `draft` or `form` at its expiry is `expired`, finished at its expiry, its
+    input and preview token emptied, and a form's card its contact details
+    deleted in the same transaction; an unknown that can no longer be sent has
+    only those two emptied, its status left, and its details kept, as they were
+    handed over. Each update has its condition, so a card pressed meanwhile and
+    sent is never written expired.
     """
     at = integrations._sql(now)
     expired = connection.execute(
         ACTION.update()
-        .where(ACTION.c.id == action_id, ACTION.c.status == DRAFT, ACTION.c.expires_at <= at)
+        .where(ACTION.c.id == action_id, ACTION.c.status.in_(WAITING), ACTION.c.expires_at <= at)
         .values(status=EXPIRED, finished_at=ACTION.c.expires_at, input=None, preview_token=None, updated_at=at)
     ).rowcount
     if expired:
+        row = connection.execute(
+            sa.select(ACTION.c.invocation_id, ACTION.c.address_rule).where(ACTION.c.id == action_id)
+        ).one()
+        if row.address_rule is not None:
+            contact_store.delete_contact(connection, row.invocation_id)
         return True
     emptied = connection.execute(
         ACTION.update()
@@ -937,7 +1284,7 @@ def report_seen(connection: Connection, *, invocation_id: str, who: Who, bot_id:
         return None
     values: dict[str, Any] = {}
     status = row.status
-    if status == DRAFT and actual_of(row, now).status == EXPIRED:
+    if status in WAITING and actual_of(row, now).status == EXPIRED:
         values["status"] = status = EXPIRED
     wrote = row.seen_at is None and status in SEEABLE
     if wrote:
