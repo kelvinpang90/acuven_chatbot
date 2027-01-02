@@ -36,8 +36,14 @@ SECRET = "demo-app-secret"
 VERIFY = "demo-verify"
 ACTOR = "kelvin"
 STORED_MOMENT = datetime.fromisoformat(MOMENT)
-# Migration 0016's encrypted columns, which may be empty.
-BUSINESS_ENC_COLUMNS = ("channel.identity_key_enc", "channel.identity_key_previous_enc", "integration_key.secret_enc")
+# Migration 0016's encrypted columns, which may be empty, and 0020's, whose
+# table may be.
+BUSINESS_ENC_COLUMNS = (
+    "channel.identity_key_enc",
+    "channel.identity_key_previous_enc",
+    "integration_key.secret_enc",
+    "action_contact.contact_enc",
+)
 
 
 @contextmanager
@@ -981,7 +987,7 @@ def test_re_encrypting_is_recorded_once_against_the_instance(engine, migrated):
             "meta_app.app_secret_enc": vault.Tally(reencrypted=1, current=1),
             "meta_app.verify_token_enc": vault.Tally(reencrypted=1, current=1),
             "channel.business_token_enc": vault.Tally(reencrypted=0, current=0),
-            # Migration 0016's: no row has one.
+            # Migrations 0016's and 0020's: no row has one.
             **{name: vault.Tally() for name in BUSINESS_ENC_COLUMNS},
         },
         True,
@@ -1155,6 +1161,8 @@ def test_the_business_keys_are_counted_and_empty_ones_skipped(engine, migrated):
         "channel.identity_key_previous_enc": service.KeyCount(previous=1),
         # The revoked key has no ciphertext, so it is not counted at all.
         "integration_key.secret_enc": service.KeyCount(unreadable=1),
+        # No contact is kept.
+        "action_contact.contact_enc": service.KeyCount(),
     }
 
 

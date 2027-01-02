@@ -688,24 +688,30 @@ def test_a_capability_that_is_on_keeps_what_it_was_opened_as(world, refused):
     _check_refused(_refused(url, CAPABILITY, capability_row(integration, "shop_four", enabled=1, **refused)), ENABLED_CHECK)
 
 
-SENT = [status for status in models.ACTION_STATUSES if status not in models.UNSENT_ACTION_STATUSES]
+# Section 7.2's, as 0016 wrote them: the models' list has grown since (0020's
+# `form`, test_contact_form_migration's).
+STATUSES_0016 = (
+    "draft", "sending", "unknown", "pending", "done", "failed", "approved", "rejected", "lapsed", "cancelled", "expired",
+)
+UNSENT_0016 = ("draft", "cancelled", "expired")
+SENT = [status for status in STATUSES_0016 if status not in UNSENT_0016]
 
 
 @pytest.mark.integration
 @pytest.mark.parametrize(
     "refused",
     [
-        *({"status": status, "sent_at": MOMENT} for status in models.UNSENT_ACTION_STATUSES),
+        *({"status": status, "sent_at": MOMENT} for status in UNSENT_0016),
         *({"status": status, "sent_at": None} for status in SENT),
     ],
-    ids=[*(f"{status}-sent" for status in models.UNSENT_ACTION_STATUSES), *(f"{status}-unsent" for status in SENT)],
+    ids=[*(f"{status}-sent" for status in UNSENT_0016), *(f"{status}-unsent" for status in SENT)],
 )
 def test_only_a_write_sent_has_a_moment_it_was_sent(world, refused):
     url = world["url"]
     where = (world["tenant"], world["integration"], world["webchat"])
     # Every status as it should be goes in.
-    for status in models.ACTION_STATUSES:
-        sent = None if status in models.UNSENT_ACTION_STATUSES else MOMENT
+    for status in STATUSES_0016:
+        sent = None if status in UNSENT_0016 else MOMENT
         _add(url, ACTION, action_row(*where, f"invocation-{status}", status=status, sent_at=sent))
 
     _check_refused(_refused(url, ACTION, action_row(*where, "invocation-refused", **refused)), SENT_CHECK)

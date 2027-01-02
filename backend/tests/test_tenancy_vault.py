@@ -6,6 +6,7 @@ helpers. The keys are made here from one repeated byte, so no file carries
 anything that looks like a real one.
 """
 import base64
+import json
 import logging
 import os
 import re
@@ -24,8 +25,10 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings, settings
 from app.main import create_app
-from app.tenancy import db, vault
+from app.integrations import contacts
+from app.tenancy import db, models, vault
 from tests.test_business_systems_migration import integration_row, key_row
+from tests.test_contact_form_migration import contact_row
 from tests.test_migrations import at_head, bot_row, channel_row, insert, meta_app_row, raw, tenant_row
 from tests.test_webchat_channel_migration import webchat_row
 
@@ -47,6 +50,9 @@ ENC_COLUMNS = ("meta_app.app_secret_enc", "meta_app.verify_token_enc", "channel.
 # Migration 0016's, which may be empty: a WhatsApp channel has no identity key,
 # and `_seed` makes no integration.
 EMPTY_ENC_COLUMNS = ("channel.identity_key_enc", "channel.identity_key_previous_enc", "integration_key.secret_enc")
+# Migration 0020's: required, but `_seed` makes no contact.
+CONTACT_ENC_COLUMN = "action_contact.contact_enc"
+EMPTY_ENC_COLUMNS += (CONTACT_ENC_COLUMN,)
 NONE_TO_MOVE = {name: vault.Tally() for name in EMPTY_ENC_COLUMNS}
 
 
@@ -432,6 +438,8 @@ def test_rotation_covers_every_enc_column_of_the_models():
         "channel.identity_key_enc",
         "channel.identity_key_previous_enc",
         "integration_key.secret_enc",
+        # Migration 0020's.
+        "action_contact.contact_enc",
     ]
 
 
@@ -698,6 +706,7 @@ def test_the_identity_keys_and_the_integration_keys_move_and_empty_ones_are_skip
         "channel.identity_key_enc": vault.Tally(reencrypted=1, current=1),
         "channel.identity_key_previous_enc": vault.Tally(reencrypted=1, current=0),
         "integration_key.secret_enc": vault.Tally(reencrypted=1, current=0),
+        CONTACT_ENC_COLUMN: vault.Tally(),
     }
     [none, old, both, revoked, signing] = _business_keys(migrated)
     # Nothing to move stays empty; the rest, opened by the current key alone, to the same keys.
@@ -716,3 +725,144 @@ def test_the_identity_keys_and_the_integration_keys_move_and_empty_ones_are_skip
         ("demo-signing", vault.CURRENT),
     ]
     assert {row[-1] for row in (none, old, both, revoked, signing)} == {MOMENT}
+
+
+# --- the customer's contact details (DESIGN_CONTACT_FORM.md section 7)
+
+
+CONTACT = {"table": "action_contact", "column": "contact_enc"}
+# Four bytes in UTF-8, in every field that takes any character, each filled to its limit.
+WIDE = "🌸"
+LONGEST = contacts.Contact(
+    name=WIDE * contacts.MAX_NAME,
+    phone="+" + "123456789012345",
+    email="a" * 64 + "@" + "b" * (contacts.MAX_EMAIL - 69) + ".com",
+    address=contacts.Address(
+        line1=WIDE * contacts.MAX_LINE,
+        line2=WIDE * contacts.MAX_LINE,
+        postcode=WIDE * contacts.MAX_POSTCODE,
+        city=WIDE * contacts.MAX_CITY,
+        state=contacts.STATES[-1],
+    ),
+)
+SHORT = contacts.Contact(name="Demo Tan", phone="+60123456789", email=None, address=None)
+
+
+def _a_shop(url) -> tuple[int, int, int]:
+    """A tenant's web chat channel and shop: where a contact is kept."""
+    conn = raw(url)
+    try:
+        tenant = insert(conn, "tenant", tenant_row("acuven"))
+        bot = insert(conn, "bot", bot_row(tenant))
+        channel = insert(conn, "channel", webchat_row(tenant, bot))
+        return tenant, insert(conn, "integration", integration_row(tenant)), channel
+    finally:
+        conn.close()
+
+
+def _seed_contacts(url, sealed_with: list[str]) -> list[int]:
+    """One contact per key in `sealed_with`, `SHORT` told apart by a number in the name; their ids."""
+    where = _a_shop(url)
+    conn = raw(url)
+    try:
+        return [
+            insert(
+                conn,
+                "action_contact",
+                contact_row(*where, f"invocation-{n}", contact_enc=_sealed(_contact_text(n), key, **CONTACT)),
+            )
+            for n, key in enumerate(sealed_with)
+        ]
+    finally:
+        conn.close()
+
+
+def _contact_text(n: int) -> str:
+    return contacts.dumps(contacts.Contact(name=f"{SHORT.name} {n}", phone=SHORT.phone, email=None, address=None))
+
+
+def _contacts(url) -> list[tuple]:
+    conn = raw(url)
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "SELECT id, invocation_id, version, created_at, sent_at, contact_enc FROM action_contact ORDER BY id"
+            )
+            return list(cursor.fetchall())
+    finally:
+        conn.close()
+
+
+def test_the_longest_contact_fits_the_column_and_only_unescaped():
+    text = contacts.dumps(LONGEST)
+
+    assert len(text.encode("utf-8")) <= vault.MAX_PLAINTEXT_BYTES
+    assert len(_sealed(text, **CONTACT)) <= vault.COLUMN_BYTES
+    # Escaped, it would not (section 7).
+    assert len(json.dumps(json.loads(text)).encode("utf-8")) > vault.MAX_PLAINTEXT_BYTES
+
+
+@pytest.mark.integration
+def test_the_longest_contact_comes_back_as_it_went_in(migrated):
+    sealed = _sealed(contacts.dumps(LONGEST), **CONTACT)
+    table = models.ActionContact.__table__
+    engine = db.engine_from_url(migrated, feature="the vault tests")
+    try:
+        with engine.begin() as connection:
+            made = connection.execute(
+                sa.insert(table).values(**contact_row(*_a_shop(migrated), contact_enc=sealed))
+            ).inserted_primary_key[0]
+        with engine.connect() as connection:
+            [stored] = connection.execute(sa.select(table.c.contact_enc).where(table.c.id == made)).scalars()
+    finally:
+        engine.dispose()
+
+    assert stored == sealed
+    with keys(NEW):
+        opened = vault.decrypt(stored, **CONTACT)
+    assert opened.key == vault.CURRENT
+    assert contacts.loads(opened.plaintext) == LONGEST
+    assert opened.plaintext == contacts.dumps(LONGEST)
+
+
+@pytest.mark.integration
+def test_a_contact_on_the_previous_key_moves_to_the_current_one(migrated, caplog):
+    caplog.set_level(logging.DEBUG, logger=VAULT_LOGGER)
+    _seed_contacts(migrated, [OLD, NEW])
+    before = _contacts(migrated)
+
+    with keys(NEW, OLD):
+        report = _reencrypt(migrated)
+
+    assert report[CONTACT_ENC_COLUMN] == vault.Tally(reencrypted=1, current=1)
+    after = _contacts(migrated)
+    # Only the ciphertext of the one on the old key is another; the rest is as it was.
+    assert [row[:-1] for row in after] == [row[:-1] for row in before]
+    assert after[0][-1] != before[0][-1] and after[1][-1] == before[1][-1]
+    with keys(NEW):
+        assert [_pair(vault.decrypt(row[-1], **CONTACT)) for row in after] == [
+            (_contact_text(0), vault.CURRENT),
+            (_contact_text(1), vault.CURRENT),
+        ]
+    _assert_hides(caplog.text, plaintexts=[SHORT.name, SHORT.phone], ciphertexts=[before[0][-1]])
+
+
+@pytest.mark.integration
+def test_a_contact_neither_key_opens_is_named_by_its_row_and_nothing_is_kept(migrated, caplog):
+    caplog.set_level(logging.DEBUG, logger=VAULT_LOGGER)
+    _old, stranger = _seed_contacts(migrated, [OLD, OTHER])
+    before = _contacts(migrated)
+
+    with keys(NEW, OLD):
+        with pytest.raises(vault.UnreadableRow) as refused:
+            _reencrypt(migrated)
+
+    message = str(refused.value)
+    assert CONTACT_ENC_COLUMN in message
+    assert f"id={stranger}" in message
+    _assert_hides(
+        _shown(refused.value) + caplog.text,
+        plaintexts=[SHORT.name, SHORT.phone],
+        ciphertexts=[row[-1] for row in before],
+    )
+    assert _contacts(migrated) == before
