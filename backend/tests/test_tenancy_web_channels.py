@@ -692,6 +692,25 @@ def test_a_bot_a_web_and_a_whatsapp_channel_answer_with_is_not_imported_with_cap
     assert _everything(migrated) == before
 
 
+@pytest.mark.integration
+def test_each_channel_check_refuses_with_a_subclass_of_its_own(engine, migrated):
+    """DESIGN_SELF_SERVICE_CONTENT.md 15.6: publishing tells the two apart by their kind, not their words."""
+    _both(migrated)
+    before = _everything(migrated)
+
+    with pytest.raises(service.WebChatToolsRefused) as tools:
+        _run(engine, service.import_bot, actor=ACTOR, slug="acuven",
+             config=_config(tools=["request_human_help", "erp_get_inventory"]))
+    with pytest.raises(service.WhatsAppCapabilitiesRefused) as capable:
+        _run(engine, service.import_bot, actor=ACTOR, slug="acuven", config=_config(capabilities=CAPABLE))
+
+    assert not isinstance(tools.value, service.WhatsAppCapabilitiesRefused)
+    assert not isinstance(capable.value, service.WebChatToolsRefused)
+    assert issubclass(service.WebChatToolsRefused, service.Refused)
+    assert issubclass(service.WhatsAppCapabilitiesRefused, service.Refused)
+    assert _everything(migrated) == before
+
+
 # --- each change, recorded
 
 
