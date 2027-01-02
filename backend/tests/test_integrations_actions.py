@@ -3,8 +3,10 @@
 DESIGN_INTEGRATION.md 7.2, 8, 15.6 and 15.13: the actual status and its
 bounds, the invocation id, how the input is stored, every cell of the table of
 what an answer writes, a callback's outcome, and which cards the window's list
-has and the seconds a draft has left. Everything that reads or writes rows is
-in test_integrations_actions_db.py, against the migrated database.
+has and the seconds a draft has left; and a form's card in that list
+(CHAT-TASK-237, DESIGN_CONTACT_FORM.md 8 and 12.9). Everything that reads or
+writes rows is in test_integrations_actions_db.py and
+test_integrations_contact_list_db.py, against the migrated database.
 """
 import json
 import uuid
@@ -12,7 +14,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from app.integrations import actions, client
+from app.integrations import actions, client, contacts
 
 NOW = datetime(2026, 12, 6, 12, 0, 0)
 MS = timedelta(milliseconds=1)
@@ -323,6 +325,77 @@ THIRTY_DAYS = timedelta(days=30)
 )
 def test_the_window_lists_each_card_for_as_long_as_15_13_says_every_bound_once_reached(arguments, expected):
     assert _listed(**arguments) is expected
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [
+        (dict(status="form", expires_at=NOW + MS), True),
+        # A form at its expiry is expired then, and listed for 30 minutes from it, as a draft is.
+        (dict(status="form", expires_at=NOW), True),
+        (dict(status="form", expires_at=NOW - THIRTY_MINUTES + MS), True),
+        (dict(status="form", expires_at=NOW - THIRTY_MINUTES), False),
+    ],
+    ids=["form", "form at its expiry", "form expired 30 min less", "form expired 30 min"],
+)
+def test_the_window_lists_a_form_as_a_draft(arguments, expected):
+    """CHAT-TASK-237, DESIGN_CONTACT_FORM.md 5.1: the form is in the list too."""
+    assert _listed(**arguments) is expected
+
+
+def test_a_forms_brief_is_each_field_filled_in_a_line_each_in_its_order_with_no_names():
+    given = {
+        "preferred_time": "星期六早上", "area": "  ", "details": "Water under\nthe sink", "topic": "A leak",
+        "reference": "WX-100", "colour": "blue", "order_number": None,
+    }
+
+    assert actions.brief(given) == "A leak\nWater under\nthe sink\nWX-100\n星期六早上"
+    assert actions.brief({"topic": "A leak", "details": "Under the sink", "area": ""}) == "A leak\nUnder the sink"
+
+
+def _form_card(stored, status, **more) -> actions.Card:
+    values = dict(
+        id=1, invocation_id="0190", tenant_id=1, integration_id=2, channel_id=7,
+        conversation_id="c0ffee00-0000-4000-8000-000000000001", customer_ref="visitor-blue-door", subject=None,
+        capability="shop_enquiry", risk="write_low", stored=stored, status=status, late=False, can_recheck=False,
+        error_code=None, summary="", result_text=None, pending_id=None, created_at=NOW, expires_at=LATER,
+        sent_at=None, finished_at=None, seen_at=None, address_rule="none",
+    )
+    return actions.Card(**{**values, **more})
+
+
+def test_a_form_has_its_seconds_left_and_a_form_card_not_read_has_no_details_nor_check_again():
+    form = actions.shown(_form_card("form", "form", brief="A leak\nUnder the sink"), NOW)
+    unknown = actions.shown(_form_card("unknown", "unknown", sent_at=NOW - THIRTY_SECONDS, can_recheck=True), NOW)
+
+    assert (form.expires_in, form.form, form.brief, form.contact, form.version, form.ref) == (
+        600, "none", "A leak\nUnder the sink", None, None, None
+    )
+    assert (unknown.expires_in, unknown.can_recheck, unknown.contact) == (None, False, None)
+
+
+def test_the_windows_card_of_a_form_shows_neither_its_details_its_brief_nor_its_ref_in_its_repr():
+    contact = contacts.Contact(name="陈小明", phone="+60123456789", email="chen@example.com", address=None)
+    listed = actions.Shown(
+        invocation_id="0190", status="draft", error_code=None, summary="We call +60123456789", result_text=None,
+        expires_in=600, can_recheck=False, member=False, seen=False, form="none", brief="A leak under the sink",
+        contact=contact, version="a" * 32, ref="ENQ-60123456789",
+    )
+
+    for hidden in ("陈小明", "+60123456789", "60123456789", "chen@example.com", "a" * 32, "leak"):
+        assert hidden not in repr(listed)
+    assert "form='none'" in repr(listed)
+
+
+def test_a_card_with_no_form_has_none_of_the_forms_fields():
+    """What the window had before CHAT-TASK-237 stays as it was: the nine fields first, the rest None."""
+    names = [name for name in actions.Shown.__dataclass_fields__]
+    assert names[:9] == [
+        "invocation_id", "status", "error_code", "summary", "result_text", "expires_in", "can_recheck", "member",
+        "seen",
+    ]
+    assert all(actions.Shown.__dataclass_fields__[name].default is None for name in names[9:])
+    assert names[9:] == ["form", "brief", "contact", "version", "ref"]
 
 
 def test_a_draft_has_its_seconds_left_rounded_up():
