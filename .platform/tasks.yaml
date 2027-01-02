@@ -7967,7 +7967,7 @@ tasks:
       照已批准的 docs/product/DESIGN_CONTACT_FORM.md（下称设计）第 6 节「验收」与 12.11 的后半，在 acceptance.py 加三个包的第 16 到 18 条，在 acceptance_run.py 与 integration accept 命令接上，并去掉 CHAT-TASK-233 加的「还不能验」。
       只做预览，不送出申请。规则模块仍不连网、没有时钟；原来的调用不用改。
       明确不碰：另外五个包的规则与结果、打开的条件、在对话里用、迁移与模型、文档。含测试预计约 750 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-231
       - CHAT-TASK-234
