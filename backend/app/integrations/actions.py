@@ -58,6 +58,17 @@ details in full with their version and `ref`, read from `action_contact` with
 no lock. Details that cannot be read leave that card without them and unable
 to be checked again, the other cards as they were; nothing is written. A card
 with no form is listed as before, its details never read.
+
+CHAT-TASK-238 gives "confirm" a form's card (DESIGN_CONTACT_FORM.md 5.1, 7,
+12.9's last half and 12.10): a `draft` is sent only with the version of the
+details pressed on, and with those details, whose moment sent is kept; "check
+again" sends the same details, whatever the version, and none at all when they
+cannot be read. Details are deleted as the card fails on its first sending
+unconnected, its signature refused or no such capability; kept whatever else
+the other side answers. An answer's and a callback's text are stored as they
+are, an `ok` answer's `ref` kept, even after a callback; a card sent whose
+details were deleted by the command has its status only written, no text and
+no `ref`. A card with no form is pressed and answered as before.
 """
 from __future__ import annotations
 
@@ -137,6 +148,9 @@ INPUT_TEXT = "text"
 BRIEF_FIELDS = ("topic", "details", "reference", "area", "preferred_time")
 # The cards whose details should be there; another's may be gone by the rules, and is not logged missing.
 HOLDS_CONTACT = (DRAFT, SENDING, UNKNOWN)
+# What a first sending came to that the other side never took on: a form's card fails with its details deleted
+# (DESIGN_CONTACT_FORM.md 7); checking again, the same leaves it unknown and the details kept.
+NOT_TAKEN = (client.NOT_SENT, client.SIGNATURE_REFUSED, client.NO_CAPABILITY)
 
 
 @dataclass(frozen=True)
@@ -211,7 +225,9 @@ class Made:
 class Send:
     """A request to send now: under the card's invocation id, its own level, input and preview token.
 
-    `again` for "check again". The repr shows neither the input, the token, the address nor the key.
+    `again` for "check again". `contact` the form's details to send with it,
+    None for a card with no form. The repr shows neither the input, the token,
+    the details, the address nor the key.
     """
 
     ready: capabilities.Ready = field(repr=False)
@@ -220,15 +236,21 @@ class Send:
     input: dict[str, Any] = field(repr=False)
     preview_token: str | None = field(repr=False)
     again: bool
+    contact: contacts.Contact | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
 class Confirmed:
-    """Pressing "confirm": the card under the locks before anything was written, after, and what to send if anything."""
+    """Pressing "confirm": the card under the locks before anything was written, after, and what to send if anything.
+
+    `not_through` is `CHANGED` when a form's card was left as it was because
+    the details pressed on are not the ones kept now (C-5); None otherwise.
+    """
 
     before: Card
     card: Card
     send: Send | None
+    not_through: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1026,7 +1048,9 @@ def edit(
     return Stepped(before, _view(connection, after, bot_id, now, lock=False))
 
 
-def confirm(connection: Connection, *, invocation_id: str, who: Who, bot_id: int, now: datetime) -> Confirmed | None:
+def confirm(
+    connection: Connection, *, invocation_id: str, who: Who, bot_id: int, now: datetime, version: object = None
+) -> Confirmed | None:
     """Pressing "confirm" on a card, judged under the locks as 15.13's table has it, in its order.
 
     None when there is no such card or it is not the asker's. A `draft` is
@@ -1038,6 +1062,16 @@ def confirm(connection: Connection, *, invocation_id: str, who: Who, bot_id: int
     its capability is usable, under its own level, input and preview token, and
     has the code `CLOSED` when not; a late one is only written `unknown`. Any
     other card is left as it is.
+
+    A form's `draft` (DESIGN_CONTACT_FORM.md 12.9) is judged in this order: its
+    expiry; `CLOSED` or `RISK_CHANGED` as `start_next` has them, its address
+    rule included; details missing or unreadable, cancelled with no code;
+    details kept under another `version` than the one pressed on, or none
+    pressed on, left as it is, `CHANGED` (C-5); held back or sent since as
+    above. Through, it is sent with its details, their moment sent kept. Every
+    cancellation and expiry deletes them. Checking a form's card again sends
+    the same details whatever the version; with none readable it sends
+    nothing and is left as it is, never to be checked again.
     """
     found = _find(connection, invocation_id)
     if found is None or not _mine(found, who):
@@ -1050,30 +1084,50 @@ def confirm(connection: Connection, *, invocation_id: str, who: Who, bot_id: int
         return None
     before = _card(row, now, ready is not None)
     state = actual_of(row, now)
+    form = row.address_rule is not None
     send = None
     if row.status == DRAFT:
         owner = Who(row.channel_id, row.conversation_id, row.subject)
         if state.status == EXPIRED:
             values: dict[str, Any] = {"status": EXPIRED}
+        elif form and (changed := _form_changed(ready, row)) is not None:
+            values = changed
         elif ready is None:
             values = {"status": CANCELLED, "error_code": CLOSED}
         elif ready.capability.effective_risk != row.risk:
             values = {"status": CANCELLED, "error_code": RISK_CHANGED}
+        elif form and not (reading := contact_store.read_contact(connection, row.invocation_id, lock=True)).found:
+            values = {"status": CANCELLED}
+        elif form and reading.version != version:
+            return Confirmed(before, before, None, CHANGED)
         elif _holding_back(connection, owner, row.capability, now, lock=True, besides=row.id) is not None or (
             _sent_since(connection, owner, row.capability, row.created_at, besides=row.id)
         ):
             values = {"status": CANCELLED}
         else:
             values = {"status": SENDING, "sent_at": integrations._sql(now)}
-            send = Send(ready, row.invocation_id, row.risk, input_of(row.input), row.preview_token, again=False)
+            contact = None
+            if form:
+                contact = reading.contact
+                contact_store.record_sent(connection, row.invocation_id, now)
+            send = Send(
+                ready, row.invocation_id, row.risk, input_of(row.input), row.preview_token, again=False,
+                contact=contact,
+            )
     elif state.status == UNKNOWN:
         if state.late:
             values = {"status": UNKNOWN}
         elif ready is None:
             values = {"status": UNKNOWN, "error_code": CLOSED}
+        elif form and not (reading := contact_store.read_contact(connection, row.invocation_id, lock=True)).found:
+            # Never sent without the details: an answer saying none were given would be written as not done.
+            values = {"status": UNKNOWN}
         else:
             values = {"status": UNKNOWN, "error_code": None}
-            send = Send(ready, row.invocation_id, row.risk, input_of(row.input), row.preview_token, again=True)
+            send = Send(
+                ready, row.invocation_id, row.risk, input_of(row.input), row.preview_token, again=True,
+                contact=reading.contact if form else None,
+            )
     else:
         values = {}
     after = _write(connection, row, values, now)
@@ -1088,16 +1142,29 @@ def record_answer(
     Only a card the database still has `sending` or `unknown` changes, so a
     callback that came first is never written over; its `pending_id`, if it has
     none, is filled in all the same. None when there is no such card.
+
+    A form's card (DESIGN_CONTACT_FORM.md 7 and 12.10) failing on its first
+    sending with `NOT_TAKEN` has its details deleted with it; any other answer
+    keeps them. An `ok` answer's `ref`, written as the contract says, is kept
+    with them, a callback having come first or not; one written otherwise is
+    not, and it is done all the same. With its details deleted by the command,
+    the status alone is written: no text and no `ref`. Unreadable ones change
+    nothing of this.
     """
     found = _find(connection, invocation_id)
     if found is None:
         return None
     integrations._lock_tenant_shared(connection, found.tenant_id)
     row = _row(connection, found.id, lock=True)
+    reading = None
+    if row.address_rule is not None and row.status not in UNSENT_ACTION_STATUSES:
+        reading = contact_store.read_contact(connection, row.invocation_id, lock=True)
     if row.status in (SENDING, UNKNOWN):
         values = answered(row.status, answer) or {}
         if row.pending_id is not None:
             values.pop("pending_id", None)
+        if reading is not None and reading.outcome == contact_store.MISSING and "result_text" in values:
+            values["result_text"] = None
     elif (
         row.status not in UNSENT_ACTION_STATUSES
         and row.pending_id is None
@@ -1108,6 +1175,13 @@ def record_answer(
     else:
         values = {}
     after = _write(connection, row, values, now)
+    if reading is not None and reading.outcome != contact_store.MISSING:
+        if row.status == SENDING and answer.outcome in NOT_TAKEN:
+            contact_store.delete_contact(connection, row.invocation_id)
+        elif answer.outcome == client.ANSWERED and answer.status == "ok":
+            ref = contacts.answer_ref(answer.data)
+            if ref is not None:
+                contact_store.record_ref(connection, row.invocation_id, ref)
     # Without a lock: the integration's and the capability's rows come before a card's in the lock order.
     return _view(connection, after, bot_id, now, lock=False)
 
@@ -1157,6 +1231,10 @@ def record_callback(
     message as its result text, or none: "approved" is not to stand over
     "waiting for staff". One with the same result already is left as it is
     (`SAME`); one with another is too, and logged (`KEPT`).
+
+    A form's card whose details were deleted by the command takes the result
+    with no message (DESIGN_CONTACT_FORM.md 12.10); one whose details are kept,
+    readable or not, takes it as any other card does.
     """
     status = callback_status(outcome)
     found = _find(connection, invocation_id)
@@ -1174,6 +1252,10 @@ def record_callback(
             row.status,
         )
         return Called(KEPT, _card(row, now, None))
+    if row.address_rule is not None and contact_store.read_contact(
+        connection, row.invocation_id, lock=True
+    ).outcome == contact_store.MISSING:
+        message = None
     values: dict[str, Any] = {
         "status": status, "callback_id": callback_id, "error_code": None, "result_text": cleaned(message),
     }

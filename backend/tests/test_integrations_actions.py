@@ -255,6 +255,31 @@ def test_the_contact_forms_reprs_show_neither_the_input_nor_what_the_other_side_
     assert "required" in repr(card) and "no_answer" in repr(stepped)
 
 
+def test_a_confirmed_forms_send_shows_none_of_its_details():
+    """CHAT-TASK-238: the details sent with "confirm" and "check again"."""
+    contact = contacts.Contact(name="陈小明", phone="+60123456789", email="chen@example.com", address=None)
+    card = actions.Card(
+        id=1, invocation_id="0190", tenant_id=1, integration_id=2, channel_id=7,
+        conversation_id="c0ffee00-0000-4000-8000-000000000001", customer_ref="visitor-blue-door",
+        subject="member-green-tree", capability="shop_enquiry", risk="write_low", stored="draft", status="draft",
+        late=False, can_recheck=False, error_code=None, summary="We call +60123456789", result_text=None,
+        pending_id=None, created_at=NOW, expires_at=LATER, sent_at=None, finished_at=None, seen_at=None,
+        address_rule="none",
+    )
+    send = actions.Send(None, "0190", "write_low", {"topic": "A leak"}, "token-secret", again=True, contact=contact)
+    confirmed = actions.Confirmed(card, card, send, actions.CHANGED)
+
+    for shown in (repr(send), repr(confirmed)):
+        for hidden in ("陈小明", "+60123456789", "chen@example.com", "A leak", "token-secret", "member-green-tree"):
+            assert hidden not in shown
+    assert "changed" in repr(confirmed)
+
+
+def test_a_send_and_a_press_with_no_form_have_no_details_and_nothing_left_as_it_was():
+    assert actions.Send.__dataclass_fields__["contact"].default is None
+    assert actions.Confirmed.__dataclass_fields__["not_through"].default is None
+
+
 def test_a_card_made_before_the_form_has_no_address_rule():
     assert actions.Card.__dataclass_fields__["address_rule"].default is None
 
