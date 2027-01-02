@@ -415,9 +415,11 @@ def test_only_the_tenant_service_and_cli_use_the_vault():
         for path in (BACKEND / "app").rglob("*.py")
         if path.name != "vault.py" and imports.search(path.read_text(encoding="utf-8"))
     ]
-    # CHAT-012's resolve only decrypts, for the senders; CHAT-184's integrations seal and open their keys.
+    # CHAT-012's resolve only decrypts, for the senders; CHAT-184's integrations seal and open their keys;
+    # CHAT-235's store alone seals and opens a customer's contact details.
     assert sorted(users) == [
         "app/integrations/channel_identity.py",
+        "app/integrations/contact_store.py",
         "app/integrations/refresh.py",
         "app/integrations/service.py",
         "app/tenancy/cli.py",
