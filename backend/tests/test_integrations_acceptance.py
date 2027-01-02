@@ -1,4 +1,5 @@
-"""The acceptance run's rules for the catalog, orders and refunds packs (CHAT-TASK-204, CHAT-TASK-205).
+"""The acceptance run's rules for the catalog, orders and refunds packs (CHAT-TASK-204, CHAT-TASK-205), and for the
+enquiry, quotes and service packs (CHAT-TASK-240, DESIGN_CONTACT_FORM.md 12.11).
 
 DESIGN_CAPABILITY_PACKS.md 6.1 and 13.6, against tests.fake_business_system:
 shops that keep to the contract pass every check; a shop that gets one thing
@@ -11,6 +12,7 @@ import re
 import pytest
 
 from app.integrations import acceptance
+from app.integrations import manifest as manifests
 from tests import fake_business_system as fake
 from tests.fake_business_system import (
     BROWSE,
@@ -571,3 +573,254 @@ def test_no_member_order_or_amount_in_results_logs_or_errors(caplog):
     for text in written:
         for word in SECRETS:
             assert word not in text
+
+
+# -- the enquiry, quotes and service packs (DESIGN_CONTACT_FORM.md 12.11, CHAT-TASK-240) ------
+
+CONTACT_PACKS = ("enquiry", "quotes", "service")
+FIVE = ("catalog", "orders", "refunds", "delivery", "ordering")
+ROLE_OF = {"enquiry": fake.ENQUIRY, "quotes": fake.QUOTES, "service": fake.SERVICE}
+ADDRESS_OF = {"none": "enquiry", "optional": "quotes", "required": "service"}
+
+
+def run_contact(business, to_check=CONTACT_PACKS, tested=CONTACT_PACKS, manifest=None, **more) -> dict:
+    """Each pack's result by name, the previews of `tested` said tested; the manifest of the shop's addresses."""
+    results = acceptance.accept(
+        manifest or fake.contact_manifest(business.addresses), to_check, business.read, business.preview,
+        contact_preview=business.contact_preview, preview_tested=tested, **more,
+    )
+    return {result.pack: result for result in results}
+
+
+def flags(business, role) -> list[tuple[bool, bool]]:
+    return [(given, address) for asked, _input, given, address in business.contact_previews if asked == role]
+
+
+def test_a_system_that_keeps_to_12_9_passes_each_contact_pack_asking_nothing_but_previews():
+    business = shop()
+
+    found = run_contact(business)
+
+    assert list(found) == list(CONTACT_PACKS)
+    for result in found.values():
+        assert [check.check for check in result.checks] == list(acceptance.CONTACT_CHECKS)
+        assert [(check.result, check.code) for check in result.checks] == [("passed", None)] * 4
+        assert result.result == "passed"
+    assert checks(found["service"])["9"].params == {"seconds": 0.01}
+    # Nothing read, no refund previewed, nothing sent, and no test member asked for.
+    assert (business.calls, business.previews, business.sent) == ([], [], [])
+
+
+@pytest.mark.parametrize(("rule", "asked"), [
+    ("none", [(True, False), (False, False)]),
+    ("optional", [(True, False), (True, True), (False, False)]),
+    ("required", [(True, True), (False, False), (True, False)]),
+])
+def test_each_address_rule_is_asked_as_many_times_and_as_12_11_says(rule, asked):
+    business = shop(addresses={**fake.ADDRESSES, fake.QUOTES: rule})
+
+    found = run_contact(business, ["quotes"], ["quotes"])
+
+    assert found["quotes"].result == "passed"
+    assert flags(business, fake.QUOTES) == asked
+
+
+def test_every_contact_pack_is_asked_by_its_own_address_rule():
+    business = shop()
+
+    run_contact(business)
+
+    for rule, pack in ADDRESS_OF.items():
+        assert len(flags(business, ROLE_OF[pack])) == {"none": 2, "optional": 3, "required": 3}[rule]
+    assert [role for role, *_ in business.contact_previews] == [fake.ENQUIRY] * 2 + [fake.QUOTES] * 3 + [
+        fake.SERVICE] * 3
+
+
+def test_the_input_is_only_topic_and_details_in_fixed_english_within_the_manifests_most():
+    business = shop()
+
+    run_contact(business, manifest=fake.contact_manifest(topic_chars=7))
+
+    (_, topic), (_, details) = acceptance.CONTACT_INPUT
+    assert {json.dumps(input, sort_keys=True) for _role, input, *_ in business.contact_previews} == {
+        json.dumps({"topic": topic[:7], "details": details}, sort_keys=True)}
+    assert topic.isascii() and details.isascii() and "test" in topic.lower() + details.lower()
+    # No contact details, and none of the names the form keeps to itself.
+    for _role, input, *_ in business.contact_previews:
+        assert not set(input) & {"contact", "address", "phone", "email", "name"}
+
+
+def test_an_enum_topic_is_given_its_first_choice():
+    text = json.loads(fake.contact_manifest_text())
+    quote = next(written for written in text["capabilities"] if written["name"] == "shop_quote")
+    quote["input_schema"]["properties"]["topic"] = {"type": "string", "enum": ["roof", "leak"]}
+    manifest = manifests.read_manifest(json.dumps(text).encode("utf-8"), "shop")
+    assert isinstance(manifest, manifests.Manifest), manifest
+    business = shop()
+
+    assert run_contact(business, ["quotes"], ["quotes"], manifest=manifest)["quotes"].result == "passed"
+    assert {input["topic"] for _role, input, *_ in business.contact_previews} == {"roof"}
+
+
+CONTACT_WRONG = {
+    "refused": (dict(fault=fake.CONTACT_REFUSED), CONTACT_PACKS, "16", "error_answer", {"error": "NOT_ALLOWED"}),
+    "conflict": (dict(fault=fake.CONTACT_CONFLICT), CONTACT_PACKS, "16", "error_answer", {"error": "CONFLICT"}),
+    "an address refused": (dict(fault=fake.ADDRESS_REFUSED), ("quotes", "service"), "16", "error_answer",
+                           {"error": "INVALID_INPUT"}),
+    "no summary": (dict(fault=fake.NO_SUMMARY), CONTACT_PACKS, "16", "bad_answer", {"where": "answer.summary"}),
+    "no contact answered": (dict(fault=fake.CONTACT_IGNORED), CONTACT_PACKS, "17", "wrong_error",
+                            {"expected": "INVALID_INPUT", "found": "ready"}),
+    "no address answered": (dict(fault=fake.ADDRESS_IGNORED), ("service",), "17", "wrong_error",
+                            {"expected": "INVALID_INPUT", "found": "ready"}),
+    "another error": (dict(fault=fake.CONTACT_NOT_FOUND), CONTACT_PACKS, "17", "wrong_error",
+                      {"expected": "INVALID_INPUT", "found": "NOT_FOUND"}),
+}
+
+
+@pytest.mark.parametrize(("options", "failing", "number", "code", "params"), CONTACT_WRONG.values(),
+                         ids=CONTACT_WRONG.keys())
+def test_a_contact_role_with_one_thing_wrong_fails_that_check_only(options, failing, number, code, params):
+    found = run_contact(shop(**options))
+
+    for pack, result in found.items():
+        if pack not in failing:
+            assert result.result == "passed", pack
+            continue
+        assert result.result == "failed", pack
+        assert [(check.check, check.result, check.code, check.params) for check in result.checks
+                if check.result != "passed"] == [(number, "failed", code, params)], pack
+        assert code in acceptance.CODES
+
+
+def _answering(business, answer):
+    """The shop's contact previews, but `answer` for one with no contact details given."""
+    def contact_preview(role, input, contact_given, address_given):
+        business.contact_previews.append((role, dict(input), contact_given, address_given))
+        if not contact_given:
+            return answer
+        return acceptance.Reply(data={"status": "ready", "summary": "Passed on."}, seconds=0.01)
+    return contact_preview
+
+
+@pytest.mark.parametrize(("answer", "found"), [
+    (acceptance.Reply(data={"status": "ok", "data": {"ref": "E-1"}}), "ok"),
+    (acceptance.Reply(data={"status": "ready", "summary": "Passed on."}), "ready"),
+    (acceptance.Reply(data=None), "ready"),
+    (acceptance.Reply(error="NOT_ALLOWED"), "NOT_ALLOWED"),
+    (acceptance.Reply(error="SOMETHING_ELSE"), "other"),
+])
+def test_check_17_says_what_was_answered_instead_of_invalid_input(answer, found):
+    business = shop()
+
+    (result,) = acceptance.accept(fake.contact_manifest(), ["enquiry"], business.read, business.preview,
+                                  contact_preview=_answering(business, answer), preview_tested=["enquiry"])
+
+    assert checks(result)["17"].as_dict() == {"check": "17", "result": "failed", "code": "wrong_error",
+                                              "params": {"expected": "INVALID_INPUT", "found": found}}
+    assert checks(result)["16"].result == "passed"
+
+
+def test_a_pack_not_said_tested_is_unverified_by_check_18_alone():
+    business = shop()
+
+    found = run_contact(business, tested=["service"])
+
+    for pack in ("enquiry", "quotes"):
+        assert found[pack].result == "unverified"
+        assert checks(found[pack])["18"].as_dict() == {"check": "18", "result": "unverified",
+                                                       "code": "preview_untested", "params": {}}
+        assert [check.check for check in found[pack].checks if check.result != "passed"] == ["18"]
+    assert found["service"].result == "passed"
+    # Asked all the same: check 18 asks nothing.
+    assert len(business.contact_previews) == 8
+
+
+def test_a_failed_check_beside_one_not_said_tested_fails_the_pack():
+    found = run_contact(shop(fault=fake.CONTACT_REFUSED), tested=())
+
+    assert {result.result for result in found.values()} == {"failed"}
+
+
+@pytest.mark.parametrize(("to_check", "tested"), [
+    (["enquiry"], ["quotes"]),
+    (["catalog", "enquiry"], ["catalog"]),
+    (["enquiry"], ["booking"]),
+])
+def test_previews_said_tested_of_a_pack_not_checked_this_run_run_nothing(to_check, tested):
+    business = shop()
+
+    with pytest.raises(ValueError):
+        run_contact(business, to_check, tested, manifest=fake.contact_manifest())
+
+    assert (business.calls, business.previews, business.contact_previews) == ([], [], [])
+
+
+def test_a_contact_pack_without_a_way_to_say_what_was_filled_in_runs_nothing():
+    business = shop()
+
+    with pytest.raises(ValueError):
+        acceptance.accept(fake.contact_manifest(), ["catalog", "service"], business.read, business.preview)
+
+    assert (business.calls, business.contact_previews) == ([], [])
+
+
+def test_the_contact_packs_not_reached_at_the_first_call_ask_nothing_more():
+    business = shop(unreached="not_sent")
+
+    found = run_contact(business)
+
+    for result in found.values():
+        assert [(check.check, check.result, check.code) for check in result.checks] == [
+            ("16", "failed", "unreachable"), ("17", "failed", "not_reached"), ("18", "failed", "not_reached"),
+            ("9", "unverified", "not_reached")]
+        assert checks(result)["16"].params == {"kind": "not_sent"}
+    # One call each, and nothing after it.
+    assert len(business.contact_previews) == 3
+
+
+def test_a_slow_contact_preview_is_said_by_check_9():
+    business = shop()
+    real = business.contact_preview
+
+    def slow(role, input, contact_given, address_given):
+        reply = real(role, input, contact_given, address_given)
+        return acceptance.Reply(data=reply.data, error=reply.error, seconds=4.0)
+
+    business.contact_preview = slow
+    found = run_contact(business, ["enquiry"], ["enquiry"])
+
+    assert checks(found["enquiry"])["9"].as_dict() == {"check": "9", "result": "slow", "code": "slow",
+                                                       "params": {"seconds": 4.0}}
+    assert found["enquiry"].result == "passed"
+
+
+def test_the_five_other_packs_results_are_as_before_beside_the_contact_packs():
+    alone, together = shop(), shop()
+    hosts = (fake.HOST,)
+
+    before = acceptance.accept(fake.links_manifest(), FIVE, alone.read, alone.preview, alone.members(),
+                               places=alone.places(), link_hosts=hosts, now=alone.clock, open_link=alone.open)
+    after = acceptance.accept(fake.contact_manifest(), (*FIVE, *CONTACT_PACKS), together.read, together.preview,
+                              together.members(), places=together.places(), link_hosts=hosts, now=together.clock,
+                              open_link=together.open, contact_preview=together.contact_preview,
+                              preview_tested=CONTACT_PACKS)
+
+    assert [result.pack for result in after] == [*FIVE, *CONTACT_PACKS]
+    assert [(result.pack, result.result, result.as_list()) for result in before] == [
+        (result.pack, result.result, result.as_list()) for result in after[:5]]
+    assert {result.result for result in after} == {"passed"}
+    assert together.calls == alone.calls and together.previews == alone.previews
+    assert together.sent == [] and alone.contact_previews == []
+
+
+def test_the_contact_checks_results_hold_only_codes_and_fixed_words():
+    for options in [dict(), *(options for options, *_ in CONTACT_WRONG.values()), dict(unreached="unsure")]:
+        for result in run_contact(shop(**options), tested=["quotes"]).values():
+            for check in result.checks:
+                assert check.code is None or check.code in acceptance.CODES
+                assert set(check.params) <= {"where", "error", "kind", "expected", "found", "seconds"}
+                for key, value in check.params.items():
+                    if key == "found":
+                        assert value in (*acceptance.ERRORS, acceptance.OTHER, acceptance.OK, acceptance.READY)
+            text = json.dumps(result.as_list()) + repr(result)
+            assert "passed on to the shop" not in text and "Acceptance test" not in text

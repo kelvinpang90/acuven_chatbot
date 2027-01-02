@@ -12,6 +12,7 @@ import copy
 import json
 import logging
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -301,8 +302,9 @@ def stored_manifest(monkeypatch):
     return held
 
 
-def _prepare(packs=None, engine=None) -> acceptance_run.Plan:
-    return acceptance_run.prepare(engine or _Engine(), actor="kelvin", slug="acuven", kind="shop", packs=packs)
+def _prepare(packs=None, engine=None, preview_tested=None) -> acceptance_run.Plan:
+    return acceptance_run.prepare(engine or _Engine(), actor="kelvin", slug="acuven", kind="shop", packs=packs,
+                                  preview_tested=preview_tested)
 
 
 def test_every_ready_pack_is_run_the_delivery_and_ordering_packs_too(stored_manifest):
@@ -340,61 +342,82 @@ def test_a_pack_named_not_ready_is_refused(stored_manifest):
 
 
 CONTACT_PACKS = ("enquiry", "quotes", "service")
+EIGHT = (*FIVE, *CONTACT_PACKS)
 
 
-def test_the_contact_packs_are_skipped_and_said_when_no_pack_is_named(stored_manifest):
-    """DESIGN_CONTACT_FORM.md 12.6 (CHAT-TASK-233): they have no checks until CHAT-TASK-240."""
+def test_the_contact_packs_are_run_as_any_other(stored_manifest):
+    """DESIGN_CONTACT_FORM.md 12.11 (CHAT-TASK-240): nothing is left out any more."""
     stored_manifest.data = READY_1_4
 
     plan = _prepare()
 
-    assert acceptance_run.NOT_CHECKED_YET == CONTACT_PACKS
-    assert (plan.packs, plan.skipped) == (FIVE, CONTACT_PACKS)
-    assert set(plan.definitions) == set(FIVE)
-
-
-def test_nothing_is_skipped_without_the_contact_packs_ready(stored_manifest):
-    assert _prepare().skipped == ()
-    broken = copy.deepcopy(READY_1_4)
-    broken["capabilities"] = [written for written in broken["capabilities"] if written["name"] != "shop_quote"]
-    stored_manifest.data = broken
-
-    plan = _prepare()
-
-    assert (plan.packs, plan.skipped) == (FIVE, ("enquiry", "service"))
+    assert plan.packs == EIGHT and set(plan.definitions) == set(EIGHT)
+    assert plan.preview_tested == ()
+    assert not hasattr(acceptance_run, "NOT_CHECKED_YET") and not hasattr(plan, "skipped")
+    assert acceptance_run.CONTACT_PACKS == CONTACT_PACKS
 
 
 @pytest.mark.parametrize("named", [["enquiry"], ["quotes"], ["service"], ["catalog", "service"]])
-def test_a_contact_pack_named_is_refused_saying_it_cannot_be_checked_yet(stored_manifest, named):
+def test_a_contact_pack_may_be_named(stored_manifest, named):
+    stored_manifest.data = READY_1_4
+
+    plan = _prepare(named)
+
+    assert list(plan.packs) == [pack for pack in EIGHT if pack in named]
+    assert plan.needs_input is False
+
+
+def test_the_previews_said_tested_are_kept_in_the_packs_order(stored_manifest):
+    stored_manifest.data = READY_1_4
+
+    plan = _prepare(preview_tested=["service", "enquiry", "service"])
+
+    assert plan.preview_tested == ("enquiry", "service")
+
+
+@pytest.mark.parametrize(("named", "tested", "stray"), [
+    (["enquiry"], ["quotes"], "quotes"),
+    (None, ["catalog"], "catalog"),
+    (["catalog", "quotes"], ["catalog", "quotes"], "catalog"),
+])
+def test_previews_said_tested_of_a_pack_this_run_does_not_check_are_refused(stored_manifest, named, tested, stray):
     stored_manifest.data = READY_1_4
 
     with pytest.raises(service.Refused) as refused:
-        _prepare(named)
+        _prepare(named, preview_tested=tested)
 
     said = str(refused.value)
-    assert f"not a pack that can be checked yet: {named[-1]};" in said and "nothing was sent" in said
+    assert f"this run checks: {stray};" in said and "nothing was sent" in said
 
 
-def test_a_contact_pack_named_and_not_ready_is_said_not_ready_first(stored_manifest):
+def test_previews_said_tested_of_a_contact_pack_not_ready_are_refused(stored_manifest):
+    # READY_ALL has none of the contact packs.
+    with pytest.raises(service.Refused) as refused:
+        _prepare(preview_tested=["enquiry"])
+
+    assert "this run checks: enquiry;" in str(refused.value)
+    with pytest.raises(service.Refused, match="not a pack known"):
+        _prepare(preview_tested=["booking"])
+
+
+def test_a_contact_pack_named_and_not_ready_is_refused(stored_manifest):
     with pytest.raises(service.Refused) as refused:
         _prepare(["enquiry"])
 
     assert "has no ready enquiry pack" in str(refused.value)
 
 
-def test_only_the_contact_packs_ready_is_no_pack_to_run_saying_they_were_left_out(stored_manifest):
+def test_only_the_contact_packs_ready_are_run(stored_manifest):
     data = copy.deepcopy(READY_1_4)
     data["capabilities"] = [written for written in data["capabilities"] if written.get("role") in (
         "enquiry.submit", "quotes.request", "service.report")]
     data["identity"] = {"webchat_token": True}
     stored_manifest.data = data
 
-    with pytest.raises(service.Refused) as refused:
-        _prepare()
+    plan = _prepare()
 
-    said = str(refused.value)
-    assert "no ready pack to run but enquiry, quotes, service, which cannot be checked yet" in said
-    assert "nothing was sent" in said
+    assert plan.packs == CONTACT_PACKS
+    assert (plan.needs_members, plan.needs_places, plan.needs_input) == (False, False, False)
 
 
 @pytest.fixture
@@ -412,27 +435,40 @@ ACCEPT = (cli.INTEGRATION, "accept", "--actor", "kelvin", "--slug", "acuven", "-
 
 
 @pytest.mark.parametrize("pack", CONTACT_PACKS)
-def test_the_command_naming_a_contact_pack_sends_nothing_and_exits_1(monkeypatch, cli_engine, pack):
-    with patch.object(acceptance_run, "ask") as ask, patch.object(acceptance_run, "store") as store:
-        code, out, err = _cli(monkeypatch, *ACCEPT, "--pack", pack)
+def test_the_command_naming_a_contact_pack_runs_it_with_the_previews_said_tested(monkeypatch, cli_engine, pack):
+    runs = (acceptance.PackRun(pack, "passed", ()),)
+    stored = (SimpleNamespace(pack=pack, stored=True, why=None),)
+    with patch.object(acceptance_run, "ask", return_value=runs) as ask, \
+            patch.object(acceptance_run, "store", return_value=stored):
+        code, out, err = _cli(monkeypatch, *ACCEPT, "--pack", pack, "--preview-tested", pack)
 
-    assert code == cli.FAILED
-    assert f"not a pack that can be checked yet: {pack};" in err and "nothing was sent" in err
-    assert (ask.called, store.called) == (False, False)
+    assert (code, err) == (cli.OK, "")
+    assert out.splitlines()[0].endswith(f": {pack}")
+    assert f"{pack}: passed; stored; recorded in config_change" in out.splitlines()
+    assert (ask.call_args.args[0].packs, ask.call_args.args[0].preview_tested) == ((pack,), (pack,))
 
 
-def test_the_command_says_the_contact_packs_it_skipped(monkeypatch, cli_engine):
-    runs = tuple(acceptance.PackRun(pack, "passed", ()) for pack in FIVE)
-    stored = tuple(SimpleNamespace(pack=pack, stored=True, why=None) for pack in FIVE)
+def test_the_command_runs_every_ready_pack_and_skips_none(monkeypatch, cli_engine):
+    runs = tuple(acceptance.PackRun(pack, "passed", ()) for pack in EIGHT)
+    stored = tuple(SimpleNamespace(pack=pack, stored=True, why=None) for pack in EIGHT)
     with patch.object(acceptance_run, "ask", return_value=runs) as ask, \
             patch.object(acceptance_run, "store", return_value=stored):
         code, out, err = _cli(monkeypatch, *ACCEPT)
 
     assert (code, err) == (cli.OK, "")
-    lines = out.splitlines()
-    assert lines[0].endswith(": catalog, orders, refunds, delivery, ordering")
-    assert lines[1] == "skipped, as they cannot be checked yet: enquiry, quotes, service"
-    assert ask.call_args.args[0].packs == FIVE
+    assert out.splitlines()[0].endswith(": catalog, orders, refunds, delivery, ordering, enquiry, quotes, service")
+    assert "skipped" not in out
+    assert ask.call_args.args[0].packs == EIGHT
+
+
+def test_the_command_with_previews_said_tested_for_a_pack_not_run_sends_nothing_and_exits_1(monkeypatch,
+                                                                                           cli_engine):
+    with patch.object(acceptance_run, "ask") as ask, patch.object(acceptance_run, "store") as store:
+        code, out, err = _cli(monkeypatch, *ACCEPT, "--pack", "enquiry", "--preview-tested", "quotes")
+
+    assert code == cli.FAILED
+    assert "this run checks: quotes;" in err and "nothing was sent" in err
+    assert (ask.called, store.called) == (False, False)
 
 
 def test_the_commands_help_names_the_new_packs(monkeypatch):
@@ -589,3 +625,92 @@ def test_a_country_the_manifests_delivery_quote_does_not_take_is_refused():
     assert "takes no country" in str(refused.value) and "nothing was sent" in str(refused.value)
     assert "SG" not in str(refused.value)
     assert acceptance_run.places_for(plan, without) is without.places
+
+
+# --- the enquiry, quotes and service packs through the client (DESIGN_CONTACT_FORM.md 12.11)
+
+# What a request body may hold: 4.0's fields, and 12.9's two flags of a preview.
+BODY_FIELDS = {"contract_version", "tenant_ref", "source", "conversation", "customer", "risk", "input",
+               "contact_given", "address_given"}
+
+
+def _contact_plan(packs=None, tested=None, **manifest) -> acceptance_run.Plan:
+    packs = CONTACT_PACKS if packs is None else packs
+    plan = _plan(fake.contact_manifest_text(**manifest), packs=packs)
+    return replace(plan, preview_tested=tuple(packs if tested is None else tested))
+
+
+def test_the_contact_packs_of_a_system_that_keeps_to_12_9_pass_through_the_client():
+    signed = _signed(text=fake.contact_manifest_text())
+
+    runs = acceptance_run.ask(_contact_plan(), None, transport_factory=signed)
+
+    assert [(run.pack, run.result) for run in runs] == [(pack, "passed") for pack in CONTACT_PACKS]
+    assert [[check.check for check in run.checks] for run in runs] == [list(acceptance.CONTACT_CHECKS)] * 3
+    assert signed.refused == 0
+
+
+def test_a_contact_role_is_only_previewed_by_no_one_saying_only_what_was_filled_in():
+    signed = _signed(text=fake.contact_manifest_text())
+
+    acceptance_run.ask(_contact_plan(), None, transport_factory=signed)
+
+    bodies = signed.bodies
+    assert bodies and {body["contract_version"] for body in bodies} == {"1.4"}
+    for body in bodies:
+        # A preview, never an invoke; by no one; and no contact details, nor anything but the two flags.
+        assert set(body) <= BODY_FIELDS and "invocation_id" not in body
+        assert (body["risk"], body["customer"]) == ("write_low", None)
+        assert set(body["input"]) == {"topic", "details"}
+        assert all(body.get(flag, True) is True for flag in ("contact_given", "address_given"))
+    flags = [(body.get("contact_given", False), body.get("address_given", False)) for body in bodies]
+    assert flags == [
+        # enquiry, no address: check 16, then 17.
+        (True, False), (False, False),
+        # quotes, an address if they like: without and with one, then none given.
+        (True, False), (True, True), (False, False),
+        # service, an address required: with one, then none given, then no address.
+        (True, True), (False, False), (True, False),
+    ]
+    assert signed.shop.sent == [] and signed.shop.previews == [] and signed.shop.calls == []
+
+
+def test_the_input_sent_is_fixed_english_cut_to_the_manifests_most():
+    signed = _signed(text=fake.contact_manifest_text(topic_chars=12))
+
+    acceptance_run.ask(_contact_plan(topic_chars=12), None, transport_factory=signed)
+
+    (_, topic_text), (_, details_text) = acceptance.CONTACT_INPUT
+    assert {body["input"]["topic"] for body in signed.bodies} == {topic_text[:12]}
+    assert {body["input"]["details"] for body in signed.bodies} == {details_text}
+    assert "test" in details_text and len(details_text) <= 1000
+
+
+@pytest.mark.parametrize(("fault", "number", "code", "params"), [
+    (fake.CONTACT_REFUSED, "16", acceptance.ERROR_ANSWER, {"error": "NOT_ALLOWED"}),
+    (fake.CONTACT_CONFLICT, "16", acceptance.ERROR_ANSWER, {"error": "CONFLICT"}),
+    (fake.CONTACT_IGNORED, "17", acceptance.WRONG_ERROR, {"expected": "INVALID_INPUT", "found": "ready"}),
+    (fake.CONTACT_NOT_FOUND, "17", acceptance.WRONG_ERROR, {"expected": "INVALID_INPUT", "found": "NOT_FOUND"}),
+])
+def test_a_contact_role_answered_wrong_through_the_client_fails_that_check_only(fault, number, code, params):
+    signed = _signed(fake.shop(fault=fault), text=fake.contact_manifest_text())
+
+    (enquiry,) = acceptance_run.ask(_contact_plan(("enquiry",)), None, transport_factory=signed)
+
+    assert enquiry.result == "failed"
+    assert [(check.check, check.result, check.code, check.params) for check in enquiry.checks
+            if check.result != "passed"] == [(number, "failed", code, params)]
+    assert signed.shop.sent == []
+
+
+def test_a_contact_pack_not_said_tested_is_unverified_and_asked_all_the_same():
+    signed = _signed(text=fake.contact_manifest_text())
+
+    runs = acceptance_run.ask(_contact_plan(tested=("quotes",)), None, transport_factory=signed)
+
+    assert [(run.pack, run.result) for run in runs] == [
+        ("enquiry", "unverified"), ("quotes", "passed"), ("service", "unverified")]
+    for run in (runs[0], runs[2]):
+        assert [(check.check, check.result, check.code) for check in run.checks if check.result != "passed"] == [
+            ("18", "unverified", acceptance.PREVIEW_UNTESTED)]
+    assert len(signed.bodies) == 8

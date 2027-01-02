@@ -509,7 +509,8 @@ def test_a_run_that_passed_and_was_stored_says_each_check_and_exits_0(monkeypatc
 
     assert (code, err) == (cli.OK, "")
     assert prepare.call_args.args == (engine,)
-    assert prepare.call_args.kwargs == {"actor": ACTOR, "slug": SLUG, "kind": "shop", "packs": ["catalog"]}
+    assert prepare.call_args.kwargs == {"actor": ACTOR, "slug": SLUG, "kind": "shop", "packs": ["catalog"],
+                                        "preview_tested": None}
     lines = out.splitlines()
     assert "catalog: passed; stored; recorded in config_change" in lines
     assert "    check 2: passed  categories=3" in lines and "    check 9: passed  seconds=0.2" in lines
@@ -649,6 +650,56 @@ def test_an_ordering_run_not_stored_for_new_link_hosts_says_to_run_it_again(monk
            "run it again" in out.splitlines()
     # Nothing is said skipped any more: every ready pack is run.
     assert "skipped" not in out
+
+
+UNTESTED_SERVICE = acceptance.PackRun("service", "unverified", (
+    acceptance.Check("16", "passed"), acceptance.Check("17", "passed"),
+    acceptance.Check("18", "unverified", "preview_untested"), acceptance.Check("9", "passed", params={"seconds": 0.2}),
+))
+
+
+def test_the_contact_packs_previews_tested_are_given_to_the_plan_and_no_input_is_read(monkeypatch, engine):
+    """DESIGN_CONTACT_FORM.md 12.11 (CHAT-TASK-240)."""
+    code, out, err, (prepare, ask, _) = _accept(
+        monkeypatch, "--pack", "enquiry", "--pack", "service", "--preview-tested", "service",
+        "--preview-tested", "enquiry", plan=_plan(("enquiry", "service")), runs=(), stdin=MEMBERS_LINE)
+
+    assert code == cli.OK, err
+    assert prepare.call_args.kwargs["preview_tested"] == ["service", "enquiry"]
+    assert prepare.call_args.kwargs["packs"] == ["enquiry", "service"]
+    # They need no test members: standard input is not read.
+    assert ask.call_args.args[1] is None and sys.stdin.read() == MEMBERS_LINE
+
+
+def test_a_contact_pack_whose_previews_are_not_said_tested_is_explained_and_exits_1(monkeypatch, engine):
+    code, out, err, _ = _accept(monkeypatch, plan=_plan(("service",)), runs=(UNTESTED_SERVICE,))
+
+    assert code == cli.FAILED
+    lines = out.splitlines()
+    assert "service: unverified; stored; recorded in config_change" in lines
+    assert "    check 18: unverified" in lines
+    assert lines.index("    check 18: unverified") + 1 == lines.index("        ! preview_untested")
+    assert "skipped" not in out
+
+
+def test_a_preview_tested_for_a_pack_not_checked_asks_and_stores_nothing(monkeypatch, engine):
+    refused = service.Refused("said to test its previews, but not a pack of enquiry, quotes, service this run "
+                              "checks: quotes; nothing was sent")
+
+    code, out, err, (_, ask, store) = _accept(monkeypatch, "--pack", "enquiry", "--preview-tested", "quotes",
+                                              side_effect=refused)
+
+    assert code == cli.FAILED and "nothing was sent" in err
+    ask.assert_not_called()
+    store.assert_not_called()
+
+
+def test_the_accept_help_names_preview_tested(monkeypatch):
+    code, out, err = _cli(monkeypatch, cli.INTEGRATION, "accept", "--help")
+
+    said = " ".join(out.split())
+    assert code == cli.OK and "--preview-tested" in said and "enquiry, quotes, service" in said
+    assert "cannot be checked yet" not in said
 
 
 def test_every_reason_a_run_is_not_stored_is_said():

@@ -247,6 +247,99 @@ def test_the_whole_way_with_the_delivery_and_ordering_packs_to_opening_both(worl
         assert private not in kept
 
 
+CONTACT = ("enquiry", "quotes", "service")
+EIGHT = (*FIVE, *CONTACT)
+CONTACT_NAMES = tuple(fake.CONTACT_NAMES.values())
+
+
+def _flagged(flag, packs_given):
+    return [argument for pack in packs_given for argument in (flag, pack)]
+
+
+def test_the_whole_way_with_the_contact_packs_opening_each_only_once_its_previews_are_said_tested(
+        world, monkeypatch, caplog):
+    """DESIGN_CONTACT_FORM.md 12.11 (CHAT-TASK-240): checks 16 to 18, and check 18 said by the operator."""
+    signed = fake.Signed(fake.shop(), fake.contact_manifest_text())
+    monkeypatch.setattr(client, "_default_transport", signed)
+
+    def run(*argv, stdin=""):
+        code, out, err = _cli(monkeypatch, *argv, stdin=stdin)
+        assert "Traceback" not in out + err
+        return code, out, err
+
+    assert run(cli.INTEGRATION, "create", "--actor", ACTOR, *NAMED, "--name", "Example shop", "--base-url",
+               SHOP_URL, "--tenant-ref", "tenant-apple")[0] == cli.OK
+    code, out, err = run(cli.INTEGRATION, "generate-key", "--actor", ACTOR, *NAMED, "--direction", "outbound")
+    assert code == cli.OK, err
+    signed.public_id, signed.secret = _line(out, "public id"), _line(out, "key")
+    assert run(cli.INTEGRATION, "check", *NAMED)[0] == cli.OK
+    assert run(cli.INTEGRATION, "set-packs", "--actor", ACTOR, *NAMED, *_flagged("--pack", EIGHT))[0] == cli.OK
+
+    def opening(name):
+        return (cli.CAPABILITY, "open", "--actor", ACTOR, *NAMED, "--name", name, "--review-code", _code(world, name))
+
+    # Before the acceptance: refused, each.
+    for name in CONTACT_NAMES:
+        code, out, err = run(*opening(name))
+        assert code == cli.FAILED and f"({packs.NOT_RUN})" in err, err
+
+    # Run without saying the previews tested: each stored, unverified by check 18 alone, and still not opened.
+    with caplog.at_level(logging.DEBUG):
+        code, said, said_err = run(*ACCEPT, *_flagged("--pack", CONTACT))
+    assert code == cli.FAILED, said + said_err
+    for pack in CONTACT:
+        assert f"{pack}: unverified; stored; recorded in config_change" in said.splitlines()
+    assert said.count("    check 18: unverified") == 3 and said.count("! preview_untested") == 3
+    for name in CONTACT_NAMES:
+        code, out, err = run(*opening(name))
+        assert code == cli.FAILED and f"({packs.ACCEPTANCE_UNVERIFIED})" in err, err
+    assert not any(view.enabled for view in _views(world).values())
+
+    # Said tested: each passes, counts, and opens.
+    code, said, said_err = run(*ACCEPT, *_flagged("--pack", CONTACT), *_flagged("--preview-tested", CONTACT))
+    assert code == cli.OK, said + said_err
+    for pack in CONTACT:
+        assert f"{pack}: passed; stored; recorded in config_change" in said.splitlines()
+    assert {_runs(world)[pack]["result"] for pack in CONTACT} == {"passed"}
+    code, out, err = run(cli.INTEGRATION, "packs", *NAMED)
+    assert code == cli.OK and out.count("counts: yes") == 3
+    for name in CONTACT_NAMES:
+        code, out, err = run(*opening(name))
+        assert code == cli.OK, err
+        assert _views(world)[name].enabled
+    assert [row["opened_address"] for row in _rows(
+        world.url, "SELECT opened_address FROM integration_capability ORDER BY name")] == [
+        fake.ADDRESSES[role] for role in sorted(fake.CONTACT_ROLES, key=lambda role: fake.CONTACT_NAMES[role])]
+
+    # Only ever previewed, by no one, with no contact details; nothing read, nothing sent.
+    bodies = signed.bodies
+    assert len(bodies) == 16 and {body["contract_version"] for body in bodies} == {"1.4"}
+    for body in bodies:
+        assert "invocation_id" not in body and body["customer"] is None and body["risk"] == "write_low"
+        assert set(body) - {"contact_given", "address_given"} == {
+            "contract_version", "tenant_ref", "source", "conversation", "customer", "risk", "input"}
+        assert set(body["input"]) == {"topic", "details"}
+    assert signed.shop.sent == [] and signed.shop.calls == [] and signed.shop.previews == []
+    assert signed.refused == 0
+
+    # Neither the output, the log, the records nor the runs carry the key or what the business system wrote.
+    kept = said + said_err + caplog.text + json.dumps(_records(world.url), default=str) + json.dumps(
+        list(_runs(world).values()), default=str)
+    for private in (signed.secret, "passed on to the shop"):
+        assert private not in kept
+
+
+def test_previews_said_tested_for_a_pack_not_run_send_nothing_and_exit_1(world, monkeypatch):
+    _made, signed = _connected(world, text=fake.contact_manifest_text())
+    asked = _counting(signed)
+    monkeypatch.setattr(client, "_default_transport", signed)
+
+    code, out, err = _cli(monkeypatch, *ACCEPT, "--pack", "enquiry", "--preview-tested", "quotes")
+
+    assert code == cli.FAILED and "this run checks: quotes;" in err and "nothing was sent" in err
+    assert asked == [] and _runs(world) == {}
+
+
 def test_only_the_delivery_pack_needs_no_test_members(world, monkeypatch):
     _made, signed = _linked(world)
     monkeypatch.setattr(client, "_default_transport", signed)

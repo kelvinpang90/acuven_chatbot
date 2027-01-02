@@ -94,8 +94,10 @@ transaction while the business system is asked, and reads test members a and
 b and the delivery pack's places from standard input, one line of JSON, only
 when a pack it runs needs them, after the database is let go and before
 anything is asked (CHAT-TASK-213). It exits 1 when a pack is not stored, or
-did not pass. The enquiry, quotes and service packs cannot be checked yet
-(CHAT-TASK-233): ready, they are skipped and said so; named, nothing is sent.
+did not pass. The enquiry, quotes and service packs are run too
+(CHAT-TASK-240): --preview-tested, once for each, says their business system
+tests that a preview keeps nothing; one not said is unverified, one said that
+the run does not check sends nothing.
 
 The `capability` commands (CHAT-TASK-190, DESIGN_INTEGRATION.md 3.3, 15.8 and
 15.10) are app.integrations.capabilities' three writes and its list, a
@@ -1879,9 +1881,11 @@ def _integration_packs(connection: Connection, args: argparse.Namespace, inputs:
 ACCEPT_DESCRIPTION = (
     "Runs the program's acceptance checks against the business system, for every pack the manifest has ready, or "
     "those given with --pack, once for each; costs no AI. Refused, with nothing sent, without a current outbound "
-    "key, a manifest that can be read, or a ready pack to run. The enquiry, quotes and service packs cannot be "
-    "checked yet: ready, they are skipped and said so; given with --pack, nothing is sent and it exits 1. "
-    "A disabled integration is run too: a pack passes "
+    "key, a manifest that can be read, or a ready pack to run. The enquiry, quotes and service packs are only "
+    "previewed, by no one and with no contact details, saying only whether they were filled in; whether their "
+    "business system has its own test that a preview keeps nothing is said with --preview-tested, once for each, "
+    "and a pack not said is unverified. --preview-tested for a pack this run does not check sends nothing and "
+    "exits 1. A disabled integration is run too: a pack passes "
     "before its capabilities are opened. Writes are only previewed, never sent. For the orders and refunds packs "
     "test members a and b, and for the delivery pack a place delivered to and one not, are read from standard "
     f"input as one line of JSON, {acceptance_run.INPUT_FORM}; each left out when not given, unserved null for a "
@@ -1909,6 +1913,11 @@ def _accept_arguments(parser: argparse.ArgumentParser) -> None:
         "--pack", action="append", default=None,
         help=f"a pack to run: {', '.join(pack_service.PACKS)}; give it once for each; every ready one without it",
     )
+    parser.add_argument(
+        "--preview-tested", action="append", default=None, metavar="PACK",
+        help=f"one of {', '.join(acceptance_run.CONTACT_PACKS)} whose business system has its own test that a "
+             "preview keeps nothing, as its builder confirmed; give it once for each; a pack not given is unverified",
+    )
 
 
 def _members_line() -> str:
@@ -1929,15 +1938,14 @@ def _check_lines(check: acceptance.Check) -> list[str]:
 
 
 def _integration_accept(engine: Engine, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
-    plan = acceptance_run.prepare(engine, actor=args.actor, slug=args.slug, kind=args.kind, packs=args.pack)
+    plan = acceptance_run.prepare(engine, actor=args.actor, slug=args.slug, kind=args.kind, packs=args.pack,
+                                  preview_tested=args.preview_tested)
     # Read once the database is let go, and before anything is asked.
     given = acceptance_run.read_input(_members_line()) if plan.needs_input else acceptance_run.Given()
     places = acceptance_run.places_for(plan, given)
     runs = acceptance_run.ask(plan, given.members if plan.needs_members else None, places=places)
     stored = {done.pack: done for done in acceptance_run.store(engine, plan, runs)}
     lines = [f"the acceptance of {_integration_named(args)} (public id {plan.public_id}): {', '.join(plan.packs)}"]
-    if plan.skipped:
-        lines.append(f"skipped, as they cannot be checked yet: {', '.join(plan.skipped)}")
     code = OK
     for run in runs:
         done = stored[run.pack]

@@ -418,8 +418,10 @@ TABLE_12_5 = {
     "link_host": ("count", "of"), "link_not_opened": ("count", "of"), "link_expiry": ("count", "of"),
     "link_given": (), "not_applicable": (),
 }
+# DESIGN_CONTACT_FORM.md 12.11's only new code (CHAT-TASK-240); checks 16 and 17 give those of 13.6.
+TABLE_12_11 = {"preview_untested": ()}
 ALL_CODES = sorted({
-    *TABLE_13_6, *TABLE_12_5, *packs.UNOPENABLE, *capabilities.UNOPENABLE, *pack_service.STATUS_CODES,
+    *TABLE_13_6, *TABLE_12_5, *TABLE_12_11, *packs.UNOPENABLE, *capabilities.UNOPENABLE, *pack_service.STATUS_CODES,
     packs.ROLE_MISSING, packs.ROLE_TWICE, packs.WRONG_LEVEL, packs.WRONG_CUSTOMER, packs.INPUT_MISSING,
     packs.INPUT_EXTRA, "contact_missing", "contact_in_input",
 })
@@ -433,8 +435,8 @@ HOSTILE = {
 TECHNICAL = re.compile(r"_|\b(role|schema|manifest|json|api|pack|tenant|ref)\b", re.IGNORECASE)
 
 
-def test_the_acceptance_codes_are_those_of_13_6_and_12_5_with_their_parameters():
-    assert pack_service.ACCEPTANCE_PARAMS == {**TABLE_13_6, **TABLE_12_5}
+def test_the_acceptance_codes_are_those_of_13_6_12_5_and_12_11_with_their_parameters():
+    assert pack_service.ACCEPTANCE_PARAMS == {**TABLE_13_6, **TABLE_12_5, **TABLE_12_11}
     # Every code an acceptance run can give, and no other.
     assert sorted(pack_service.ACCEPTANCE_PARAMS) == sorted(acceptance.CODES)
 
@@ -457,6 +459,33 @@ def test_each_code_and_result_of_the_delivery_and_ordering_checks_is_explained_i
     for text in (explained.zh, explained.en):
         for word in ("https", "example", "MY-", "SKU", "13"):
             assert word not in text
+
+
+def test_check_18s_code_is_explained_in_both_languages_and_a_stored_one_listed():
+    """DESIGN_CONTACT_FORM.md 12.11 (CHAT-TASK-240): the one code more, with both explanations."""
+    assert acceptance.PREVIEW_UNTESTED == "preview_untested" and "preview_untested" in acceptance.CODES
+    zh, en = pack_service.EXPLANATIONS["preview_untested"]
+    assert zh.strip() and en.strip()
+    explained = pack_service.explain(Issue("preview_untested", {"check": "18"}))
+    assert "测试" in explained.zh and "请做接口的人" in explained.zh and "18" not in explained.zh
+    assert "test" in explained.en and "18" not in explained.en
+    checks = [{"check": "18", "result": "unverified", "code": "preview_untested", "params": {}}]
+    assert pack_service._checks(checks) == [Issue("preview_untested", {"check": "18"})]
+
+
+def test_the_five_other_packs_explanations_are_as_before():
+    # A sample of each kind, word for word: the contact packs' work added none to them.
+    assert pack_service.EXPLANATIONS["preview_refused"] == (
+        "测试会员甲的订单现在不能申请退款，例如过了期限或已经申请过，这一条没法检查。请换一张还能退的订单。",
+        "The first test member's order cannot be refunded now, for example it is too late or already asked for, so "
+        "this could not be checked. Please give an order that can still be refunded.",
+    )
+    assert pack_service.EXPLANATIONS["not_applicable"] == (
+        "说过所有地方都送，所以不用检查送不到的地方。如果不是这样，请联系我们改。",
+        "You said you deliver everywhere, so no place you do not deliver to was checked. If that is not so, ask "
+        "us to change it.",
+    )
+    assert pack_service.explain(Issue("wrong_error")).zh.startswith("系统说明出错的方式与约定的不同")
 
 
 def test_a_stored_not_applicable_is_listed_with_its_explanation():

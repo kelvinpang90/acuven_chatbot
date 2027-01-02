@@ -31,6 +31,14 @@ clock, which moves `step` at every call; `clock` is that time and `open` opens
 a link it gave, both as the acceptance run takes them. Its products may have
 variants, be bookable or be sold only in the shop. `places` gives the places to
 check as the acceptance run takes them.
+
+The enquiry, quotes and service packs (CHAT-TASK-240, SUPPORT_CONTRACT_V1.md
+12.9): `contact_preview` is the acceptance run's function more, kept in
+`contact_previews` as (role, input, contact_given, address_given). A preview
+without `contact_given`, or without `address_given` where ADDRESSES says an
+address is required, answers INVALID_INPUT; any other is ready. `Signed`
+hands it a contact role's preview with the request's two flags, and
+`contact_manifest_text` is the manifest of all eight packs.
 """
 from __future__ import annotations
 
@@ -56,6 +64,12 @@ REFUNDS_REQUEST = "refunds.request"
 REFUNDS_STATUS = "refunds.status"
 DELIVERY = "delivery.quote"
 LINK = "ordering.link"
+ENQUIRY = "enquiry.submit"
+QUOTES = "quotes.request"
+SERVICE = "service.report"
+CONTACT_ROLES = (ENQUIRY, QUOTES, SERVICE)
+# Each contact role's `contact.address` in the manifest, and so what the shop asks for.
+ADDRESSES = {ENQUIRY: "none", QUOTES: "optional", SERVICE: "required"}
 
 # One thing wrong each.
 DUPLICATES = "duplicates"          # the first category of two pages or more repeats page 1's first product on page 2
@@ -108,12 +122,21 @@ ITEM_DOWN = "item_down"            # catalog.item answers UNAVAILABLE, whatever 
 # Things that happen part way, and are not wrong.
 SELL_VARIANT = "sell_variant"      # the variant of the first link sells out as it is asked for
 SELL_LINKS = "sell_links"          # every product sells out as its link is asked for
+# The contact packs, one thing wrong each, in every contact role.
+CONTACT_REFUSED = "contact_refused"    # a preview with contact details given answers NOT_ALLOWED
+CONTACT_CONFLICT = "contact_conflict"  # a preview with contact details given answers CONFLICT
+ADDRESS_REFUSED = "address_refused"    # a preview with an address given answers INVALID_INPUT
+NO_SUMMARY = "no_summary"              # a ready contact preview has no summary
+CONTACT_IGNORED = "contact_ignored"    # a preview without contact details given is ready
+ADDRESS_IGNORED = "address_ignored"    # a preview without the address required is ready
+CONTACT_NOT_FOUND = "contact_not_found"  # a preview without contact details given answers NOT_FOUND
 FAULTS = (DUPLICATES, COUNT, SEARCH_MISS, NO_SUGGESTIONS, ITEM_MISSING, ITEM_OTHER, BAD_ITEM, TOBACCO,
           SELL_ONE, REMOVE_ALL, SELL_ALL, LIST_ANYONE, STATUS_ANYONE, REFUND_ANYONE, PREVIEW_ANYONE,
           LISTS_OTHERS, SHOWS_OTHERS, OTHERS_REFUSED, OWN_UNLISTED, B_HIDDEN, SHOWS_REFUND, NONE_EMPTY,
           PREVIEW_CREATES, BAD_PREVIEW, EXPIRED, NOT_SERVED, SERVED, QUOTE_ANYWAY, QUOTE_NOT_FOUND, NO_LINK,
           STAYS_IN, OTHER_HOST, DEAD_LINK, REDIRECTED, BAD_LINK, MANY_LINK, MANY_OTHER, MANY_NOT_FOUND, NONE_LINK,
-          NONE_OTHER, NONE_ERROR, ITEM_DOWN, SELL_VARIANT, SELL_LINKS)
+          NONE_OTHER, NONE_ERROR, ITEM_DOWN, SELL_VARIANT, SELL_LINKS, CONTACT_REFUSED, CONTACT_CONFLICT,
+          ADDRESS_REFUSED, NO_SUMMARY, CONTACT_IGNORED, ADDRESS_IGNORED, CONTACT_NOT_FOUND)
 
 SECONDS = 0.01
 MEMBER_A, MEMBER_B = "MEM-0001", "MEM-0002"
@@ -197,6 +220,9 @@ class FakeShop:
     none_error: str | None = None
     calls: list[tuple[str, dict, str | None]] = field(default_factory=list)
     previews: list[tuple[str, dict, str | None]] = field(default_factory=list)
+    contact_previews: list[tuple[str, dict, bool, bool]] = field(default_factory=list)
+    # Each contact role's address asked for; ADDRESSES unless given.
+    addresses: dict[str, str] = field(default_factory=lambda: dict(ADDRESSES))
     sent: list[tuple[str, dict, str | None]] = field(default_factory=list)
     # Every link given, by its url, and every url opened.
     links: dict[str, str] = field(default_factory=dict)
@@ -253,6 +279,29 @@ class FakeShop:
             order.refunds.append(f"RF-{9000 + len(order.refunds)}")
         data = {"status": "ready", "summary": f"A refund of MYR {TOTAL['amount']} for order {order.ref}."}
         if self.fault == BAD_PREVIEW:
+            del data["summary"]
+        return Reply(data=data, seconds=SECONDS)
+
+    def contact_preview(self, role: str, input: dict, contact_given: bool, address_given: bool) -> Reply:
+        """A contact role previewed (12.9): changes nothing, and is never given any contact details."""
+        self.contact_previews.append((role, dict(input), contact_given, address_given))
+        if self.unreached is not None and self.unreached_role in (None, role):
+            return Reply(unreached=self.unreached, seconds=SECONDS)
+        if role not in CONTACT_ROLES:
+            return Reply(unreached="no_capability", seconds=SECONDS)
+        if not contact_given:
+            if self.fault == CONTACT_NOT_FOUND:
+                return Reply(error="NOT_FOUND", seconds=SECONDS)
+            if self.fault != CONTACT_IGNORED:
+                return Reply(error="INVALID_INPUT", seconds=SECONDS)
+        elif self.addresses[role] == "required" and not address_given and self.fault != ADDRESS_IGNORED:
+            return Reply(error="INVALID_INPUT", seconds=SECONDS)
+        elif self.fault in (CONTACT_REFUSED, CONTACT_CONFLICT):
+            return Reply(error="NOT_ALLOWED" if self.fault == CONTACT_REFUSED else "CONFLICT", seconds=SECONDS)
+        elif address_given and self.fault == ADDRESS_REFUSED:
+            return Reply(error="INVALID_INPUT", seconds=SECONDS)
+        data = {"status": "ready", "summary": f"Your {role.split('.')[0]} will be passed on to the shop."}
+        if self.fault == NO_SUMMARY:
             del data["summary"]
         return Reply(data=data, seconds=SECONDS)
 
@@ -720,6 +769,36 @@ def links_manifest(catalog_ready: bool = True, country: bool = True) -> manifest
     return read
 
 
+def _contact_capability(name: str, role: str, address: str, topic_chars: int) -> dict:
+    inputs = {"topic": {"type": "string", "maxLength": topic_chars}, "details": {"type": "string", "maxLength": 1000}}
+    if role == SERVICE:
+        inputs["reference"] = {"type": "string", "maxLength": 50}
+    inputs.update(area=TEXT, preferred_time=TEXT)
+    return {**_capability(name, role, inputs, ["topic", "details"], risk="write_low"), "contact": {"address": address}}
+
+
+CONTACT_NAMES = {ENQUIRY: "shop_enquiry", QUOTES: "shop_quote", SERVICE: "shop_repair"}
+
+
+def contact_manifest_text(addresses: dict[str, str] | None = None, topic_chars: int = 100) -> bytes:
+    """`links_manifest_text` and the three contact packs of contract 1.4, every pack ready: each role's address
+    by `addresses`, ADDRESSES unless given, and a `topic` of at most `topic_chars`."""
+    rules = {**ADDRESSES, **(addresses or {})}
+    written = json.loads(links_manifest_text())
+    written["contract_version"] = "1.4"
+    written["packs"] += ["enquiry", "quotes", "service"]
+    written["capabilities"] += [_contact_capability(CONTACT_NAMES[role], role, rules[role], topic_chars)
+                                for role in CONTACT_ROLES]
+    return json.dumps(written).encode("utf-8")
+
+
+def contact_manifest(addresses: dict[str, str] | None = None, topic_chars: int = 100) -> manifests.Manifest:
+    """`contact_manifest_text` read."""
+    read = manifests.read_manifest(contact_manifest_text(addresses, topic_chars), "shop")
+    assert isinstance(read, manifests.Manifest), read
+    return read
+
+
 def _shop(orders_ready: bool, query_chars: int) -> list[dict]:
     lines = {"type": "array", "maxItems": 50,
              "items": {"type": "object", "properties": {"line": TEXT, "quantity": {"type": "number", "minimum": 0}},
@@ -813,7 +892,10 @@ class Signed:
         if role is None:
             return httpx.Response(404)
         member = self._member(body.get("customer"))
-        if action == "preview":
+        if action == "preview" and role in CONTACT_ROLES:
+            answer = self.shop.contact_preview(role, body["input"], body.get("contact_given") is True,
+                                               body.get("address_given") is True)
+        elif action == "preview":
             answer = self.shop.preview(role, body["input"], member)
         elif body["risk"] == "read":
             answer = self.shop.read(role, body["input"], member)
