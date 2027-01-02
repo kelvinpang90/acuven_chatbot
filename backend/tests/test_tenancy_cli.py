@@ -102,6 +102,10 @@ def test_no_arguments_prints_the_usage(capsys, monkeypatch):
         ["integration", "--help"],
         ["integration", "generate-key", "--help"],
         ["integration", "check", "--help"],
+        ["contact", "--help"],
+        ["contact", "find", "--help"],
+        ["contact", "show", "--help"],
+        ["contact", "delete", "--help"],
     ],
 )
 def test_help_prints_the_usage(capsys, monkeypatch, argv):
