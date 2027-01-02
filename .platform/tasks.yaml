@@ -7848,7 +7848,7 @@ tasks:
       照已批准的 docs/product/DESIGN_CONTACT_FORM.md（下称设计）第 5.1 节与 12.9，改 backend/app/integrations/actions.py：出表、「下一步」的三个函数、「修改」，以及取消、到期与清理时一起删联系方式。
       一、只有数据库的规则，不发请求、不碰 Redis 与对话；没有别的代码调用新的函数。二、没有交出去就删联系方式，要与改状态同一个事务。三、没有用表的卡，行为一样，现有测试的断言不改。
       四、对方给的 summary 与不行的原因，照存，不比对也不遮。明确不碰：给窗口的清单与后台线程（CHAT-TASK-237）、「确认」与送出之后（CHAT-TASK-238）、流程、接口、限流、迁移与模型、文档。含测试预计约 1100 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-234
       - CHAT-TASK-235
