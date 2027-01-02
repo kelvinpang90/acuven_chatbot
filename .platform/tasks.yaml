@@ -7720,7 +7720,7 @@ tasks:
       二、降级照 12.5，信息里只写表名与 id。三、models.py 跟着改；actions.py 只改照个数解开状态的那一行。
       四、0016 的旧测试拿模型的状态名单去试旧库，改成写死当时的 11 个；0019 的测试照旧停在 0019；test_migrations.py 的 HEAD 改成 0020、加上新表；加密列的测试加上新的一列，换密钥时它也要换到。
       明确不碰：读写这些列与表的程序、已有的迁移。上一版代码在新表上照常运行。含测试预计约 950 行。含数据库迁移，合并前由 Kelvin 批准。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-225
     acceptance_criteria:
