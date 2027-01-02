@@ -110,6 +110,18 @@ only with --outside-packs. `web-channel generate-identity-key`
 and `revoke-identity-key` are app.integrations.channel_identity's two writes;
 generating shows the key as `integration generate-key` does.
 
+The `contact` commands (CHAT-TASK-239, DESIGN_CONTACT_FORM.md 7 and 12.11)
+find, show and delete the contact details customers handed over, for Acuven
+staff only; the rules are app.integrations.contact_admin's, a tenant named by
+its --slug. What `find` looks for is one line of JSON read from standard input,
+never an argument, so no phone or email is left in the shell's history; it is
+read and checked, as a reason is, before the database is reached, and no
+output, error or record carries it. `find` lists the details partly hidden;
+`show` gives one in full and is recorded before anything is printed, so a
+commit that fails shows nothing; `delete` only lists what it would delete
+until given --delete, and says the business system's copy is the merchant's
+to delete.
+
 Credentials are never arguments, where the shell's history and the process
 list would keep them: they are read from standard input, without echo when it
 is a terminal and one per line when it is not. A workbench account's temporary
@@ -141,7 +153,9 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection, Engine
 
-from app.integrations import acceptance, acceptance_run, capabilities, channel_identity, pack_service
+from app.integrations import (
+    acceptance, acceptance_run, capabilities, channel_identity, contact_admin, contacts, pack_service,
+)
 from app.integrations import manifest as manifests
 from app.integrations import packs as pack_rules
 from app.integrations import service as integrations
@@ -182,6 +196,7 @@ GROUPS = {
         "a tenant's business systems: connecting one, its keys in both directions, its manifest and its packs"
     ),
     "capability": "a business system's capabilities: each opened after its review, closed, or tightened",
+    "contact": "the contact details customers handed over to a business system: found, shown and deleted",
 }
 WORKBENCH_ACCOUNT = "workbench-account"
 ASSIGNMENT = "assignment"
@@ -190,6 +205,7 @@ CRM_LINK = "crm-link"
 WEB_CHANNEL = "web-channel"
 INTEGRATION = "integration"
 CAPABILITY = "capability"
+CONTACT = "contact"
 
 
 class Failure(Exception):
@@ -226,6 +242,8 @@ class Command:
     own_transactions: bool = False
     # Prints a secret it made, once: refused before the database unless standard output is a terminal.
     shows_secret: bool = False
+    # Reads and checks, before the database is reached, what the command is given beside its arguments.
+    before: Callable[[argparse.Namespace], dict[str, Any]] | None = None
 
 
 # --- reading the inputs
@@ -2219,6 +2237,198 @@ def _web_channel_generate_identity_key(
     ])
 
 
+# --- the contact details customers handed over (CHAT-TASK-239)
+
+QUERY = "query"
+MERCHANTS_COPY = (
+    "only ours: the copy the business system keeps is the merchant's to delete, so ask the merchant to delete it "
+    "there too"
+)
+CONTACT_FIND_DESCRIPTION = (
+    f"Reads what to find from standard input, one line of JSON with exactly one key: {contact_admin.QUERY_FORM}. "
+    "A phone is taken however the form takes it, 012-345 6789 or +60 12 345 6789 alike, and an email whatever its "
+    "case; subject is the member's, ref the business system's number, invocation_id the card's. Only the "
+    "tenant's details handed over are found, at most "
+    f"{contact_admin.MAX_LISTED}, newest first, the rest counted; each partly hidden, phone included, and its ref "
+    "left out when it holds the phone or the email. By phone or email those that cannot be read are skipped and "
+    "counted; otherwise listed as such. Nothing is recorded; see one in full with contact show."
+)
+CONTACT_SHOW_DESCRIPTION = (
+    f"--reason is {contact_admin.MIN_REASON} to {contact_admin.MAX_REASON} characters on one line, with no @ and "
+    "no seven digits or more in a row, unless a date as 2026-12-31: it is recorded in config_change with who and "
+    "which, never the details. It is recorded and committed before anything is shown. Details not handed over, "
+    "another tenant's, or unreadable are not shown; unreadable ones are not recorded."
+)
+CONTACT_DELETE_DESCRIPTION = (
+    f"Give --invocation-id once for each, up to {contact_admin.MAX_DELETE}. Without --delete it only lists them, "
+    "with whether each can be deleted now, and needs no reason. With --delete and --reason, as contact show takes "
+    "one, each is deleted with the summary and the result text of its card, one config_change row each; all or "
+    f"none: a card sending or unknown, first sent less than {contact_admin.RECHECK_HOURS} hours ago, stops them "
+    "all, and the refusal says from when. Details that cannot be read are deleted all the same, and a card no "
+    f"longer there stops nothing. Deletes {MERCHANTS_COPY}."
+)
+
+
+def _contact_query_line() -> str:
+    """What to find, one line, a prompt first at a terminal; the end of standard input is an empty line."""
+    if sys.stdin.isatty():
+        print(f"what to find, one line of JSON: {contact_admin.QUERY_FORM}", file=sys.stderr)
+    return sys.stdin.readline()
+
+
+def _contact_find_before(args: argparse.Namespace) -> dict[str, Any]:
+    return {QUERY: contact_admin.read_query(_contact_query_line())}
+
+
+def _contact_show_before(args: argparse.Namespace) -> dict[str, Any]:
+    service.check_actor(args.actor)
+    contact_admin.check_invocation_id(args.invocation_id)
+    contact_admin.check_reason(args.reason)
+    return {}
+
+
+def _contact_delete_before(args: argparse.Namespace) -> dict[str, Any]:
+    service.check_actor(args.actor)
+    contact_admin.check_invocation_ids(args.invocation_ids)
+    if args.delete:
+        contact_admin.check_reason(args.reason)
+    return {}
+
+
+def _contact_find_arguments(parser: argparse.ArgumentParser) -> None:
+    _slug(parser)
+
+
+def _reason(parser: argparse.ArgumentParser, required: bool) -> None:
+    parser.add_argument(
+        "--reason", required=required, default=None,
+        help="why, as config_change records it; one line, no phone or email",
+    )
+
+
+def _contact_show_arguments(parser: argparse.ArgumentParser) -> None:
+    _slug(parser)
+    parser.add_argument("--invocation-id", required=True, help="the card's invocation id, as contact find lists it")
+    _reason(parser, required=True)
+
+
+def _contact_delete_arguments(parser: argparse.ArgumentParser) -> None:
+    _slug(parser)
+    parser.add_argument(
+        "--invocation-id", dest="invocation_ids", action="append", required=True, metavar="INVOCATION_ID",
+        help=f"a card's invocation id, as contact find lists it; once for each, up to {contact_admin.MAX_DELETE}",
+    )
+    parser.add_argument("--delete", action="store_true", help="delete them; without it they are only listed")
+    _reason(parser, required=False)
+
+
+def _said_or_none(value: str | None) -> str:
+    return "-" if value is None else transcribed(value)
+
+
+def _masked_details(masked: dict[str, Any]) -> str:
+    address = masked["address"]
+    where = "-" if address is None else " ".join(
+        transcribed(address[key]) for key in ("postcode", "city", "state") if address[key] is not None
+    )
+    return (
+        f"name {transcribed(masked['name'])}  phone {_said_or_none(masked['phone'])}  "
+        f"email {_said_or_none(masked['email'])}  address {where}"
+    )
+
+
+def _listed_line(entry: contact_admin.Listed) -> str:
+    if entry.ref_hidden:
+        ref = "not listed, as it may hold the phone or email: see it with contact show"
+    else:
+        ref = _said_or_none(entry.ref)
+    details = _masked_details(entry.masked) if entry.readable else "cannot be read with the keys configured"
+    return (
+        f"  {entry.invocation_id}  sent {entry.sent_at}  {transcribed(entry.capability)}  ref {ref}  {details}"
+    )
+
+
+def _contact_find(connection: Connection, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
+    query: contact_admin.Query = inputs[QUERY]
+    found = contact_admin.find(connection, slug=args.slug, query=query)
+    by = query.field
+    if not found.listed and not found.more:
+        lines = [f"no contact handed over of tenant {args.slug!r} is found by {by}"]
+    else:
+        lines = [f"contacts handed over of tenant {args.slug!r} found by {by}: {len(found.listed) + found.more}"]
+        lines += [_listed_line(entry) for entry in found.listed]
+        if found.more:
+            lines.append(f"and {found.more} more, older, not listed: at most {contact_admin.MAX_LISTED} are")
+    if found.unreadable is not None:
+        lines.append(f"{found.unreadable} of the tenant's handed over cannot be read, so were not compared")
+    lines.append(
+        f"to see one in full, its reason recorded: {PROG} {CONTACT} show --actor ACTOR --slug {args.slug} "
+        "--invocation-id ID --reason REASON"
+    )
+    return Result(lines)
+
+
+def _address_lines(address: contacts.Address | None) -> list[str]:
+    if address is None:
+        return ["  address -"]
+    return [
+        f"  address line1 {transcribed(address.line1)}",
+        f"          line2 {_said_or_none(address.line2)}",
+        f"          postcode {_said_or_none(address.postcode)}  city {transcribed(address.city)}  "
+        f"state {address.state}  country {address.country}",
+    ]
+
+
+def _contact_show(connection: Connection, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
+    shown = contact_admin.show(
+        connection, actor=args.actor, slug=args.slug, invocation_id=args.invocation_id, reason=args.reason,
+        now=_now(),
+    )
+    contact = shown.contact
+    return Result([
+        f"the contact of the invocation {shown.invocation_id} of tenant {args.slug!r} (id {shown.id}); "
+        "the showing is recorded in config_change",
+        f"  capability {transcribed(shown.capability)}  conversation {shown.conversation_id}  "
+        f"subject {_said_or_none(shown.subject)}",
+        f"  created {shown.created_at}  sent {shown.sent_at}  ref {_said_or_none(shown.ref)}",
+        f"  name {transcribed(contact.name)}",
+        f"  phone {_said_or_none(contact.phone)}",
+        f"  email {_said_or_none(contact.email)}",
+        *_address_lines(contact.address),
+    ])
+
+
+def _planned_line(plan: contact_admin.Planned) -> str:
+    card = "card gone" if plan.card_status is None else f"card {plan.card_status}"
+    if plan.deletable:
+        can = "can be deleted now"
+    else:
+        can = f"cannot be deleted before {plan.not_before}: its card may still be sent again until then"
+    return f"{_listed_line(plan.listed)}  {card}; {can}"
+
+
+def _contact_delete(connection: Connection, args: argparse.Namespace, inputs: dict[str, Any]) -> Result:
+    if not args.delete:
+        planned = contact_admin.plan_delete(connection, slug=args.slug, invocation_ids=args.invocation_ids, now=_now())
+        return Result([
+            f"would delete {len(planned)} contacts handed over of tenant {args.slug!r}, with the summary and result "
+            "text of their cards; nothing was deleted",
+            *[_planned_line(plan) for plan in planned],
+            "to delete them, run this again with --delete and --reason REASON",
+            f"it deletes {MERCHANTS_COPY}",
+        ])
+    deleted = contact_admin.delete(
+        connection, actor=args.actor, slug=args.slug, invocation_ids=args.invocation_ids, reason=args.reason,
+        now=_now(),
+    )
+    return Result([
+        f"deleted {len(deleted.invocation_ids)} contacts handed over of tenant {args.slug!r}, and emptied the "
+        f"summary and result text of {deleted.cards_cleared} of their cards; each recorded in config_change",
+        *[f"  {invocation_id}" for invocation_id in deleted.invocation_ids],
+        f"deleted {MERCHANTS_COPY}",
+    ])
+
+
 COMMANDS: list[Command] = [
     # tenant
     _write(
@@ -2760,6 +2970,25 @@ COMMANDS: list[Command] = [
         lambda args: f"{_capability_named(args)}: {'tightened' if FLAGS[args.tightened] else 'not tightened'}",
         description=SET_TIGHTENED_DESCRIPTION,
     ),
+    # contact
+    Command(
+        CONTACT, "find",
+        "find a tenant's contacts handed over by phone, email, member, ref or invocation id, read from standard "
+        "input; lists them partly hidden and records nothing",
+        _contact_find_arguments, _contact_find,
+        before=_contact_find_before, description=CONTACT_FIND_DESCRIPTION,
+    ),
+    Command(
+        CONTACT, "show", "show one contact handed over in full, its showing recorded with the reason first",
+        _contact_show_arguments, _contact_show,
+        operation=contact_admin.show, before=_contact_show_before, description=CONTACT_SHOW_DESCRIPTION,
+    ),
+    Command(
+        CONTACT, "delete",
+        "list contacts handed over, or with --delete delete them with their cards' summary and result text",
+        _contact_delete_arguments, _contact_delete,
+        operation=contact_admin.delete, before=_contact_delete_before, description=CONTACT_DELETE_DESCRIPTION,
+    ),
 ]
 
 
@@ -2771,7 +3000,8 @@ def build_parser() -> argparse.ArgumentParser:
             "its web chat channels (DESIGN_WEB_CHAT.md section 4.1), "
             "its workbench accounts (DESIGN_WORKBENCH.md section 4.3), whether a channel assigns its "
             "conversations (section 9) and a channel's templates (section 5.12), "
-            "and its tenants' business systems (DESIGN_INTEGRATION.md section 3.1)."
+            "and its tenants' business systems (DESIGN_INTEGRATION.md section 3.1) and the contact details "
+            "customers handed over to them (DESIGN_CONTACT_FORM.md section 7)."
         ),
         epilog=(
             f"Connects to {db.URL_VAR}, after checking {db.ENV_VAR} against the database's instance record. "
@@ -2824,11 +3054,14 @@ def _execute(command: Command, args: argparse.Namespace) -> int:
             f"standard output is not a terminal: {command.group} {command.name} shows the {KEY_SHOWN} it makes "
             f"once, and only at a terminal, so that no file or pipe keeps it; {NOTHING_GENERATED}"
         )
+    # Read and checked before the database is reached, so that what is wrong touches nothing.
+    inputs: dict[str, Any] = command.before(args) if command.before is not None else {}
     env = db.require_env(os.environ.get(db.ENV_VAR))
     engine = db.engine_from_url(os.environ.get(db.URL_VAR), feature=FEATURE)
     try:
         _check_instance(engine, env)
-        inputs: dict[str, Any] = read_credentials(command.credentials) if command.credentials else {}
+        if command.credentials:
+            inputs.update(read_credentials(command.credentials))
         if command.reads_bot_file:
             inputs[CONFIG] = read_bot_file(args.file)
         if command.own_transactions:
