@@ -7753,7 +7753,7 @@ tasks:
       照已批准的 docs/product/DESIGN_CONTACT_FORM.md（下称设计）第 6 节与 12.6，在 packs.py 加三个角色，在 manifest.py 读 contact，在 pack_service.py 加包的名字与两个新问题的说明。标准照 docs/product/SUPPORT_CONTRACT_V1.md 第 12.9 节。
       一、三个角色加进 CHAT-TASK-210 的「还不能在对话里用」的名单。二、验收命令照 CHAT-TASK-210 的做法先跳过这三个包。三、现有测试里拿登记包当作不认识的包的地方，改用预约包；对每个包都要资料的测试加上三个新包；别的断言不动。
       明确不碰：打开与停用（CHAT-TASK-234）、验收规则（CHAT-TASK-240）、文档。含测试预计约 650 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-213
     acceptance_criteria:
