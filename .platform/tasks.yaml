@@ -7906,7 +7906,7 @@ tasks:
       照已批准的 docs/product/DESIGN_CONTACT_FORM.md（下称设计）第 5.1、7 节与 12.9 的后半、12.10，改 backend/app/integrations/actions.py：「确认」核对版本号并带上联系方式、「再查一次」、答复与回调写回来时照存、记下 ref、没有交给对方处理的删掉。
       只有数据库的规则，不发请求。现有的流程不带版本号：没有用表的卡照旧能按，用了表的当作不同、不送。
       明确不碰：出表与下一步的规则、流程、接口、client.py、迁移与模型、文档。含测试预计约 900 行。
-    status: ready
+    status: done
     depends_on:
       - CHAT-TASK-231
       - CHAT-TASK-237
