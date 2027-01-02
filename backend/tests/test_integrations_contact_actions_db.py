@@ -438,6 +438,23 @@ def test_an_accepted_preview_judged_against_another_request_is_no_answer(world, 
     assert _row(world, card.invocation_id) == before and _kept(world) == []
 
 
+def test_a_refused_preview_once_the_same_was_sent_since_next_is_refused_all_the_same(world, shop):
+    """12.9: told plainly it will not, the reason is kept whatever was sent meanwhile."""
+    card = _formed(world, member(world))
+    _asked(world, card.invocation_id, member(world))
+    _sent_meanwhile(world, shop)
+
+    stepped = _refuse(world, card.invocation_id, member(world))
+
+    assert (stepped.before.status, stepped.card.status, stepped.not_through) == ("form", "cancelled", None)
+    row = _row(world, card.invocation_id)
+    assert (row["status"], row["error_code"], row["result_text"], row["finished_at"]) == (
+        "cancelled", "REFUSED", REASON, ANSWERED
+    )
+    assert (row["summary"], row["input"], row["preview_token"], row["sent_at"]) == ("", None, None, None)
+    assert _kept(world) == []
+
+
 def test_the_same_sent_before_next_was_pressed_or_failed_since_holds_nothing_back(world, shop):
     card = _formed(world, member(world))
     _put(world, shop, "done", sent_at=STARTED - MS, capability=ENQUIRY_NAME, conversation=OTHER_CONVERSATION,
